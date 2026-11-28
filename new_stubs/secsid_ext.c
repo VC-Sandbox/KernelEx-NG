@@ -90,6 +90,7 @@ static BOOL put_groups(int first, int count, void *buf, DWORD len, PDWORD ret)
  * Setting it is accepted. Chromium's sandbox children harden their token's label this way before they lower it
  * (restricted_token_utils.cc HardenTokenIntegrityLevelPolicy); Windows 98's own exports fail (120), the child quit
  * (SBOX_FATAL_MITIGATION). */
+int kex_gate_is_clr(void);   /* gate_ext.c */
 BOOL KEXAPI kex_GetKernelObjectSecurity(HANDLE h, DWORD info, PSECURITY_DESCRIPTOR out, DWORD len, LPDWORD need)
 {
     BYTE b[256]; DWORD n = 20; KSID own, grp, il;
@@ -110,6 +111,21 @@ BOOL KEXAPI kex_GetKernelObjectSecurity(HANDLE h, DWORD info, PSECURITY_DESCRIPT
         memcpy(b + ace + 8, &il, sid_len(&il));
         *(DWORD *)(b + 12) = acl; *(WORD *)(b + 2) |= 0x0010;                            /* SE_SACL_PRESENT */
         n += 8 + ln;
+    }
+    /* build 142: the DACL as an ACL that grants Everyone everything - the same "nobody is restricted" as the NULL DACL,
+     * in the form NT gives for a process. WF's DebugController (InitializeProcessSecurity) parses the process DACL with
+     * RawSecurityDescriptor and adds an entry to it; with the NULL DACL DiscretionaryAcl is null and every
+     * WorkflowRuntime threw NullReferenceException (probe dotnet/dacl.cs). .NET processes only. */
+    if ((info & DACL_SECURITY_INFORMATION) && kex_gate_is_clr()) {
+        DWORD acl = (n + 3) & ~3UL, ace = acl + 8, ln; KSID w;
+        mk(&w, 1, 1, 0, 0, 0, 0, 0);                              /* S-1-1-0 Everyone */
+        ln = 8 + sid_len(&w);
+        b[acl] = 2; *(WORD *)(b + acl + 2) = (WORD)(8 + ln); *(WORD *)(b + acl + 4) = 1;   /* ACL: rev 2, size, 1 ACE */
+        b[ace] = 0; b[ace + 1] = 0; *(WORD *)(b + ace + 2) = (WORD)ln;                     /* ACCESS_ALLOWED_ACE */
+        *(DWORD *)(b + ace + 4) = 0x001FFFFFUL;                                            /* all standard + specific rights */
+        memcpy(b + ace + 8, &w, sid_len(&w));
+        *(DWORD *)(b + 16) = acl;                                                          /* Dacl offset */
+        n = ace + ln;
     }
     if (need) *need = n;
     if (!out || len < n) { SetLastError(ERROR_INSUFFICIENT_BUFFER); return FALSE; }

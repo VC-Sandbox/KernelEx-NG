@@ -2248,3 +2248,4 @@ HICON_UserSize OLE32
 HICON_UserMarshal OLE32
 HICON_UserUnmarshal OLE32
 HICON_UserFree OLE32
+RegQueryValueExW ADVAPI32

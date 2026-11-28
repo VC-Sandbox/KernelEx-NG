@@ -467,6 +467,26 @@ fmap.cs, d3dnet.cs + d3dp.c (Direct3D 9 from .NET vs a Windows 98 program).
 Results: WPFSTEP 13/14, WPF 4/5 (window with animation/binding, XAML, layout, fonts), XPS 3/4, CORE20 25/25, WCF 6/6.
 Open: WindowsCodecs (WIC) for RenderTargetBitmap/encoders; LocalPrintServer "parameter is incorrect"; WF.
 
+## Build 142 - Windows Workflow Foundation (WF 3.0)
+
+WorkflowRuntime failed in three proven steps (probes dacl.cs, wfpinv.cs, perfctr.cs, pcinst.cs in probes/dotnet):
+- NullReferenceException in DebugController.InitializeProcessSecurity: GetKernelObjectSecurity(DACL) returned a
+  descriptor with a NULL DACL (probe dacl.cs: "DACL null"). secsid_ext.c now adds, for .NET processes
+  (kex_gate_is_clr), a DACL with one ACCESS_ALLOWED ACE for Everyone (S-1-1-0, 0x001FFFFF) - "1 ace(s)".
+- Win32Exception 1010 from PerformanceCounter: Windows 98 has no HKEY_PERFORMANCE_DATA. ntreg_ext.c hooks
+  RegQueryValueExW (kexnt_targets.txt) for modern programs only; HKEY_PERFORMANCE_DATA goes to a small emulation,
+  everything else to ADVAPI32's own RegQueryValueExW:
+  - perf_scan: Services\*\Performance keys whose Library is netfxperf.dll (the .NET counter categories, written by
+    their installers). A category without "First Counter" (lodctr never ran on 98) gets First/Last Counter/Help
+    from HKLM\Software\KernelEx\KexNG\PerfNextIndex (start 2000), written back, as lodctr would.
+  - "Counter 009"/"Explain 009"/"Help" -> REG_MULTI_SZ index tables (size query with a NULL buffer returns the size).
+  - "Global" or index lists -> a PERF_DATA_BLOCK with one PERF_OBJECT_TYPE + counter definitions per selected
+    category and no instances (counters read 0; "Costly" -> none).
+  PerformanceCounterCategory.Exists/IsCustomCategory now succeed; WF creates its counters.
+- The WF probe used public fields for output parameters; WF only reads public properties (KeyNotFoundException in
+  the probe's own handler) - probe fixed.
+Results: WF 3/3 (one-activity workflow, 50 While/IfElse/Delay workflows on the default scheduler, manual scheduler).
+
 ## Build 141 - Windows Imaging Component (WIC)
 
 WPF's RenderTargetBitmap / encoders failed: only KernelEx-NG's stub windowscodecs.dll (WICConvertBitmapSource) exists.

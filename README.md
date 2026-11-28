@@ -55,7 +55,8 @@ The full story of how each part works, and why it was built that way, is in the 
 | Firefox 160, Supermium, Basilisk | Partly / in progress |
 | Visual C++ 2010, 2013, 2015–2022 runtimes, VLC | Install and run |
 | K-Lite Codec Pack 20.2 + Windows Media Player 6.4 | Installs (the Icaros thumbnail add-on cannot register; skip it); WMP plays H.264, HEVC, VP9 and AV1 |
-| .NET Framework 4.x | Not yet (needs Windows Installer 3.1+) |
+| .NET Framework 3.5 SP1 | Installs; console, LINQ, WinForms, WCF (HTTP and TCP), WPF (windows, XAML, bitmaps), XPS and Workflow Foundation run. LocalPrintServer does not yet |
+| .NET Framework 4.0 | Installs; console programs and WinForms run (see the wiki) |
 
 This is a moving target; see `docs/wiki/10-Status-and-Limitations.md` and `new_stubs/ARCHITECTURE.md` for the current state.
 

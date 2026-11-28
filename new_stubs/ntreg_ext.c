@@ -497,3 +497,189 @@ NTSTATUS KEXAPI kex_RtlOpenCurrentUser(ACCESS_MASK access, PHANDLE out)
     }
     return reg_status(e);
 }
+
+/* ---------------------------------------------------------------- HKEY_PERFORMANCE_DATA (build 142)
+ * Windows 98 has no performance-data key: RegQueryValueEx on HKEY_PERFORMANCE_DATA fails with ERROR_BADKEY (1010).
+ * .NET's PerformanceCounterCategory.Exists reads it (PerformanceMonitor.GetData) and threw Win32Exception "The
+ * configuration registry key is invalid" - WF's WorkflowRuntime.StartRuntime always does (probe dotnet/wf.cs). In
+ * programs KernelEx runs as NT the key answers as an NT system with no performance objects: the counter name tables
+ * hold only NT's first pair (1 -> last index), and every data query returns a PERF_DATA_BLOCK with no object types.
+ * Every other key, and every Windows 98 program, goes to the previous implementation unchanged. */
+LONG kex_gate_decide(void);   /* gate_ext.c: 1 Windows 9x program, 2 modern */
+FARPROC kex_prev_impl(const char *dll, const char *name);   /* gdiguard_ext.c */
+typedef struct {
+    WCHAR Signature[4]; DWORD LittleEndian, Version, Revision, TotalByteLength, HeaderLength, NumObjectTypes; LONG DefaultObject;
+    SYSTEMTIME SystemTime; LARGE_INTEGER PerfTime, PerfFreq, PerfTime100nSec; DWORD SystemNameLength, SystemNameOffset;
+} K_PERF_DATA_BLOCK;
+static BOOL wpfx(LPCWSTR s, const char *p) { for (; *p; s++, p++) if (!s || (*s | 0x20) != (*p | 0x20)) return FALSE; return TRUE; }
+static BOOL wpfx_a_tail(const char *s, const char *tail)             /* s ends with tail, case-insensitive */
+{
+    int ls = lstrlenA(s), lt = lstrlenA(tail);
+    return ls >= lt && !lstrcmpiA(s + ls - lt, tail);
+}
+/* build 142: .NET's own counter categories (Performance\Library = netfxperf.dll, as PerformanceCounterCategory.Create and
+ * WF's PerformanceCounterInstaller register them). On NT, lodctr / LoadPerfCounterTextStrings gives such a category its
+ * name indexes (First Counter ...) and puts its names into the system tables; Windows 98 has neither, and .NET only
+ * treats a category as custom (writable counters) when First Counter exists (probe dotnet/perfctr.cs: Library ok,
+ * First Counter missing -> IsCustomCategory false -> WF's WorkflowRuntime.StartRuntime threw "not a custom counter").
+ * Here, once per process: every such category without indexes gets them (as lodctr would, stable: written to its
+ * key, the next free one kept in HKLM\Software\KernelEx\KexNG\PerfNextIndex), its names go into the Counter/Explain
+ * tables, and the data block describes it (object type + counter definitions, no values: .NET's writers keep those in
+ * shared memory, as on NT). */
+#define PC_MAX 32
+#define PC_MAXN 64
+typedef struct { WCHAR name[128]; DWORD first; int n, multi; WCHAR cn[PC_MAXN][64]; DWORD ct[PC_MAXN]; } PCAT;
+static PCAT g_pc[PC_MAX]; static int g_npc; static DWORD g_plast = 1847; static volatile LONG g_pscan;
+static int ms_parse(HKEY k, const char *val, WCHAR out[][64], int max)   /* REG_MULTI_SZ (ANSI) or .reg hex: UTF-16 */
+{
+    BYTE buf[8192]; DWORD t = 0, n = sizeof(buf) - 4; int c = 0; const BYTE *p;
+    if (RegQueryValueExA(k, val, NULL, &t, buf, &n) != ERROR_SUCCESS) return 0;
+    buf[n] = buf[n + 1] = buf[n + 2] = buf[n + 3] = 0;
+    if (t == REG_BINARY) {
+        const WCHAR *w = (const WCHAR *)buf;
+        while (*w && c < max) { { int q = 0; while (w[q] && q < 63) { out[c][q] = w[q]; q++; } out[c][q] = 0; c++; while (*w) w++; w++; } }
+    } else for (p = buf; *p && c < max; p += lstrlenA((const char *)p) + 1) MultiByteToWideChar(CP_ACP, 0, (const char *)p, -1, out[c++], 64);
+    return c;
+}
+static void perf_scan(void)
+{
+    HKEY svc, k, kx; char sub[256], path[300]; DWORD i, sl, t, v, n, next = 2000;
+    if (InterlockedExchange((LONG *)&g_pscan, 1)) return;
+    if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\KexNG", 0, KEY_ALL_ACCESS, &kx) != ERROR_SUCCESS) kx = NULL;
+    n = sizeof(v); if (kx && RegQueryValueExA(kx, "PerfNextIndex", NULL, &t, (BYTE *)&v, &n) == ERROR_SUCCESS && t == REG_DWORD && v >= 2000) next = v;
+    if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "SYSTEM\\CurrentControlSet\\Services", 0, KEY_READ, &svc) == ERROR_SUCCESS) {
+        for (i = 0; g_npc < PC_MAX; i++) {
+            char lib[MAX_PATH]; PCAT *c = &g_pc[g_npc]; WCHAR types[PC_MAXN][64]; int k2, nt;
+            sl = sizeof(sub); if (RegEnumKeyExA(svc, i, sub, &sl, NULL, NULL, NULL, NULL) != ERROR_SUCCESS) break;
+            lstrcpyA(path, sub); lstrcatA(path, "\\Performance");
+            if (RegOpenKeyExA(svc, path, 0, KEY_ALL_ACCESS, &k) != ERROR_SUCCESS) continue;
+            n = sizeof(lib); lib[0] = 0;
+            if (RegQueryValueExA(k, "Library", NULL, &t, (BYTE *)lib, &n) != ERROR_SUCCESS || !wpfx_a_tail(lib, "netfxperf.dll")) { RegCloseKey(k); continue; }
+            ZeroMemory(c, sizeof(*c));
+            MultiByteToWideChar(CP_ACP, 0, sub, -1, c->name, 128);
+            c->n = ms_parse(k, "Counter Names", c->cn, PC_MAXN);
+            nt = ms_parse(k, "Counter Types", types, PC_MAXN);
+            for (k2 = 0; k2 < c->n; k2++) { DWORD x = 0; const WCHAR *w = k2 < nt ? types[k2] : L"65536"; for (; *w >= L'0' && *w <= L'9'; w++) x = x * 10 + (*w - L'0'); c->ct[k2] = x; }
+            n = sizeof(v); c->multi = RegQueryValueExA(k, "IsMultiInstance", NULL, &t, (BYTE *)&v, &n) == ERROR_SUCCESS && v;
+            n = sizeof(v);
+            if (RegQueryValueExA(k, "First Counter", NULL, &t, (BYTE *)&v, &n) == ERROR_SUCCESS && t == REG_DWORD && v) c->first = v;
+            else {                                                    /* what lodctr would do: indexes, written to the key */
+                DWORD f = next, fh = next + 1, l = next + 2 * c->n, lh = l + 1;
+                RegSetValueExA(k, "First Counter", 0, REG_DWORD, (BYTE *)&f, 4); RegSetValueExA(k, "First Help", 0, REG_DWORD, (BYTE *)&fh, 4);
+                RegSetValueExA(k, "Last Counter", 0, REG_DWORD, (BYTE *)&l, 4); RegSetValueExA(k, "Last Help", 0, REG_DWORD, (BYTE *)&lh, 4);
+                c->first = f; next = lh + 1;
+                if (kx) RegSetValueExA(kx, "PerfNextIndex", 0, REG_DWORD, (BYTE *)&next, 4);
+            }
+            if (c->first + 2 * c->n + 1 > g_plast) g_plast = c->first + 2 * c->n + 1;
+            RegCloseKey(k); g_npc++;
+        }
+        RegCloseKey(svc);
+    }
+    if (kx) RegCloseKey(kx);
+}
+static DWORD ms_put(WCHAR *o, DWORD idx, const WCHAR *s)            /* "idx\0s\0", returns WCHARs written */
+{
+    WCHAR num[16]; int k = 0, j; DWORD x = idx, w;
+    do { num[k++] = (WCHAR)(L'0' + x % 10); x /= 10; } while (x);
+    for (j = 0; j < k; j++) o[j] = num[k - 1 - j];
+    o[k] = 0; w = (DWORD)k + 1;
+    { DWORD q = 0; while (s[q]) { o[w + q] = s[q]; q++; } o[w + q] = 0; w += q + 1; }
+    return w;
+}
+static LONG perf_reply(const void *src, DWORD n, DWORD rtype, LPDWORD type, LPBYTE data, LPDWORD cb)
+{
+    if (type) *type = rtype;
+    /* a size query (no buffer) of a name table succeeds with the size, as NT's; .NET reads the type from it and decodes
+     * the REG_MULTI_SZ - answered ERROR_MORE_DATA it kept the raw bytes and failed (string[] cast, probe perfctr.cs) */
+    if (!data && rtype == REG_MULTI_SZ) { *cb = n; return ERROR_SUCCESS; }
+    if (!data || *cb < n) { *cb = n; return ERROR_MORE_DATA; }
+    memcpy(data, src, n); *cb = n; return ERROR_SUCCESS;
+}
+typedef struct { DWORD TotalByteLength, DefinitionLength, HeaderLength, ObjectNameTitleIndex; LPWSTR ObjectNameTitle; DWORD ObjectHelpTitleIndex;
+                 LPWSTR ObjectHelpTitle; DWORD DetailLevel, NumCounters; LONG DefaultCounter, NumInstances; DWORD CodePage;
+                 LARGE_INTEGER PerfTime, PerfFreq; } K_PERF_OBJECT_TYPE;
+typedef struct { DWORD ByteLength, CounterNameTitleIndex; LPWSTR CounterNameTitle; DWORD CounterHelpTitleIndex; LPWSTR CounterHelpTitle;
+                 LONG DefaultScale; DWORD DetailLevel, CounterType, CounterSize, CounterOffset; } K_PERF_COUNTER_DEFINITION;
+static BOOL wants(LPCWSTR q, DWORD idx)                              /* "Global", or idx in a space-separated list */
+{
+    DWORD x;
+    if (!q || wpfx(q, "global")) return TRUE;
+    while (*q) {
+        while (*q == L' ') q++;
+        for (x = 0; *q >= L'0' && *q <= L'9'; q++) x = x * 10 + (*q - L'0');
+        if (x && x == idx) return TRUE;
+        while (*q && *q != L' ') q++;
+    }
+    return FALSE;
+}
+static LONG perf_query(LPCWSTR name, LPDWORD type, LPBYTE data, LPDWORD cb)
+{
+    LONG r; int i, j;
+    if (!cb) return ERROR_INVALID_PARAMETER;
+    perf_scan();
+    if (name && (wpfx(name, "counter") || wpfx(name, "explain") || wpfx(name, "help"))) {
+        int help = !wpfx(name, "counter"); DWORD n = 64; WCHAR *o, *w; WCHAR last[16];
+        for (i = 0; i < g_npc; i++) n += 2 * (g_pc[i].n + 1) * 80;
+        if (!(o = (WCHAR *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, n * sizeof(WCHAR)))) return ERROR_OUTOFMEMORY;
+        w = o; { DWORD x = g_plast, k = 0, t2; WCHAR tmp[16]; do { tmp[k++] = (WCHAR)(L'0' + x % 10); x /= 10; } while (x); for (t2 = 0; t2 < k; t2++) last[t2] = tmp[k - 1 - t2]; last[k] = 0; }
+        w += ms_put(w, 1, last);
+        for (i = 0; i < g_npc; i++) {
+            w += ms_put(w, g_pc[i].first + help, g_pc[i].name);
+            for (j = 0; j < g_pc[i].n; j++) w += ms_put(w, g_pc[i].first + help + 2 * (j + 1), g_pc[i].cn[j]);
+        }
+        *w++ = 0;
+        r = perf_reply(o, (DWORD)((w - o) * sizeof(WCHAR)), REG_MULTI_SZ, type, data, cb);
+        HeapFree(GetProcessHeap(), 0, o);
+        return r;
+    } else {
+        DWORD hdr = (sizeof(K_PERF_DATA_BLOCK) + 2 * (MAX_COMPUTERNAME_LENGTH + 8) + 7) & ~7UL, total = hdr, nobj = 0; BYTE *buf, *at;
+        K_PERF_DATA_BLOCK *b; char cn[MAX_COMPUTERNAME_LENGTH + 1]; DWORD cl = sizeof(cn); int wl, sel[PC_MAX];
+        for (i = 0; i < g_npc; i++) {
+            sel[i] = !(name && wpfx(name, "costly")) && wants(name, g_pc[i].first);
+            if (sel[i]) { total += (sizeof(K_PERF_OBJECT_TYPE) + g_pc[i].n * sizeof(K_PERF_COUNTER_DEFINITION) + 8 + 8 * g_pc[i].n + 7) & ~7UL; nobj++; }
+        }
+        if (!(buf = (BYTE *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, total + 64))) return ERROR_OUTOFMEMORY;
+        b = (K_PERF_DATA_BLOCK *)buf;
+        b->Signature[0] = L'P'; b->Signature[1] = L'E'; b->Signature[2] = L'R'; b->Signature[3] = L'F';
+        b->LittleEndian = 1; b->Version = 1; b->Revision = 1; b->HeaderLength = hdr; b->NumObjectTypes = nobj; b->DefaultObject = 238;
+        GetSystemTime(&b->SystemTime); QueryPerformanceCounter(&b->PerfTime); QueryPerformanceFrequency(&b->PerfFreq);
+        GetSystemTimeAsFileTime((FILETIME *)&b->PerfTime100nSec);
+        if (!GetComputerNameA(cn, &cl)) lstrcpyA(cn, "COMPUTER");
+        wl = MultiByteToWideChar(CP_ACP, 0, cn, -1, (WCHAR *)(buf + sizeof(*b)), MAX_COMPUTERNAME_LENGTH + 4);
+        b->SystemNameOffset = sizeof(*b); b->SystemNameLength = (DWORD)(wl > 0 ? wl : 1) * 2;
+        at = buf + hdr;
+        for (i = 0; i < g_npc; i++) {
+            K_PERF_OBJECT_TYPE *o = (K_PERF_OBJECT_TYPE *)at; K_PERF_COUNTER_DEFINITION *d; DWORD off = 8, blk;
+            if (!sel[i]) continue;
+            o->HeaderLength = sizeof(*o); o->DefinitionLength = sizeof(*o) + g_pc[i].n * sizeof(K_PERF_COUNTER_DEFINITION);
+            o->ObjectNameTitleIndex = g_pc[i].first; o->ObjectHelpTitleIndex = g_pc[i].first + 1; o->DetailLevel = 100; /* PERF_DETAIL_NOVICE */
+            o->NumCounters = (DWORD)g_pc[i].n; o->DefaultCounter = 0; o->NumInstances = g_pc[i].multi ? 0 : -1;     /* PERF_NO_INSTANCES */
+            o->PerfTime = b->PerfTime; o->PerfFreq = b->PerfFreq;
+            d = (K_PERF_COUNTER_DEFINITION *)(at + sizeof(*o));
+            for (j = 0; j < g_pc[i].n; j++, d++) {
+                DWORD sz = (g_pc[i].ct[j] & 0x300) == 0x100 ? 8 : 4;   /* PERF_SIZE_LARGE */
+                d->ByteLength = sizeof(*d); d->CounterNameTitleIndex = g_pc[i].first + 2 * (j + 1); d->CounterHelpTitleIndex = d->CounterNameTitleIndex + 1;
+                d->DetailLevel = 100; d->CounterType = g_pc[i].ct[j]; d->CounterSize = sz;
+                if (sz == 8) off = (off + 7) & ~7UL;
+                d->CounterOffset = off; off += sz;
+            }
+            blk = (off + 7) & ~7UL;
+            if (!g_pc[i].multi) *(DWORD *)(at + o->DefinitionLength) = blk;   /* PERF_COUNTER_BLOCK.ByteLength, values 0 */
+            o->TotalByteLength = (o->DefinitionLength + (g_pc[i].multi ? 0 : blk) + 7) & ~7UL;
+            at += o->TotalByteLength;
+        }
+        b->TotalByteLength = (DWORD)(at - buf);
+        r = perf_reply(buf, b->TotalByteLength, REG_BINARY, type, data, cb);
+        HeapFree(GetProcessHeap(), 0, buf);
+        return r;
+    }
+}
+typedef LONG (WINAPI *T_RQVW)(HKEY, LPCWSTR, LPDWORD, LPDWORD, LPBYTE, LPDWORD);
+LONG KEXAPI kex_RegQueryValueExW(HKEY h, LPCWSTR name, LPDWORD res, LPDWORD type, LPBYTE data, LPDWORD cb)
+{
+    static T_RQVW f;
+    if (h == HKEY_PERFORMANCE_DATA && kex_gate_decide() == 2) return perf_query(name, type, data, cb);
+    if (!f) f = (T_RQVW)(void *)kex_prev_impl("ADVAPI32.DLL", "RegQueryValueExW");
+    if (!f || (void *)f == (void *)kex_RegQueryValueExW) return ERROR_CALL_NOT_IMPLEMENTED;
+    return f(h, name, res, type, data, cb);
+}

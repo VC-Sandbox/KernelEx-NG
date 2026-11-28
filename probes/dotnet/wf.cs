@@ -8,7 +8,9 @@ using System.Workflow.Runtime;
 using System.Workflow.Runtime.Hosting;
 
 public class Flow : SequentialWorkflowActivity {
-    public int Count, Hits;
+    int count, hits;
+    public int Count { get { return count; } set { count = value; } }
+    public int Hits { get { return hits; } set { hits = value; } }
     public Flow() {
         WhileActivity loop = new WhileActivity("loop");
         CodeCondition cond = new CodeCondition(); cond.Condition += delegate(object s, ConditionalEventArgs e) { e.Result = Count < 10; };
@@ -26,9 +28,33 @@ public class Flow : SequentialWorkflowActivity {
     }
 }
 
+public class Tiny : SequentialWorkflowActivity {
+    int count;
+    public int Count { get { return count; } set { count = value; } }
+    public Tiny() { CodeActivity c = new CodeActivity("one"); c.ExecuteCode += delegate { Count = 1; }; Activities.Add(c); }
+}
 class P {
+    static void Hook(WorkflowRuntime rt) {
+        rt.WorkflowCreated += delegate(object s, WorkflowEventArgs e) { T.Log("created " + e.WorkflowInstance.InstanceId); };
+        rt.WorkflowStarted += delegate(object s, WorkflowEventArgs e) { T.Log("started"); };
+        rt.WorkflowIdled += delegate(object s, WorkflowEventArgs e) { T.Log("idled"); };
+        rt.WorkflowPersisted += delegate(object s, WorkflowEventArgs e) { T.Log("persisted"); };
+        rt.WorkflowSuspended += delegate(object s, WorkflowSuspendedEventArgs e) { T.Log("suspended: " + e.Error); };
+        rt.WorkflowAborted += delegate(object s, WorkflowEventArgs e) { T.Log("aborted"); };
+        rt.ServicesExceptionNotHandled += delegate(object s, ServicesExceptionNotHandledEventArgs e) { T.Log("services exception: " + e.Exception); };
+    }
     static int Main() {
         T.Init("WF");
+        T.Run("tiny workflow, default scheduler", delegate {
+            using (WorkflowRuntime rt = new WorkflowRuntime()) {
+                Hook(rt); ManualResetEvent done = new ManualResetEvent(false); string how = "none";
+                rt.WorkflowCompleted += delegate(object s, WorkflowCompletedEventArgs e) { how = "completed Count=" + e.OutputParameters["Count"]; done.Set(); };
+                rt.WorkflowTerminated += delegate(object s, WorkflowTerminatedEventArgs e) { how = "terminated: " + e.Exception; done.Set(); };
+                rt.StartRuntime(); T.Log("runtime started, scheduler " + rt.GetService<WorkflowSchedulerService>());
+                rt.CreateWorkflow(typeof(Tiny)).Start();
+                bool ok = done.WaitOne(20000, false); T.Log("result " + how); T.Check(ok && how.StartsWith("completed"), "tiny completed");
+            }
+        });
         T.Run("runtime default scheduler x50", delegate {
             using (WorkflowRuntime rt = new WorkflowRuntime()) {
                 int done = 0, bad = 0; AutoResetEvent all = new AutoResetEvent(false);

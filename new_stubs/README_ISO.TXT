@@ -54,6 +54,11 @@ Explorer crash diagnosis (EXPLDBG) - independent of KernelEx-NG
   c) The log is appended after each crash. Run EXPLDBG.BAT again after each Windows start.
 
 Build history (most recent first)
+  Build 142 (2026-11-28): Windows Workflow Foundation runs (WorkflowRuntime with the default and the manual
+    scheduler). kexnt: GetKernelObjectSecurity gives .NET programs a DACL (Everyone, full access) instead of a NULL
+    one; a small HKEY_PERFORMANCE_DATA emulation for modern programs (.NET performance counter categories, which
+    get counter indexes registered the way lodctr would). WF 3/3.
+
   Build 141 (2026-11-28): WPF bitmaps work (RenderTargetBitmap, PNG encoding) with Microsoft's Windows Imaging
     Component: KEXSETUP installs it from WIC_x86_enu.exe next to it (the package's own "/x:" extractor, then its DLLs
     and the registry section of its INF; its installer itself refuses Windows 98). kexnt adds what WIC 1.0 needs on
