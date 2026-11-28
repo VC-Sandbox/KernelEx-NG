@@ -466,3 +466,17 @@ fmap.cs, d3dnet.cs + d3dp.c (Direct3D 9 from .NET vs a Windows 98 program).
    of its naked-asm stub macro); KEXSETUP installs it, original UXTHEME.ORG.
 Results: WPFSTEP 13/14, WPF 4/5 (window with animation/binding, XAML, layout, fonts), XPS 3/4, CORE20 25/25, WCF 6/6.
 Open: WindowsCodecs (WIC) for RenderTargetBitmap/encoders; LocalPrintServer "parameter is incorrect"; WF.
+
+## Build 141 - Windows Imaging Component (WIC)
+
+WPF's RenderTargetBitmap / encoders failed: only KernelEx-NG's stub windowscodecs.dll (WICConvertBitmapSource) exists.
+- The real WIC 1.0 (WIC_x86_enu.exe inside the .NET 3.5 SP1 setup, an XP update.exe package) refuses Windows 98
+  (exit 0x20000008, no log). Its "/x:<folder> /quiet" extract mode works on 98. Windows 98's SETUPAPI cannot read its
+  LZX:21 cabinet (SetupIterateCabinet offered 0 files - measured), so KEXSETUP uses the package's own extractor.
+- KEXSETUP wic_install: WIC_x86*.exe next to it or in WIC\ -> /x: into %TEMP%\KEXWIC -> windowscodecs.dll,
+  windowscodecsext.dll, wmphoto.dll, photometadatahandler.dll to SYSTEM (replacing only a missing DLL, our stub, or one
+  it put there: "wic:" lines in KEXNG.LST) -> SetupInstallFromInfSection(SPINST_REGISTRY) of update_winxp.inf's
+  ProductInstall.GlobalRegistryChanges.Install (InstallHinfSection showed "Installation failed." boxes).
+- KEXIMP on the WIC DLLs (Windows 98 mode): MSVCRT ??_U@YAPAXI@Z, _aligned_malloc/_aligned_free, _vscwprintf, _wtof;
+  OLE32 HICON_UserFree/Size/Marshal/Unmarshal - added to kexnt (msvcrt_ext.c, sysdll_ext.c).
+Results: WPFSTEP 14/14 (RenderTargetBitmap pixel FFFF0000), WPF 5/5 (PNG), XPS 3/4.

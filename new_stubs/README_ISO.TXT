@@ -22,6 +22,12 @@ Windows 10 DLLs (optional)
   Some programs need Microsoft's own Windows 10 DLLs (DWrite.dll, TextShaping.dll, ucrtbase.dll). KernelEx-NG
   does not include them; KEXSETUP installs the ones you put in a WIN10 folder next to it from your own Windows 10.
 
+Windows Imaging Component (optional, for WPF images)
+  WPF draws and encodes bitmaps with Microsoft's Windows Imaging Component (WIC). KernelEx-NG does not include it;
+  KEXSETUP installs it from Microsoft's own package if WIC_x86_enu.exe is next to KEXSETUP.EXE (or in a WIC folder
+  next to it). The file is inside the .NET Framework 3.5 SP1 full setup (dotnetfx35.exe, folder
+  wcu\dotNetFramework\dotNetFX30 - open it with 7-Zip) and is also Microsoft's separate WIC download.
+
 Self-tests
   C:\KEXTEST\KEXTEST.EXE     kexnt.dll self-test (ends with "N passed, 0 failed"); C:\KEXTEST\STRESS.BAT repeats it.
   C:\KEXTEST\KEXROUTE.EXE    checks that KernelEx routes the extended functions.
@@ -48,6 +54,12 @@ Explorer crash diagnosis (EXPLDBG) - independent of KernelEx-NG
   c) The log is appended after each crash. Run EXPLDBG.BAT again after each Windows start.
 
 Build history (most recent first)
+  Build 141 (2026-11-28): WPF bitmaps work (RenderTargetBitmap, PNG encoding) with Microsoft's Windows Imaging
+    Component: KEXSETUP installs it from WIC_x86_enu.exe next to it (the package's own "/x:" extractor, then its DLLs
+    and the registry section of its INF; its installer itself refuses Windows 98). kexnt adds what WIC 1.0 needs on
+    Windows 98: MSVCRT operator new[], _aligned_malloc/_aligned_free, _vscwprintf, _wtof; OLE32 HICON_UserSize/
+    Marshal/Unmarshal/Free. WPF 5/5, XPS 3/4.
+
   Build 140 (2026-11-28): WPF runs on Windows 98 SE: a window with animation and data binding, XAML, layout, fonts;
     XPS documents write and read back. Fixes:
     - VirtualQuery reports a program's own file view as NT does (MEM_MAPPED, the protection it was mapped with);

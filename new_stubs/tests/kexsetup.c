@@ -844,6 +844,82 @@ static void win10_install(void)
     else LOG("  %d Windows 10 DLL(s) installed, %d left alone\n", n, kept);
 }
 
+/* build 141: the Windows Imaging Component (WIC) from Microsoft's own package. WPF needs it for every bitmap
+ * (RenderTargetBitmap, image decoders/encoders); Windows 98 has none, and the package's installer (WIC_x86_enu.exe,
+ * shipped inside the .NET 3.5 SP1 setup, an XP update.exe package) refuses to run on Windows 98 (exit 0x20000008).
+ * Nothing of it is shipped with KernelEx-NG: if WIC_x86*.exe is next to kexsetup.exe (or in a WIC folder next to it),
+ * its cabinet is extracted with Windows 98's SETUPAPI, the four DLLs go to SYSTEM (replacing a missing DLL or one of
+ * our stubs - windowscodecs.dll - never another one) and the registry section of its update_winxp.inf is applied with
+ * InstallHinfSection, as the package would do on Windows XP. */
+static char g_wictmp[MAX_PATH];
+static const char *const g_wicfiles[] = { "windowscodecs.dll", "windowscodecsext.dll", "wmphoto.dll", "photometadatahandler.dll", NULL };
+static void wic_rmtree(const char *dir)
+{
+    char pat[MAX_PATH], p[MAX_PATH]; WIN32_FIND_DATAA fd; HANDLE h;
+    join(pat, dir, "*.*");
+    if ((h = FindFirstFileA(pat, &fd)) != INVALID_HANDLE_VALUE) {
+        do {
+            if (!strcmp(fd.cFileName, ".") || !strcmp(fd.cFileName, "..")) continue;
+            join(p, dir, fd.cFileName);
+            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) wic_rmtree(p); else { SetFileAttributesA(p, FILE_ATTRIBUTE_NORMAL); DeleteFileA(p); }
+        } while (FindNextFileA(h, &fd));
+        FindClose(h);
+    }
+    RemoveDirectoryA(dir);
+}
+static BOOL wic_find(char *out)
+{
+    char pat[MAX_PATH], dir[MAX_PATH]; WIN32_FIND_DATAA fd; HANDLE h;
+    join(pat, g_srcdir, "WIC_x86*.exe");
+    if ((h = FindFirstFileA(pat, &fd)) != INVALID_HANDLE_VALUE) { FindClose(h); join(out, g_srcdir, fd.cFileName); return TRUE; }
+    join(dir, g_srcdir, "WIC"); join(pat, dir, "WIC_x86*.exe");
+    if ((h = FindFirstFileA(pat, &fd)) != INVALID_HANDLE_VALUE) { FindClose(h); join(out, dir, fd.cFileName); return TRUE; }
+    return FALSE;
+}
+static void wic_install(void)
+{
+    typedef HANDLE (WINAPI *T_OIF)(LPCSTR, LPCSTR, DWORD, PUINT);
+    typedef BOOL (WINAPI *T_IFS)(HWND, HANDLE, LPCSTR, UINT, HKEY, LPCSTR, UINT, PVOID, PVOID, PVOID, PVOID);
+    typedef VOID (WINAPI *T_CIF)(HANDLE);
+    char pkg[MAX_PATH], cmd[2 * MAX_PATH + 32], src[MAX_PATH], dst[MAX_PATH], lstp[MAX_PATH], upd[MAX_PATH];
+    STARTUPINFOA si; PROCESS_INFORMATION pi; DWORD code = 1; HMODULE sa; T_OIF oif; T_IFS ifs; T_CIF cif; HANDLE inf; FILE *l; int k, n = 0;
+    if (!wic_find(pkg)) { LOG("  no WIC package next to kexsetup.exe (WIC_x86_enu.exe from the .NET 3.5 SP1 setup) - WPF bitmaps stay unavailable\n"); return; }
+    /* the package's own extractor: "/x:<folder>" unpacks without installing - it works on Windows 98 (measured), while
+     * the installing run stops at once (exit 0x20000008), and Windows 98's SETUPAPI cannot read its LZX:21 cabinet */
+    GetTempPathA(MAX_PATH, g_wictmp); strcat(g_wictmp, "KEXWIC");
+    wic_rmtree(g_wictmp);
+    sprintf(cmd, "\"%s\" /x:%s /quiet", pkg, g_wictmp);
+    ZeroMemory(&si, sizeof(si)); si.cb = sizeof(si);
+    if (!CreateProcessA(NULL, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) { LOG("  WIC: cannot run %s (error %lu)\n", pkg, GetLastError()); g_err++; return; }
+    WaitForSingleObject(pi.hProcess, 300000); GetExitCodeProcess(pi.hProcess, &code); CloseHandle(pi.hProcess); CloseHandle(pi.hThread);
+    if (code) { LOG("  WIC: %s /x: exit code %08lx\n", pkg, code); g_err++; wic_rmtree(g_wictmp); return; }
+    join(lstp, g_kexdir, "KEXNG.LST"); l = fopen(lstp, "a");
+    for (k = 0; g_wicfiles[k]; k++) {
+        join(src, g_wictmp, g_wicfiles[k]); join(dst, g_sysdir, g_wicfiles[k]);
+        if (GetFileAttributesA(src) == 0xFFFFFFFF) { LOG("  WIC: %s missing in the package\n", g_wicfiles[k]); g_err++; continue; }
+        if (GetFileAttributesA(dst) != 0xFFFFFFFF && !was_ours("wic", g_wicfiles[k]) && !was_ours("stub", g_wicfiles[k]) && !looks_like_our_stub(dst)) {
+            LOG("  kept     %s (already there)\n", dst); continue;
+        }
+        install_file(src, dst); n++; if (l) fprintf(l, "wic:%s\n", g_wicfiles[k]);
+    }
+    if (l) fclose(l);
+    /* only the registry part of the package's install section (its files are copied above), silently: InstallHinfSection
+     * shows a message box on failure */
+    sa = LoadLibraryA("SETUPAPI.DLL");
+    oif = sa ? (T_OIF)GetProcAddress(sa, "SetupOpenInfFileA") : NULL;
+    ifs = sa ? (T_IFS)GetProcAddress(sa, "SetupInstallFromInfSectionA") : NULL;
+    cif = sa ? (T_CIF)GetProcAddress(sa, "SetupCloseInfFile") : NULL;
+    join(upd, g_wictmp, "update"); join(src, upd, "update_winxp.inf");
+    if (!oif || !ifs || !cif || (inf = oif(src, NULL, 2 /* INF_STYLE_WIN4 */, NULL)) == INVALID_HANDLE_VALUE) { LOG("  WIC: cannot open %s (error %lu)\n", src, GetLastError()); g_err++; }
+    else {
+        if (ifs(NULL, inf, "ProductInstall.GlobalRegistryChanges.Install", 4 /* SPINST_REGISTRY */, NULL, NULL, 0, NULL, NULL, NULL, NULL))
+            LOG("  WIC: %d DLL(s) from %s, registry of update_winxp.inf applied\n", n, pkg);
+        else { LOG("  WIC: registry of update_winxp.inf failed (error %lu)\n", GetLastError()); g_err++; }
+        cif(inf);
+    }
+    wic_rmtree(g_wictmp);
+}
+
 static void apisets_remove(void)
 {
     char lst[MAX_PATH], name[MAX_PATH], path[MAX_PATH];
@@ -957,6 +1033,7 @@ int main(int argc, char **argv)
         apisets_install();
         stubs_install();
         win10_install();
+        wic_install();
         edit_core_ini(TRUE);
         join(src, g_srcdir, "kexver.dll");
         join(path, g_kexdir, "KEXVER.DLL");

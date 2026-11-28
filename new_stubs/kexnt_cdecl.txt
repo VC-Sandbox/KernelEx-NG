@@ -146,3 +146,8 @@ _allshl kex_allshl
 _aullshr kex_aullshr
 _allshr kex_allshr
 DbgPrintEx kex_c_DbgPrintEx
+??_U@YAPAXI@Z kex_c_new_array
+_aligned_malloc kex_c_aligned_malloc
+_aligned_free kex_c_aligned_free
+_vscwprintf kex_c_vscwprintf
+_wtof kex_c_wtof

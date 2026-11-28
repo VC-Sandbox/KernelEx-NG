@@ -1038,3 +1038,23 @@ BOOL KEXAPI kex_CryptUIDlgCertMgr(const void *info) { SetLastError(ERROR_CALL_NO
 BOOL KEXAPI kex_CryptUIDlgViewCertificateW(const void *info, BOOL *changed) { if (changed) *changed = FALSE; SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
 BOOL KEXAPI kex_RoOriginateError(HRESULT e, void *msg) { return FALSE; }   /* no error reporting service */
 
+
+/* ---------------------------------------------------------------- build 141: HICON user marshalers (OLE32)
+ * windowscodecs.dll (WIC 1.0) imports HICON_UserSize/Marshal/Unmarshal/Free; Windows 98's OLE32 has none (KEXIMP).
+ * The in-process wire form: a 4-byte context tag (WDT_INPROC_CALL) and the handle, 4-byte aligned. On Windows 98 an icon
+ * handle is valid in every process, so that form serves the other contexts as well. */
+#define K_WDT_INPROC 0x48746457UL
+ULONG KEXAPI kex_HICON_UserSize(ULONG *flags, ULONG start, HICON *h) { (void)flags; (void)h; return ((start + 3) & ~3UL) + 8; }
+UCHAR *KEXAPI kex_HICON_UserMarshal(ULONG *flags, UCHAR *buf, HICON *h)
+{
+    (void)flags; buf = (UCHAR *)(((ULONG_PTR)buf + 3) & ~(ULONG_PTR)3);
+    ((ULONG *)buf)[0] = K_WDT_INPROC; ((ULONG *)buf)[1] = (ULONG)(ULONG_PTR)(h ? *h : NULL);
+    return buf + 8;
+}
+UCHAR *KEXAPI kex_HICON_UserUnmarshal(ULONG *flags, UCHAR *buf, HICON *h)
+{
+    (void)flags; buf = (UCHAR *)(((ULONG_PTR)buf + 3) & ~(ULONG_PTR)3);
+    if (h) *h = (HICON)(ULONG_PTR)((ULONG *)buf)[1];
+    return buf + 8;
+}
+VOID KEXAPI kex_HICON_UserFree(ULONG *flags, HICON *h) { (void)flags; (void)h; }

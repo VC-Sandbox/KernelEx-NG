@@ -255,3 +255,47 @@ int __cdecl kex_c_except_handler4_common(UINT_PTR *cookie, PVOID check, PEXCEPTI
     }
     return ExceptionContinueSearch;
 }
+
+/* ---------------------------------------------------------------- build 141: for the Windows Imaging Component
+ * WIC 1.0 (windowscodecsext.dll, wmphoto.dll, photometadatahandler.dll) imports these from MSVCRT.DLL; Windows 98's
+ * MSVCRT (6.x) has none of them (KEXIMP). Documented C runtime behaviour. */
+typedef void *(__cdecl *T_NEW)(size_t);
+void *__cdecl kex_c_new_array(size_t n)                      /* operator new[] = operator new */
+{
+    static T_NEW f; if (!f) f = (T_NEW)(void *)kex_sysproc("MSVCRT.DLL", "??2@YAPAXI@Z");
+    return f ? f(n) : HeapAlloc(GetProcessHeap(), 0, n ? n : 1);
+}
+void *__cdecl kex_c_aligned_malloc(size_t n, size_t align)    /* the original block's address is kept just below */
+{
+    BYTE *raw, *p;
+    if (!align || (align & (align - 1))) return NULL;
+    if (align < sizeof(void *)) align = sizeof(void *);
+    if (!(raw = (BYTE *)HeapAlloc(GetProcessHeap(), 0, n + align + sizeof(void *)))) return NULL;
+    p = (BYTE *)(((ULONG_PTR)raw + sizeof(void *) + align - 1) & ~(ULONG_PTR)(align - 1));
+    ((void **)p)[-1] = raw;
+    return p;
+}
+void __cdecl kex_c_aligned_free(void *p) { if (p) HeapFree(GetProcessHeap(), 0, ((void **)p)[-1]); }
+typedef int (__cdecl *T_VSNW)(WCHAR *, size_t, const WCHAR *, va_list);
+int __cdecl kex_c_vscwprintf(const WCHAR *fmt, va_list ap)    /* the length _vsnwprintf would write */
+{
+    static T_VSNW f; size_t n = 256; int r = -1; WCHAR *b;
+    if (!f) f = (T_VSNW)(void *)kex_sysproc("MSVCRT.DLL", "_vsnwprintf");
+    if (!f || !fmt) return -1;
+    while (n <= (1u << 22) && (b = (WCHAR *)HeapAlloc(GetProcessHeap(), 0, n * sizeof(WCHAR)))) {
+        r = f(b, n, fmt, ap);
+        HeapFree(GetProcessHeap(), 0, b);
+        if (r >= 0 && (size_t)r < n) return r;
+        n *= 4;
+    }
+    return -1;
+}
+typedef double (__cdecl *T_ATOF)(const char *);
+double __cdecl kex_c_wtof(const WCHAR *s)
+{
+    static T_ATOF f; char b[512];
+    if (!f) f = (T_ATOF)(void *)kex_sysproc("MSVCRT.DLL", "atof");
+    if (!f || !s || !WideCharToMultiByte(CP_ACP, 0, s, -1, b, sizeof(b), NULL, NULL)) return 0.0;
+    b[sizeof(b) - 1] = 0;
+    return f(b);
+}

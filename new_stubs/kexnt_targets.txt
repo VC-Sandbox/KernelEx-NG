@@ -2239,3 +2239,12 @@ WSAIoctl WS2_32
 AcceptEx MSWSOCK
 GetAcceptExSockaddrs MSWSOCK
 TransmitFile MSWSOCK
+??_U@YAPAXI@Z MSVCRT
+_aligned_malloc MSVCRT
+_aligned_free MSVCRT
+_vscwprintf MSVCRT
+_wtof MSVCRT
+HICON_UserSize OLE32
+HICON_UserMarshal OLE32
+HICON_UserUnmarshal OLE32
+HICON_UserFree OLE32
