@@ -46,7 +46,7 @@ HDRS := $(wildcard *.h)
 # Win98 SE reference DLLs (extracted from the CD CABs) used by "make verify".
 WIN98_DLLS ?= $(HOME)/cd98
 
-all: $(B)/kexnt.dll $(B)/kexver.dll $(APISET_DLLS) $(STUB_DLLS) $(B)/kextest.exe $(B)/vertest.exe $(B)/kexcfg.exe $(B)/kexroute.exe $(B)/kexsetup.exe $(B)/ucrtload.exe $(B)/kexdbg.exe $(B)/keximp.exe $(B)/kxlegacy.exe $(B)/kexdump.exe $(B)/chrvar.exe $(B)/thunktst.exe $(B)/sheet.dll $(B)/psapi.dll $(B)/userenv.dll $(B)/kextls.dll $(B)/kexnotls.dll $(B)/sqltest.exe $(B)/kexaudio.dll $(UCRTTEST)
+all: $(B)/kexnt.dll $(B)/kexver.dll $(APISET_DLLS) $(STUB_DLLS) $(B)/kextest.exe $(B)/vertest.exe $(B)/kexcfg.exe $(B)/kexroute.exe $(B)/kexsetup.exe $(B)/ucrtload.exe $(B)/kexdbg.exe $(B)/keximp.exe $(B)/kxlegacy.exe $(B)/kexdump.exe $(B)/chrvar.exe $(B)/thunktst.exe $(B)/sheet.dll $(B)/psapi.dll $(B)/userenv.dll $(B)/uxtheme.dll $(B)/kextls.dll $(B)/kexnotls.dll $(B)/sqltest.exe $(B)/kexaudio.dll $(UCRTTEST)
 
 $(B):
 	mkdir -p $@
@@ -167,6 +167,14 @@ $(B)/psapi.dll: ../auxiliary/psapi/psapi.c psapi/psapi_ng.c psapi/psapi.def psap
 	  ../auxiliary/psapi/psapi.c psapi/psapi_ng.c psapi/psapi.def $(B)/libkernelex_psapi.a -nostartfiles -Wl,-e,_DllMain@12 \
 	  -Wl,--subsystem,windows:4.0 -Wl,--major-os-version,4 -Wl,--minor-os-version,0 -Wl,--disable-dynamicbase -Wl,--disable-nxcompat \
 	  -Wl,--enable-reloc-section -Wl,--image-base,0x7D020000 -lkernel32
+
+# build 140: KernelEx's uxtheme.dll (../auxiliary/uxtheme) built with GCC; its DllMain also loads in programs kexnt's gate
+# calls modern (WPF's UxThemeWrapper failed with ERROR_DLL_INIT_FAILED in .NET programs)
+$(B)/uxtheme.dll: ../auxiliary/uxtheme/uxtheme.c ../auxiliary/uxtheme/metric.c ../auxiliary/uxtheme/uxtheme.def | $(B)
+	$(CC) -Os -march=i686 -mno-sse -fno-stack-protector -fno-asynchronous-unwind-tables -w -shared -s -nostdlib -o $@ \
+	  ../auxiliary/uxtheme/uxtheme.c ../auxiliary/uxtheme/metric.c ../auxiliary/uxtheme/uxtheme.def -lkernel32 -lgdi32 -luser32 \
+	  -Wl,--enable-stdcall-fixup -Wl,-e,_DllMain@12 -Wl,--subsystem,windows:4.0 -Wl,--major-os-version,4 -Wl,--minor-os-version,0 \
+	  -Wl,--disable-dynamicbase -Wl,--disable-nxcompat -Wl,--enable-reloc-section
 
 # build 131: KernelEx's userenv.dll (../auxiliary/userenv/userenv.c, unchanged) + userenv/userenv_ng.c
 # (EnterCriticalPolicySection / LeaveCriticalPolicySection). KEXSETUP: KernelEx folder, original kept as USERENV.ORG.

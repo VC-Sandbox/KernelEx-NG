@@ -48,6 +48,17 @@ Explorer crash diagnosis (EXPLDBG) - independent of KernelEx-NG
   c) The log is appended after each crash. Run EXPLDBG.BAT again after each Windows start.
 
 Build history (most recent first)
+  Build 140 (2026-11-28): WPF runs on Windows 98 SE: a window with animation and data binding, XAML, layout, fonts;
+    XPS documents write and read back. Fixes:
+    - VirtualQuery reports a program's own file view as NT does (MEM_MAPPED, the protection it was mapped with);
+      WPF's font cache checked both and ended the process with "Unrecoverable system error".
+    - NT-layout critical sections only for the .NET runtime's own modules. Other code in a .NET process keeps
+      Windows 98's layout: SoftGPU's Direct3D driver (MESA3D) read them the 98 way and crashed in every WPF program.
+    - KernelEx's uxtheme.dll rebuilt: it refused to load in programs KernelEx runs as NT (WPF themes). KEXSETUP
+      installs it into C:\WINDOWS\KERNELEX and keeps the original as UXTHEME.ORG.
+    Still open: WPF bitmap encoding/RenderTargetBitmap (needs the Windows Imaging Component), LocalPrintServer,
+    Windows Workflow (WF).
+
   Build 139 (2026-11-28): WCF over net.tcp works on Windows 98 (service host + 500 calls from 10 threads, faults,
     one-way calls). In .NET programs only, sockets can now join I/O completion ports: overlapped WSARecv/WSASend
     complete through an event and kexnt queues the packet; AcceptEx (unsupported by Windows 98's Winsock) is done

@@ -56,19 +56,24 @@ BOOL KEXAPI kex_IsWow64Process2(HANDLE hProcess, USHORT *pProcessMachine, USHORT
 #define CS_VALID_FLAGS (0x01000000 /*NO_DEBUG_INFO*/ | 0x02000000 /*DYNAMIC_SPIN*/ | \
                         0x04000000 /*STATIC_INIT*/ | 0x08000000 /*RESOURCE_TYPE*/ | 0x10000000 /*FORCE_DEBUG_INFO*/)
 
+void kex_cs_init(LPCRITICAL_SECTION cs, const void *caller);   /* ntcs_ext.c (build 132/140) */
+static BOOL cs_init_spin(LPCRITICAL_SECTION cs, const void *caller)
+{
+    if (!cs || IsBadWritePtr(cs, sizeof(*cs))) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    kex_cs_init(cs, caller);
+    return TRUE;
+}
 BOOL KEXAPI kex_InitializeCriticalSectionAndSpinCount(LPCRITICAL_SECTION cs, DWORD spin)
 {
     (void)spin;
-    if (!cs || IsBadWritePtr(cs, sizeof(*cs))) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
-    { VOID KEXAPI kex_InitializeCriticalSection(LPCRITICAL_SECTION cs); kex_InitializeCriticalSection(cs); }   /* ntcs_ext.c (build 132) */
-    return TRUE;
+    return cs_init_spin(cs, __builtin_return_address(0));
 }
 
 BOOL KEXAPI kex_InitializeCriticalSectionEx(LPCRITICAL_SECTION cs, DWORD spin, DWORD flags)
 {
     if (flags & ~CS_VALID_FLAGS) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
     if (spin & 0xFF000000UL)     { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
-    return kex_InitializeCriticalSectionAndSpinCount(cs, spin);
+    return cs_init_spin(cs, __builtin_return_address(0));
 }
 
 DWORD KEXAPI kex_SetCriticalSectionSpinCount(LPCRITICAL_SECTION cs, DWORD spin)

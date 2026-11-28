@@ -37,14 +37,36 @@ static void prev_void(const char *name, LPCRITICAL_SECTION cs)
     if (f) f(cs);
 }
 
-VOID KEXAPI kex_InitializeCriticalSection(LPCRITICAL_SECTION cs)
+/* build 140: the NT layout only for sections the .NET runtime itself makes. Other code in a .NET process can be built
+ * for Windows 9x and read its sections the Windows 98 way: SoftGPU's Direct3D driver (MESA3D.DLL, loaded into WPF
+ * programs through d3d9.dll) takes the pointer at offset 4 - NT's LockCount, -1 - and crashed reading 0000000F (probes
+ * dotnet/d3dnet.cs and d3dp.c: Direct3DCreate9 works in a Windows 98 program and crashed in a .NET one). The caller's
+ * module decides, once per module. */
+static const char *const g_nt_mods[] = { "MSCORWKS.DLL", "MSCORSVR.DLL", "MSCORJIT.DLL", "CLR.DLL", "CLRJIT.DLL", "MSCOREE.DLL", NULL };
+static struct { ULONG_PTR base; BYTE nt; } g_modc[64];
+static volatile LONG g_nmodc;
+static BOOL nt_caller(const void *ret)
+{
+    MEMORY_BASIC_INFORMATION m; char path[MAX_PATH], *b, *p; int i, k; BOOL nt = FALSE; LONG n = g_nmodc;
+    if (!ret || !VirtualQuery(ret, &m, sizeof(m)) || !m.AllocationBase) return FALSE;
+    for (i = 0; i < n && i < 64; i++) if (g_modc[i].base == (ULONG_PTR)m.AllocationBase) return g_modc[i].nt;
+    if (GetModuleFileNameA((HMODULE)m.AllocationBase, path, sizeof(path))) {
+        for (b = p = path; *p; p++) if (*p == '\\' || *p == '/') b = p + 1;
+        for (k = 0; g_nt_mods[k] && !nt; k++) if (!lstrcmpiA(b, g_nt_mods[k])) nt = TRUE;
+    }
+    i = InterlockedIncrement((LONG *)&g_nmodc) - 1;
+    if (i < 64) { g_modc[i].nt = (BYTE)nt; g_modc[i].base = (ULONG_PTR)m.AllocationBase; }
+    return nt;
+}
+void kex_cs_init(LPCRITICAL_SECTION cs, const void *caller)
 {
     NTCS *c = (NTCS *)cs;
-    if (!kex_gate_is_clr()) { prev_void("InitializeCriticalSection", cs); return; }
+    if (!kex_gate_is_clr() || !nt_caller(caller)) { prev_void("InitializeCriticalSection", cs); return; }
     c->LockCount = -1; c->RecursionCount = 0; c->OwningThread = 0; c->SpinCount = 0;
     c->LockSemaphore = CreateEventA(NULL, FALSE, FALSE, NULL);
     c->DebugInfo = (PVOID)g_ntcs_marker;
 }
+VOID KEXAPI kex_InitializeCriticalSection(LPCRITICAL_SECTION cs) { kex_cs_init(cs, __builtin_return_address(0)); }
 
 VOID KEXAPI kex_EnterCriticalSection(LPCRITICAL_SECTION cs)
 {

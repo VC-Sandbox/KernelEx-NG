@@ -447,3 +447,22 @@ sock_ext.c, active only when MSCORWKS.DLL is loaded:
   kexnt_targets.txt, MSWSOCK added); select maps fd_sets both ways; closesocket closes the accepted socket and the
   placeholder; setsockopt SO_UPDATE_ACCEPT/CONNECT_CONTEXT -> success.
 Results: sockiocp 5/5, WCF 6/6, CORE20 25/25, NET35 10/10, WINFORMS 2/2, kextest 845/0.
+
+## Build 140 - WPF
+
+Probes: dotnet/wpfstep.cs (WPF start-up in logged steps), fcache.cs (WPF font cache internals via reflection),
+fmap.cs, d3dnet.cs + d3dp.c (Direct3D 9 from .NET vs a Windows 98 program).
+1. Font cache: "Unrecoverable system error" (WPF Invariant -> FailFast) inside new ElementCacher. Its one VirtualQuery
+   of the view (crash-note diagnostic) got MEM_PRIVATE and AllocationProtect PAGE_NOACCESS from Windows 98; NT says
+   MEM_MAPPED and the view's protection. Measured: either value alone still failed; both -> FontFamily works.
+   mem_ext.c fix_type, .NET processes, the program's own views (kex_shm_in_view).
+2. Direct3D: Direct3DCreate9 worked in a Windows 98 program and crashed in a .NET one, in SoftGPU's MESA3D.DLL
+   reading a critical section the Windows 98 way (offset 4 = pointer; NT's LockCount -1 there). Build 132 gave every
+   section of a .NET process the NT layout; now only sections made by MSCORWKS/MSCORSVR/MSCORJIT/CLR/CLRJIT/MSCOREE
+   (ntcs_ext.c nt_caller, caller's module, cached; InitializeCriticalSectionAndSpinCount/Ex pass their caller).
+3. uxtheme.dll (KernelEx's, ../auxiliary/uxtheme): DllMain refused dynamic loads when GetVersionEx said < 5; outside the
+   system folder its imports are never resolved by KernelEx, so it always saw 4.10 - WPF's UxThemeWrapper failed with
+   ERROR_DLL_INIT_FAILED. Now also loads when kexnt's KexGateInfo says "modern program". Built with GCC (a GCC version
+   of its naked-asm stub macro); KEXSETUP installs it, original UXTHEME.ORG.
+Results: WPFSTEP 13/14, WPF 4/5 (window with animation/binding, XAML, layout, fonts), XPS 3/4, CORE20 25/25, WCF 6/6.
+Open: WindowsCodecs (WIC) for RenderTargetBitmap/encoders; LocalPrintServer "parameter is incorrect"; WF.

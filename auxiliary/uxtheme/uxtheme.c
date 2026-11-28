@@ -21,14 +21,34 @@
 
 #include <windows.h>
 
+#ifdef __GNUC__
+/* KernelEx-NG (build 140): the same stubs for GCC (the MSVC version below uses naked inline assembly) */
+#define UX_STR2(x) #x
+#define UX_STR(x) UX_STR2(x)
+#define UNIMPL_FUNC(name,params,val) \
+	__asm__(".text\n.globl _" #name "\n_" #name ":\n  movl $" UX_STR(val) ", %eax\n  ret $(4*" #params ")\n");
+#else
 #define UNIMPL_FUNC(name,params,val) \
 	unsigned long __declspec(naked) __stdcall name() \
 	{ \
 		__asm mov eax, val \
 		__asm ret 4*params \
 	}
+#endif
 
 #define _E_NOTIMPL 0x80004001
+
+/* kexnt.dll's opinion of this process: 2 = a program KernelEx runs as NT (KexGateInfo) */
+static BOOL modern_program(void)
+{
+	typedef VOID (WINAPI *T_GI)(PDWORD, PDWORD);
+	HMODULE k = GetModuleHandleA("KEXNT.DLL");
+	T_GI f = k ? (T_GI)GetProcAddress(k, "KexGateInfo") : NULL;
+	DWORD state = 0, why = 0;
+	if (!f) return FALSE;
+	f(&state, &why);
+	return state == 2;
+}
 
 BOOL WINAPI DllMain (HINSTANCE hinstDLL, DWORD fdwReason, BOOL bLoadStatic)
 {
@@ -39,7 +59,10 @@ BOOL WINAPI DllMain (HINSTANCE hinstDLL, DWORD fdwReason, BOOL bLoadStatic)
 			OSVERSIONINFO osv;
 			osv.dwOSVersionInfoSize = sizeof(OSVERSIONINFO);
 			GetVersionEx(&osv);
-			if (osv.dwMajorVersion < 5)
+			/* KernelEx-NG (build 140): this DLL lives outside the system folder, so KernelEx never resolves its imports
+			 * and GetVersionEx always says 4.10 here - also in programs KernelEx runs as NT (WPF's UxThemeWrapper then
+			 * failed with ERROR_DLL_INIT_FAILED). Such a program loads it: kexnt's gate says "modern program" (2). */
+			if (osv.dwMajorVersion < 5 && !modern_program())
 				return FALSE;
 		}
 		DisableThreadLibraryCalls(hinstDLL);

@@ -994,6 +994,18 @@ int main(int argc, char **argv)
             }
             install_file(src, path);
         }
+        /* build 140: KernelEx's uxtheme.dll rebuilt: it refused to load dynamically whenever GetVersionEx said 4.x, also in
+         * programs KernelEx runs as NT (WPF). Original kept as UXTHEME.ORG. */
+        join(src, g_srcdir, "uxtheme.dll");
+        if (GetFileAttributesA(src) == 0xFFFFFFFF) LOG("  uxtheme.dll not next to kexsetup.exe - KernelEx's uxtheme.dll left as it is\n");
+        else {
+            char org[MAX_PATH];
+            join(path, g_kexdir, "uxtheme.dll"); join(org, g_kexdir, "UXTHEME.ORG");
+            if (GetFileAttributesA(org) == 0xFFFFFFFF && GetFileAttributesA(path) != 0xFFFFFFFF && !same_content(src, path)) {
+                if (CopyFileA(path, org, TRUE)) LOG("  saved    %s (KernelEx's own uxtheme.dll)\n", org);
+            }
+            install_file(src, path);
+        }
         /* build 131: the same for KernelEx's userenv.dll + EnterCriticalPolicySection/LeaveCriticalPolicySection
          * (Google Chrome's standalone setup imports them statically). Original kept as USERENV.ORG. */
         join(src, g_srcdir, "userenv.dll");
@@ -1027,6 +1039,10 @@ int main(int argc, char **argv)
         }
         {   char org[MAX_PATH];                 /* build 131: KernelEx's own psapi.dll back */
             join(org, g_kexdir, "PSAPI.ORG"); join(path, g_kexdir, "psapi.dll");
+            if (GetFileAttributesA(org) != 0xFFFFFFFF) install_file(org, path);
+        }
+        {   char org[MAX_PATH];                 /* build 140: KernelEx's own uxtheme.dll back */
+            join(org, g_kexdir, "UXTHEME.ORG"); join(path, g_kexdir, "uxtheme.dll");
             if (GetFileAttributesA(org) != 0xFFFFFFFF) install_file(org, path);
         }
         {   char org[MAX_PATH];                 /* build 131: KernelEx's own userenv.dll back */

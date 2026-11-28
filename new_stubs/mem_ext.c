@@ -398,10 +398,20 @@ static BOOL image_alloc(PVOID base, LPCVOID a)
     if (!VirtualQuery(b + sz - 1, &e, sizeof(e)) || e.AllocationBase != base || e.State == MEM_FREE) return FALSE;
     return TRUE;
 }
+int kex_gate_is_clr(void);
 static void fix_type(LPCVOID a, PMEMORY_BASIC_INFORMATION m, SIZE_T r)
 {
     if (r >= sizeof(*m) && m->State != MEM_FREE && m->Type != MEM_IMAGE && image_alloc(m->AllocationBase, a))
         m->Type = MEM_IMAGE;
+    /* build 140: a file view as NT describes it. Windows 98 reports the program's view of a pagefile section as MEM_PRIVATE
+     * and, for a reserve-only (SEC_RESERVE) view, AllocationProtect PAGE_NOACCESS; NT says MEM_MAPPED and the protection the
+     * view was mapped with. WPF's font cache (ElementCacher) checks its view and ended the process with "Unrecoverable
+     * system error" (probes dotnet/fcache.cs, wpfstep.cs). Measured: either value alone still failed, both together make
+     * new FontFamily work. .NET processes, the program's own views only. */
+    else if (r >= sizeof(*m) && m->State != MEM_FREE && m->Type == MEM_PRIVATE && kex_gate_is_clr() && kex_shm_in_view(a, 1)) {
+        m->Type = 0x40000;                                                   /* MEM_MAPPED */
+        if (m->AllocationProtect == PAGE_NOACCESS) m->AllocationProtect = PAGE_READWRITE;
+    }
 }
 
 /* build 132: the stack guard page of a .NET thread, as NT reports it. NT keeps a PAGE_GUARD page just below the committed
