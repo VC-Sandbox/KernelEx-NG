@@ -54,6 +54,10 @@ Explorer crash diagnosis (EXPLDBG) - independent of KernelEx-NG
   c) The log is appended after each crash. Run EXPLDBG.BAT again after each Windows start.
 
 Build history (most recent first)
+  Build 143 (2026-11-28): .NET's LocalPrintServer and print queue lists work: kexnt gives programs the local print
+    server handle Windows 98 does not have (OpenPrinter with no name) and its own Unicode EnumPrinters (levels 1, 2,
+    4, 5; KernelEx's older one reported wrong sizes). XPS 4/4.
+
   Build 142 (2026-11-28): Windows Workflow Foundation runs (WorkflowRuntime with the default and the manual
     scheduler). kexnt: GetKernelObjectSecurity gives .NET programs a DACL (Everyone, full access) instead of a NULL
     one; a small HKEY_PERFORMANCE_DATA emulation for modern programs (.NET performance counter categories, which

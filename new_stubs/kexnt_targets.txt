@@ -2249,3 +2249,6 @@ HICON_UserMarshal OLE32
 HICON_UserUnmarshal OLE32
 HICON_UserFree OLE32
 RegQueryValueExW ADVAPI32
+OpenPrinterW WINSPOOL.DRV
+ClosePrinter WINSPOOL.DRV
+EnumPrintersW WINSPOOL.DRV

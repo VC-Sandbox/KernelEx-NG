@@ -467,6 +467,25 @@ fmap.cs, d3dnet.cs + d3dp.c (Direct3D 9 from .NET vs a Windows 98 program).
 Results: WPFSTEP 13/14, WPF 4/5 (window with animation/binding, XAML, layout, fonts), XPS 3/4, CORE20 25/25, WCF 6/6.
 Open: WindowsCodecs (WIC) for RenderTargetBitmap/encoders; LocalPrintServer "parameter is incorrect"; WF.
 
+## Build 143 - LocalPrintServer (System.Printing)
+
+new LocalPrintServer() threw PrintServerException "The parameter is incorrect" (error 87). Proven with probes/prtsrv.c
+and KEXTRACE (spool lines):
+- System.Printing opens the local print server with OpenPrinterW(NULL). Windows 98's WINSPOOL has no server handle:
+  OpenPrinterA/W(NULL) -> FALSE, 87 with every PRINTER_DEFAULTS.
+- GetPrintQueues then calls EnumPrintersW(PRINTER_ENUM_LOCAL, "\\<computer>", level 1, then level 2). Windows 98's
+  EnumPrintersA accepts that name. KernelEx's EnumPrintersW (kexbasen) answered the size query with 87 when a printer
+  exists (its HeapFree(NULL) sets 87 on 98) and with 4294967212 bytes when none does.
+- Level 4 (used by programs for a fast list) is refused by Windows 98 (error 50).
+spool_ext.c (routed through WINSPOOL.DRV, modern programs only):
+- OpenPrinterW NULL/empty name -> kexnt's local-server handle; ClosePrinter accepts it. Other names unchanged.
+- EnumPrintersW: EnumPrintersA (flags/name in ANSI) converted to W here - levels 1, 2 (strings + DEVMODEA->W,
+  no security descriptor), 5, and 4 built from level 2. NT size rules (ERROR_INSUFFICIENT_BUFFER with the size;
+  no printers -> TRUE, 0 bytes).
+Test printer for the VM: probes/addprn.c adds "KexTest Text" (Generic / Text Only on FILE:) from TTY.DRV/TTY.HLP
+(Windows 98 CD, DRIVER16.CAB) placed in C:\WINDOWS\SYSTEM.
+Results: XPS 4/4 (LocalPrintServer lists "KexTest Text"); .NET suite unchanged; kextest 845/0.
+
 ## Build 142 - Windows Workflow Foundation (WF 3.0)
 
 WorkflowRuntime failed in three proven steps (probes dacl.cs, wfpinv.cs, perfctr.cs, pcinst.cs in probes/dotnet):
