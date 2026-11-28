@@ -116,6 +116,15 @@ void kex_iocp_done(HANDLE h, LPOVERLAPPED ov, DWORD bytes, DWORD err, BOOL immed
     if (ov) kex_iocp_done2(h, ov, ov->hEvent, bytes, err, immediate);
 }
 
+/* build 139 (sock_ext.c): is h associated with a port? */
+BOOL kex_iocp_is_assoc(HANDLE h)
+{
+    BOOL r; ASSOC *a;
+    if (!g_nassoc_hi) return FALSE;
+    lk(); a = assoc_of(h); r = a && a->port; ulk();
+    return r;
+}
+
 /* CloseHandle: a port or an associated handle goes away. */
 void kex_iocp_close(HANDLE h)
 {
@@ -135,10 +144,12 @@ void kex_iocp_close(HANDLE h)
 BOOL kex_handle_facts(HANDLE h, BYTE *type, DWORD *access, BOOL *inherit);   /* procspawn_ext.c */
 BOOL kex_pipe_name(HANDLE h, char *out, int cb);                              /* pipe_ext.c */
 BOOL kex_dir_is(HANDLE h);                                                    /* dirhandle_ext.c */
+BOOL kex_sock_portable(HANDLE h);   /* sock_ext.c (build 139): a socket in a .NET process - sock_ext delivers its packets */
 static BOOL completable(HANDLE h)
 {
     char nm[64]; BYTE t = 0;
     if (kex_dir_is(h) || kex_pipe_name(h, nm, sizeof(nm))) return TRUE;
+    if (kex_sock_portable(h)) return TRUE;
     if (kex_handle_facts(h, &t, NULL, NULL) && t == 8 && GetFileType(h) == FILE_TYPE_DISK) return TRUE;
     return FALSE;
 }

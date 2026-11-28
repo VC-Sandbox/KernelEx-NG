@@ -429,3 +429,21 @@ had failed in the 3.0 install). The block was set aside (C:\T\MACHINE.BAK) and t
 WCF ConfigurationHandlersInstallComponent (probe smrcomp.cs).
 Open: WPF/XPS CLR fatal error during XAML parse (C++ exception from MSCORJIT first), WF InitializeProcessSecurity NRE,
 WCF net.tcp client connection refused, ServiceModelReg "The handle is invalid".
+
+## Build 139 - sockets on completion ports for .NET (sock_ext.c)
+
+Cause (build 138 analysis): .NET on "NT" binds every async socket to its completion port and accepts with AcceptEx into
+a pre-created socket; Windows 98 has neither (probe wsaov.c: AcceptEx -> WSAEOPNOTSUPP, SO_UPDATE_ACCEPT_CONTEXT ->
+WSAENOPROTOOPT; overlapped WSARecv/WSASend do complete through their event). Socket.BeginAccept threw
+PlatformNotSupportedException and WCF's net.tcp listener faulted (probes dotnet/wcfhost.cs, sockiocp.cs).
+sock_ext.c, active only when MSCORWKS.DLL is loaded:
+- iocp_ext.c completable() lets such a socket join a port; kex_iocp_is_assoc().
+- ws_ext.c's WSARecv/WSASend/WSARecvFrom/WSASendTo call kex_sock_ov_pre/post: an event (pool) in the OVERLAPPED,
+  watcher threads (8 x 62 slots) wait, WSAGetOverlappedResult, restore hEvent, kex_iocp_done2 queues the packet.
+- AcceptEx: worker thread select()+accept() (+ first recv if data was asked for), address blocks tagged "KXAX" that
+  GetAcceptExSockaddrs reads, map program socket -> accepted socket, Offset/OffsetHigh = KXAX/error so
+  WSAGetOverlappedResult can answer, packet on the listening socket's port.
+- Every socket call .NET P/Invokes (probe dotnet/pinvokes.cs) translates through the map (by-name routes in
+  kexnt_targets.txt, MSWSOCK added); select maps fd_sets both ways; closesocket closes the accepted socket and the
+  placeholder; setsockopt SO_UPDATE_ACCEPT/CONNECT_CONTEXT -> success.
+Results: sockiocp 5/5, WCF 6/6, CORE20 25/25, NET35 10/10, WINFORMS 2/2, kextest 845/0.

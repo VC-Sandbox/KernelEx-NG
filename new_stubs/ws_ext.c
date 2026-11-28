@@ -529,6 +529,12 @@ static void ws_t_leave(int on, const char *nm, DWORD r, DWORD err, DWORD t0, DWO
     }
 }
 #define WS_ERR() (((T_WSAGLE)ws("WSAGetLastError"))())
+/* build 139 (sock_ext.c): the program's SOCKET -> Windows' one, and completion packets for .NET sockets on a port */
+typedef struct { int managed; HANDLE uev, ev; } KOV;
+SOCKET kex_sock_real(SOCKET s);
+void kex_sock_ov_pre(SOCKET s, LPWSAOVERLAPPED ov, LPVOID cr, KOV *k);
+int kex_sock_ov_post(SOCKET s, SOCKET real, LPWSAOVERLAPPED ov, KOV *k, int r, int e);
+BOOL kex_sock_axresult(LPWSAOVERLAPPED ov, LPDWORD n, BOOL *ok);
 #define WS_SETERR(e) do { typedef void (WSAAPI *T_WSLE)(int); ((T_WSLE)ws("WSASetLastError"))(e); } while (0)
 
 int KEXAPI kex_WSARecvFrom(SOCKET s, LPWSABUF b, DWORD nb, LPDWORD got, LPDWORD fl, struct sockaddr *from, LPINT fromlen,
@@ -537,7 +543,9 @@ int KEXAPI kex_WSARecvFrom(SOCKET s, LPWSABUF b, DWORD nb, LPDWORD got, LPDWORD 
     static T_WRF f; static volatile LONG n; int on, r, e; DWORD t0 = GetTickCount();
     if (!f) f = (T_WRF)ws("WSARecvFrom");
     on = ws_t_enter(&n, "WSARecvFrom", (DWORD)s, nb ? b->len : 0, (DWORD)(ULONG_PTR)ov, (DWORD)(ULONG_PTR)cr); t0 = GetTickCount();
-    r = f(s, b, nb, got, fl, from, fromlen, ov, cr); e = r ? WS_ERR() : 0;
+    { SOCKET rs = kex_sock_real(s); KOV k; kex_sock_ov_pre(s, ov, (LPVOID)cr, &k);
+      r = f(rs, b, nb, got, fl, from, fromlen, ov, cr); e = r ? WS_ERR() : 0;
+      e = kex_sock_ov_post(s, rs, ov, &k, r, e); }
     ws_t_leave(on, "WSARecvFrom", (DWORD)r, (DWORD)e, t0, got ? *got : 0);
     if (r) WS_SETERR(e);
     return r;
@@ -548,7 +556,9 @@ int KEXAPI kex_WSASendTo(SOCKET s, LPWSABUF b, DWORD nb, LPDWORD sent, DWORD fl,
     static T_WSTO f; static volatile LONG n; int on, r, e; DWORD t0 = GetTickCount();
     if (!f) f = (T_WSTO)ws("WSASendTo");
     on = ws_t_enter(&n, "WSASendTo", (DWORD)s, nb ? b->len : 0, (DWORD)(ULONG_PTR)ov, (DWORD)(ULONG_PTR)cr); t0 = GetTickCount();
-    r = f(s, b, nb, sent, fl, to, tolen, ov, cr); e = r ? WS_ERR() : 0;
+    { SOCKET rs = kex_sock_real(s); KOV k; kex_sock_ov_pre(s, ov, (LPVOID)cr, &k);
+      r = f(rs, b, nb, sent, fl, to, tolen, ov, cr); e = r ? WS_ERR() : 0;
+      e = kex_sock_ov_post(s, rs, ov, &k, r, e); }
     ws_t_leave(on, "WSASendTo", (DWORD)r, (DWORD)e, t0, sent ? *sent : 0);
     if (r) WS_SETERR(e);
     return r;
@@ -558,7 +568,9 @@ int KEXAPI kex_WSARecv(SOCKET s, LPWSABUF b, DWORD nb, LPDWORD got, LPDWORD fl, 
     static T_WR f; static volatile LONG n; int on, r, e; DWORD t0 = GetTickCount();
     if (!f) f = (T_WR)ws("WSARecv");
     on = ws_t_enter(&n, "WSARecv", (DWORD)s, nb ? b->len : 0, (DWORD)(ULONG_PTR)ov, (DWORD)(ULONG_PTR)cr); t0 = GetTickCount();
-    r = f(s, b, nb, got, fl, ov, cr); e = r ? WS_ERR() : 0;
+    { SOCKET rs = kex_sock_real(s); KOV k; kex_sock_ov_pre(s, ov, (LPVOID)cr, &k);
+      r = f(rs, b, nb, got, fl, ov, cr); e = r ? WS_ERR() : 0;
+      e = kex_sock_ov_post(s, rs, ov, &k, r, e); }
     ws_t_leave(on, "WSARecv", (DWORD)r, (DWORD)e, t0, got ? *got : 0);
     if (r) WS_SETERR(e);
     return r;
@@ -568,7 +580,9 @@ int KEXAPI kex_WSASend(SOCKET s, LPWSABUF b, DWORD nb, LPDWORD sent, DWORD fl, L
     static T_WS f; static volatile LONG n; int on, r, e; DWORD t0 = GetTickCount();
     if (!f) f = (T_WS)ws("WSASend");
     on = ws_t_enter(&n, "WSASend", (DWORD)s, nb ? b->len : 0, (DWORD)(ULONG_PTR)ov, (DWORD)(ULONG_PTR)cr); t0 = GetTickCount();
-    r = f(s, b, nb, sent, fl, ov, cr); e = r ? WS_ERR() : 0;
+    { SOCKET rs = kex_sock_real(s); KOV k; kex_sock_ov_pre(s, ov, (LPVOID)cr, &k);
+      r = f(rs, b, nb, sent, fl, ov, cr); e = r ? WS_ERR() : 0;
+      e = kex_sock_ov_post(s, rs, ov, &k, r, e); }
     ws_t_leave(on, "WSASend", (DWORD)r, (DWORD)e, t0, sent ? *sent : 0);
     if (r) WS_SETERR(e);
     return r;
@@ -578,7 +592,7 @@ BOOL KEXAPI kex_WSAGetOverlappedResult(SOCKET s, LPWSAOVERLAPPED ov, LPDWORD n, 
     static T_WGOR f; static volatile LONG c; int on, e; BOOL r; DWORD t0 = GetTickCount();
     if (!f) f = (T_WGOR)ws("WSAGetOverlappedResult");
     on = ws_t_enter(&c, "WSAGetOverlappedResult", (DWORD)s, (DWORD)(ULONG_PTR)ov, wait, 0); t0 = GetTickCount();
-    r = f(s, ov, n, wait, fl); e = r ? 0 : WS_ERR();
+    { BOOL ok; if (kex_sock_axresult(ov, n, &ok)) { r = ok; e = ok ? 0 : WS_ERR(); } else { r = f(kex_sock_real(s), ov, n, wait, fl); e = r ? 0 : WS_ERR(); } }
     ws_t_leave(on, "WSAGetOverlappedResult", (DWORD)r, (DWORD)e, t0, n ? *n : 0);
     if (!r) WS_SETERR(e);
     return r;
@@ -588,7 +602,7 @@ int KEXAPI kex_WSAEventSelect(SOCKET s, HANDLE ev, long mask)
     static T_WES f; static volatile LONG c; int on, r, e; DWORD t0 = GetTickCount();
     if (!f) f = (T_WES)ws("WSAEventSelect");
     on = ws_t_enter(&c, "WSAEventSelect", (DWORD)s, (DWORD)(ULONG_PTR)ev, (DWORD)mask, 0); t0 = GetTickCount();
-    r = f(s, ev, mask); e = r ? WS_ERR() : 0;
+    r = f(kex_sock_real(s), ev, mask); e = r ? WS_ERR() : 0;
     ws_t_leave(on, "WSAEventSelect", (DWORD)r, (DWORD)e, t0, 0);
     if (r) WS_SETERR(e);
     return r;
@@ -598,7 +612,7 @@ int KEXAPI kex_WSAEnumNetworkEvents(SOCKET s, HANDLE ev, LPWSANETWORKEVENTS ne)
     static T_WENE f; static volatile LONG c; int on, r, e; DWORD t0 = GetTickCount();
     if (!f) f = (T_WENE)ws("WSAEnumNetworkEvents");
     on = ws_t_enter(&c, "WSAEnumNetworkEvents", (DWORD)s, (DWORD)(ULONG_PTR)ev, 0, 0); t0 = GetTickCount();
-    r = f(s, ev, ne); e = r ? WS_ERR() : 0;
+    r = f(kex_sock_real(s), ev, ne); e = r ? WS_ERR() : 0;
     ws_t_leave(on, "WSAEnumNetworkEvents", (DWORD)r, (DWORD)e, t0, (!r && ne) ? (DWORD)ne->lNetworkEvents : 0);
     if (r) WS_SETERR(e);
     return r;

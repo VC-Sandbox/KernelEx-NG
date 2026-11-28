@@ -1,0 +1,379 @@
+/*
+ * sock_ext.c - sockets on I/O completion ports for .NET programs (build 139).
+ *
+ * The .NET runtime (2.0 - 3.5) uses NT's socket model when it believes it runs on NT (KernelEx says XP): every socket
+ * that does asynchronous I/O is bound to the runtime's completion port (ThreadPool.BindHandle ->
+ * CreateIoCompletionPort), connections are accepted with MSWSOCK AcceptEx into a socket made beforehand, and the
+ * results arrive as completion packets. Windows 98 has none of that (probe wsaov.c: AcceptEx -> WSAEOPNOTSUPP,
+ * SO_UPDATE_ACCEPT_CONTEXT -> WSAENOPROTOOPT, iocp_ext.c refuses sockets), so Socket.BeginAccept threw
+ * PlatformNotSupportedException and no WCF net.tcp service could listen (probes dotnet/wcfhost.cs, sockiocp.cs).
+ * Windows 98's Winsock 2 does complete overlapped WSARecv/WSASend through the OVERLAPPED's event.
+ *
+ * In a process that runs the .NET runtime (MSCORWKS.DLL loaded) - nowhere else:
+ *   - a socket may join a kexnt completion port (iocp_ext.c completable());
+ *   - an overlapped WSARecv/WSASend/WSARecvFrom/WSASendTo on such a socket runs with an event of ours in the
+ *     OVERLAPPED (or the caller's), and a watcher thread queues the packet when Windows signals it (NT queues one for
+ *     every operation that does not fail at once, also when it finished inside the call);
+ *   - AcceptEx is done by a worker thread with accept() (and the first recv when the caller asked for data). The new
+ *     connection cannot become the socket the program made beforehand, so that SOCKET value is MAPPED to the accepted
+ *     one: every socket call .NET makes (the list was taken from System.dll / System.ServiceModel.dll's P/Invokes,
+ *     probe dotnet/pinvokes.cs) translates it first. The program's own socket stays open, unused, until it is closed,
+ *     so its value is not handed out again meanwhile. GetAcceptExSockaddrs reads the addresses the worker wrote.
+ * Other programs: the map stays empty, every call goes straight to Windows, as before.
+ */
+#include "kexnt_common.h"
+#include <winsock2.h>
+#include <mswsock.h>
+#include <string.h>
+
+void kex_crashnote(const char *what, DWORD a, DWORD b, DWORD c, DWORD d);
+void kex_trace(const char *what, DWORD a, DWORD b, DWORD c, DWORD d);
+void kex_iocp_done2(HANDLE h, LPOVERLAPPED ov, HANDLE ev, DWORD bytes, DWORD err, BOOL immediate);   /* iocp_ext.c */
+void kex_iocp_close(HANDLE h);
+BOOL kex_iocp_is_assoc(HANDLE h);
+
+static FARPROC wsf(const char *n) { return kex_sysproc("WS2_32.DLL", n); }
+static FARPROC msf(const char *n) { return kex_sysproc("MSWSOCK.DLL", n); }
+typedef int (WSAAPI *T_GLE)(void);
+typedef void (WSAAPI *T_SLE)(int);
+static int wserr(void) { static T_GLE f; if (!f) f = (T_GLE)wsf("WSAGetLastError"); return f ? f() : 0; }
+static void wsset(int e) { static T_SLE f; if (!f) f = (T_SLE)wsf("WSASetLastError"); if (f) f(e); }
+
+/* the .NET runtime is in this process */
+static int clr(void)
+{
+    static volatile LONG v;
+    if (v) return 1;
+    if (GetModuleHandleA("MSCORWKS.DLL")) { InterlockedExchange((LONG *)&v, 1); return 1; }
+    return 0;
+}
+
+/* ---------------------------------------------------------------- the socket map */
+#define NMAP 512
+typedef struct { SOCKET user, real; } SMAP;
+static SMAP g_map[NMAP];
+static volatile LONG g_nmap, g_maplk;
+
+SOCKET kex_sock_real(SOCKET s)
+{
+    int i; SOCKET r = s;
+    if (!g_nmap) return s;
+    kex_spin_acquire(&g_maplk);
+    for (i = 0; i < NMAP; i++) if (g_map[i].user == s && g_map[i].real) { r = g_map[i].real; break; }
+    InterlockedExchange((LONG *)&g_maplk, 0);
+    return r;
+}
+static SOCKET user_of(SOCKET real)
+{
+    int i; SOCKET u = real;
+    if (!g_nmap) return real;
+    kex_spin_acquire(&g_maplk);
+    for (i = 0; i < NMAP; i++) if (g_map[i].real == real && g_map[i].user) { u = g_map[i].user; break; }
+    InterlockedExchange((LONG *)&g_maplk, 0);
+    return u;
+}
+static BOOL map_add(SOCKET user, SOCKET real)
+{
+    int i;
+    kex_spin_acquire(&g_maplk);
+    for (i = 0; i < NMAP; i++) if (!g_map[i].user) { g_map[i].user = user; g_map[i].real = real; InterlockedIncrement((LONG *)&g_nmap); break; }
+    InterlockedExchange((LONG *)&g_maplk, 0);
+    return i < NMAP;
+}
+static SOCKET map_take(SOCKET user)               /* removes the entry, returns the real socket (0 if none) */
+{
+    int i; SOCKET r = 0;
+    if (!g_nmap) return 0;
+    kex_spin_acquire(&g_maplk);
+    for (i = 0; i < NMAP; i++) if (g_map[i].user == user) { r = g_map[i].real; g_map[i].user = g_map[i].real = 0; InterlockedDecrement((LONG *)&g_nmap); break; }
+    InterlockedExchange((LONG *)&g_maplk, 0);
+    return r;
+}
+
+/* iocp_ext.c: may h join a completion port? A socket, in a .NET process. */
+BOOL kex_sock_portable(HANDLE h)
+{
+    typedef int (WSAAPI *T)(SOCKET, int, int, char *, int *);
+    static T f; int t = 0, n = sizeof(t);
+    if (!clr()) return FALSE;
+    if (!f) f = (T)wsf("getsockopt");
+    return f && f(kex_sock_real((SOCKET)h), SOL_SOCKET, SO_TYPE, (char *)&t, &n) == 0;
+}
+
+/* ---------------------------------------------------------------- completion watchers */
+typedef struct { SOCKET user, real; LPWSAOVERLAPPED ov; HANDLE uev, ev; } OP;
+#define NW 8
+#define WSLOTS 62
+typedef struct { HANDLE th, wake; OP op[WSLOTS]; int n; } WATCH;
+static WATCH g_w[NW];
+static volatile LONG g_wlk;
+static HANDLE g_pool[256]; static int g_npool;
+
+static HANDLE ev_get(void)
+{
+    HANDLE e = NULL;
+    kex_spin_acquire(&g_wlk);
+    if (g_npool) e = g_pool[--g_npool];
+    InterlockedExchange((LONG *)&g_wlk, 0);
+    if (!e) e = CreateEventA(NULL, TRUE, FALSE, NULL);
+    else ResetEvent(e);
+    return e;
+}
+static void ev_put(HANDLE e)
+{
+    kex_spin_acquire(&g_wlk);
+    if (g_npool < 256) { g_pool[g_npool++] = e; e = NULL; }
+    InterlockedExchange((LONG *)&g_wlk, 0);
+    if (e) CloseHandle(e);
+}
+
+typedef BOOL (WSAAPI *T_WGOR)(SOCKET, LPWSAOVERLAPPED, LPDWORD, BOOL, LPDWORD);
+static void op_complete(const OP *o)
+{
+    static T_WGOR gor; DWORD n = 0, fl = 0, err = 0;
+    if (!gor) gor = (T_WGOR)wsf("WSAGetOverlappedResult");
+    if (!gor || !gor(o->real, o->ov, &n, FALSE, &fl)) err = gor ? (DWORD)wserr() : WSAENOTSOCK;
+    o->ov->hEvent = o->uev;                              /* the program's OVERLAPPED as it was, before it gets it back */
+    if (o->ev != o->uev) ev_put(o->ev);
+    kex_iocp_done2((HANDLE)o->user, (LPOVERLAPPED)o->ov, o->uev, n, err, FALSE);
+}
+
+static DWORD WINAPI watcher(LPVOID arg)
+{
+    WATCH *w = (WATCH *)arg;
+    for (;;) {
+        HANDLE hs[WSLOTS + 1]; int n, i; DWORD r;
+        kex_spin_acquire(&g_wlk);
+        hs[0] = w->wake; n = w->n;
+        for (i = 0; i < n; i++) hs[i + 1] = w->op[i].ev;
+        InterlockedExchange((LONG *)&g_wlk, 0);
+        r = WaitForMultipleObjects((DWORD)n + 1, hs, FALSE, INFINITE);
+        if (r == WAIT_OBJECT_0 || r == WAIT_FAILED) { if (r == WAIT_FAILED) Sleep(10); continue; }
+        if (r > WAIT_OBJECT_0 && r <= WAIT_OBJECT_0 + (DWORD)n) {
+            HANDLE ev = hs[r - WAIT_OBJECT_0]; OP o; BOOL got = FALSE;
+            kex_spin_acquire(&g_wlk);
+            for (i = 0; i < w->n; i++) if (w->op[i].ev == ev) { o = w->op[i]; w->op[i] = w->op[--w->n]; got = TRUE; break; }
+            InterlockedExchange((LONG *)&g_wlk, 0);
+            if (got) op_complete(&o);
+        }
+    }
+    return 0;
+}
+
+static BOOL watch_add(const OP *o)
+{
+    int i; WATCH *w = NULL;
+    kex_spin_acquire(&g_wlk);
+    for (i = 0; i < NW && !w; i++) if (g_w[i].n < WSLOTS) w = &g_w[i];
+    if (w) w->op[w->n++] = *o;
+    InterlockedExchange((LONG *)&g_wlk, 0);
+    if (!w) return FALSE;
+    if (!w->th) {                                        /* first use: its thread (only ever started from here) */
+        static volatile LONG once[NW]; int k = (int)(w - g_w);
+        if (!InterlockedExchange((LONG *)&once[k], 1)) {
+            DWORD id; w->wake = CreateEventA(NULL, FALSE, FALSE, NULL);
+            w->th = CreateThread(NULL, 0, watcher, w, 0, &id);
+        } else while (!w->wake) Sleep(1);
+    }
+    SetEvent(w->wake);
+    return TRUE;
+}
+
+/* An overlapped call is about to be made on user socket s. Managed = its completion must become a packet. */
+typedef struct { int managed; HANDLE uev, ev; } KOV;
+void kex_sock_ov_pre(SOCKET s, LPWSAOVERLAPPED ov, LPVOID cr, KOV *k)
+{
+    k->managed = 0; k->uev = k->ev = NULL;
+    if (!ov || cr || !clr() || ((ULONG_PTR)ov->hEvent & 1) || !kex_iocp_is_assoc((HANDLE)s)) return;
+    k->managed = 1; k->uev = ov->hEvent;
+    k->ev = k->uev ? k->uev : ev_get();
+    if (!k->ev) { k->managed = 0; return; }
+    ov->hEvent = k->ev;
+}
+/* ... and was made: r = its result, e = its error. Returns the error the caller should see. */
+int kex_sock_ov_post(SOCKET s, SOCKET real, LPWSAOVERLAPPED ov, KOV *k, int r, int e)
+{
+    OP o;
+    if (!k->managed) return e;
+    if (r && e != WSA_IO_PENDING) {                      /* failed at once: NT queues nothing */
+        ov->hEvent = k->uev; if (k->ev != k->uev) ev_put(k->ev);
+        return e;
+    }
+    o.user = s; o.real = real; o.ov = ov; o.uev = k->uev; o.ev = k->ev;
+    if (!watch_add(&o)) {
+        static LONG nf; if (InterlockedIncrement(&nf) <= 5) kex_crashnote("socket completion: all watchers full (socket, -, -, -)", (DWORD)s, 0, 0, 0);
+    }
+    return e;
+}
+
+/* ---------------------------------------------------------------- AcceptEx */
+#define KXAX 0x5841584BUL           /* "KXAX": an address block written by the AcceptEx worker */
+typedef struct { SOCKET ls, as; BYTE *buf; DWORD rlen, llen, alen; LPOVERLAPPED ov; HANDLE uev; } AXJOB;
+typedef int (WSAAPI *T_SEL)(int, fd_set *, fd_set *, fd_set *, const struct timeval *);
+typedef SOCKET (WSAAPI *T_ACC)(SOCKET, struct sockaddr *, int *);
+typedef int (WSAAPI *T_RECV)(SOCKET, char *, int, int);
+typedef int (WSAAPI *T_GN)(SOCKET, struct sockaddr *, int *);
+
+static BOOL wait_readable(SOCKET s, int *err)
+{
+    static T_SEL sel; fd_set rd; struct timeval tv; int r;
+    if (!sel) sel = (T_SEL)wsf("select");
+    for (;;) {
+        rd.fd_count = 1; rd.fd_array[0] = kex_sock_real(s); tv.tv_sec = 1; tv.tv_usec = 0;
+        r = sel(0, &rd, NULL, NULL, &tv);
+        if (r > 0) return TRUE;
+        if (r < 0) { *err = wserr(); return FALSE; }
+    }
+}
+static void put_addr(BYTE *at, DWORD room, const struct sockaddr *sa, int len)
+{
+    if (room < 8 + (DWORD)len) return;
+    ((DWORD *)at)[0] = KXAX; ((DWORD *)at)[1] = (DWORD)len; memcpy(at + 8, sa, len);
+}
+static DWORD WINAPI accept_worker(LPVOID arg)
+{
+    AXJOB *j = (AXJOB *)arg; static T_ACC acc; static T_RECV rcv; static T_GN gsn;
+    struct sockaddr_in la, ra; int ll = sizeof(la), rl = sizeof(ra), err = 0; SOCKET ns = INVALID_SOCKET; DWORD bytes = 0;
+    if (!acc) acc = (T_ACC)wsf("accept");
+    if (!rcv) rcv = (T_RECV)wsf("recv");
+    if (!gsn) gsn = (T_GN)wsf("getsockname");
+    for (;;) {
+        if (!wait_readable(j->ls, &err)) break;
+        ns = acc(kex_sock_real(j->ls), (struct sockaddr *)&ra, &rl);
+        if (ns != INVALID_SOCKET) break;
+        err = wserr();
+        if (err != WSAEWOULDBLOCK) break;
+        err = 0; rl = sizeof(ra);
+    }
+    if (ns != INVALID_SOCKET && j->rlen) {                /* AcceptEx with a receive buffer completes on the first data */
+        if (wait_readable(ns, &err)) { int n = rcv(ns, (char *)j->buf, (int)j->rlen, 0); if (n >= 0) bytes = (DWORD)n; else err = wserr(); }
+    }
+    if (ns != INVALID_SOCKET && !err) {
+        memset(&la, 0, sizeof(la)); gsn(ns, (struct sockaddr *)&la, &ll);
+        put_addr(j->buf + j->rlen, j->llen, (struct sockaddr *)&la, sizeof(la));
+        put_addr(j->buf + j->rlen + j->llen, j->alen, (struct sockaddr *)&ra, sizeof(ra));
+        if (!map_add(j->as, ns)) err = WSAEMFILE;
+    }
+    if (err && ns != INVALID_SOCKET) { typedef int (WSAAPI *T)(SOCKET); ((T)wsf("closesocket"))(ns); }
+    {   static LONG nn; if (InterlockedIncrement(&nn) <= 10)
+            kex_crashnote("AcceptEx done by kexnt (listen socket, accept socket, accepted socket, error)", (DWORD)j->ls, (DWORD)j->as, (DWORD)ns, (DWORD)err); }
+    j->ov->Offset = KXAX; j->ov->OffsetHigh = (DWORD)err;  /* kex_WSAGetOverlappedResult answers from these */
+    j->ov->InternalHigh = bytes; j->ov->Internal = err ? 0xC0000001UL : 0;
+    if (j->uev && !((ULONG_PTR)j->uev & 1)) SetEvent(j->uev);
+    kex_iocp_done2((HANDLE)j->ls, j->ov, j->uev, bytes, (DWORD)err, FALSE);
+    HeapFree(GetProcessHeap(), 0, j);
+    return 0;
+}
+
+typedef BOOL (PASCAL *T_AX)(SOCKET, SOCKET, PVOID, DWORD, DWORD, DWORD, LPDWORD, LPOVERLAPPED);
+BOOL KEXAPI kex_AcceptEx(SOCKET ls, SOCKET as, PVOID buf, DWORD rlen, DWORD llen, DWORD alen, LPDWORD got, LPOVERLAPPED ov)
+{
+    AXJOB *j; HANDLE th; DWORD id;
+    if (!clr()) { static T_AX f; if (!f) f = (T_AX)msf("AcceptEx"); if (!f) { wsset(WSAEOPNOTSUPP); return FALSE; } return f(ls, as, buf, rlen, llen, alen, got, ov); }
+    if (!ov || !buf || llen < 8 + sizeof(struct sockaddr_in) || alen < 8 + sizeof(struct sockaddr_in)) { wsset(WSAEINVAL); return FALSE; }
+    if (!(j = (AXJOB *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*j)))) { wsset(WSAENOBUFS); return FALSE; }
+    j->ls = ls; j->as = as; j->buf = (BYTE *)buf; j->rlen = rlen; j->llen = llen; j->alen = alen; j->ov = ov; j->uev = ov->hEvent;
+    ov->Internal = 0x103; ov->InternalHigh = 0;            /* STATUS_PENDING */
+    if (!(th = CreateThread(NULL, 0, accept_worker, j, 0, &id))) { HeapFree(GetProcessHeap(), 0, j); wsset(WSAENOBUFS); return FALSE; }
+    CloseHandle(th);
+    if (got) *got = 0;
+    wsset(WSA_IO_PENDING);
+    return FALSE;
+}
+
+typedef VOID (PASCAL *T_GAS)(PVOID, DWORD, DWORD, DWORD, struct sockaddr **, LPINT, struct sockaddr **, LPINT);
+VOID KEXAPI kex_GetAcceptExSockaddrs(PVOID buf, DWORD rlen, DWORD llen, DWORD alen, struct sockaddr **la, LPINT lal, struct sockaddr **ra, LPINT ral)
+{
+    BYTE *l = (BYTE *)buf + rlen, *r = l + llen;
+    if (buf && ((DWORD *)l)[0] == KXAX && ((DWORD *)r)[0] == KXAX) {
+        if (la) *la = (struct sockaddr *)(l + 8); if (lal) *lal = (int)((DWORD *)l)[1];
+        if (ra) *ra = (struct sockaddr *)(r + 8); if (ral) *ral = (int)((DWORD *)r)[1];
+        return;
+    }
+    {   static T_GAS f; if (!f) f = (T_GAS)msf("GetAcceptExSockaddrs"); if (f) f(buf, rlen, llen, alen, la, lal, ra, ral); }
+}
+
+/* emulated AcceptEx operations: their result is in the OVERLAPPED (Offset = KXAX, OffsetHigh = error) */
+BOOL kex_sock_axresult(LPWSAOVERLAPPED ov, LPDWORD n, BOOL *ok)
+{
+    if (!ov || ov->Offset != KXAX || !clr()) return FALSE;
+    if (n) *n = (DWORD)ov->InternalHigh;
+    *ok = ov->OffsetHigh == 0;
+    if (!*ok) wsset((int)ov->OffsetHigh);
+    return TRUE;
+}
+
+/* ---------------------------------------------------------------- the socket calls .NET makes */
+#define FWD(name, T) static T f; if (!f) f = (T)wsf(name); if (!f) { wsset(WSANOTINITIALISED); return SOCKET_ERROR; }
+typedef SOCKET (WSAAPI *T_ACC2)(SOCKET, struct sockaddr *, int *);
+SOCKET KEXAPI kex_accept(SOCKET s, struct sockaddr *a, int *l) { static T_ACC2 f; if (!f) f = (T_ACC2)wsf("accept"); if (!f) { wsset(WSANOTINITIALISED); return INVALID_SOCKET; } return f(kex_sock_real(s), a, l); }
+typedef int (WSAAPI *T_BIND)(SOCKET, const struct sockaddr *, int);
+int KEXAPI kex_bind(SOCKET s, const struct sockaddr *a, int l) { FWD("bind", T_BIND) return f(kex_sock_real(s), a, l); }
+typedef int (WSAAPI *T_LIS)(SOCKET, int);
+int KEXAPI kex_listen(SOCKET s, int n) { FWD("listen", T_LIS) return f(kex_sock_real(s), n); }
+typedef int (WSAAPI *T_CLS)(SOCKET);
+int KEXAPI kex_closesocket(SOCKET s)
+{
+    FWD("closesocket", T_CLS)
+    {   SOCKET real = map_take(s); int r;
+        if (clr()) kex_iocp_close((HANDLE)s);
+        if (!real) return f(s);
+        r = f(real); f(s);                               /* the accepted connection, then the program's placeholder */
+        return r;
+    }
+}
+typedef int (WSAAPI *T_PEER)(SOCKET, struct sockaddr *, int *);
+int KEXAPI kex_getpeername(SOCKET s, struct sockaddr *a, int *l) { FWD("getpeername", T_PEER) return f(kex_sock_real(s), a, l); }
+int KEXAPI kex_getsockname(SOCKET s, struct sockaddr *a, int *l) { int KEXAPI kex_ws2_getsockname(SOCKET, struct sockaddr *, int *); return kex_ws2_getsockname(kex_sock_real(s), a, l); }
+typedef int (WSAAPI *T_GSO)(SOCKET, int, int, char *, int *);
+int KEXAPI kex_getsockopt(SOCKET s, int lv, int nm, char *v, int *l) { FWD("getsockopt", T_GSO) return f(kex_sock_real(s), lv, nm, v, l); }
+typedef int (WSAAPI *T_SSO)(SOCKET, int, int, const char *, int);
+int KEXAPI kex_setsockopt(SOCKET s, int lv, int nm, const char *v, int l)
+{
+    FWD("setsockopt", T_SSO)
+    /* NT's "this socket came from AcceptEx/ConnectEx" notes; Windows 98 does not know them (WSAENOPROTOOPT), and a
+     * kexnt-accepted socket already is the connected one */
+    if (lv == SOL_SOCKET && (nm == 0x700B || nm == 0x7010) && clr()) return 0;
+    return f(kex_sock_real(s), lv, nm, v, l);
+}
+typedef int (WSAAPI *T_IOC)(SOCKET, long, u_long *);
+int KEXAPI kex_ioctlsocket(SOCKET s, long c, u_long *a) { FWD("ioctlsocket", T_IOC) return f(kex_sock_real(s), c, a); }
+typedef int (WSAAPI *T_RCV)(SOCKET, char *, int, int);
+int KEXAPI kex_recv(SOCKET s, char *b, int n, int fl) { FWD("recv", T_RCV) return f(kex_sock_real(s), b, n, fl); }
+typedef int (WSAAPI *T_SND)(SOCKET, const char *, int, int);
+int KEXAPI kex_send(SOCKET s, const char *b, int n, int fl) { FWD("send", T_SND) return f(kex_sock_real(s), b, n, fl); }
+typedef int (WSAAPI *T_RF)(SOCKET, char *, int, int, struct sockaddr *, int *);
+int KEXAPI kex_recvfrom(SOCKET s, char *b, int n, int fl, struct sockaddr *a, int *l) { FWD("recvfrom", T_RF) return f(kex_sock_real(s), b, n, fl, a, l); }
+typedef int (WSAAPI *T_ST)(SOCKET, const char *, int, int, const struct sockaddr *, int);
+int KEXAPI kex_sendto(SOCKET s, const char *b, int n, int fl, const struct sockaddr *a, int l) { FWD("sendto", T_ST) return f(kex_sock_real(s), b, n, fl, a, l); }
+typedef int (WSAAPI *T_SHUT)(SOCKET, int);
+int KEXAPI kex_shutdown(SOCKET s, int h) { FWD("shutdown", T_SHUT) return f(kex_sock_real(s), h); }
+typedef int (WSAAPI *T_WCON)(SOCKET, const struct sockaddr *, int, LPWSABUF, LPWSABUF, LPQOS, LPQOS);
+int KEXAPI kex_WSAConnect(SOCKET s, const struct sockaddr *a, int l, LPWSABUF ci, LPWSABUF co, LPQOS q, LPQOS gq) { FWD("WSAConnect", T_WCON) return f(kex_sock_real(s), a, l, ci, co, q, gq); }
+typedef int (WSAAPI *T_DUPA)(SOCKET, DWORD, LPWSAPROTOCOL_INFOA);
+int KEXAPI kex_WSADuplicateSocketA(SOCKET s, DWORD pid, LPWSAPROTOCOL_INFOA pi) { FWD("WSADuplicateSocketA", T_DUPA) return f(kex_sock_real(s), pid, pi); }
+typedef int (WSAAPI *T_DUPW)(SOCKET, DWORD, LPWSAPROTOCOL_INFOW);
+int KEXAPI kex_WSADuplicateSocketW(SOCKET s, DWORD pid, LPWSAPROTOCOL_INFOW pi) { FWD("WSADuplicateSocketW", T_DUPW) return f(kex_sock_real(s), pid, pi); }
+typedef int (WSAAPI *T_WIOC)(SOCKET, DWORD, LPVOID, DWORD, LPVOID, DWORD, LPDWORD, LPWSAOVERLAPPED, LPWSAOVERLAPPED_COMPLETION_ROUTINE);
+int KEXAPI kex_WSAIoctl(SOCKET s, DWORD c, LPVOID in, DWORD inl, LPVOID out, DWORD outl, LPDWORD ret, LPWSAOVERLAPPED ov, LPWSAOVERLAPPED_COMPLETION_ROUTINE cr)
+{ FWD("WSAIoctl", T_WIOC) return f(kex_sock_real(s), c, in, inl, out, outl, ret, ov, cr); }
+typedef BOOL (PASCAL *T_TF)(SOCKET, HANDLE, DWORD, DWORD, LPOVERLAPPED, LPTRANSMIT_FILE_BUFFERS, DWORD);
+BOOL KEXAPI kex_TransmitFile(SOCKET s, HANDLE fh, DWORD n, DWORD per, LPOVERLAPPED ov, LPTRANSMIT_FILE_BUFFERS tb, DWORD fl)
+{ static T_TF f; if (!f) f = (T_TF)msf("TransmitFile"); if (!f) { wsset(WSAEOPNOTSUPP); return FALSE; } return f(kex_sock_real(s), fh, n, per, ov, tb, fl); }
+
+/* select: the sets hold the program's SOCKET values; Windows gets the real ones and the answer is mapped back */
+static void fs_in(fd_set *d, const fd_set *s) { u_int i; d->fd_count = s->fd_count; for (i = 0; i < s->fd_count && i < FD_SETSIZE; i++) d->fd_array[i] = kex_sock_real(s->fd_array[i]); }
+static void fs_out(fd_set *d, const fd_set *s) { u_int i; d->fd_count = s->fd_count; for (i = 0; i < s->fd_count && i < FD_SETSIZE; i++) d->fd_array[i] = user_of(s->fd_array[i]); }
+int KEXAPI kex_select(int nfds, fd_set *rd, fd_set *wr, fd_set *ex, const struct timeval *tv)
+{
+    static T_SEL f; fd_set r2, w2, e2; int r;
+    if (!f) f = (T_SEL)wsf("select");
+    if (!f) { wsset(WSANOTINITIALISED); return SOCKET_ERROR; }
+    if (!g_nmap) return f(nfds, rd, wr, ex, tv);
+    if (rd) fs_in(&r2, rd);
+    if (wr) fs_in(&w2, wr);
+    if (ex) fs_in(&e2, ex);
+    r = f(nfds, rd ? &r2 : NULL, wr ? &w2 : NULL, ex ? &e2 : NULL, tv);
+    if (r >= 0) { if (rd) fs_out(rd, &r2); if (wr) fs_out(wr, &w2); if (ex) fs_out(ex, &e2); }
+    return r;
+}

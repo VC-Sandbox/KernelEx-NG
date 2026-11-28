@@ -48,6 +48,12 @@ Explorer crash diagnosis (EXPLDBG) - independent of KernelEx-NG
   c) The log is appended after each crash. Run EXPLDBG.BAT again after each Windows start.
 
 Build history (most recent first)
+  Build 139 (2026-11-28): WCF over net.tcp works on Windows 98 (service host + 500 calls from 10 threads, faults,
+    one-way calls). In .NET programs only, sockets can now join I/O completion ports: overlapped WSARecv/WSASend
+    complete through an event and kexnt queues the packet; AcceptEx (unsupported by Windows 98's Winsock) is done
+    with accept() on a worker thread, and the program's pre-made accept socket is mapped to the accepted one for
+    every socket call .NET makes. Other programs are unchanged. kextest 845/0.
+
   Build 138 (2026-11-28): .NET 2.0-3.5 runtime fixes from a stress test (probes/dotnet). Core .NET 2.0 (25/25),
     LINQ/.NET 3.5 (10/10) and Windows Forms/GDI+ (2/2) pass. Fixed, each proven with a probe first:
     - CryptAcquireContext PROV_RSA_AES (XP SP3 type 24) falls back to the Enhanced RSA provider (.NET hashing, RSA,
