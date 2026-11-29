@@ -2252,3 +2252,10 @@ RegQueryValueExW ADVAPI32
 OpenPrinterW WINSPOOL.DRV
 ClosePrinter WINSPOOL.DRV
 EnumPrintersW WINSPOOL.DRV
+I_RpcExceptionFilter RPCRT4
+RpcAsyncInitializeHandle RPCRT4
+RpcAsyncCompleteCall RPCRT4
+NdrAsyncClientCall RPCRT4
+CryptGenKey ADVAPI32
+CryptReleaseContext ADVAPI32
+CryptContextAddRef ADVAPI32

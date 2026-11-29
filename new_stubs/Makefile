@@ -40,13 +40,13 @@ export APISET_TABLES
 APISETS := $(shell awk '!/^\#/ && NF==3 {print $$1}' $(APISET_TABLES) | sort -u)
 APISET_DLLS := $(addprefix $(B)/,$(addsuffix .dll,$(APISETS)))
 
-KEXNT_SRCS := kexnt.c chrome_ext.c ntreg_ext.c shm_ext.c sec_ext.c crashlog_ext.c pipe_ext.c sysdll_ext.c ntdll_ext.c kernel32_ext.c sync_ext.c fls_ext.c sysinfo_ext.c locale_ext.c peb_ext.c veh_ext.c loader_ext.c tls_ext.c reloc_ext.c mem_ext.c lockfile_ext.c dirhandle_ext.c ws_ext.c font_ext.c gdiguard_ext.c guard_gen.c prof_ext.c w10_ext.c msvcrt_ext.c proctime_ext.c nttoken_ext.c filever_ext.c secsid_ext.c stubfix_ext.c procspawn_ext.c knowndll_ext.c iocp_ext.c spi_ext.c dpapi_ext.c fview_ext.c wait_ext.c layered_ext.c hang_ext.c fpath_ext.c realos_ext.c filedlg_ext.c memstat_ext.c yield_ext.c res_ext.c gate_ext.c job_ext.c laa_ext.c installer_ext.c msicompat_ext.c fmtmsg_ext.c uini_ext.c actctx_ext.c net_ext.c ntldr_ext.c manifest_ext.c ntcrt_ext.c tpwork_ext.c gecko115_ext.c ntfacade_ext.c pid_ext.c assoc_ext.c taskdlg_ext.c fwdload_pic.c imgsec_ext.c ntcs_ext.c lsa_ext.c setupapi_ext.c env_ext.c climg_ext.c slip_ext.c sock_ext.c spool_ext.c kexnt_crt.c
+KEXNT_SRCS := kexnt.c chrome_ext.c ntreg_ext.c shm_ext.c sec_ext.c crashlog_ext.c pipe_ext.c sysdll_ext.c ntdll_ext.c kernel32_ext.c sync_ext.c fls_ext.c sysinfo_ext.c locale_ext.c peb_ext.c veh_ext.c loader_ext.c tls_ext.c reloc_ext.c mem_ext.c lockfile_ext.c dirhandle_ext.c ws_ext.c font_ext.c gdiguard_ext.c guard_gen.c prof_ext.c w10_ext.c msvcrt_ext.c proctime_ext.c nttoken_ext.c filever_ext.c secsid_ext.c stubfix_ext.c procspawn_ext.c knowndll_ext.c iocp_ext.c spi_ext.c dpapi_ext.c fview_ext.c wait_ext.c layered_ext.c hang_ext.c fpath_ext.c realos_ext.c filedlg_ext.c memstat_ext.c yield_ext.c res_ext.c gate_ext.c job_ext.c laa_ext.c installer_ext.c msicompat_ext.c fmtmsg_ext.c uini_ext.c actctx_ext.c net_ext.c ntldr_ext.c manifest_ext.c ntcrt_ext.c tpwork_ext.c gecko115_ext.c ntfacade_ext.c pid_ext.c assoc_ext.c taskdlg_ext.c fwdload_pic.c imgsec_ext.c ntcs_ext.c lsa_ext.c setupapi_ext.c env_ext.c climg_ext.c slip_ext.c sock_ext.c spool_ext.c rpc_ext.c kexnt_crt.c
 KEXNT_OBJS := $(addprefix $(B)/,$(KEXNT_SRCS:.c=.o))
 HDRS := $(wildcard *.h)
 # Win98 SE reference DLLs (extracted from the CD CABs) used by "make verify".
 WIN98_DLLS ?= $(HOME)/cd98
 
-all: $(B)/kexnt.dll $(B)/kexver.dll $(APISET_DLLS) $(STUB_DLLS) $(B)/kextest.exe $(B)/vertest.exe $(B)/kexcfg.exe $(B)/kexroute.exe $(B)/kexsetup.exe $(B)/ucrtload.exe $(B)/kexdbg.exe $(B)/keximp.exe $(B)/kxlegacy.exe $(B)/kexdump.exe $(B)/chrvar.exe $(B)/thunktst.exe $(B)/sheet.dll $(B)/psapi.dll $(B)/userenv.dll $(B)/uxtheme.dll $(B)/kextls.dll $(B)/kexnotls.dll $(B)/sqltest.exe $(B)/kexaudio.dll $(UCRTTEST)
+all: $(B)/kexnt.dll $(B)/kexver.dll $(APISET_DLLS) $(STUB_DLLS) $(B)/kextest.exe $(B)/vertest.exe $(B)/kexcfg.exe $(B)/kexroute.exe $(B)/kexsetup.exe $(B)/ucrtload.exe $(B)/kexdbg.exe $(B)/keximp.exe $(B)/kxlegacy.exe $(B)/kexdump.exe $(B)/chrvar.exe $(B)/thunktst.exe $(B)/sheet.dll $(B)/psapi.dll $(B)/userenv.dll $(B)/uxtheme.dll $(B)/wtsapi32.dll $(B)/kextls.dll $(B)/kexnotls.dll $(B)/sqltest.exe $(B)/kexaudio.dll $(UCRTTEST)
 
 $(B):
 	mkdir -p $@
@@ -173,6 +173,16 @@ $(B)/psapi.dll: ../auxiliary/psapi/psapi.c psapi/psapi_ng.c psapi/psapi.def psap
 $(B)/uxtheme.dll: ../auxiliary/uxtheme/uxtheme.c ../auxiliary/uxtheme/metric.c ../auxiliary/uxtheme/uxtheme.def | $(B)
 	$(CC) -Os -march=i686 -mno-sse -fno-stack-protector -fno-asynchronous-unwind-tables -w -shared -s -nostdlib -o $@ \
 	  ../auxiliary/uxtheme/uxtheme.c ../auxiliary/uxtheme/metric.c ../auxiliary/uxtheme/uxtheme.def -lkernel32 -lgdi32 -luser32 \
+	  -Wl,--enable-stdcall-fixup -Wl,-e,_DllMain@12 -Wl,--subsystem,windows:4.0 -Wl,--major-os-version,4 -Wl,--minor-os-version,0 \
+	  -Wl,--disable-dynamicbase -Wl,--disable-nxcompat -Wl,--enable-reloc-section
+
+# build 144: KernelEx's wtsapi32.dll (../auxiliary/wtsapi32 + winsta, statically) built with GCC; its DllMain also loads in
+# programs kexnt's gate calls modern (.NET 4 WPF: WTSRegisterSessionNotification failed with ERROR_DLL_INIT_FAILED)
+$(B)/wtsapi32.dll: ../auxiliary/wtsapi32/wtsapi32.c ../auxiliary/winsta/winsta.c ../auxiliary/wtsapi32/wtsapi32.def ../auxiliary/gcc_compat.h | $(B)
+	$(CC) -Os -march=i686 -mno-sse -fno-stack-protector -fno-asynchronous-unwind-tables -w -include ../auxiliary/gcc_compat.h \
+	  -DDllMain=winsta_DllMain -c -o $(B)/winsta_aux.o ../auxiliary/winsta/winsta.c
+	$(CC) -Os -march=i686 -mno-sse -fno-stack-protector -fno-asynchronous-unwind-tables -w -shared -s -include ../auxiliary/gcc_compat.h -o $@ \
+	  ../auxiliary/wtsapi32/wtsapi32.c $(B)/winsta_aux.o ../auxiliary/wtsapi32/wtsapi32.def -lkernel32 -luser32 \
 	  -Wl,--enable-stdcall-fixup -Wl,-e,_DllMain@12 -Wl,--subsystem,windows:4.0 -Wl,--major-os-version,4 -Wl,--minor-os-version,0 \
 	  -Wl,--disable-dynamicbase -Wl,--disable-nxcompat -Wl,--enable-reloc-section
 

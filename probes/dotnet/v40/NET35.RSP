@@ -1,0 +1,4 @@
+/nologo /out:C:\T4\NET35.EXE /t:exe
+/lib:"C:\WINDOWS\Microsoft.NET\Framework\v4.0.30319","C:\WINDOWS\Microsoft.NET\Framework\v4.0.30319\WPF"
+/r:System.Core.dll /r:System.Xml.Linq.dll /r:System.Data.DataSetExtensions.dll /r:System.Data.dll /r:System.Xml.dll
+C:\T\T.cs C:\T\net35.cs

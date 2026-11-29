@@ -1,0 +1,4 @@
+/nologo /out:C:\T4\WINFORMS.EXE /t:winexe
+/lib:"C:\WINDOWS\Microsoft.NET\Framework\v4.0.30319","C:\WINDOWS\Microsoft.NET\Framework\v4.0.30319\WPF"
+/r:System.Windows.Forms.dll /r:System.Drawing.dll
+C:\T\T.cs C:\T\winforms.cs

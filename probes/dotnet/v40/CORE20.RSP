@@ -1,0 +1,4 @@
+/nologo /out:C:\T4\CORE20.EXE /t:exe
+/lib:"C:\WINDOWS\Microsoft.NET\Framework\v4.0.30319","C:\WINDOWS\Microsoft.NET\Framework\v4.0.30319\WPF"
+
+C:\T\T.cs C:\T\core20.cs

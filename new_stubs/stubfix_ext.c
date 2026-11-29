@@ -110,20 +110,85 @@ BOOL KEXAPI kex_CryptAcquireContextW(ULONG_PTR *prov, LPCWSTR container, LPCWSTR
  * NTE_BAD_FLAGS (CACQ.EXE: VERIFYCONTEXT -> ok, VERIFYCONTEXT|SILENT -> 80090009). WiX Burn hashes every cached
  * package that way ("Error 0x80090009: Failed to calculate hash", VC++ 2013 setup). Windows 98's providers show no UI,
  * so the flag is simply dropped. */
+/* build 144: .NET 4 makes its RSA/DSA keys in a CRYPT_VERIFYCONTEXT handle (RSACryptoServiceProvider: CryptGenKey(
+ * AT_KEYEXCHANGE, 1024 bits | CRYPT_EXPORTABLE)). Windows XP's providers keep such keys in memory; Windows 98's refuse key
+ * pairs without a key container: probe crypgen.c, plain Windows 98: verify context -> CryptGenKey NTE_PERM 0x80090010;
+ * a named new container -> key, signature and private export work. So in a .NET process a verify-context request without
+ * a container gets a temporary key container of its own (CRYPT_NEWKEYSET, unique name), deleted when its last handle is
+ * released (CryptReleaseContext / CryptContextAddRef counted). If that fails, the verify context is used as before. */
+#define EPH_N 128
+typedef struct { ULONG_PTR prov; LONG refs; DWORD type, mflags; char name[32]; char provider[96]; } EPH;
+static EPH g_eph[EPH_N];
+static volatile LONG g_ephlk;
+static int kex_gate_is_clr_s(void) { int kex_gate_is_clr(void); return kex_gate_is_clr(); }
+static void hex8(char *d, DWORD v) { int i; for (i = 0; i < 8; i++) d[i] = "0123456789abcdef"[(v >> (28 - 4 * i)) & 15]; d[8] = 0; }
+static BOOL acq(T_CACA f, ULONG_PTR *prov, LPCSTR container, LPCSTR provider, DWORD type, DWORD flags)
+{
+    if (!container && (flags & 0xF0000000UL) == 0xF0000000UL && kex_gate_is_clr_s() && (!provider || lstrlenA(provider) < 96)) {
+        static volatile LONG seq; char name[32]; int i;
+        lstrcpyA(name, "KexNG-eph-"); hex8(name + 10, GetCurrentProcessId()); name[18] = '-';
+        hex8(name + 19, (DWORD)InterlockedIncrement(&seq));
+        if (f(prov, name, provider, type, (flags & ~0xF0000000UL) | 0x8 /* CRYPT_NEWKEYSET */)) {
+            kex_spin_acquire(&g_ephlk);
+            for (i = 0; i < EPH_N && g_eph[i].prov; i++) ;
+            if (i < EPH_N) {
+                g_eph[i].prov = *prov; g_eph[i].refs = 1; g_eph[i].type = type; g_eph[i].mflags = flags & 0x20 /* MACHINE */;
+                lstrcpyA(g_eph[i].name, name); lstrcpyA(g_eph[i].provider, provider ? provider : "");
+            }
+            InterlockedExchange((LONG *)&g_ephlk, 0);
+            if (i < EPH_N) return TRUE;
+            {   typedef BOOL (WINAPI *T_REL)(ULONG_PTR, DWORD); ULONG_PTR x;       /* table full: undo, plain verify context */
+                T_REL rel = (T_REL)(void *)kex_sysproc("ADVAPI32.DLL", "CryptReleaseContext");
+                if (rel) rel(*prov, 0);
+                f(&x, name, provider, type, 0x10 | (flags & 0x20)); }
+        }
+    }
+    return f(prov, container, provider, type, flags);
+}
+
+BOOL KEXAPI kex_CryptContextAddRef(ULONG_PTR prov, DWORD *res, DWORD flags)
+{
+    typedef BOOL (WINAPI *T)(ULONG_PTR, DWORD *, DWORD); static T f; BOOL r; int i;
+    if (!f) f = (T)(void *)kex_sysproc("ADVAPI32.DLL", "CryptContextAddRef");
+    if (!f) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
+    r = f(prov, res, flags);
+    if (r && prov) { kex_spin_acquire(&g_ephlk); for (i = 0; i < EPH_N; i++) if (g_eph[i].prov == prov) { g_eph[i].refs++; break; } InterlockedExchange((LONG *)&g_ephlk, 0); }
+    return r;
+}
+
+BOOL KEXAPI kex_CryptReleaseContext(ULONG_PTR prov, DWORD flags)
+{
+    typedef BOOL (WINAPI *T)(ULONG_PTR, DWORD); static T f; static T_CACA a; BOOL r; int i; EPH e; e.prov = 0;
+    if (!f) f = (T)(void *)kex_sysproc("ADVAPI32.DLL", "CryptReleaseContext");
+    if (!a) a = (T_CACA)(void *)kex_sysproc("ADVAPI32.DLL", "CryptAcquireContextA");
+    if (!f) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
+    r = f(prov, flags);
+    if (r && prov) {
+        kex_spin_acquire(&g_ephlk);
+        for (i = 0; i < EPH_N; i++) if (g_eph[i].prov == prov) { if (--g_eph[i].refs <= 0) { e = g_eph[i]; g_eph[i].prov = 0; } break; }
+        InterlockedExchange((LONG *)&g_ephlk, 0);
+        if (e.prov && a) { ULONG_PTR x; DWORD le = GetLastError();
+            a(&x, e.name, e.provider[0] ? e.provider : NULL, e.type, 0x10 /* CRYPT_DELETEKEYSET */ | e.mflags); SetLastError(le); }
+    }
+    return r;
+}
+
 BOOL KEXAPI kex_CryptAcquireContextA(ULONG_PTR *prov, LPCSTR container, LPCSTR provider, DWORD type, DWORD flags)
 {
     static T_CACA f; BOOL r;
     if (!f) f = (T_CACA)(void *)kex_sysproc("ADVAPI32.DLL", "CryptAcquireContextA");
     if (!f) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
-    r = f(prov, container, provider, type, flags & ~0x40UL);
+    r = acq(f, prov, container, provider, type, flags & ~0x40UL);
+    {   void kex_trace(const char *what, DWORD a, DWORD b, DWORD c, DWORD d);   /* build 144 */
+        kex_trace(container ? container : "crypt CryptAcquireContextA (no container) type/flags/ok/err", type, flags, r, r ? 0 : GetLastError()); }
     /* build 138: PROV_RSA_AES (24) is an XP SP3 provider type; Windows 98 defines types 1, 3 and 13 only (probe
      * cryptprov.c: 24 -> NTE_PROV_TYPE_NOT_DEF, the AES provider by name -> NTE_KEYSET_NOT_DEF). .NET 2.0 SP2 asks for it
      * on "XP or later" for its static handle (SHA1CryptoServiceProvider, RSA, Remoting identities), so all of those
      * failed with 0x80090017. The Enhanced RSA provider (type 1) offers the same RSA/SHA-1/MD5/3DES; AES keys stay
      * unavailable through CryptoAPI. */
     if (!r && type == 24 && (GetLastError() == 0x80090017UL || GetLastError() == 0x80090019UL)) {
-        r = f(prov, container, "Microsoft Enhanced Cryptographic Provider v1.0", 1, flags & ~0x40UL);
-        if (!r) r = f(prov, container, NULL, 1, flags & ~0x40UL);
+        r = acq(f, prov, container, "Microsoft Enhanced Cryptographic Provider v1.0", 1, flags & ~0x40UL);
+        if (!r) r = acq(f, prov, container, NULL, 1, flags & ~0x40UL);
     }
     if (!r) {   /* build 132: which provider a program wanted (the .NET 4 strong-name check) */
         static LONG n; DWORD e = GetLastError();
@@ -135,6 +200,20 @@ BOOL KEXAPI kex_CryptAcquireContextA(ULONG_PTR *prov, LPCSTR container, LPCSTR p
         }
         SetLastError(e);
     }
+    return r;
+}
+/* build 144: CryptGenKey traced (KEXTRACE): .NET 4's RSACryptoServiceProvider key generation failed with NTE_PERM on 98 */
+typedef BOOL (WINAPI *T_CGK)(ULONG_PTR, UINT, DWORD, ULONG_PTR *);
+BOOL KEXAPI kex_CryptGenKey(ULONG_PTR prov, UINT alg, DWORD flags, ULONG_PTR *key)
+{
+    static T_CGK f; BOOL r; DWORD e;
+    void kex_trace(const char *what, DWORD a, DWORD b, DWORD c, DWORD d);
+    if (!f) f = (T_CGK)(void *)kex_sysproc("ADVAPI32.DLL", "CryptGenKey");
+    if (!f) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
+    r = f(prov, alg, flags, key);
+    e = GetLastError();
+    kex_trace("crypt CryptGenKey alg/flags/ok/err", alg, flags, r, r ? 0 : e);
+    SetLastError(e);
     return r;
 }
 /* build 132: CryptVerifySignatureW is a stub on Windows 98 (probe rsaver.c: the A function verifies a 1024-bit

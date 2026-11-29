@@ -9,7 +9,7 @@
  * PlatformNotSupportedException and no WCF net.tcp service could listen (probes dotnet/wcfhost.cs, sockiocp.cs).
  * Windows 98's Winsock 2 does complete overlapped WSARecv/WSASend through the OVERLAPPED's event.
  *
- * In a process that runs the .NET runtime (MSCORWKS.DLL loaded) - nowhere else:
+ * In a process that runs the .NET runtime (MSCORWKS.DLL, or CLR.DLL for .NET 4 - build 144) - nowhere else:
  *   - a socket may join a kexnt completion port (iocp_ext.c completable());
  *   - an overlapped WSARecv/WSASend/WSARecvFrom/WSASendTo on such a socket runs with an event of ours in the
  *     OVERLAPPED (or the caller's), and a watcher thread queues the packet when Windows signals it (NT queues one for
@@ -44,7 +44,8 @@ static int clr(void)
 {
     static volatile LONG v;
     if (v) return 1;
-    if (GetModuleHandleA("MSCORWKS.DLL")) { InterlockedExchange((LONG *)&v, 1); return 1; }
+    /* build 144: .NET 4's runtime is CLR.DLL (BeginAccept was PlatformNotSupportedException again: sockets refused) */
+    if (GetModuleHandleA("MSCORWKS.DLL") || GetModuleHandleA("CLR.DLL")) { InterlockedExchange((LONG *)&v, 1); return 1; }
     return 0;
 }
 
@@ -355,8 +356,31 @@ int KEXAPI kex_WSADuplicateSocketA(SOCKET s, DWORD pid, LPWSAPROTOCOL_INFOA pi) 
 typedef int (WSAAPI *T_DUPW)(SOCKET, DWORD, LPWSAPROTOCOL_INFOW);
 int KEXAPI kex_WSADuplicateSocketW(SOCKET s, DWORD pid, LPWSAPROTOCOL_INFOW pi) { FWD("WSADuplicateSocketW", T_DUPW) return f(kex_sock_real(s), pid, pi); }
 typedef int (WSAAPI *T_WIOC)(SOCKET, DWORD, LPVOID, DWORD, LPVOID, DWORD, LPDWORD, LPWSAOVERLAPPED, LPWSAOVERLAPPED_COMPLETION_ROUTINE);
+BOOL KEXAPI kex_TransmitFile(SOCKET s, HANDLE fh, DWORD n, DWORD per, LPOVERLAPPED ov, LPTRANSMIT_FILE_BUFFERS tb, DWORD fl);
+/* build 144: .NET 4 (System.dll DynamicWinsockMethods) gets AcceptEx & co. with WSAIoctl(SIO_GET_EXTENSION_FUNCTION_POINTER)
+ * instead of importing them from MSWSOCK. Windows 98 answers WSAEINVAL for every one of them (probe wsaext.c), so WCF 4's
+ * listener faulted (SocketException 10022 in SocketConnectionListener.EndAccept). In a .NET process the functions this
+ * file already provides are handed out; the others (ConnectEx, DisconnectEx, TransmitPackets, WSARecvMsg) stay
+ * WSAEINVAL, as before. */
 int KEXAPI kex_WSAIoctl(SOCKET s, DWORD c, LPVOID in, DWORD inl, LPVOID out, DWORD outl, LPDWORD ret, LPWSAOVERLAPPED ov, LPWSAOVERLAPPED_COMPLETION_ROUTINE cr)
-{ FWD("WSAIoctl", T_WIOC) return f(kex_sock_real(s), c, in, inl, out, outl, ret, ov, cr); }
+{
+    FWD("WSAIoctl", T_WIOC)
+    if (c == SIO_GET_EXTENSION_FUNCTION_POINTER && clr() && in && inl >= sizeof(GUID) && out && outl >= sizeof(void *)) {
+        static const GUID ga = WSAID_ACCEPTEX, gs = WSAID_GETACCEPTEXSOCKADDRS, gt = WSAID_TRANSMITFILE;
+        void *p = NULL;
+        if (!memcmp(in, &ga, sizeof(GUID))) p = (void *)kex_AcceptEx;
+        else if (!memcmp(in, &gs, sizeof(GUID))) p = (void *)kex_GetAcceptExSockaddrs;
+        else if (!memcmp(in, &gt, sizeof(GUID))) p = (void *)kex_TransmitFile;
+        if (p) {
+            *(void **)out = p;
+            if (ret) *ret = sizeof(void *);
+            kex_trace("sock WSAIoctl extension pointer (first GUID dword)", *(DWORD *)in, 0, 0, 0);
+            wsset(0);
+            return 0;
+        }
+    }
+    return f(kex_sock_real(s), c, in, inl, out, outl, ret, ov, cr);
+}
 typedef BOOL (PASCAL *T_TF)(SOCKET, HANDLE, DWORD, DWORD, LPOVERLAPPED, LPTRANSMIT_FILE_BUFFERS, DWORD);
 BOOL KEXAPI kex_TransmitFile(SOCKET s, HANDLE fh, DWORD n, DWORD per, LPOVERLAPPED ov, LPTRANSMIT_FILE_BUFFERS tb, DWORD fl)
 { static T_TF f; if (!f) f = (T_TF)msf("TransmitFile"); if (!f) { wsset(WSAEOPNOTSUPP); return FALSE; } return f(kex_sock_real(s), fh, n, per, ov, tb, fl); }

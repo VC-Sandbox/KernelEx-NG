@@ -1,0 +1,4 @@
+/nologo /out:C:\T4\NET40.EXE
+/lib:"C:\WINDOWS\Microsoft.NET\Framework\v4.0.30319"
+/r:System.Core.dll /r:System.Numerics.dll /r:Microsoft.CSharp.dll /r:System.Activities.dll
+C:\T\T.cs C:\T\net40.cs

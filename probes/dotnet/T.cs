@@ -1,5 +1,5 @@
 // T.cs - shared test logger for the .NET stress tests: one PASS/FAIL line per check, flushed at once, so a crash or
-// hang leaves the last line that ran. Log: C:\T\<name>.LOG
+// hang leaves the last line that ran. Log: <name>.LOG next to the test program (C:\T, C:\T4, ...)
 using System;
 using System.IO;
 using System.Threading;
@@ -9,7 +9,7 @@ public delegate void Fn();
 public static class T {
     static StreamWriter w; static int pass, fail;
     public static void Init(string name) {
-        w = new StreamWriter(@"C:\T\" + name + ".LOG", false); w.AutoFlush = true;
+        w = new StreamWriter(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, name + ".LOG"), false); w.AutoFlush = true;
         AppDomain.CurrentDomain.UnhandledException += delegate(object o, UnhandledExceptionEventArgs e) {
             lock (w) w.WriteLine("UNHANDLED (terminating " + e.IsTerminating + "): " + e.ExceptionObject); };
         w.WriteLine("START " + name + " " + Environment.Version + " " + Environment.OSVersion + " " + DateTime.Now);

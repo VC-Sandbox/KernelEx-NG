@@ -1,0 +1,2 @@
+/nologo /out:C:\T4\PINVOKES.EXE /t:exe
+C:\T\T.cs C:\T\pinvokes.cs

@@ -1,0 +1,4 @@
+/nologo /out:C:\T4\FMAP.EXE /t:exe
+/lib:"C:\WINDOWS\Microsoft.NET\Framework\v4.0.30319","C:\WINDOWS\Microsoft.NET\Framework\v4.0.30319\WPF"
+/r:PresentationCore.dll /r:WindowsBase.dll
+C:\T\T.cs C:\T\fmap.cs

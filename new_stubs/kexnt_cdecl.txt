@@ -151,3 +151,4 @@ _aligned_malloc kex_c_aligned_malloc
 _aligned_free kex_c_aligned_free
 _vscwprintf kex_c_vscwprintf
 _wtof kex_c_wtof
+NdrAsyncClientCall kex_c_NdrAsyncClientCall

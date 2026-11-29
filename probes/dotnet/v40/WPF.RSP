@@ -1,0 +1,4 @@
+/nologo /out:C:\T4\WPF.EXE /t:winexe
+/lib:"C:\WINDOWS\Microsoft.NET\Framework\v4.0.30319","C:\WINDOWS\Microsoft.NET\Framework\v4.0.30319\WPF"
+/r:PresentationCore.dll /r:PresentationFramework.dll /r:System.Xaml.dll /r:WindowsBase.dll /r:System.Xml.dll
+C:\T\T.cs C:\T\wpf.cs

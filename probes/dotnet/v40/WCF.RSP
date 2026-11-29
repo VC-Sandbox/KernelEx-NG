@@ -1,0 +1,4 @@
+/nologo /out:C:\T4\WCF.EXE /t:exe
+/lib:"C:\WINDOWS\Microsoft.NET\Framework\v4.0.30319","C:\WINDOWS\Microsoft.NET\Framework\v4.0.30319\WPF"
+/r:System.ServiceModel.dll /r:System.Runtime.Serialization.dll /r:System.ServiceModel.Web.dll
+C:\T\T.cs C:\T\wcf.cs

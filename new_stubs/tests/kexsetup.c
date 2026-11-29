@@ -322,7 +322,11 @@ static const char *g_gecko_exes[] = { "*\\MYPAL.EXE", "*\\PALEMOON.EXE", "*\\BAS
                                        * and its loader shim SYSTEM\mscoree.dll import XP API (clr.dll: VerifyVersionInfoW,
                                        * hidden by KernelEx's Default mode) - KernelEx picks the configuration per module, and
                                        * a .NET program's EXE is a Windows 4.0 image, so these modules need their own rule */
-                                      "*\\MICROSOFT.NET\\FRAMEWORK\\*", "*\\MSCOREE.DLL" };
+                                      "*\\MICROSOFT.NET\\FRAMEWORK\\*", "*\\MSCOREE.DLL",
+                                      /* build 144: .NET 4 keeps its global assembly cache in WINDOWS\Microsoft.NET\assembly;
+                                       * its mixed-mode assemblies (System.Data.dll: VerifyVersionInfoA, VerSetConditionMask)
+                                       * are loaded from there and failed with error 31 under the program's Default mode */
+                                      "*\\MICROSOFT.NET\\ASSEMBLY\\*" };
 /* build 126: Visual C++ 2015-2022 (14.44: bundle condition "VersionNT >= v6.1") needs Windows 7; it then also
  * needs the Universal CRT (SYSTEM\ucrtbase.dll, else it runs wusa.exe for KB2999226, which Windows 98 cannot). */
 /* build 131: Visual C++ v14 14.50+ ("2017-present", 14.52.37029) has the bundle condition "VersionNT >= v6.3"
@@ -335,7 +339,8 @@ static const char *default_profile(const char *exe)
     if (!strcmp(exe, "*\\VC_REDIST.X86.EXE") || !strncmp(exe, "*\\FIREFOX?", 10) || !strncmp(exe, "*\\K-LITE", 9) || !strncmp(exe, "*\\CHROME", 8)) return "WIN10_21H2";
     if (!strcmp(exe, "*\\PALEMOON-*.EXE") || !strcmp(exe, "*\\BASILISK-*.EXE")) return "WIN7";
     if (!strcmp(exe, "*\\SETUPENGINE.DLL") || !strcmp(exe, "*\\DOTNETFX40*.EXE") ||
-        !strcmp(exe, "*\\MICROSOFT.NET\\FRAMEWORK\\*") || !strcmp(exe, "*\\MSCOREE.DLL")) return "WINXPSP3";   /* build 132 */
+        !strcmp(exe, "*\\MICROSOFT.NET\\FRAMEWORK\\*") || !strcmp(exe, "*\\MSCOREE.DLL") ||
+        !strcmp(exe, "*\\MICROSOFT.NET\\ASSEMBLY\\*")) return "WINXPSP3";   /* build 132, 144 */
     return "WINXP";
 }
 static void xul_rule(BOOL add)
@@ -1083,6 +1088,18 @@ int main(int argc, char **argv)
             }
             install_file(src, path);
         }
+        /* build 144: the same for KernelEx's wtsapi32.dll (.NET 4 WPF calls WTSRegisterSessionNotification).
+         * Original kept as WTSAPI32.ORG. */
+        join(src, g_srcdir, "wtsapi32.dll");
+        if (GetFileAttributesA(src) == 0xFFFFFFFF) LOG("  wtsapi32.dll not next to kexsetup.exe - KernelEx's wtsapi32.dll left as it is\n");
+        else {
+            char org[MAX_PATH];
+            join(path, g_kexdir, "wtsapi32.dll"); join(org, g_kexdir, "WTSAPI32.ORG");
+            if (GetFileAttributesA(org) == 0xFFFFFFFF && GetFileAttributesA(path) != 0xFFFFFFFF && !same_content(src, path)) {
+                if (CopyFileA(path, org, TRUE)) LOG("  saved    %s (KernelEx's own wtsapi32.dll)\n", org);
+            }
+            install_file(src, path);
+        }
         /* build 131: the same for KernelEx's userenv.dll + EnterCriticalPolicySection/LeaveCriticalPolicySection
          * (Google Chrome's standalone setup imports them statically). Original kept as USERENV.ORG. */
         join(src, g_srcdir, "userenv.dll");
@@ -1120,6 +1137,10 @@ int main(int argc, char **argv)
         }
         {   char org[MAX_PATH];                 /* build 140: KernelEx's own uxtheme.dll back */
             join(org, g_kexdir, "UXTHEME.ORG"); join(path, g_kexdir, "uxtheme.dll");
+            if (GetFileAttributesA(org) != 0xFFFFFFFF) install_file(org, path);
+        }
+        {   char org[MAX_PATH];                 /* build 144: KernelEx's own wtsapi32.dll back */
+            join(org, g_kexdir, "WTSAPI32.ORG"); join(path, g_kexdir, "wtsapi32.dll");
             if (GetFileAttributesA(org) != 0xFFFFFFFF) install_file(org, path);
         }
         {   char org[MAX_PATH];                 /* build 131: KernelEx's own userenv.dll back */

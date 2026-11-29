@@ -33,6 +33,7 @@ typedef struct _HWNDLIST
 } HWNDLIST, *PHWNDLIST;
 
 LIST_ENTRY RegisteredWindowListHead;
+static CRITICAL_SECTION RegisteredWindowLock;   /* KernelEx-NG build 144: the list is shared by all threads */
 
 BOOL fInitialized = FALSE;
 
@@ -53,6 +54,18 @@ static void debug_output(const char* func, const char* fmt, ...)
 
 static HMODULE WTSAPI32_hModule = 0;
 
+/* kexnt.dll's opinion of this process: 2 = a program KernelEx runs as NT (KexGateInfo) */
+static BOOL modern_program(void)
+{
+	typedef VOID (WINAPI *T_GI)(PDWORD, PDWORD);
+	HMODULE k = GetModuleHandleA("KEXNT.DLL");
+	T_GI f = k ? (T_GI)GetProcAddress(k, "KexGateInfo") : NULL;
+	DWORD state = 0, why = 0;
+	if (!f) return FALSE;
+	f(&state, &why);
+	return state == 2;
+}
+
 BOOL WINAPI DllMain (HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved)
 {
 	TRACE("%p,%lx,%p\n", hinstDLL, fdwReason, lpvReserved);
@@ -64,13 +77,17 @@ BOOL WINAPI DllMain (HINSTANCE hinstDLL, DWORD fdwReason, LPVOID lpvReserved)
 			OSVERSIONINFO osv;
 			osv.dwOSVersionInfoSize = sizeof(OSVERSIONINFO);
 			GetVersionEx(&osv);
-			if (osv.dwMajorVersion < 5)
+			/* KernelEx-NG (build 144): this DLL lives in the KernelEx folder, so KernelEx never resolves its imports and
+			 * GetVersionEx always says 4.10 here - also in programs KernelEx runs as NT (.NET 4 WPF's
+			 * WTSRegisterSessionNotification failed with ERROR_DLL_INIT_FAILED). Such a program loads it. */
+			if (osv.dwMajorVersion < 5 && !modern_program())
 				return FALSE;
 
 			if(!fInitialized)
 			{
 				fInitialized = TRUE;
 				InitializeListHead(&RegisteredWindowListHead);
+				InitializeCriticalSection(&RegisteredWindowLock);
 			}
 
 			DisableThreadLibraryCalls(hinstDLL);
@@ -334,7 +351,7 @@ BOOL WINAPI WTSQueryUserToken(ULONG SessionId, PHANDLE phToken)
  */
 BOOL WINAPI WTSRegisterSessionNotification(HWND hWnd, DWORD dwFlags)
 {
-	HWNDLIST hWndList;
+	PHWNDLIST hWndList;
 
 	if(dwFlags > NOTIFY_FOR_ALL_SESSIONS)
 	{
@@ -348,10 +365,19 @@ BOOL WINAPI WTSRegisterSessionNotification(HWND hWnd, DWORD dwFlags)
 		return FALSE;
 	}
 
-	hWndList.hWnd = hWnd;
+	/* KernelEx-NG build 144: the entry was a local variable, so the list kept a pointer into a dead stack frame and
+	 * WTSUnRegisterSessionNotification crashed walking it (.NET 4 WPF closing its window). */
+	hWndList = (PHWNDLIST)HeapAlloc(GetProcessHeap(), 0, sizeof(HWNDLIST));
+	if(!hWndList)
+	{
+		SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+		return FALSE;
+	}
+	hWndList->hWnd = hWnd;
 
-	InitializeListHead(&hWndList.ListEntry);
-	InsertTailList(&RegisteredWindowListHead, &hWndList.ListEntry);
+	EnterCriticalSection(&RegisteredWindowLock);
+	InsertTailList(&RegisteredWindowListHead, &hWndList->ListEntry);
+	LeaveCriticalSection(&RegisteredWindowLock);
 
 	return TRUE;
 }
@@ -378,6 +404,7 @@ BOOL WINAPI WTSUnRegisterSessionNotification(HWND hWnd)
 		return FALSE;
 	}
 
+	EnterCriticalSection(&RegisteredWindowLock);
 	for(WindowList = RegisteredWindowListHead.Flink; WindowList != &RegisteredWindowListHead; WindowList = WindowList->Flink)
 	{
 		hWndList = CONTAINING_RECORD(WindowList, HWNDLIST, ListEntry);
@@ -385,9 +412,12 @@ BOOL WINAPI WTSUnRegisterSessionNotification(HWND hWnd)
 		if(hWndList->hWnd == hWnd)
 		{
 			RemoveEntryList(&hWndList->ListEntry);
+			LeaveCriticalSection(&RegisteredWindowLock);
+			HeapFree(GetProcessHeap(), 0, hWndList);
 			return TRUE;
 		}
 	}
+	LeaveCriticalSection(&RegisteredWindowLock);
 
 	return TRUE;
 }

@@ -1,0 +1,4 @@
+/nologo /out:C:\T4\SOCKIOCP.EXE /t:exe
+/lib:"C:\WINDOWS\Microsoft.NET\Framework\v4.0.30319","C:\WINDOWS\Microsoft.NET\Framework\v4.0.30319\WPF"
+/r:System.ServiceModel.dll
+C:\T\T.cs C:\T\sockiocp.cs
