@@ -338,6 +338,21 @@ BOOL WINAPI WTSQueryUserConfigW(
 }
 
 /************************************************************
+ *                WTSSetUserConfigA/W  (WTSAPI32.@)
+ * build 145: delay-loaded by ASP.NET's webengine4.dll. No Terminal Services user configuration on Windows 98.
+ */
+BOOL WINAPI WTSSetUserConfigA(LPSTR pServerName, LPSTR pUserName, WTS_CONFIG_CLASS WTSConfigClass, LPSTR pBuffer, DWORD DataLength)
+{
+	SetLastError(ERROR_NOT_SUPPORTED);
+	return FALSE;
+}
+BOOL WINAPI WTSSetUserConfigW(LPWSTR pServerName, LPWSTR pUserName, WTS_CONFIG_CLASS WTSConfigClass, LPWSTR pBuffer, DWORD DataLength)
+{
+	SetLastError(ERROR_NOT_SUPPORTED);
+	return FALSE;
+}
+
+/************************************************************
  *                WTSQueryUserToken  (WTSAPI32.@)
  */
 BOOL WINAPI WTSQueryUserToken(ULONG SessionId, PHANDLE phToken)

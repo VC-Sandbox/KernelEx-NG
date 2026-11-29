@@ -164,3 +164,36 @@ BOOL KEXAPI kex_OpenThreadToken(HANDLE thread, DWORD access, BOOL as_self, PHAND
     if (token) *token = NULL;
     SetLastError(ERROR_NO_TOKEN); return FALSE;
 }
+
+/* build 145: Software Restriction Policies (SAFER). The .NET 4.8 clr.dll as the 4.8 setup patches it (netfx_Patch_x86.msp)
+ * imports SaferCreateLevel / SaferComputeTokenFromLevel / SaferCloseLevel statically - without them clr.dll does not
+ * load (LoadLibrary error 31, "linked to missing export ADVAPI32.DLL:SaferCloseLevel"; KEXIMP). Windows 98 has no
+ * tokens: every level computes to what the caller already has - with SAFER_TOKEN_NULL_IF_EQUAL (1) a NULL token
+ * ("same as yours"), otherwise the placeholder token the other token functions give. A level is a small tagged block. */
+#define KSAFER_TAG 0x4B534146UL   /* 'KSAF' */
+typedef struct { DWORD tag, scope, level; } KSAFER;
+BOOL KEXAPI kex_SaferCreateLevel(DWORD scope, DWORD level, DWORD flags, HANDLE *out, PVOID reserved)
+{
+    KSAFER *l;
+    (void)flags; (void)reserved;
+    if (!out || IsBadWritePtr(out, sizeof(*out))) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    if (!(l = (KSAFER *)LocalAlloc(LMEM_FIXED, sizeof(*l)))) { SetLastError(ERROR_NOT_ENOUGH_MEMORY); return FALSE; }
+    l->tag = KSAFER_TAG; l->scope = scope; l->level = level;
+    *out = (HANDLE)l;
+    return TRUE;
+}
+static BOOL safer_ok(HANDLE h) { KSAFER *l = (KSAFER *)h; return l && !IsBadReadPtr(l, sizeof(*l)) && l->tag == KSAFER_TAG; }
+BOOL KEXAPI kex_SaferComputeTokenFromLevel(HANDLE level, HANDLE in, PHANDLE out, DWORD flags, PVOID reserved)
+{
+    (void)in; (void)reserved;
+    if (!safer_ok(level)) { SetLastError(ERROR_INVALID_HANDLE); return FALSE; }
+    if (!out || IsBadWritePtr(out, sizeof(*out))) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    *out = (flags & 1) ? NULL : KEX_TOKEN_PLACEHOLDER;
+    return TRUE;
+}
+BOOL KEXAPI kex_SaferCloseLevel(HANDLE level)
+{
+    if (!safer_ok(level)) { SetLastError(ERROR_INVALID_HANDLE); return FALSE; }
+    ((KSAFER *)level)->tag = 0; LocalFree(level);
+    return TRUE;
+}

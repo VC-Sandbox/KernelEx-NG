@@ -1001,6 +1001,8 @@ static void apisets_remove(void)
  * 0x800B010A (CERT_E_CHAINING) and the setup stops. Added through CRYPT32 (no prompt for the local machine store);
  * only removed by /u if this setup added it. */
 #include "msroot2001.h"
+#include "msroot2010.h"
+#include "msroot2011.h"
 typedef void *(WINAPI *T_COS)(LPCSTR, DWORD, ULONG_PTR, DWORD, const void *);
 typedef BOOL (WINAPI *T_CAE)(void *, DWORD, const BYTE *, DWORD, DWORD, void **);
 typedef BOOL (WINAPI *T_CCS)(void *, DWORD);
@@ -1019,19 +1021,28 @@ static void root_cert(BOOL add)
     st = cos((LPCSTR)9, 0, 0, 2UL << 16, "ROOT");
     if (!st) { LOG("  cannot open the local machine ROOT store (%lu)\n", GetLastError()); return; }
     if (RegCreateKeyA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\KexNG", &ng) != ERROR_SUCCESS) ng = NULL;
-    if (add) {
-        if (cae(st, 1 /* X509_ASN_ENCODING */, g_msroot2001, sizeof(g_msroot2001), 1 /* CERT_STORE_ADD_NEW */, NULL)) {
-            LOG("  root certificate \"Microsoft Root Certificate Authority\" (2001) added to the trusted roots\n");
-            v = 1; if (ng) RegSetValueExA(ng, "AddedRootCert2001", 0, REG_DWORD, (BYTE *)&v, 4);
-        } else if (GetLastError() == 0x80092005UL /* CRYPT_E_EXISTS */) LOG("  root certificate \"Microsoft Root Certificate Authority\" already trusted\n");
-        else LOG("  root certificate not added (%08lx)\n", GetLastError());
-    } else if (ng && RegQueryValueExA(ng, "AddedRootCert2001", NULL, &t, (BYTE *)&v, &cb) == ERROR_SUCCESS && v == 1) {
-        T_CCC ccc = (T_CCC)GetProcAddress(c, "CertCreateCertificateContext"); T_CFC cfc = (T_CFC)GetProcAddress(c, "CertFindCertificateInStore");
-        T_CDC cdc = (T_CDC)GetProcAddress(c, "CertDeleteCertificateFromStore"); T_CFR cfr = (T_CFR)GetProcAddress(c, "CertFreeCertificateContext");
-        void *me = ccc ? ccc(1, g_msroot2001, sizeof(g_msroot2001)) : NULL, *f = (me && cfc) ? cfc(st, 1, 0, 0x000D0000UL /* CERT_FIND_EXISTING */, me, NULL) : NULL;
-        if (f && cdc && cdc(f)) LOG("  root certificate added by setup removed\n"); else LOG("  root certificate added by setup not found\n");
-        if (me && cfr) cfr(me);
-        RegDeleteValueA(ng, "AddedRootCert2001");
+    {   /* build 145: also the 2010 and 2011 roots (SHA-256 Authenticode + timestamps, kexnt authsha2_ext.c) */
+        static const struct { const char *name, *flag; const unsigned char *der; DWORD len; } roots[] = {
+            { "Microsoft Root Certificate Authority (2001)", "AddedRootCert2001", g_msroot2001, sizeof(g_msroot2001) },
+            { "Microsoft Root Certificate Authority 2010", "AddedRootCert2010", g_msroot2010, sizeof(g_msroot2010) },
+            { "Microsoft Root Certificate Authority 2011", "AddedRootCert2011", g_msroot2011, sizeof(g_msroot2011) } };
+        int i;
+        for (i = 0; i < (int)(sizeof(roots) / sizeof(roots[0])); i++) {
+            if (add) {
+                if (cae(st, 1 /* X509_ASN_ENCODING */, roots[i].der, roots[i].len, 1 /* CERT_STORE_ADD_NEW */, NULL)) {
+                    LOG("  root certificate \"%s\" added to the trusted roots\n", roots[i].name);
+                    v = 1; if (ng) RegSetValueExA(ng, roots[i].flag, 0, REG_DWORD, (BYTE *)&v, 4);
+                } else if (GetLastError() == 0x80092005UL /* CRYPT_E_EXISTS */) LOG("  root certificate \"%s\" already trusted\n", roots[i].name);
+                else LOG("  root certificate \"%s\" not added (%08lx)\n", roots[i].name, GetLastError());
+            } else if (ng && (cb = sizeof(v), RegQueryValueExA(ng, roots[i].flag, NULL, &t, (BYTE *)&v, &cb) == ERROR_SUCCESS) && v == 1) {
+                T_CCC ccc = (T_CCC)GetProcAddress(c, "CertCreateCertificateContext"); T_CFC cfc = (T_CFC)GetProcAddress(c, "CertFindCertificateInStore");
+                T_CDC cdc = (T_CDC)GetProcAddress(c, "CertDeleteCertificateFromStore"); T_CFR cfr = (T_CFR)GetProcAddress(c, "CertFreeCertificateContext");
+                void *me = ccc ? ccc(1, roots[i].der, roots[i].len) : NULL, *f = (me && cfc) ? cfc(st, 1, 0, 0x000D0000UL /* CERT_FIND_EXISTING */, me, NULL) : NULL;
+                if (f && cdc && cdc(f)) LOG("  root certificate \"%s\" added by setup removed\n", roots[i].name); else LOG("  root certificate \"%s\" added by setup not found\n", roots[i].name);
+                if (me && cfr) cfr(me);
+                RegDeleteValueA(ng, roots[i].flag);
+            }
+        }
     }
     if (ng) RegCloseKey(ng);
     ccs(st, 0);

@@ -229,6 +229,8 @@ bcrypt.dll BCryptCreateHash val:0xC0000225
 bcrypt.dll BCryptHashData val:0xC0000225
 bcrypt.dll BCryptFinishHash val:0xC0000225
 bcrypt.dll BCryptDestroyHash val:0xC0000225
+# build 145: delay import of the patched .NET 4.8 clr.dll
+bcrypt.dll BCryptGetProperty val:0xC00000BB
 propsys.dll PropVariantToString hr:80004001
 ncrypt.dll BCryptGenRandom custom
 ktmw32.dll CreateTransaction val:0xFFFFFFFF
@@ -299,3 +301,8 @@ prntvpt.dll PTReleaseMemory hr:0
 # build 144: .NET Framework 4.8 WPF (wpfgfx_v0400.dll) delay-loads D3DCompile; Windows 7 gets the DLL from update KB4019990
 # (delta-compressed, Vista+ only). Without the DLL the render thread died (c06d007e). The stub compiles nothing.
 d3dcompiler_47.dll D3DCompile hr:80004005:10,11
+# build 145: performance counter registration (ASP.NET's webengine4.dll delay-loads it); no NT perf registry: not supported
+loadperf.dll LoadPerfCounterTextStringsW@8 val:50
+loadperf.dll UnloadPerfCounterTextStringsW@8 val:50
+loadperf.dll LoadPerfCounterTextStringsA@8 val:50
+loadperf.dll UnloadPerfCounterTextStringsA@8 val:50

@@ -1,0 +1,32 @@
+/* d3dcompiler_47.rc - version resource of KernelEx-NG's D3DCompiler_47 stub (build 145).
+ * The .NET Framework 4.8 setup treats its Windows 7 update KB4019990 (D3DCompiler_47.dll, installed with dism.exe, which
+ * Windows 98 does not have) as present when %windir%\System\D3DCompiler_47.dll has a file version (ParameterInfo.xml
+ * IsPresent "D3DCompiler_Exist"). The stub states its own KernelEx-NG version; D3DCompile still returns E_FAIL. */
+#include <winver.h>
+VS_VERSION_INFO VERSIONINFO
+FILEVERSION 1,0,145,0
+PRODUCTVERSION 1,0,145,0
+FILEFLAGSMASK 0x3F
+FILEFLAGS 0
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_DLL
+FILESUBTYPE 0
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "CompanyName", "KernelEx-NG"
+            VALUE "FileDescription", "KernelEx-NG D3DCompiler_47 stub (no shader compiler - D3DCompile returns E_FAIL)"
+            VALUE "FileVersion", "1.0.145.0"
+            VALUE "InternalName", "d3dcompiler_47"
+            VALUE "OriginalFilename", "d3dcompiler_47.dll"
+            VALUE "ProductName", "KernelEx-NG"
+            VALUE "ProductVersion", "1.0.145.0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END

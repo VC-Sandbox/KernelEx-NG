@@ -17,7 +17,8 @@
  *   -> each patch's cabinet streams embedded under names unique to the patch -> the patch Media rows removed ->
  *   after the last patch, the files of each cabinet numbered in the cabinet's own order (later patches win for files
  *   several carry), one Media row per cabinet without a Source property.
- * The merged package (%WINDIR%\KEXMSI\<name>_kx98p.msi, kept for repair and removal) is installed without PATCH=.
+ * The merged package (%WINDIR%\KEXMSI\<name>_kx98p.msi, kept for repair and removal; beside the package when that
+ * one has an external cabinet - build 145) is installed without PATCH=.
  * MsiDetermineApplicablePatchesA/W report every patch as applicable, in the order given (the setup resolves the names). Only modern programs.
  */
 #define COBJMACROS
@@ -152,20 +153,64 @@ static int cab_names(const char *path, char *buf, int cb, char **names, int max)
     return n;
 }
 
+/* does the package keep files in a cabinet outside itself (a Media row whose Cabinet does not start with '#')? */
+static BOOL external_cab(const char *pkg)
+{
+    MH db, v, r; BOOL ext = FALSE;
+    if (M.odb(pkg, (LPCSTR)(ULONG_PTR)0 /* READONLY */, &db)) return FALSE;
+    if (!M.ov(db, "SELECT `Cabinet` FROM `Media`", &v)) {
+        if (!M.ve(v, 0))
+            while (!ext && !M.vf(v, &r)) {
+                char c[MAX_PATH]; DWORD n = sizeof(c);
+                if (!M.rgs(r, 1, c, &n) && c[0] && c[0] != '#') ext = TRUE;
+                M.ch(r);
+            }
+        M.vc(v); M.ch(v);
+    }
+    M.ch(db);
+    return ext;
+}
+
+/* where the merged package goes: %WINDIR%\KEXMSI (kept: everything is embedded, repair and removal work after the
+ * setup deleted its folder - .NET 3.5's netfx20a/netfx30a), but beside the package when that one keeps files in an
+ * external cabinet (the .NET 4.8 netfx_Full.mzz): Windows Installer looks for it next to the package it opens -
+ * build 145, error 1311 "Source file not found: ...\KEXMSI\netfx_full.mzz". Either place falls back to the other.
+ * Name <base>_kx98p.msi, base without the _kx98/_kx98p suffix conv_w or a previous pass added.
+ * beside = 1: the folder of pkg, 0: KEXMSI. FALSE if no name fits. */
+static BOOL kxp_name(const char *pkg, int beside, char *out)
+{
+    char base[MAX_PATH], *q, *dot; const char *b = rchr(pkg, '\\');
+    b = b ? b + 1 : pkg;
+    if (lstrlenA(b) >= MAX_PATH - 16) return FALSE;
+    lstrcpyA(base, b);
+    dot = rchr(base, '.'); if (dot && dot > base) *dot = 0;
+    for (q = chr(base, '_'); q; q = chr(q + 1, '_'))
+        if (!lstrcmpiA(q, "_kx98p") || !lstrcmpiA(q, "_kx98")) { *q = 0; break; }
+    if (beside) {
+        int dl = b - pkg;
+        if (!dl || dl + lstrlenA(base) + 12 >= MAX_PATH) return FALSE;
+        CopyMemory(out, pkg, dl); out[dl] = 0;
+    } else {
+        if (!GetWindowsDirectoryA(out, MAX_PATH - 40) || lstrlenA(out) + lstrlenA(base) + 20 >= MAX_PATH) return FALSE;
+        lstrcatA(out, "\\KEXMSI"); CreateDirectoryA(out, NULL); lstrcatA(out, "\\");
+    }
+    lstrcatA(out, base); lstrcatA(out, "_kx98p.msi");
+    return TRUE;
+}
+
 /* the merged package for pkg + patches; FALSE if it cannot be made */
 static BOOL merge(const char *pkg, char patches[][MAX_PATH], int np, char *out)
 {
-    MH db; UINT e; int i; char dir[MAX_PATH], *base, cab[MAX_PATH], tdir[MAX_PATH];
+    MH db; UINT e; int i; char cab[MAX_PATH], tdir[MAX_PATH];
     static char cabs[16][MAX_PATH]; int ncab = 0;
     /* one file per transform: MSI 2.0 keeps an applied .mst open until the database is closed, so writing the
      * next transform over it fails with STG_E_SHAREVIOLATION and only the first patch got merged (probe msslip) */
     static char msts[64][MAX_PATH]; int nmst = 0;
-    if (!GetWindowsDirectoryA(dir, MAX_PATH - 40)) return FALSE;
-    lstrcatA(dir, "\\KEXMSI"); CreateDirectoryA(dir, NULL);
-    base = rchr(pkg, '\\'); base = base ? base + 1 : (char *)pkg;
-    lstrcpyA(out, dir); lstrcatA(out, "\\"); lstrcatA(out, base);
-    {   char *dot = rchr(out, '.'); if (dot && dot > rchr(out, '\\')) *dot = 0; lstrcatA(out, "_kx98p.msi"); }
-    if (!CopyFileA(pkg, out, FALSE)) return FALSE;
+    {   int b = external_cab(pkg) ? 1 : 0;
+        if (!(kxp_name(pkg, b, out) && CopyFileA(pkg, out, FALSE)) && !(kxp_name(pkg, !b, out) && CopyFileA(pkg, out, FALSE)))
+            return FALSE;
+        kex_crashnote("MSI 3 patches: merged package placed (1 = beside the package for its external cabinet, 0 = KEXMSI)", (DWORD)b, 0, 0, 0);
+    }
     SetFileAttributesA(out, FILE_ATTRIBUTE_NORMAL);
     if (!GetTempPathA(MAX_PATH, tdir)) return FALSE;
     if ((e = M.odb(out, (LPCSTR)(ULONG_PTR)1 /* TRANSACT */, &db))) { kex_crashnote("MSI 3 patches: cannot open the package copy (error)", e, 0, 0, 0); return FALSE; }
@@ -276,21 +321,10 @@ BOOL kex_slip_install(LPCWSTR pkg, LPCWSTR cmd, WCHAR *newpkg, WCHAR **newcmd)
         /* No PATCH= in cmd: if we already merged this package for a previous call, reuse the existing
          * kx98p so the registered package name stays consistent (avoids error 1316 on second-pass
          * installs where the chain installer calls without PATCH= but MSI expects the kx98p name). */
-        char dir[MAX_PATH], base[MAX_PATH], kxp[MAX_PATH]; const char *b; char *dot, *q;
+        char kxp[MAX_PATH];
         if (!WideCharToMultiByte(CP_ACP, 0, pkg, -1, apkg, MAX_PATH, NULL, NULL)) return FALSE;
-        if (!GetWindowsDirectoryA(dir, MAX_PATH - 40)) return FALSE;
-        lstrcatA(dir, "\\KEXMSI");
-        b = rchr(apkg, '\\'); b = b ? b + 1 : apkg;
-        lstrcpyA(base, b);
-        dot = rchr(base, '.'); if (dot && dot > base) *dot = 0;
-        /* strip _kx98p/_kx98 suffix that conv_w or a previous pass may have added */
-        q = chr(base, '_');
-        while (q) {
-            if (!lstrcmpiA(q, "_kx98p") || !lstrcmpiA(q, "_kx98")) { *q = 0; break; }
-            q = chr(q + 1, '_');
-        }
-        lstrcpyA(kxp, dir); lstrcatA(kxp, "\\"); lstrcatA(kxp, base); lstrcatA(kxp, "_kx98p.msi");
-        if (GetFileAttributesA(kxp) == INVALID_FILE_ATTRIBUTES) return FALSE;
+        if (!(kxp_name(apkg, 1, kxp) && GetFileAttributesA(kxp) != INVALID_FILE_ATTRIBUTES) &&
+            !(kxp_name(apkg, 0, kxp) && GetFileAttributesA(kxp) != INVALID_FILE_ATTRIBUTES)) return FALSE;
         if (!(nc = (WCHAR *)HeapAlloc(GetProcessHeap(), 0, (lstrlenW(cmd) + 1) * sizeof(WCHAR)))) return FALSE;
         lstrcpyW(nc, cmd);
         MultiByteToWideChar(CP_ACP, 0, kxp, -1, newpkg, MAX_PATH);

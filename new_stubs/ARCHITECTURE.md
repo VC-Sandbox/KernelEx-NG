@@ -467,6 +467,63 @@ fmap.cs, d3dnet.cs + d3dp.c (Direct3D 9 from .NET vs a Windows 98 program).
 Results: WPFSTEP 13/14, WPF 4/5 (window with animation/binding, XAML, layout, fonts), XPS 3/4, CORE20 25/25, WCF 6/6.
 Open: WindowsCodecs (WIC) for RenderTargetBitmap/encoders; LocalPrintServer "parameter is incorrect"; WF.
 
+## Build 145 - the .NET Framework 4.8 offline installer installs
+
+NDP48-x86-x64-AllOS-ENU.exe /q now installs end to end on Windows 98 SE ("Final Result: Installation completed
+successfully", Release 528049) and the installed 4.8 passes the .NET suite. Each step proven, each fixed:
+- Setup.exe 5100 / IronMan::CInvalidXmlException: crashlog_ext now writes one line per C++ throw (type of the ThrowInfo's
+  first catchable type + the strings the object points to). That showed the blockers of ParameterInfo.xml one by one:
+  security-descriptor functions (nt61_ext: AddAce, GetAclInformation classes 1/2, MakeAbsoluteSD) and the Windows
+  Installer service (stubfix_ext: OpenService("MSIServer") gives a handle; QueryServiceStatus(Ex), QueryServiceConfigW,
+  StartService, ControlService, ChangeServiceConfigW answer for it - Windows Installer 2.0 is no service on 98).
+- Authenticode with SHA-256 (authsha2_ext.c, new): Windows 98's WINTRUST/CRYPT32 know no SHA-256, so every item of the
+  package failed its signature check. When WinVerifyTrust(WINTRUST_ACTION_GENERIC_VERIFY_V2, a file) fails, kexnt
+  verifies the file itself, completely: the Authenticode digest of PE files (all bytes but CheckSum, the certificate
+  directory entry and table), cabinets (the reserved-area rules) and MSI/MSP compound files (MsiDigitalSignatureEx
+  pre-hash + every stream in name order, storages' CLSIDs; read directly - 4.8's packages use 4 KB sectors that 98's
+  OLE32 cannot open); the PKCS#7 SignedData (messageDigest, RSA PKCS#1 v1.5 signature over the authenticated
+  attributes, SHA-1/SHA-256); the certificate chain up to a root that is in the ROOT store (each signature checked,
+  validity at the signing time, code-signing / time-stamping EKU); the RFC 3161 timestamp (imprint = hash of the
+  signature, its own chain). Only a fully verified file is approved: the state handle then answers
+  WTHelperProvDataFromStateData / WTHelperGetProvSignerFromChain with a real chain context (CertCreateCertificateContext
+  certificates) and CertVerifyCertificateChainPolicy (BASE / AUTHENTICODE / Microsoft root) for that chain. A changed
+  byte (tested: EXE and MSI) fails; unsigned files keep TRUST_E_NOSIGNATURE. KEXSETUP adds the public Microsoft Root
+  Certificate Authority 2010 and 2011 certificates to the ROOT store (tests/msroot2010.h, msroot2011.h, thumbprints
+  checked; removed at uninstall if KEXSETUP added them).
+- PATCH= merge (slip_ext, build 132) error 1642: the 4 KB-sector package and patch are converted first, then merged.
+- KB4019990 step (dism.exe): skipped by the setup when %windir%\System\D3DCompiler_47.dll has a version resource -
+  the build 144 stub now has one (stubs/d3dcompiler_47.rc, "KernelEx-NG D3DCompiler_47 stub").
+- Error 1311 "Source file not found: C:\WINDOWS\KEXMSI\netfx_full.mzz": the merged package went to %WINDIR%\KEXMSI,
+  but 4.8's netfx_Full_x86.msi keeps its files in an external cabinet next to it. A package with an external cabinet
+  (a Media row whose Cabinet does not start with '#') is now merged beside itself; fully embedded ones (.NET 3.5)
+  stay in KEXMSI.
+- aspnet_regiis.exe crash (dialog during install and removal): crashlog_ext names the import of a delay-load failure
+  (c06d007e/c06d007f carry a DelayLoadInfo): NETAPI32 NetServerGetInfo, then NetUserModalsGet. gpa.c over all of
+  webengine4.dll's delay imports listed the rest. Added: NetServerGetInfo (levels 100/101 for this computer: NT
+  platform id, workstation), NetUserModalsGet/NetUserAdd/NetUserDel/NetUserSetInfo/NetUserChangePassword/
+  NetLocalGroupAdd|DelMembers/DsEnumerateDomainTrustsW (ERROR_NOT_SUPPORTED: no NT account database),
+  LsaRemoveAccountRights, WTSSetUserConfigA/W (wtsapi32), a loadperf.dll stub (Load/UnloadPerfCounterTextStrings:
+  ERROR_NOT_SUPPORTED). aspnet_regiis -ir now finishes (exit 0); its log lists the parts 98 cannot have (ASPNET account,
+  services through SetupAPI, performance counters, WMI).
+- NetApiBufferFree frees only buffers kexnt handed out (tagged).
+- The patched runtime: the real setup installs netfx_Full_x86.msi WITH netfx_Patch_x86.msp (the build 144 test install
+  had used the bare MSI). The patched clr.dll imports ADVAPI32 SaferCreateLevel / SaferComputeTokenFromLevel /
+  SaferCloseLevel - without them clr.dll did not load at all (LoadLibrary error 31; every .NET 4 program exited
+  8007001f; KEXIMP under the Framework's WINXPSP3 mode lists it). nttoken_ext.c: tagged level handles; the computed
+  token is NULL with SAFER_TOKEN_NULL_IF_EQUAL, else the placeholder token (98 has no tokens). bcrypt stub:
+  BCryptGetProperty (STATUS_NOT_SUPPORTED). Harness lesson: runtests.sh now deletes each test's log first - it had
+  reported the previous run's logs as passes.
+Results: NDP48.EXE /q after a full removal -> "Installation completed successfully", Release 528049; .NET 4.8 suite
+108/108 (exit codes 0, fresh logs), .NET 3.5 unchanged, kextest 849/0 (Trace off).
+OPEN (not solved in 145, evidence kept):
+- ngen.exe <-> mscorsvw.exe: with the patched runtime the setup's native-image step stops: ngen waits in its COM call,
+  mscorsvw's main thread serves it inside clr.dll in a timed wait that keeps timing out (KEXHANG_ngen/mscorsvw.LOG;
+  the VM is idle). Ending ngen.exe (Ctrl+Alt+Del) lets the setup finish successfully; programs run (JIT, no native
+  images).
+- aspnet_regiis -u during removal runs for minutes (first-chance HRException 0x80070485 from CLR probing WinRT apisets
+  on every JIT); ending it lets the removal finish.
+- kextest with Trace=1 froze the VM twice while loading its second kexnt.dll copy; with Trace=0 it passes.
+
 ## Build 144 - .NET Framework 4.0 and 4.8
 
 .NET 4.0 (installed earlier) failed most of the suite (probes/dotnet built with the v4 compiler: probes/dotnet/v40/*.RSP,

@@ -244,6 +244,10 @@ AddConditionalAce ADVAPI32
 AddMandatoryAce ADVAPI32
 ImpersonateAnonymousToken ADVAPI32
 LsaAddAccountRights ADVAPI32
+LsaRemoveAccountRights ADVAPI32
+SaferCreateLevel ADVAPI32
+SaferComputeTokenFromLevel ADVAPI32
+SaferCloseLevel ADVAPI32
 RegDeleteKeyExA ADVAPI32
 RegDeleteKeyExW ADVAPI32
 RegGetValueA ADVAPI32
@@ -333,6 +337,15 @@ NetGetAadJoinInformation NETAPI32
 NetFreeAadJoinInformation NETAPI32
 NetUserGetInfo NETAPI32
 NetWkstaGetInfo NETAPI32
+NetServerGetInfo NETAPI32
+NetUserModalsGet NETAPI32
+NetUserAdd NETAPI32
+NetUserDel NETAPI32
+NetUserSetInfo NETAPI32
+NetUserChangePassword NETAPI32
+NetLocalGroupAddMembers NETAPI32
+NetLocalGroupDelMembers NETAPI32
+DsEnumerateDomainTrustsW NETAPI32
 AcquireCredentialsHandleW SECUR32
 InitializeSecurityContextW SECUR32
 QueryContextAttributesW SECUR32
@@ -2291,3 +2304,6 @@ StartServiceW ADVAPI32
 StartServiceA ADVAPI32
 ControlService ADVAPI32
 ChangeServiceConfigW ADVAPI32
+WTHelperProvDataFromStateData WINTRUST
+WTHelperGetProvSignerFromChain WINTRUST
+CertVerifyCertificateChainPolicy CRYPT32

@@ -1,0 +1,765 @@
+/*
+ * authsha2_ext.c - Authenticode signatures with SHA-256 (build 145).
+ *
+ * Windows 98's CryptoAPI predates SHA-2: WinVerifyTrust fails on files signed with SHA-256 (0x8009200D), and the .NET
+ * Framework 4.8 setup refused every file of its own package ("SetupUtility.exe ... failed authentication"). When Windows'
+ * own WinVerifyTrust has failed for a file (msicompat_ext.c kex_WinVerifyTrust calls kex_ac_verify_file), this file checks
+ * the signature completely and independently:
+ *   1. the file's digest, for the three formats the package uses (rules confirmed against the package's own files):
+ *        PE (EXE/DLL)  all bytes except the CheckSum field, the certificate-table directory entry and the table itself
+ *        cabinet       bytes 0-3, 8-33 and 56 up to the signature (it skips reserved1, iCabinet and the header fields
+ *                      that hold the signature's position)
+ *        MSI / MSP     the MsiDigitalSignatureEx pre-hash (itself checked: names, sizes / class IDs, state bits and
+ *                      times of every entry), then every stream (sorted by UTF-16 name bytes, storages recursively)
+ *                      and each storage's class ID after its children; the signature streams are left out
+ *      equals the digest in the signature's SpcIndirectDataContent;
+ *   2. the signer's messageDigest equals the hash of that content, and the signer's RSA signature over its
+ *      authenticated attributes is valid (PKCS #1 v1.5, SHA-256 or SHA-1);
+ *   3. an RFC 3161 timestamp, when present: its token's imprint is the hash of the signature, the token's signature is
+ *      valid and its certificate chains to a trusted root; the signing time is then the timestamp's;
+ *   4. the signer certificate chains (each certificate's signature checked, each valid at that time, the leaf usable
+ *      for code signing) to a certificate in the machine's ROOT store - trust comes only from that store.
+ * Anything unexpected (other digest, other format, malformed data) gives "not verified" and Windows' answer stands.
+ * Only RSA, SHA-1/SHA-256. No revocation checks (Windows 98 has none for these either).
+ */
+#include "kexnt_common.h"
+
+void kex_trace(const char *what, DWORD a, DWORD b, DWORD c, DWORD d);
+
+/* ================================================================ hashes */
+typedef struct { DWORD h[8]; DWORD lo, hi; BYTE buf[64]; DWORD n; int alg; } HC;   /* alg 1 SHA-1, 2 SHA-256 */
+#define ROR(x, n) (((x) >> (n)) | ((x) << (32 - (n))))
+#define ROL(x, n) (((x) << (n)) | ((x) >> (32 - (n))))
+static const DWORD K256[64] = {
+    0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,
+    0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
+    0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,
+    0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
+    0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,
+    0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2 };
+static DWORD be32(const BYTE *p) { return ((DWORD)p[0] << 24) | ((DWORD)p[1] << 16) | ((DWORD)p[2] << 8) | p[3]; }
+static void blk(HC *c, const BYTE *p)
+{
+    DWORD w[80], a, b, cc, d, e, f, g, h, t1, t2; int i;
+    if (c->alg == 2) {
+        for (i = 0; i < 16; i++) w[i] = be32(p + 4 * i);
+        for (i = 16; i < 64; i++) w[i] = (ROR(w[i-2], 17) ^ ROR(w[i-2], 19) ^ (w[i-2] >> 10)) + w[i-7] + (ROR(w[i-15], 7) ^ ROR(w[i-15], 18) ^ (w[i-15] >> 3)) + w[i-16];
+        a = c->h[0]; b = c->h[1]; cc = c->h[2]; d = c->h[3]; e = c->h[4]; f = c->h[5]; g = c->h[6]; h = c->h[7];
+        for (i = 0; i < 64; i++) {
+            t1 = h + (ROR(e, 6) ^ ROR(e, 11) ^ ROR(e, 25)) + ((e & f) ^ (~e & g)) + K256[i] + w[i];
+            t2 = (ROR(a, 2) ^ ROR(a, 13) ^ ROR(a, 22)) + ((a & b) ^ (a & cc) ^ (b & cc));
+            h = g; g = f; f = e; e = d + t1; d = cc; cc = b; b = a; a = t1 + t2;
+        }
+        c->h[0] += a; c->h[1] += b; c->h[2] += cc; c->h[3] += d; c->h[4] += e; c->h[5] += f; c->h[6] += g; c->h[7] += h;
+    } else {
+        for (i = 0; i < 16; i++) w[i] = be32(p + 4 * i);
+        for (i = 16; i < 80; i++) w[i] = ROL(w[i-3] ^ w[i-8] ^ w[i-14] ^ w[i-16], 1);
+        a = c->h[0]; b = c->h[1]; cc = c->h[2]; d = c->h[3]; e = c->h[4];
+        for (i = 0; i < 80; i++) {
+            if (i < 20) f = ((b & cc) | (~b & d)) + 0x5A827999; else if (i < 40) f = (b ^ cc ^ d) + 0x6ED9EBA1;
+            else if (i < 60) f = ((b & cc) | (b & d) | (cc & d)) + 0x8F1BBCDC; else f = (b ^ cc ^ d) + 0xCA62C1D6;
+            t1 = ROL(a, 5) + f + e + w[i]; e = d; d = cc; cc = ROL(b, 30); b = a; a = t1;
+        }
+        c->h[0] += a; c->h[1] += b; c->h[2] += cc; c->h[3] += d; c->h[4] += e;
+    }
+}
+static void hinit(HC *c, int alg)
+{
+    static const DWORD i2[8] = { 0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19 };
+    static const DWORD i1[5] = { 0x67452301,0xEFCDAB89,0x98BADCFE,0x10325476,0xC3D2E1F0 };
+    memset(c, 0, sizeof(*c)); c->alg = alg; memcpy(c->h, alg == 2 ? i2 : i1, alg == 2 ? 32 : 20);
+}
+static void hupd(HC *c, const BYTE *p, DWORD n)
+{
+    DWORD l = c->lo; c->lo += n << 3; if (c->lo < l) c->hi++; c->hi += n >> 29;
+    if (c->n) { DWORD k = 64 - c->n; if (k > n) k = n; memcpy(c->buf + c->n, p, k); c->n += k; p += k; n -= k; if (c->n == 64) { blk(c, c->buf); c->n = 0; } }
+    while (n >= 64) { blk(c, p); p += 64; n -= 64; }
+    if (n) { memcpy(c->buf, p, n); c->n = n; }
+}
+static int hfin(HC *c, BYTE *out)
+{
+    BYTE pad[72]; DWORD hi = c->hi, lo = c->lo, pl = (c->n < 56) ? 56 - c->n : 120 - c->n; int i, words = c->alg == 2 ? 8 : 5;
+    memset(pad, 0, sizeof pad); pad[0] = 0x80; hupd(c, pad, pl);
+    pad[0] = (BYTE)(hi >> 24); pad[1] = (BYTE)(hi >> 16); pad[2] = (BYTE)(hi >> 8); pad[3] = (BYTE)hi;
+    pad[4] = (BYTE)(lo >> 24); pad[5] = (BYTE)(lo >> 16); pad[6] = (BYTE)(lo >> 8); pad[7] = (BYTE)lo; hupd(c, pad, 8);
+    for (i = 0; i < words; i++) { out[4*i] = (BYTE)(c->h[i] >> 24); out[4*i+1] = (BYTE)(c->h[i] >> 16); out[4*i+2] = (BYTE)(c->h[i] >> 8); out[4*i+3] = (BYTE)c->h[i]; }
+    return words * 4;
+}
+static int hash_of(int alg, const BYTE *p, DWORD n, BYTE *out) { HC c; hinit(&c, alg); hupd(&c, p, n); return hfin(&c, out); }
+
+/* ================================================================ DER */
+typedef struct { BYTE t; DWORD s, cs, ce; } NODE;      /* tag, start of TLV, content start/end (absolute in the buffer) */
+static int der_at(const BYTE *b, DWORD n, DWORD i, NODE *o)
+{
+    DWORD l, j = i + 2, k;
+    if (i + 2 > n) return 0;
+    o->t = b[i]; l = b[i + 1];
+    if (l & 0x80) {
+        k = l & 0x7f; if (k < 1 || k > 4 || j + k > n) return 0;
+        for (l = 0; k--; j++) l = (l << 8) | b[j];
+    }
+    if (l > n - j) return 0;
+    o->s = i; o->cs = j; o->ce = j + l; return 1;
+}
+static int kids(const BYTE *b, DWORD n, const NODE *p, NODE *o, int max)
+{
+    DWORD i = p->cs; int c = 0;
+    while (i < p->ce && c < max) { if (!der_at(b, p->ce, i, &o[c])) return -1; i = o[c].ce; c++; }
+    return (i == p->ce) ? c : -1;
+}
+static int is_oid(const BYTE *b, const NODE *x, const char *hex)   /* hex = DER content of the OID */
+{
+    DWORD n = (DWORD)lstrlenA(hex) / 2, i;
+    if (x->t != 0x06 || x->ce - x->cs != n) return 0;
+    for (i = 0; i < n; i++) {
+        int hv = (hex[2*i] <= '9' ? hex[2*i] - '0' : hex[2*i] - 'a' + 10) * 16 + (hex[2*i+1] <= '9' ? hex[2*i+1] - '0' : hex[2*i+1] - 'a' + 10);
+        if (b[x->cs + i] != (BYTE)hv) return 0;
+    }
+    return 1;
+}
+#define O_SHA256 "608648016503040201"
+#define O_SHA1   "2b0e03021a"
+#define O_RSA256 "2a864886f70d01010b"
+#define O_RSA1   "2a864886f70d010105"
+#define O_MSGDIG "2a864886f70d010904"
+#define O_EKU    "551d25"
+#define O_CODESIGN "2b06010505070303"
+#define O_TIMESTAMPING "2b06010505070308"
+static int dig_alg(const BYTE *b, const NODE *algseq, DWORD n)   /* AlgorithmIdentifier -> 1 SHA-1, 2 SHA-256, 0 other */
+{
+    NODE k[2];
+    if (kids(b, n, algseq, k, 2) < 1) return 0;
+    if (is_oid(b, &k[0], O_SHA256)) return 2;
+    if (is_oid(b, &k[0], O_SHA1)) return 1;
+    return 0;
+}
+static int sig_alg(const BYTE *b, const NODE *algseq, DWORD n)
+{
+    NODE k[2];
+    if (kids(b, n, algseq, k, 2) < 1) return 0;
+    if (is_oid(b, &k[0], O_RSA256)) return 2;
+    if (is_oid(b, &k[0], O_RSA1)) return 1;
+    return 0;
+}
+
+/* ================================================================ RSA (PKCS #1 v1.5 verification) */
+#define BNMAX 256                                         /* 8192-bit moduli at most */
+typedef struct { DWORD v[BNMAX]; int k; } BN;
+static void bn_from(BN *x, const BYTE *p, DWORD n, int k)
+{
+    DWORD i; memset(x->v, 0, sizeof x->v); x->k = k;
+    for (i = 0; i < n; i++) { DWORD bit = (n - 1 - i) * 8; if (bit / 32 < BNMAX) x->v[bit / 32] |= (DWORD)p[i] << (bit % 32); }
+}
+static int bn_cmp(const DWORD *a, const DWORD *b, int k) { int i; for (i = k - 1; i >= 0; i--) if (a[i] != b[i]) return a[i] > b[i] ? 1 : -1; return 0; }
+static void bn_sub(DWORD *a, const DWORD *b, int k) { int i; unsigned long long br = 0; for (i = 0; i < k; i++) { unsigned long long d = (unsigned long long)a[i] - b[i] - br; a[i] = (DWORD)d; br = (d >> 63) & 1; } }
+/* r = a*b*R^-1 mod n (CIOS) */
+static void mont(DWORD *r, const DWORD *a, const DWORD *b, const DWORD *n, int k, DWORD n0)
+{
+    DWORD t[BNMAX + 2]; int i, j;
+    memset(t, 0, sizeof(DWORD) * (k + 2));
+    for (i = 0; i < k; i++) {
+        unsigned long long c = 0; DWORD m;
+        for (j = 0; j < k; j++) { c += (unsigned long long)a[j] * b[i] + t[j]; t[j] = (DWORD)c; c >>= 32; }
+        c += t[k]; t[k] = (DWORD)c; t[k+1] = (DWORD)(c >> 32);
+        m = t[0] * n0; c = (unsigned long long)m * n[0] + t[0]; c >>= 32;
+        for (j = 1; j < k; j++) { c += (unsigned long long)m * n[j] + t[j]; t[j-1] = (DWORD)c; c >>= 32; }
+        c += t[k]; t[k-1] = (DWORD)c; c >>= 32; t[k] = t[k+1] + (DWORD)c; t[k+1] = 0;
+    }
+    if (t[k] || bn_cmp(t, n, k) >= 0) bn_sub(t, n, k);
+    memcpy(r, t, sizeof(DWORD) * k);
+}
+static const BYTE DI256[19] = { 0x30,0x31,0x30,0x0d,0x06,0x09,0x60,0x86,0x48,0x01,0x65,0x03,0x04,0x02,0x01,0x05,0x00,0x04,0x20 };
+static const BYTE DI1[15] = { 0x30,0x21,0x30,0x09,0x06,0x05,0x2b,0x0e,0x03,0x02,0x1a,0x05,0x00,0x04,0x14 };
+/* modulus n, exponent e (big-endian bytes), signature s; digest of alg (1/2) */
+static int rsa_verify(const BYTE *nb, DWORD nl, const BYTE *eb, DWORD el, const BYTE *sg, DWORD sl, int alg, const BYTE *dg)
+{
+    static BN N, S, X, R2, T; BYTE *em; DWORD n0, x; int k, i, bits, top, ok = 0, dl = alg == 2 ? 32 : 20; DWORD ebytes;
+    const BYTE *di = alg == 2 ? DI256 : DI1; int dil = alg == 2 ? 19 : 15;
+    static volatile LONG lk; kex_spin_acquire(&lk);
+    while (nl && !*nb) { nb++; nl--; }
+    while (sl > nl && !*sg) { sg++; sl--; }
+    if (!nl || nl > BNMAX * 4 || nl < 128 || sl > nl || el > 8) goto out;
+    k = (int)((nl + 3) / 4);
+    bn_from(&N, nb, nl, k); bn_from(&S, sg, sl, k);
+    if (!(N.v[0] & 1) || bn_cmp(S.v, N.v, k) >= 0) goto out;
+    x = N.v[0]; n0 = x; for (i = 0; i < 5; i++) n0 *= 2 - x * n0; n0 = (DWORD)-(long)n0;     /* -n^-1 mod 2^32 */
+    memset(R2.v, 0, sizeof R2.v); R2.v[0] = 1;                                             /* R^2 mod n by doubling */
+    for (i = 0; i < 64 * k; i++) {
+        DWORD c = 0; int j; for (j = 0; j < k; j++) { DWORD nv = (R2.v[j] << 1) | c; c = R2.v[j] >> 31; R2.v[j] = nv; }
+        if (c || bn_cmp(R2.v, N.v, k) >= 0) bn_sub(R2.v, N.v, k);
+    }
+    mont(X.v, S.v, R2.v, N.v, k, n0);                                                     /* s in Montgomery form */
+    memcpy(T.v, X.v, sizeof(DWORD) * k);
+    ebytes = el; bits = 0; top = -1;
+    { unsigned long long ev = 0; DWORD q; for (q = 0; q < ebytes; q++) ev = (ev << 8) | eb[q];
+      for (i = 63; i >= 0; i--) if ((ev >> i) & 1) { top = i; break; }
+      if (top < 0) goto out;
+      for (i = top - 1; i >= 0; i--) { mont(T.v, T.v, T.v, N.v, k, n0); if ((ev >> i) & 1) mont(T.v, T.v, X.v, N.v, k, n0); bits++; } }
+    memset(X.v, 0, sizeof(DWORD) * k); X.v[0] = 1; mont(T.v, T.v, X.v, N.v, k, n0);       /* out of Montgomery form */
+    if (!(em = (BYTE *)HeapAlloc(GetProcessHeap(), 0, nl))) goto out;
+    for (i = 0; i < (int)nl; i++) { DWORD bit = (nl - 1 - i) * 8; em[i] = (BYTE)(T.v[bit / 32] >> (bit % 32)); }
+    i = 2;
+    if (em[0] == 0 && em[1] == 1) {
+        while (i < (int)nl && em[i] == 0xff) i++;
+        if (i >= 10 && i < (int)nl && em[i] == 0 && (int)nl - i - 1 == dil + dl && !memcmp(em + i + 1, di, dil) && !memcmp(em + i + 1 + dil, dg, dl)) ok = 1;
+    }
+    HeapFree(GetProcessHeap(), 0, em);
+out:
+    InterlockedExchange((LONG *)&lk, 0);
+    return ok;
+}
+
+/* ================================================================ certificates */
+typedef struct {
+    const BYTE *d; DWORD n;
+    NODE tbs; int salg; const BYTE *sig; DWORD sigl;
+    const BYTE *serial; DWORD seriall, ser_s; const BYTE *issuer; DWORD issl; const BYTE *subject; DWORD subl;
+    char nb[15], na[15];
+    const BYTE *mod; DWORD modl; const BYTE *ex; DWORD exl;
+    int has_eku, eku_cs, eku_ts;
+} CERTK;
+static void tm14(const BYTE *b, const NODE *x, char *o)   /* UTCTime / GeneralizedTime -> "YYYYMMDDHHMMSS" */
+{
+    DWORD l = x->ce - x->cs; const BYTE *p = b + x->cs; int i;
+    memset(o, '0', 14); o[14] = 0;
+    if (x->t == 0x17 && l >= 12) { o[0] = (p[0] >= '5') ? '1' : '2'; o[1] = (p[0] >= '5') ? '9' : '0'; for (i = 0; i < 12; i++) o[2 + i] = p[i]; }
+    else if (x->t == 0x18 && l >= 14) for (i = 0; i < 14; i++) o[i] = p[i];
+}
+static int cert_parse(const BYTE *d, DWORD n, CERTK *c)
+{
+    NODE top, t[3], f[12], v[2], spki[2], rk[2], seq; int nf, k, i;
+    memset(c, 0, sizeof(*c)); c->d = d; c->n = n;
+    if (!der_at(d, n, 0, &top) || top.t != 0x30 || kids(d, n, &top, t, 3) != 3) return 0;
+    c->tbs = t[0]; c->salg = sig_alg(d, &t[1], n);
+    if (t[2].t != 0x03 || t[2].ce <= t[2].cs + 1) return 0;
+    c->sig = d + t[2].cs + 1; c->sigl = t[2].ce - t[2].cs - 1;
+    if ((nf = kids(d, n, &t[0], f, 12)) < 6) return 0;
+    k = (f[0].t == 0xa0) ? 1 : 0;
+    if (nf < k + 6) return 0;
+    c->serial = d + f[k].cs; c->seriall = f[k].ce - f[k].cs;
+    c->issuer = d + f[k+2].s; c->issl = f[k+2].ce - f[k+2].s;
+    if (kids(d, n, &f[k+3], v, 2) != 2) return 0;
+    tm14(d, &v[0], c->nb); tm14(d, &v[1], c->na);
+    c->subject = d + f[k+4].s; c->subl = f[k+4].ce - f[k+4].s;
+    if (kids(d, n, &f[k+5], spki, 2) != 2 || spki[1].t != 0x03) return 0;
+    if (!der_at(d, spki[1].ce, spki[1].cs + 1, &seq) || seq.t != 0x30 || kids(d, n, &seq, rk, 2) != 2) return 0;
+    c->mod = d + rk[0].cs; c->modl = rk[0].ce - rk[0].cs; c->ex = d + rk[1].cs; c->exl = rk[1].ce - rk[1].cs;
+    for (i = k + 6; i < nf; i++) {
+        NODE exts, e[24], p[3], ek, eo[16]; int ne, j, np, no, q;
+        if (f[i].t != 0xa3 || !der_at(d, f[i].ce, f[i].cs, &exts) || (ne = kids(d, n, &exts, e, 24)) < 0) continue;
+        for (j = 0; j < ne; j++) {
+            if ((np = kids(d, n, &e[j], p, 3)) < 2 || !is_oid(d, &p[0], O_EKU)) continue;
+            if (!der_at(d, p[np-1].ce, p[np-1].cs, &ek) || (no = kids(d, n, &ek, eo, 16)) < 0) continue;
+            c->has_eku = 1;
+            for (q = 0; q < no; q++) { if (is_oid(d, &eo[q], O_CODESIGN)) c->eku_cs = 1; if (is_oid(d, &eo[q], O_TIMESTAMPING)) c->eku_ts = 1; }
+        }
+    }
+    return 1;
+}
+static int cert_signed_by(const CERTK *c, const CERTK *iss)
+{
+    BYTE h[32];
+    if (!c->salg) return 0;
+    hash_of(c->salg, c->d + c->tbs.s, c->tbs.ce - c->tbs.s, h);
+    return rsa_verify(iss->mod, iss->modl, iss->ex, iss->exl, c->sig, c->sigl, c->salg, h);
+}
+static int same(const BYTE *a, DWORD al, const BYTE *b, DWORD bl) { return al == bl && !memcmp(a, b, al); }
+
+static int g_rootcopy;
+static void path_add(const BYTE *d, DWORD l);
+/* trusted roots: the machine's ROOT store (CRYPT32, loaded on demand) */
+typedef void *(WINAPI *T_COSS)(ULONG_PTR, LPCSTR);
+typedef const void *(WINAPI *T_CECS)(void *, const void *);
+typedef BOOL (WINAPI *T_CCS)(void *, DWORD);
+static int root_for(const BYTE *issuer, DWORD issl, const CERTK *child)
+{
+    T_COSS os = (T_COSS)(void *)kex_sysproc("CRYPT32.DLL", "CertOpenSystemStoreA");
+    T_CECS en = (T_CECS)(void *)kex_sysproc("CRYPT32.DLL", "CertEnumCertificatesInStore");
+    T_CCS cl = (T_CCS)(void *)kex_sysproc("CRYPT32.DLL", "CertCloseStore");
+    void *st; const BYTE *cc = NULL; int ok = 0;
+    if (!os || !en || !cl || !(st = os(0, "ROOT"))) return 0;
+    while (!ok && (cc = (const BYTE *)en(st, cc))) {
+        const BYTE *der = *(const BYTE *const *)(cc + 4); DWORD dl = *(const DWORD *)(cc + 8); CERTK r;
+        if (der && dl && cert_parse(der, dl, &r) && same(r.subject, r.subl, issuer, issl) && cert_signed_by(child, &r)) { ok = 1; if (g_rootcopy) path_add(der, dl); }
+    }
+    if (cc) { typedef BOOL (WINAPI *T_FCC)(const void *); T_FCC fc = (T_FCC)(void *)kex_sysproc("CRYPT32.DLL", "CertFreeCertificateContext"); if (fc) fc(cc); }
+    cl(st, 0);
+    return ok;
+}
+static int g_last_ms_root;
+#define PATHMAX 8
+typedef struct { BYTE *der[PATHMAX]; DWORD len[PATHMAX]; int n; } PATHK;   /* leaf .. root, heap copies */
+static PATHK *g_path;            /* set by chain_ok for the main signature while kex_ac_verify_file runs (caller holds g_vlk) */
+static void path_add(const BYTE *d, DWORD l)
+{
+    if (!g_path || g_path->n >= PATHMAX || !(g_path->der[g_path->n] = (BYTE *)HeapAlloc(GetProcessHeap(), 0, l))) return;
+    memcpy(g_path->der[g_path->n], d, l); g_path->len[g_path->n++] = l;
+}
+static int ms_root_name(const BYTE *n, DWORD l)   /* the issuer Name ends in CN=Microsoft Root Certificate Authority ... */
+{
+    static const char m[] = "Microsoft Root Certificate Authority"; DWORD ml = sizeof(m) - 1, i;
+    for (i = 0; i + ml <= l; i++) if (!memcmp(n + i, m, ml)) return 1;
+    return 0;
+}
+/* chain from leaf through the certificates of the signature to a trusted root, all valid at time `when` */
+static int chain_ok(const CERTK *leaf, const CERTK *certs, int nc, const char *when, int need_ts, char *why)
+{
+    const CERTK *cur = leaf; int depth, i;
+    if (g_path && !need_ts) { while (g_path->n) HeapFree(GetProcessHeap(), 0, g_path->der[--g_path->n]); path_add(leaf->d, leaf->n); }
+    g_rootcopy = g_path && !need_ts;
+    if (leaf->has_eku && !(need_ts ? leaf->eku_ts : leaf->eku_cs)) { lstrcpyA(why, "certificate not for this use"); return 0; }
+    for (depth = 0; depth < 6; depth++) {
+        if (lstrcmpA(when, cur->nb) < 0 || lstrcmpA(when, cur->na) > 0) { lstrcpyA(why, "certificate not valid at the signing time"); return 0; }
+        for (i = 0; i < nc; i++)
+            if (&certs[i] != cur && same(certs[i].subject, certs[i].subl, cur->issuer, cur->issl) && !same(certs[i].subject, certs[i].subl, cur->subject, cur->subl)) break;
+        if (i < nc) { if (!cert_signed_by(cur, &certs[i])) { lstrcpyA(why, "certificate signature invalid"); return 0; } cur = &certs[i]; if (g_rootcopy) path_add(cur->d, cur->n); continue; }
+        if (root_for(cur->issuer, cur->issl, cur)) { if (!need_ts) g_last_ms_root = ms_root_name(cur->issuer, cur->issl); return 1; }
+        lstrcpyA(why, "no trusted root certificate"); return 0;
+    }
+    lstrcpyA(why, "certificate chain too long"); return 0;
+}
+
+/* ================================================================ PKCS #7 / Authenticode */
+#define MAXC 12
+typedef struct { const BYTE *b; DWORD n; NODE encap; CERTK c[MAXC]; int nc; NODE signer; } SD;
+static int sd_parse(const BYTE *b, DWORD n, DWORD at, SD *s)
+{
+    NODE ci, k[3], sd, f[8], cl[MAXC + 4], si[4]; int nf, i, ncl;
+    memset(s, 0, sizeof(*s)); s->b = b; s->n = n;
+    if (!der_at(b, n, at, &ci) || kids(b, n, &ci, k, 3) < 2 || k[1].t != 0xa0) return 0;
+    if (!der_at(b, k[1].ce, k[1].cs, &sd) || (nf = kids(b, n, &sd, f, 8)) < 4) return 0;
+    s->encap = f[2];
+    for (i = 3; i < nf - 1; i++)
+        if (f[i].t == 0xa0 && (ncl = kids(b, n, &f[i], cl, MAXC + 4)) > 0) {
+            int j; for (j = 0; j < ncl && s->nc < MAXC; j++) if (cert_parse(b + cl[j].s, cl[j].ce - cl[j].s, &s->c[s->nc])) s->nc++;
+        }
+    if (f[nf-1].t != 0x31 || kids(b, n, &f[nf-1], si, 4) < 1) return 0;
+    s->signer = si[0];
+    return 1;
+}
+/* checks one SignerInfo: messageDigest = hash(content), signature over the authenticated attributes; returns the
+ * signer's certificate index, the signature value and the unauthenticated attributes node */
+static int signer_ok(SD *s, const BYTE *content, DWORD cl, int *ci, const BYTE **sig, DWORD *sigl, NODE *unauth, char *why)
+{
+    const BYTE *b = s->b; DWORD n = s->n; NODE f[8], ias[2], a[16], av[2], vals[2]; int nf, alg, salg, i, na, k = 3;
+    BYTE md[32], ah[32], *aset; DWORD al; const BYTE *mdv = NULL; DWORD mdl = 0; int ok;
+    if ((nf = kids(b, n, &s->signer, f, 8)) < 5 || kids(b, n, &f[1], ias, 2) != 2) { lstrcpyA(why, "signer info malformed"); return 0; }
+    if (!(alg = dig_alg(b, &f[2], n))) { lstrcpyA(why, "digest algorithm not supported"); return 0; }
+    if (f[3].t != 0xa0) { lstrcpyA(why, "no authenticated attributes"); return 0; }
+    if ((na = kids(b, n, &f[3], a, 16)) < 0) return 0;
+    for (i = 0; i < na; i++) {
+        if (kids(b, n, &a[i], av, 2) != 2 || !is_oid(b, &av[0], O_MSGDIG) || kids(b, n, &av[1], vals, 1) != 1 || vals[0].t != 0x04) continue;
+        mdv = b + vals[0].cs; mdl = vals[0].ce - vals[0].cs;
+    }
+    hash_of(alg, content, cl, md);
+    if (!mdv || mdl != (DWORD)(alg == 2 ? 32 : 20) || memcmp(mdv, md, mdl)) { lstrcpyA(why, "message digest mismatch"); return 0; }
+    k = 4; salg = sig_alg(b, &f[k], n);
+    { NODE ka[2]; if (!salg && kids(b, n, &f[k], ka, 2) >= 1 && is_oid(b, &ka[0], "2a864886f70d010101")) salg = alg; }   /* rsaEncryption */
+    if (!salg || f[k+1].t != 0x04) { lstrcpyA(why, "signature algorithm not supported"); return 0; }
+    *sig = b + f[k+1].cs; *sigl = f[k+1].ce - f[k+1].cs;
+    memset(unauth, 0, sizeof(*unauth)); if (nf > k + 2 && f[k+2].t == 0xa1) *unauth = f[k+2];
+    for (i = 0; i < s->nc; i++)
+        if (same(s->c[i].issuer, s->c[i].issl, b + ias[0].s, ias[0].ce - ias[0].s) && same(s->c[i].serial, s->c[i].seriall, b + ias[1].cs, ias[1].ce - ias[1].cs)) break;
+    if (i == s->nc) { lstrcpyA(why, "signer certificate missing"); return 0; }
+    al = f[3].ce - f[3].s;
+    if (!(aset = (BYTE *)HeapAlloc(GetProcessHeap(), 0, al))) return 0;
+    memcpy(aset, b + f[3].s, al); aset[0] = 0x31;                                  /* hashed as SET OF */
+    hash_of(salg, aset, al, ah); HeapFree(GetProcessHeap(), 0, aset);
+    ok = rsa_verify(s->c[i].mod, s->c[i].modl, s->c[i].ex, s->c[i].exl, *sig, *sigl, salg, ah);
+    if (!ok) { lstrcpyA(why, "signature invalid"); return 0; }
+    *ci = i; return 1;
+}
+/* RFC 3161 timestamp in the unauthenticated attributes -> time "YYYYMMDDHHMMSS"; 0 if none (or not valid) */
+static int timestamp(const BYTE *b, DWORD n, const NODE *unauth, const BYTE *sig, DWORD sigl, char *when, char *why)
+{
+    NODE a[8], av[2], vals[2], e[3], oc, tst, tf[10], mi[2]; int na, i, ci; SD *ts; const BYTE *tsig; DWORD tsigl; NODE tun;
+    BYTE h[32]; int alg, ok = 0;
+    if (!unauth->ce || (na = kids(b, n, unauth, a, 8)) < 0) return 0;
+    for (i = 0; i < na; i++) if (kids(b, n, &a[i], av, 2) == 2 && is_oid(b, &av[0], "2b0601040182370303" "01") && kids(b, n, &av[1], vals, 1) == 1) break;
+    if (i == na) return 0;
+    if (!(ts = (SD *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(SD)))) return 0;
+    if (!sd_parse(b, n, vals[0].s, ts) || kids(b, n, &ts->encap, e, 3) < 2 || e[1].t != 0xa0 || !der_at(b, e[1].ce, e[1].cs, &oc) || oc.t != 0x04) goto out;
+    if (!der_at(b, oc.ce, oc.cs, &tst) || kids(b, n, &tst, tf, 10) < 5 || kids(b, n, &tf[2], mi, 2) != 2 || !(alg = dig_alg(b, &mi[0], n))) goto out;
+    hash_of(alg, sig, sigl, h);
+    if (mi[1].t != 0x04 || mi[1].ce - mi[1].cs != (DWORD)(alg == 2 ? 32 : 20) || memcmp(b + mi[1].cs, h, mi[1].ce - mi[1].cs)) { lstrcpyA(why, "timestamp for another signature"); goto out; }
+    if (tf[4].t != 0x18) goto out;
+    tm14(b, &tf[4], when);
+    if (!signer_ok(ts, b + oc.cs, oc.ce - oc.cs, &ci, &tsig, &tsigl, &tun, why)) goto out;
+    if (!chain_ok(&ts->c[ci], ts->c, ts->nc, when, 1, why)) goto out;
+    ok = 1;
+out:
+    HeapFree(GetProcessHeap(), 0, ts);
+    return ok;
+}
+
+/* ================================================================ files */
+typedef struct { HANDLE h; DWORD size; } FK;
+static int frd(FK *f, DWORD off, void *buf, DWORD n)
+{
+    DWORD got = 0;
+    if (off > f->size || n > f->size - off) return 0;
+    if (SetFilePointer(f->h, (LONG)off, NULL, FILE_BEGIN) == 0xFFFFFFFF && GetLastError() != NO_ERROR) return 0;
+    return ReadFile(f->h, buf, n, &got, NULL) && got == n;
+}
+static int fhash(FK *f, HC *c, DWORD a, DWORD b)
+{
+    static BYTE buf[65536]; static volatile LONG lk; int ok = 1;
+    kex_spin_acquire(&lk);
+    while (a < b && ok) { DWORD n = b - a > sizeof buf ? sizeof buf : b - a; if (!frd(f, a, buf, n)) ok = 0; else { hupd(c, buf, n); a += n; } }
+    InterlockedExchange((LONG *)&lk, 0);
+    return ok;
+}
+static BYTE *fblob(FK *f, DWORD off, DWORD n) { BYTE *p; if (!n || n > (64UL << 20)) return NULL; if (!(p = (BYTE *)HeapAlloc(GetProcessHeap(), 0, n))) return NULL; if (!frd(f, off, p, n)) { HeapFree(GetProcessHeap(), 0, p); return NULL; } return p; }
+
+/* PE: returns the signature (heap) and fills the ranges to hash */
+typedef struct { DWORD a, b; } RANGE;
+static BYTE *pe_sig(FK *f, RANGE *r, int *nr, DWORD *sl)
+{
+    BYTE h[0x400]; DWORD pe, cks, cdir, off, sz; WORD magic;
+    if (f->size < sizeof h || !frd(f, 0, h, sizeof h) || h[0] != 'M' || h[1] != 'Z') return NULL;
+    pe = *(DWORD *)(h + 0x3c); if (pe > sizeof h - 0xa0) return NULL;
+    magic = *(WORD *)(h + pe + 24); cks = pe + 24 + 64; cdir = pe + 24 + (magic == 0x10b ? 128 : 144);
+    if (cdir + 8 > sizeof h) return NULL;
+    off = *(DWORD *)(h + cdir); sz = *(DWORD *)(h + cdir + 4);
+    if (!off || sz < 8 || off > f->size || sz > f->size - off) return NULL;
+    r[0].a = 0; r[0].b = cks; r[1].a = cks + 4; r[1].b = cdir; r[2].a = cdir + 8; r[2].b = off; r[3].a = off + sz; r[3].b = f->size; *nr = 4;
+    *sl = sz - 8;
+    return fblob(f, off + 8, sz - 8);
+}
+static BYTE *cab_sig(FK *f, RANGE *r, int *nr, DWORD *sl)
+{
+    BYTE h[60]; DWORD so, ss;
+    if (f->size < 60 || !frd(f, 0, h, 60) || memcmp(h, "MSCF", 4) || !(*(WORD *)(h + 30) & 4) || *(WORD *)(h + 36) != 20) return NULL;
+    so = *(DWORD *)(h + 44); ss = *(DWORD *)(h + 48);
+    if (so < 60 || so > f->size || ss > f->size - so) return NULL;
+    r[0].a = 0; r[0].b = 4; r[1].a = 8; r[1].b = 34; r[2].a = 56; r[2].b = so; *nr = 3; *sl = ss;
+    return fblob(f, so, ss);
+}
+
+/* ---- OLE compound file (MSI / MSP) */
+typedef struct { FK *f; DWORD ss, mss, cutoff; DWORD *fat, nfat; DWORD *mfat, nmfat; BYTE *dir; DWORD ndir; BYTE *mini; DWORD minil; } CFBK;
+#define ENDCH 0xFFFFFFF0UL
+static DWORD soff(CFBK *c, DWORD s) { return (s + 1) * c->ss; }
+static BYTE *chain_read(CFBK *c, DWORD s, DWORD *len)
+{
+    DWORD n = 0, x = s, i; BYTE *p;
+    while (x < ENDCH && x < c->nfat && n < c->nfat) { x = c->fat[x]; n++; }
+    if (!n || !(p = (BYTE *)HeapAlloc(GetProcessHeap(), 0, n * c->ss))) return NULL;
+    for (i = 0, x = s; i < n; i++, x = c->fat[x]) if (!frd(c->f, soff(c, x), p + i * c->ss, c->ss)) { HeapFree(GetProcessHeap(), 0, p); return NULL; }
+    *len = n * c->ss; return p;
+}
+static void cfb_free(CFBK *c) { HeapFree(GetProcessHeap(), 0, c->fat); HeapFree(GetProcessHeap(), 0, c->mfat); HeapFree(GetProcessHeap(), 0, c->dir); HeapFree(GetProcessHeap(), 0, c->mini); }
+static int cfb_open(FK *f, CFBK *c)
+{
+    BYTE h[512]; DWORD nfat, ndif, dif, *secs = NULL, ns = 0, i, l; static const BYTE sigb[8] = { 0xd0,0xcf,0x11,0xe0,0xa1,0xb1,0x1a,0xe1 };
+    memset(c, 0, sizeof(*c)); c->f = f;
+    if (!frd(f, 0, h, 512) || memcmp(h, sigb, 8)) return 0;
+    c->ss = 1UL << *(WORD *)(h + 30); c->mss = 1UL << *(WORD *)(h + 32); c->cutoff = *(DWORD *)(h + 56);
+    if (c->ss != 512 && c->ss != 4096) return 0;
+    nfat = *(DWORD *)(h + 44); dif = *(DWORD *)(h + 68); ndif = *(DWORD *)(h + 72);
+    if (nfat > 0x100000 || ndif > 0x10000) return 0;
+    if (!(secs = (DWORD *)HeapAlloc(GetProcessHeap(), 0, (109 + ndif * (c->ss / 4)) * 4))) return 0;
+    memcpy(secs, h + 76, 109 * 4); ns = 109;
+    for (i = 0; i < ndif && dif < ENDCH; i++) {
+        if (!frd(f, soff(c, dif), secs + ns, c->ss)) { HeapFree(GetProcessHeap(), 0, secs); return 0; }
+        ns += c->ss / 4 - 1; dif = secs[ns];
+    }
+    if (nfat > ns || !(c->fat = (DWORD *)HeapAlloc(GetProcessHeap(), 0, nfat * c->ss))) { HeapFree(GetProcessHeap(), 0, secs); return 0; }
+    for (i = 0; i < nfat; i++) if (!frd(f, soff(c, secs[i]), (BYTE *)c->fat + i * c->ss, c->ss)) { HeapFree(GetProcessHeap(), 0, secs); return 0; }
+    HeapFree(GetProcessHeap(), 0, secs);
+    c->nfat = nfat * (c->ss / 4);
+    if (!(c->dir = chain_read(c, *(DWORD *)(h + 48), &l))) return 0;
+    c->ndir = l / 128;
+    if (*(DWORD *)(h + 60) < ENDCH) { if (!(c->mfat = (DWORD *)chain_read(c, *(DWORD *)(h + 60), &l))) return 0; c->nmfat = l / 4; }
+    {   DWORD rs = *(DWORD *)(c->dir + 116), rz = *(DWORD *)(c->dir + 120);
+        if (rs < ENDCH) { if (!(c->mini = chain_read(c, rs, &l))) return 0; c->minil = rz < l ? rz : l; } }
+    return 1;
+}
+static BYTE *ent(CFBK *c, DWORD i) { return c->dir + i * 128; }
+static DWORD ent_namelen(const BYTE *e) { WORD nl = *(const WORD *)(e + 64); return nl >= 2 && nl <= 64 ? nl - 2u : 0; }
+static int is_signame(const BYTE *e)
+{
+    static const char a[] = "\x05" "DigitalSignature", b[] = "\x05" "MsiDigitalSignatureEx"; DWORD l = ent_namelen(e), i; const char *s;
+    for (s = a; ; s = b) {
+        if (l == (DWORD)lstrlenA(s) * 2) { for (i = 0; i < l / 2; i++) if (e[2*i] != (BYTE)s[i] || e[2*i+1]) break; if (i == l / 2) return s == a ? 1 : 2; }
+        if (s == b) return 0;
+    }
+}
+static int name_cmp(CFBK *c, DWORD x, DWORD y)
+{
+    const BYTE *a = ent(c, x), *b = ent(c, y); DWORD la = ent_namelen(a), lb = ent_namelen(b); int r = memcmp(a, b, la < lb ? la : lb);
+    return r ? r : (la < lb ? -1 : la > lb);
+}
+/* sorted children of storage `s` (indices), without the root's signature streams */
+static int children(CFBK *c, DWORD s, DWORD *out, int max)
+{
+    DWORD stack[512]; int sp = 0, n = 0, i, j;
+    stack[sp++] = *(DWORD *)(ent(c, s) + 76);
+    while (sp) {
+        DWORD k = stack[--sp];
+        if (k >= c->ndir || n >= max) continue;
+        if (!(s == 0 && is_signame(ent(c, k)))) out[n++] = k;
+        if (sp < 510) { stack[sp++] = *(DWORD *)(ent(c, k) + 68); stack[sp++] = *(DWORD *)(ent(c, k) + 72); }
+    }
+    for (i = 1; i < n; i++) for (j = i; j > 0 && name_cmp(c, out[j-1], out[j]) > 0; j--) { DWORD t = out[j]; out[j] = out[j-1]; out[j-1] = t; }
+    return n;
+}
+static int stream_hash(CFBK *c, DWORD i, HC *h)
+{
+    const BYTE *e = ent(c, i); DWORD st = *(DWORD *)(e + 116), sz = *(DWORD *)(e + 120), x, done = 0;
+    if (sz < c->cutoff) {
+        for (x = st; done < sz && x < ENDCH && x < c->nmfat; x = c->mfat[x]) {
+            DWORD o = x * c->mss, n = sz - done < c->mss ? sz - done : c->mss;
+            if (o + n > c->minil) return 0;
+            hupd(h, c->mini + o, n); done += n;
+        }
+    } else {
+        for (x = st; done < sz && x < ENDCH && x < c->nfat; x = c->fat[x]) {
+            DWORD a = soff(c, x), n = sz - done < c->ss ? sz - done : c->ss, run = 1;
+            while (done + run * c->ss < sz && c->fat[x] == x + 1 && x + 1 < c->nfat) { x++; run++; }   /* contiguous sectors in one read */
+            n = sz - done < run * c->ss ? sz - done : run * c->ss;
+            if (!fhash(c->f, h, a, a + n)) return 0;
+            done += n;
+        }
+    }
+    return done == sz;
+}
+static void meta(CFBK *c, DWORD i, HC *h, int root)
+{
+    const BYTE *e = ent(c, i);
+    if (!root) hupd(h, e, ent_namelen(e));
+    if (e[66] != 2) hupd(h, e + 80, 16); else hupd(h, e + 120, 4);
+    hupd(h, e + 96, 4);
+    if (!root) hupd(h, e + 100, 16);
+}
+static int prehash(CFBK *c, DWORD s, HC *h, int root, int depth)
+{
+    DWORD k[256]; int n, i;
+    if (depth > 8) return 0;
+    meta(c, s, h, root);
+    n = children(c, s, k, 256);
+    for (i = 0; i < n; i++) {
+        if (ent(c, k[i])[66] == 2) meta(c, k[i], h, 0);
+        else if (ent(c, k[i])[66] == 1 && !prehash(c, k[i], h, 0, depth + 1)) return 0;
+    }
+    return 1;
+}
+static int content_hash(CFBK *c, DWORD s, HC *h, int depth)
+{
+    DWORD k[256]; int n, i;
+    if (depth > 8) return 0;
+    n = children(c, s, k, 256);
+    for (i = 0; i < n; i++) {
+        BYTE t = ent(c, k[i])[66];
+        if (is_signame(ent(c, k[i]))) continue;
+        if (t == 2 && !stream_hash(c, k[i], h)) return 0;
+        if (t == 1 && !content_hash(c, k[i], h, depth + 1)) return 0;
+    }
+    hupd(h, ent(c, s) + 80, 16);
+    return 1;
+}
+static BYTE *cfb_stream(CFBK *c, int which, DWORD *len)
+{
+    DWORD k[256]; DWORD stack[512]; int sp = 0; (void)k;
+    stack[sp++] = *(DWORD *)(ent(c, 0) + 76);
+    while (sp) {
+        DWORD i = stack[--sp]; const BYTE *e;
+        if (i >= c->ndir) continue;
+        e = ent(c, i);
+        if (is_signame(e) == which && e[66] == 2) {
+            DWORD sz = *(const DWORD *)(e + 120); BYTE *p; HC dummy; (void)dummy;
+            if (!sz || sz > (16UL << 20) || !(p = (BYTE *)HeapAlloc(GetProcessHeap(), 0, sz))) return NULL;
+            {   DWORD st = *(const DWORD *)(e + 116), done = 0, x;
+                if (sz < c->cutoff) { for (x = st; done < sz && x < ENDCH && x < c->nmfat; x = c->mfat[x]) { DWORD n = sz - done < c->mss ? sz - done : c->mss; if (x * c->mss + n > c->minil) break; memcpy(p + done, c->mini + x * c->mss, n); done += n; } }
+                else for (x = st; done < sz && x < ENDCH && x < c->nfat; x = c->fat[x]) { DWORD n = sz - done < c->ss ? sz - done : c->ss; if (!frd(c->f, soff(c, x), p + done, n)) break; done += n; }
+                if (done != sz) { HeapFree(GetProcessHeap(), 0, p); return NULL; } }
+            *len = sz; return p;
+        }
+        if (sp < 510) { stack[sp++] = *(const DWORD *)(e + 68); stack[sp++] = *(const DWORD *)(e + 72); }
+    }
+    return NULL;
+}
+
+/* ================================================================ entry point */
+/* 1 = the file's Authenticode signature is valid and chains to a trusted root (2 = and that root is a Microsoft root);
+ * 0 = not verified (why says what). */
+static void *make_chain(PATHK *p);
+static volatile LONG g_vlk;
+int kex_ac_verify_file(LPCWSTR path, char *why, void **chain_out)
+{
+    char a[MAX_PATH]; FK f; BYTE *p7 = NULL; DWORD p7l = 0; RANGE r[4]; int nr = 0, fmt = 0, ok = 0, ci, alg; SD *s = NULL;
+    NODE e[3], ind, sp[3], di[2]; BYTE want[32], got[32]; DWORD wl; const BYTE *sig; DWORD sigl; NODE unauth; char when[15];
+    CFBK cf; BYTE *ex = NULL; DWORD exl = 0; HC h;
+    PATHK pk; memset(&pk, 0, sizeof pk);
+    lstrcpyA(why, "not checked");
+    if (chain_out) *chain_out = NULL;
+    memset(&cf, 0, sizeof cf);
+    if (!path || !WideCharToMultiByte(CP_ACP, 0, path, -1, a, MAX_PATH, NULL, NULL)) return 0;
+    f.h = CreateFileA(a, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    if (f.h == INVALID_HANDLE_VALUE) { lstrcpyA(why, "cannot open the file"); return 0; }
+    kex_spin_acquire(&g_vlk); g_path = &pk;
+    f.size = GetFileSize(f.h, NULL);
+    if ((p7 = pe_sig(&f, r, &nr, &p7l))) fmt = 1;
+    else if ((p7 = cab_sig(&f, r, &nr, &p7l))) fmt = 2;
+    else if (cfb_open(&f, &cf) && (p7 = cfb_stream(&cf, 1, &p7l))) { fmt = 3; ex = cfb_stream(&cf, 2, &exl); }
+    if (!fmt) { lstrcpyA(why, "no signature in a format known here"); goto out; }
+    if (!(s = (SD *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(SD))) || !sd_parse(p7, p7l, 0, s)) { lstrcpyA(why, "signature malformed"); goto out; }
+    /* SpcIndirectDataContent: SEQUENCE { data, DigestInfo { alg, digest } } */
+    if (kids(p7, p7l, &s->encap, e, 3) < 2 || e[1].t != 0xa0 || !der_at(p7, e[1].ce, e[1].cs, &ind) || kids(p7, p7l, &ind, sp, 3) < 2 ||
+        kids(p7, p7l, &sp[1], di, 2) != 2 || di[1].t != 0x04 || !(alg = dig_alg(p7, &di[0], p7l))) { lstrcpyA(why, "indirect data malformed"); goto out; }
+    wl = di[1].ce - di[1].cs; if (wl != (DWORD)(alg == 2 ? 32 : 20)) goto out;
+    memcpy(want, p7 + di[1].cs, wl);
+    hinit(&h, alg);
+    if (fmt == 3) {
+        if (ex) {
+            HC ph; BYTE pv[32]; hinit(&ph, alg);
+            if (!prehash(&cf, 0, &ph, 1, 0) || hfin(&ph, pv) != (int)exl || memcmp(pv, ex, exl)) { lstrcpyA(why, "MSI metadata (MsiDigitalSignatureEx) mismatch"); goto out; }
+            hupd(&h, ex, exl);
+        }
+        if (!content_hash(&cf, 0, &h, 0)) { lstrcpyA(why, "MSI streams unreadable"); goto out; }
+    } else { int i; for (i = 0; i < nr; i++) if (r[i].b > r[i].a && !fhash(&f, &h, r[i].a, r[i].b)) { lstrcpyA(why, "file unreadable"); goto out; } }
+    hfin(&h, got);
+    if (memcmp(got, want, wl)) { lstrcpyA(why, "file digest mismatch (file changed after signing)"); goto out; }
+    if (!signer_ok(s, p7 + ind.cs, ind.ce - ind.cs, &ci, &sig, &sigl, &unauth, why)) goto out;
+    if (!timestamp(p7, p7l, &unauth, sig, sigl, when, why)) {
+        SYSTEMTIME t; GetSystemTime(&t);
+        when[0] = (char)('0' + t.wYear / 1000); when[1] = (char)('0' + t.wYear / 100 % 10); when[2] = (char)('0' + t.wYear / 10 % 10); when[3] = (char)('0' + t.wYear % 10);
+        when[4] = (char)('0' + t.wMonth / 10); when[5] = (char)('0' + t.wMonth % 10); when[6] = (char)('0' + t.wDay / 10); when[7] = (char)('0' + t.wDay % 10);
+        when[8] = (char)('0' + t.wHour / 10); when[9] = (char)('0' + t.wHour % 10); when[10] = (char)('0' + t.wMinute / 10); when[11] = (char)('0' + t.wMinute % 10);
+        when[12] = (char)('0' + t.wSecond / 10); when[13] = (char)('0' + t.wSecond % 10); when[14] = 0;
+    }
+    g_last_ms_root = 0;
+    if (!chain_ok(&s->c[ci], s->c, s->nc, when, 0, why)) goto out;
+    lstrcpyA(why, "verified");
+    ok = g_last_ms_root ? 2 : 1;
+    if (chain_out) *chain_out = make_chain(&pk);
+out:
+    if (s) HeapFree(GetProcessHeap(), 0, s);
+    HeapFree(GetProcessHeap(), 0, p7); HeapFree(GetProcessHeap(), 0, ex); cfb_free(&cf);
+    CloseHandle(f.h);
+    g_path = NULL; g_rootcopy = 0; InterlockedExchange((LONG *)&g_vlk, 0);
+    while (pk.n) HeapFree(GetProcessHeap(), 0, pk.der[--pk.n]);
+    return ok;
+}
+
+/* ================================================================ WinTrust state after a kexnt verification
+ * A program that asks WinVerifyTrust to keep its state (WTD_STATEACTION_VERIFY) reads the signer's chain back:
+ * WTHelperProvDataFromStateData -> WTHelperGetProvSignerFromChain -> CertVerifyCertificateChainPolicy(signer->
+ * pChainContext) (the .NET 4.8 setup engine, BASE policy). After Windows 98's own failed check that chain is NULL and
+ * CRYPT32 crashed reading it (KEXCRASH: CertVerifyCertificateChainPolicy+10f, reading 00000004). For states whose file
+ * kexnt verified, the signer gets kexnt's chain marker, and the policy check of that marker reports what kexnt found:
+ * no error for the base and Authenticode policies, and for the Microsoft-root policy only when the chain ended at a
+ * Microsoft root. Everything else goes to Windows. */
+/* A CERT_CHAIN_CONTEXT for a verified file: one simple chain leaf .. root, every element a real CERT_CONTEXT from
+ * CRYPT32 (CertCreateCertificateContext), trust status "no errors" (the root element: self-signed). Layouts as in
+ * wincrypt.h (cbSize 36 / 32 / 32). Freed when the WinTrust state is closed. */
+typedef const void *(WINAPI *T_CCC)(DWORD, const BYTE *, DWORD);
+typedef BOOL (WINAPI *T_FCC2)(const void *);
+typedef struct { DWORD cb, err, info, cchain; void **rgpchain; DWORD lq; void *rglq; DWORD fresh, freshv; } CHCTX;
+typedef struct { DWORD cb, err, info, cel; void **rgpel; void *tl; DWORD fresh, freshv; } SCHAIN;
+typedef struct { DWORD cb; const void *ctx; DWORD err, info; void *rev, *iss, *app, *ext; } CELEM;
+typedef struct { CHCTX c; SCHAIN s; void *ps; void *pel[PATHMAX]; CELEM el[PATHMAX]; } CHAINK;
+static void *make_chain(PATHK *p)
+{
+    T_CCC cc = (T_CCC)(void *)kex_sysproc("CRYPT32.DLL", "CertCreateCertificateContext"); CHAINK *k; int i;
+    if (!cc || p->n < 2 || !(k = (CHAINK *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(CHAINK)))) return NULL;
+    for (i = 0; i < p->n; i++) {
+        k->el[i].cb = 32; k->el[i].info = (i == p->n - 1) ? 0x0C /* SELF_SIGNED | HAS_NAME_MATCH_ISSUER */ : 0x02 /* NAME_MATCH_ISSUER */;
+        if (!(k->el[i].ctx = cc(1 /* X509_ASN_ENCODING */, p->der[i], p->len[i]))) {
+            T_FCC2 fc = (T_FCC2)(void *)kex_sysproc("CRYPT32.DLL", "CertFreeCertificateContext");
+            while (--i >= 0) if (fc) fc(k->el[i].ctx);
+            HeapFree(GetProcessHeap(), 0, k); return NULL;
+        }
+        k->pel[i] = &k->el[i];
+    }
+    k->s.cb = 32; k->s.cel = p->n; k->s.rgpel = k->pel; k->ps = &k->s;
+    k->c.cb = 36; k->c.cchain = 1; k->c.rgpchain = &k->ps;
+    return k;
+}
+static void free_chain(void *v)
+{
+    CHAINK *k = (CHAINK *)v; T_FCC2 fc = (T_FCC2)(void *)kex_sysproc("CRYPT32.DLL", "CertFreeCertificateContext"); DWORD i;
+    if (!k) return;
+    for (i = 0; i < k->s.cel; i++) if (fc && k->el[i].ctx) fc(k->el[i].ctx);
+    HeapFree(GetProcessHeap(), 0, k);
+}
+
+/* ================================================================ WinTrust state after a kexnt verification
+ * A program that asks WinVerifyTrust to keep its state (WTD_STATEACTION_VERIFY) reads the signer's chain back:
+ * WTHelperProvDataFromStateData -> WTHelperGetProvSignerFromChain -> CertVerifyCertificateChainPolicy(signer->
+ * pChainContext), then walks that chain to the root certificate (the .NET 4.8 setup engine: BASE policy, then a check of
+ * the root). After Windows 98's own failed check that chain is NULL and CRYPT32 crashed reading it (KEXCRASH:
+ * CertVerifyCertificateChainPolicy+10f, reading 00000004). For a state whose file kexnt verified, the signer carries the
+ * chain kexnt verified (above); its policy check reports what kexnt found: no error for the base and Authenticode
+ * policies, and for the Microsoft-root policy only when the chain ends at a Microsoft root. Everything else goes to
+ * Windows. */
+typedef struct { DWORD cb; FILETIME asof; DWORD ncert; void *certs; DWORD type; void *signer; DWORD err; DWORD ncs; void *cs; void *chain; DWORD verr; } SGNR_K;
+typedef struct { HANDLE state; DWORD tid; int ms; void *prov; void *chain; SGNR_K sg; } APPROVED;
+#define NAPP 32
+static APPROVED g_app[NAPP];
+static volatile LONG g_applk;
+static struct { DWORD cb; BYTE rest[0x80]; } g_fake_prov = { 0x34, { 0 } };
+void kex_ac_approve(HANDLE state, int ms, void *chain)
+{
+    int i; void *old = NULL;
+    kex_spin_acquire(&g_applk);
+    for (i = 0; i < NAPP; i++) if (g_app[i].tid && g_app[i].state == state && g_app[i].tid == GetCurrentThreadId()) break;
+    if (i == NAPP) for (i = 0; i < NAPP && g_app[i].tid; i++) ;
+    if (i == NAPP) i = (int)(GetTickCount() % NAPP);
+    old = g_app[i].chain;
+    memset(&g_app[i], 0, sizeof g_app[i]);
+    g_app[i].state = state; g_app[i].tid = GetCurrentThreadId(); g_app[i].ms = ms; g_app[i].chain = chain;
+    g_app[i].sg.cb = sizeof(SGNR_K); g_app[i].sg.chain = chain;
+    InterlockedExchange((LONG *)&g_applk, 0);
+    free_chain(old);
+}
+void kex_ac_forget(HANDLE state)
+{
+    int i; void *fr[NAPP]; int n = 0;
+    kex_spin_acquire(&g_applk);
+    for (i = 0; i < NAPP; i++) if (g_app[i].tid && g_app[i].state == state) { fr[n++] = g_app[i].chain; memset(&g_app[i], 0, sizeof g_app[i]); }
+    InterlockedExchange((LONG *)&g_applk, 0);
+    while (n) free_chain(fr[--n]);
+}
+static int find_state(HANDLE st) { int i; for (i = 0; i < NAPP; i++) if (g_app[i].tid && (g_app[i].state == st || (!st && g_app[i].tid == GetCurrentThreadId()))) return i; return -1; }
+static int find_prov(void *p) { int i; for (i = 0; i < NAPP; i++) if (g_app[i].tid && g_app[i].prov == p) return i; return -1; }
+static int find_chain(const void *c) { int i; for (i = 0; i < NAPP; i++) if (g_app[i].tid && c && g_app[i].chain == c) return i; return -1; }
+typedef void *(WINAPI *T_PDS)(HANDLE);
+void *KEXAPI kex_WTHelperProvDataFromStateData(HANDLE st)
+{
+    T_PDS f = (T_PDS)(void *)kex_sysproc("WINTRUST.DLL", "WTHelperProvDataFromStateData"); void *r = f ? f(st) : NULL; int i;
+    kex_spin_acquire(&g_applk);
+    if ((i = find_state(st)) >= 0) { if (!r) r = &g_fake_prov; g_app[i].prov = r; }
+    InterlockedExchange((LONG *)&g_applk, 0);
+    return r;
+}
+typedef void *(WINAPI *T_GPS)(void *, DWORD, BOOL, DWORD);
+void *KEXAPI kex_WTHelperGetProvSignerFromChain(void *prov, DWORD idx, BOOL counter, DWORD cidx)
+{
+    T_GPS f = (T_GPS)(void *)kex_sysproc("WINTRUST.DLL", "WTHelperGetProvSignerFromChain"); void *r = NULL; int i;
+    if (prov != &g_fake_prov && f) r = f(prov, idx, counter, cidx);
+    kex_spin_acquire(&g_applk); i = find_prov(prov);
+    if (i >= 0 && !counter && idx == 0 && g_app[i].chain && (!r || IsBadReadPtr(r, 0x2c) || !((SGNR_K *)r)->chain)) r = &g_app[i].sg;
+    InterlockedExchange((LONG *)&g_applk, 0);
+    return r;
+}
+typedef BOOL (WINAPI *T_CVP)(LPCSTR, const void *, void *, DWORD *);
+BOOL KEXAPI kex_CertVerifyCertificateChainPolicy(LPCSTR oid, const void *chain, void *para, DWORD *status)
+{
+    T_CVP f; int i, ms = -1;
+    kex_spin_acquire(&g_applk); if ((i = find_chain(chain)) >= 0) ms = g_app[i].ms; InterlockedExchange((LONG *)&g_applk, 0);
+    if (ms >= 0) {
+        DWORD p = (DWORD)(ULONG_PTR)oid;
+        if (!status || IsBadWritePtr(status, 16)) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+        status[1] = 0; status[2] = 0; status[3] = (DWORD)-1;
+        if (p > 0xffff || (p != 1 /* BASE */ && p != 2 /* AUTHENTICODE */ && p != 3 /* AUTHENTICODE_TS */ && p != 7 /* MICROSOFT_ROOT */))
+            status[1] = 0x800B0109UL;                     /* any other policy: not vouched for here */
+        else if (p == 7 && ms != 2) status[1] = 0x800B0109UL;   /* CERT_E_UNTRUSTEDROOT */
+        kex_trace("authsha2: chain policy for a kexnt-verified file (policy, error)", p, status[1], 0, 0);
+        return TRUE;
+    }
+    f = (T_CVP)(void *)kex_sysproc("CRYPT32.DLL", "CertVerifyCertificateChainPolicy");
+    if (!f) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
+    return f(oid, chain, para, status);
+}
+void kex_ac_free_chain(void *c) { free_chain(c); }

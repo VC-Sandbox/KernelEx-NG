@@ -343,6 +343,7 @@ static DWORD g_lock_owner;
 
 /* One report. kind: "exception" (first chance, from the vectored logger) or "UNHANDLED exception" (it reached
  * the program's unhandled-exception filter: what Chromium's crash reporter saw before it ended the process). */
+static void put_str_at(DWORD p);
 static void report(PEXCEPTION_POINTERS ep, const char *kind)
 {
     PEXCEPTION_RECORD r = ep->ExceptionRecord; PCONTEXT c = ep->ContextRecord;
@@ -400,6 +401,17 @@ static void report(PEXCEPTION_POINTERS ep, const char *kind)
         DWORD k; put("  parameters:");
         for (k = 0; k < r->NumberParameters && k < 6; k++) { put(" "); hex(r->ExceptionInformation[k], 8); }
         put("\r\n");
+        /* build 145: MSVC delay-load failures (c06d007e module, c06d007f procedure) carry a DelayLoadInfo:
+         * szDll at +12, fImportByName at +16, name or ordinal at +20 - name the missing import */
+        if ((r->ExceptionCode == 0xC06D007EUL || r->ExceptionCode == 0xC06D007FUL) && r->NumberParameters >= 1) {
+            DWORD li = (DWORD)r->ExceptionInformation[0];
+            if (li >= 0x10000 && !IsBadReadPtr((void *)(ULONG_PTR)li, 24)) {
+                DWORD *d = (DWORD *)(ULONG_PTR)li;
+                put("  delay-load:"); put_str_at(d[3]);
+                if (d[4]) put_str_at(d[5]); else { put(" ordinal "); hex(d[5], 4); }
+                put("\r\n");
+            }
+        }
     }
     if (r->ExceptionCode == EXCEPTION_STACK_OVERFLOW) {
         /* little stack left: no big work. Walk the EBP chain (static tables only) and print the return addresses

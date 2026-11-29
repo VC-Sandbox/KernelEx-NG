@@ -620,11 +620,16 @@ static void msi_force_log(void)
 BOOL kex_slip_install(LPCWSTR pkg, LPCWSTR cmd, WCHAR *newpkg, WCHAR **newcmd);   /* slip_ext.c (build 132) */
 UINT KEXAPI kex_MsiInstallProductW(LPCWSTR pkg, LPCWSTR cmd)
 {
-    WCHAR c[MAX_PATH], *nc, sp[MAX_PATH], *sc = NULL; UINT r; MSIFN(MsiInstallProductW);
+    WCHAR c[MAX_PATH], c2[MAX_PATH], *nc, sp[MAX_PATH], *sc = NULL; LPCWSTR cpkg, ccmd; UINT r; MSIFN(MsiInstallProductW);
     msi_force_log();
-    if (kex_slip_install(pkg, cmd, sp, &sc)) { pkg = sp; cmd = sc; }   /* Windows Installer 3 patches merged into the package */
-    nc = cmd_patch_w(cmd);
-    r = ((T_IPW)p_MsiInstallProductW)(conv_w(pkg, c) ? c : pkg, nc ? nc : cmd);
+    /* build 145: package and patches are converted first and merged from those copies. The .NET Framework 4.8 MSI and MSP
+     * are version-4 compound files (4096-byte sectors) that Windows 98's OLE32 cannot open, so the merge used to skip the
+     * patch (needs_msi3 could not read it) and Windows Installer 2.0 refused the Windows Installer 3 patch: 1642. For
+     * version-3 files (.NET 3.5) the conversion changes nothing and the order makes no difference. */
+    cpkg = conv_w(pkg, c) ? c : pkg;
+    nc = cmd_patch_w(cmd); ccmd = nc ? nc : cmd;
+    if (kex_slip_install(cpkg, ccmd, sp, &sc)) { cpkg = conv_w(sp, c2) ? c2 : sp; ccmd = sc; }   /* Windows Installer 3 patches merged into the package */
+    r = ((T_IPW)p_MsiInstallProductW)(cpkg, ccmd);
     xfree(nc); if (sc) HeapFree(GetProcessHeap(), 0, sc); return r;
 }
 UINT KEXAPI kex_MsiInstallProductA(LPCSTR pkg, LPCSTR cmd)
@@ -736,7 +741,40 @@ UINT KEXAPI kex_MsiVerifyPackageA(LPCSTR path) { char c[MAX_PATH]; MSIFN(MsiVeri
 typedef struct { DWORD cb; LPCWSTR path; HANDLE hfile; GUID *known; } KWFI;
 typedef struct { DWORD cb; void *pol, *sip; DWORD ui, revoke, choice; void *u; DWORD action; HANDLE state; } KWTD;
 typedef LONG (WINAPI *T_WVT)(HWND, GUID *, void *);
+static LONG wvt_inner(HWND hwnd, GUID *action, void *data);
+/* build 145: when Windows 98's own WinVerifyTrust fails for a file (it cannot check SHA-256 signatures: 0x8009200D),
+ * the standard Authenticode action (WINTRUST_ACTION_GENERIC_VERIFY_V2) gets a second, complete check of the file's
+ * signature (authsha2_ext.c: digest, signer, timestamp, chain to the machine's ROOT store). Only a fully valid signature
+ * changes the answer; the closing call (WTD_STATEACTION_CLOSE) is left to Windows. */
+int kex_ac_verify_file(LPCWSTR path, char *why, void **chain);
+void kex_ac_approve(HANDLE state, int ms, void *chain); void kex_ac_forget(HANDLE state);
 LONG KEXAPI kex_WinVerifyTrust(HWND hwnd, GUID *action, void *data)
+{
+    static const GUID v2 = { 0x00AAC56B, 0xCD44, 0x11d0, { 0x8C, 0xC2, 0x00, 0xC0, 0x4F, 0xC2, 0x95, 0xEE } };
+    KWTD *d = (KWTD *)data; KWFI *f; LONG r = wvt_inner(hwnd, action, data); char why[96]; int v; void *chain = NULL;
+    if (d && !IsBadReadPtr(d, 40) && d->cb >= 40 && d->action == 2 /* CLOSE */) kex_ac_forget(d->state);
+    if (r == 0 || !action || IsBadReadPtr(action, sizeof(GUID)) || memcmp(action, &v2, sizeof(GUID)) || !d || IsBadReadPtr(d, 28) ||
+        d->choice != 1 /* WTD_CHOICE_FILE */ || (d->cb >= 36 && d->action == 2 /* CLOSE */) || !(f = (KWFI *)d->u) ||
+        IsBadReadPtr(f, 8) || !f->path || IsBadStringPtrW(f->path, MAX_PATH))
+        return r;
+    if ((v = kex_ac_verify_file(f->path, why, &chain))) {
+        if (d->cb >= 40 && d->action == 1 /* WTD_STATEACTION_VERIFY */) kex_ac_approve(d->state, v, chain);
+        else if (chain) { void kex_ac_free_chain(void *); kex_ac_free_chain(chain); }
+        void kex_crashlog_text(const char *s); char line[400], pa[MAX_PATH];
+        if (!WideCharToMultiByte(CP_ACP, 0, f->path, -1, pa, MAX_PATH, NULL, NULL)) pa[0] = 0;
+        lstrcpyA(line, "--- Authenticode (SHA-256) verified by kexnt, Windows said "); 
+        { static const char hx[] = "0123456789abcdef"; char v[9]; int i; for (i = 0; i < 8; i++) v[i] = hx[((DWORD)r >> (28 - 4 * i)) & 15]; v[8] = 0; lstrcatA(line, v); }
+        lstrcatA(line, ": "); lstrcatA(line, pa); kex_crashlog_text(line);
+        return 0;
+    } else {
+        void kex_crashlog_text(const char *s); char line[400], pa[MAX_PATH];
+        if (!WideCharToMultiByte(CP_ACP, 0, f->path, -1, pa, MAX_PATH, NULL, NULL)) pa[0] = 0;
+        lstrcpyA(line, "--- Authenticode not verified by kexnt either ("); lstrcatA(line, why); lstrcatA(line, "): "); lstrcatA(line, pa);
+        kex_crashlog_text(line);
+    }
+    return r;
+}
+static LONG wvt_inner(HWND hwnd, GUID *action, void *data)
 {
     static T_WVT p; KWTD *d = (KWTD *)data; KWFI *f, nf; WCHAR c[MAX_PATH]; char a[MAX_PATH], t[MAX_PATH], full[MAX_PATH], *fp; LONG r;
     if (!p) p = (T_WVT)(void *)kex_sysproc("WINTRUST.DLL", "WinVerifyTrust");

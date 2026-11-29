@@ -57,7 +57,7 @@ The full story of how each part works, and why it was built that way, is in the 
 | K-Lite Codec Pack 20.2 + Windows Media Player 6.4 | Installs (the Icaros thumbnail add-on cannot register; skip it); WMP plays H.264, HEVC, VP9 and AV1 |
 | .NET Framework 3.5 SP1 | Installs; console, LINQ, WinForms, WCF (HTTP and TCP), WPF (windows, XAML, bitmaps), XPS, printing queues (LocalPrintServer) and Workflow Foundation run |
 | .NET Framework 4.0 | Installs; console, LINQ/PLINQ/tasks, WinForms, WCF, WPF, XPS, WF 3/4 run |
-| .NET Framework 4.8 | Runtime runs the same programs once installed; its own setup still stops (code 5100), see the wiki |
+| .NET Framework 4.8 | Installs with Microsoft's offline installer (signatures verified, SHA-256 included) and runs the same programs |
 
 This is a moving target; see `docs/wiki/10-Status-and-Limitations.md` and `new_stubs/ARCHITECTURE.md` for the current state.
 

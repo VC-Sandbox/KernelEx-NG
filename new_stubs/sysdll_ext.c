@@ -177,6 +177,7 @@ BOOL KEXAPI kex_AddMandatoryAce(PACL acl, DWORD rev, DWORD flags, DWORD policy, 
 { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
 BOOL KEXAPI kex_ImpersonateAnonymousToken(HANDLE thread) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
 NTSTATUS KEXAPI kex_LsaAddAccountRights(HANDLE pol, PSID sid, PVOID rights, ULONG n) { return STATUS_NOT_IMPLEMENTED; }
+NTSTATUS KEXAPI kex_LsaRemoveAccountRights(HANDLE pol, PSID sid, BOOLEAN all, PVOID rights, ULONG n) { return STATUS_NOT_IMPLEMENTED; }   /* build 145 */
 
 LONG KEXAPI kex_RegDeleteKeyExA(HKEY key, LPCSTR sub, REGSAM sam, DWORD res)
 {
@@ -841,13 +842,70 @@ DWORD KEXAPI kex_NetGetJoinInformation(LPCWSTR server, LPWSTR *name, int *status
     if (status) *status = 0;                                      /* NetSetupUnknownStatus */
     return ERROR_NOT_SUPPORTED;
 }
-DWORD KEXAPI kex_NetApiBufferFree(PVOID p) { return 0; }        /* we never hand out buffers */
+/* buffers we hand out (NetServerGetInfo, build 145) carry a tag in front; anything else is not ours */
+#define KNET_TAG 0x4B584E42UL   /* 'KXNB' */
+static LPBYTE knet_alloc(DWORD n)
+{
+    DWORD *b = (DWORD *)LocalAlloc(LMEM_FIXED | LMEM_ZEROINIT, n + 8);
+    if (!b) return NULL;
+    b[0] = KNET_TAG; b[1] = n; return (LPBYTE)(b + 2);
+}
+DWORD KEXAPI kex_NetApiBufferFree(PVOID p)
+{
+    DWORD *b = (DWORD *)p - 2;
+    if (p && !IsBadReadPtr(b, 8) && b[0] == KNET_TAG) { b[0] = 0; LocalFree(b); }
+    return 0;
+}
 DWORD KEXAPI kex_DsRoleGetPrimaryDomainInformation(LPCWSTR server, int level, PBYTE *buf) { if (buf) *buf = NULL; return ERROR_NOT_SUPPORTED; }
 VOID KEXAPI kex_DsRoleFreeMemory(PVOID p) { }
 HRESULT KEXAPI kex_NetGetAadJoinInformation(LPCWSTR tenant, PVOID *info) { if (info) *info = NULL; return S_OK; }   /* not joined */
 VOID KEXAPI kex_NetFreeAadJoinInformation(PVOID info) { }
 DWORD KEXAPI kex_NetUserGetInfo(LPCWSTR server, LPCWSTR user, DWORD level, LPBYTE *buf) { if (buf) *buf = NULL; return ERROR_NOT_SUPPORTED; }
 DWORD KEXAPI kex_NetWkstaGetInfo(LPWSTR server, DWORD level, LPBYTE *buf) { if (buf) *buf = NULL; return ERROR_NOT_SUPPORTED; }
+/* build 145: the account functions ASP.NET's webengine4.dll delay-loads (aspnet_regiis: NetUserModalsGet c06d007f in its
+ * worker thread left the tool waiting forever). Windows 98 has no NT account database: not supported, no buffer. */
+DWORD KEXAPI kex_NetUserModalsGet(LPCWSTR server, DWORD level, LPBYTE *buf) { if (buf) *buf = NULL; return ERROR_NOT_SUPPORTED; }
+DWORD KEXAPI kex_NetUserAdd(LPCWSTR server, DWORD level, LPBYTE buf, LPDWORD err) { if (err) *err = 0; return ERROR_NOT_SUPPORTED; }
+DWORD KEXAPI kex_NetUserDel(LPCWSTR server, LPCWSTR user) { return ERROR_NOT_SUPPORTED; }
+DWORD KEXAPI kex_NetUserSetInfo(LPCWSTR server, LPCWSTR user, DWORD level, LPBYTE buf, LPDWORD err) { if (err) *err = 0; return ERROR_NOT_SUPPORTED; }
+DWORD KEXAPI kex_NetUserChangePassword(LPCWSTR domain, LPCWSTR user, LPCWSTR oldp, LPCWSTR newp) { return ERROR_NOT_SUPPORTED; }
+DWORD KEXAPI kex_NetLocalGroupAddMembers(LPCWSTR server, LPCWSTR group, DWORD level, LPBYTE buf, DWORD n) { return ERROR_NOT_SUPPORTED; }
+DWORD KEXAPI kex_NetLocalGroupDelMembers(LPCWSTR server, LPCWSTR group, DWORD level, LPBYTE buf, DWORD n) { return ERROR_NOT_SUPPORTED; }
+DWORD KEXAPI kex_DsEnumerateDomainTrustsW(LPWSTR server, ULONG flags, PVOID *domains, PULONG count)
+{ if (domains) *domains = NULL; if (count) *count = 0; return ERROR_NOT_SUPPORTED; }
+/* build 145: ASP.NET's webengine4.dll (aspnet_regiis, run by the .NET 4.8 setup) delay-loads NetServerGetInfo; Windows 98's
+ * NETAPI32 has no such export (c06d007f, proven by the crash log's delay-load line). This computer, level 100/101:
+ * SERVER_INFO_101 { platform_id, name, version_major, version_minor, type, comment } - a workstation, NT platform id
+ * (the Unicode API family), no domain controller. Remote servers are not reachable this way: ERROR_NOT_SUPPORTED. */
+DWORD KEXAPI kex_NetServerGetInfo(LPWSTR server, DWORD level, LPBYTE *buf)
+{
+    char an[MAX_COMPUTERNAME_LENGTH + 1]; DWORD an_len = sizeof(an), *o; WCHAR *w; int nl;
+    if (!buf) return ERROR_INVALID_PARAMETER;
+    *buf = NULL;
+    if (server && *server) {
+        const WCHAR *s = server; while (*s == L'\\') s++;
+        if (!GetComputerNameA(an, &an_len) || !*s) return ERROR_NOT_SUPPORTED;
+        {   WCHAR wn[MAX_COMPUTERNAME_LENGTH + 1];
+            MultiByteToWideChar(CP_ACP, 0, an, -1, wn, MAX_COMPUTERNAME_LENGTH + 1);
+            if (lstrcmpiW(s, wn)) return ERROR_NOT_SUPPORTED; }
+        an_len = sizeof(an);
+    }
+    if (level != 100 && level != 101) return ERROR_INVALID_LEVEL;
+    if (!GetComputerNameA(an, &an_len)) lstrcpyA(an, "WIN98");
+    nl = lstrlenA(an) + 1;
+    if (!(o = (DWORD *)knet_alloc(24 + nl * 2 + 2))) return ERROR_NOT_ENOUGH_MEMORY;
+    w = (WCHAR *)((LPBYTE)o + 24);
+    MultiByteToWideChar(CP_ACP, 0, an, -1, w, nl);
+    o[0] = 500;                                   /* PLATFORM_ID_NT */
+    o[1] = (DWORD)(ULONG_PTR)w;
+    if (level == 101) {
+        o[2] = 4; o[3] = 10;                      /* version 4.10 */
+        o[4] = 0x00000001 | 0x00001000;           /* SV_TYPE_WORKSTATION | SV_TYPE_NT */
+        o[5] = (DWORD)(ULONG_PTR)(w + nl);        /* empty comment */
+    }
+    *buf = (LPBYTE)o;
+    return 0;
+}
 
 /* =============================================== SECUR32 ============================================== */
 #define K_SEC_NOPKG  ((LONG)0x80090305L)   /* SEC_E_SECPKG_NOT_FOUND */

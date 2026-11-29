@@ -19,6 +19,8 @@ EXPORTS
 	WTSQueryUserConfigW
 	WTSQueryUserToken
 	WTSRegisterSessionNotification
+	WTSSetUserConfigA
+	WTSSetUserConfigW
 	WTSTerminateProcess
 	WTSUnRegisterSessionNotification
 	WTSWaitSystemEvent
