@@ -469,9 +469,53 @@ static void report(PEXCEPTION_POINTERS ep, const char *kind)
     InterlockedExchange((LONG *)&g_lock, 0);
 }
 
+/* build 144: one line per C++ throw (MSVC, e06d7363): the thrown type (first catchable type of the ThrowInfo) and the
+ * readable strings the exception object points to - its message, usually. Programs that report errors only through
+ * their own exceptions (the .NET 4.8 setup engine: IronMan::CInvalidXmlException, no log yet) show why they stop. */
+static void put_str_at(DWORD p)
+{
+    const WCHAR *w = (const WCHAR *)(ULONG_PTR)p; const char *a = (const char *)(ULONG_PTR)p; int n;
+    if (p < 0x10000 || IsBadReadPtr((void *)(ULONG_PTR)p, 8)) return;
+    for (n = 0; n < 200 && !IsBadReadPtr(w + n, 2) && w[n] >= 0x20 && w[n] < 0x7F; n++) ;
+    if (n >= 4 && (IsBadReadPtr(w + n, 2) || !w[n])) {
+        int i; put(" L\""); for (i = 0; i < n && i < 160; i++) { char c[2] = { (char)w[i], 0 }; put(c); } put("\""); return;
+    }
+    for (n = 0; n < 200 && !IsBadReadPtr(a + n, 1) && (BYTE)a[n] >= 0x20 && (BYTE)a[n] < 0x7F; n++) ;
+    if (n >= 4 && (IsBadReadPtr(a + n, 1) || !a[n])) { put(" \""); putn(a, n < 160 ? n : 160); put("\""); }
+}
+static void cxx_throw_line(PEXCEPTION_RECORD er)
+{
+    static volatile LONG count;
+    DWORD obj = (DWORD)er->ExceptionInformation[1], ti = (DWORD)er->ExceptionInformation[2], i;
+    DWORD me = GetCurrentThreadId();
+    if (InterlockedIncrement((LONG *)&count) > 400) return;
+    kex_spin_acquire((volatile LONG *)&g_lock); g_lock_owner = me;
+    put("--- C++ throw at "); hex((DWORD)(ULONG_PTR)er->ExceptionAddress, 8); put(" object "); hex(obj, 8);
+    if (ti && !IsBadReadPtr((void *)(ULONG_PTR)ti, 16)) {
+        DWORD cta = *(DWORD *)(ULONG_PTR)(ti + 12);
+        if (cta && !IsBadReadPtr((void *)(ULONG_PTR)cta, 8) && *(DWORD *)(ULONG_PTR)cta) {
+            DWORD ct = *(DWORD *)(ULONG_PTR)(cta + 4);
+            if (ct && !IsBadReadPtr((void *)(ULONG_PTR)ct, 8)) {
+                DWORD td = *(DWORD *)(ULONG_PTR)(ct + 4);
+                if (td && !IsBadReadPtr((void *)(ULONG_PTR)(td + 8), 4)) { put(" type "); put_str_at(td + 8); }
+            }
+        }
+    }
+    if (obj && !IsBadReadPtr((void *)(ULONG_PTR)obj, 64))
+        for (i = 0; i < 16; i++) {
+            DWORD v = ((DWORD *)(ULONG_PTR)obj)[i];
+            put_str_at(v);
+            if (v >= 0x10000 && !IsBadReadPtr((void *)(ULONG_PTR)v, 8)) put_str_at(*(DWORD *)(ULONG_PTR)v);   /* string behind a pointer */
+        }
+    put("  thread "); hex(me, 8); put("\r\n");
+    flush();
+    g_lock_owner = 0; InterlockedExchange((LONG *)&g_lock, 0);
+}
+
 static LONG CALLBACK crash_logger(PEXCEPTION_POINTERS ep)
 {
     DWORD code = ep->ExceptionRecord->ExceptionCode, addr = (DWORD)ep->ExceptionRecord->ExceptionAddress;
+    if (code == 0xE06D7363UL && ep->ExceptionRecord->NumberParameters >= 3 && g_armed) cxx_throw_line(ep->ExceptionRecord);
     /* not worth a report: thread naming, debug output; faults inside KERNEL32 (IsBadReadPtr & co. probe
      * memory that way and handle it themselves) */
     if (code == 0x406D1388 || code == 0x40010006 || code == 0x4001000A) return EXCEPTION_CONTINUE_SEARCH;

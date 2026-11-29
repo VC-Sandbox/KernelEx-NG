@@ -278,18 +278,103 @@ BOOL KEXAPI kex_CryptSignHashW(ULONG_PTR hash, DWORD key, LPCWSTR desc, DWORD fl
  * failed with "Unrecognized configuration section system.serviceModel". With no services on the system, the answer an
  * NT service manager gives is ERROR_SERVICE_DOES_NOT_EXIST. */
 #define KEX_NO_SERVICE() do { SetLastError(1060 /* ERROR_SERVICE_DOES_NOT_EXIST */); } while (0)
-ULONG_PTR KEXAPI kex_OpenServiceA(ULONG_PTR scm, LPCSTR name, DWORD access) { KEX_NO_SERVICE(); return 0; }
-ULONG_PTR KEXAPI kex_OpenServiceW(ULONG_PTR scm, LPCWSTR name, DWORD access) { KEX_NO_SERVICE(); return 0; }
-BOOL KEXAPI kex_GetServiceKeyNameA(ULONG_PTR scm, LPCSTR disp, LPSTR key, DWORD *cch) { KEX_NO_SERVICE(); return FALSE; }
-BOOL KEXAPI kex_GetServiceKeyNameW(ULONG_PTR scm, LPCWSTR disp, LPWSTR key, DWORD *cch) { KEX_NO_SERVICE(); return FALSE; }
-BOOL KEXAPI kex_GetServiceDisplayNameA(ULONG_PTR scm, LPCSTR key, LPSTR disp, DWORD *cch) { KEX_NO_SERVICE(); return FALSE; }
-BOOL KEXAPI kex_GetServiceDisplayNameW(ULONG_PTR scm, LPCWSTR key, LPWSTR disp, DWORD *cch) { KEX_NO_SERVICE(); return FALSE; }
+/* build 145: one service is known - MSIServer (Windows Installer). Windows 98 has Windows Installer; it starts on demand
+ * (msiexec /V) instead of as a service. The .NET Framework 4.8 setup stopped on its blocker "Windows Installer Service
+ * is not available" (setup log: Service 'MSIServer' doesn't exist. Error 1060). It is reported as a demand-start service,
+ * stopped until a program starts it; StartService/ControlService(stop) only change that state. */
+#define KEX_MSISERVER ((ULONG_PTR)0xCAFF)
+static volatile LONG g_msi_running;
+static int is_msiserver_w(LPCWSTR n) { static const WCHAR m[] = L"MSISERVER"; int i; if (!n) return 0;
+    for (i = 0; m[i]; i++) { WCHAR c = n[i]; if (c >= 'a' && c <= 'z') c -= 32; if (c != m[i]) return 0; } return !n[i]; }
+static int is_msiserver_a(LPCSTR n) { return n && !lstrcmpiA(n, "MSIServer"); }
+ULONG_PTR KEXAPI kex_OpenServiceA(ULONG_PTR scm, LPCSTR name, DWORD access) { if (is_msiserver_a(name)) return KEX_MSISERVER; KEX_NO_SERVICE(); return 0; }
+ULONG_PTR KEXAPI kex_OpenServiceW(ULONG_PTR scm, LPCWSTR name, DWORD access) { if (is_msiserver_w(name)) return KEX_MSISERVER; KEX_NO_SERVICE(); return 0; }
+static BOOL put_name_w(LPCWSTR v, LPWSTR out, DWORD *cch)
+{
+    DWORD n = (DWORD)lstrlenW(v);
+    if (!cch) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    if (!out || *cch <= n) { *cch = n; SetLastError(ERROR_INSUFFICIENT_BUFFER); return FALSE; }
+    memcpy(out, v, (n + 1) * sizeof(WCHAR)); *cch = n; return TRUE;
+}
+static BOOL put_name_a(LPCSTR v, LPSTR out, DWORD *cch)
+{
+    DWORD n = (DWORD)lstrlenA(v);
+    if (!cch) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    if (!out || *cch <= n) { *cch = n; SetLastError(ERROR_INSUFFICIENT_BUFFER); return FALSE; }
+    lstrcpyA(out, v); *cch = n; return TRUE;
+}
+BOOL KEXAPI kex_GetServiceKeyNameA(ULONG_PTR scm, LPCSTR disp, LPSTR key, DWORD *cch)
+{ if (disp && !lstrcmpiA(disp, "Windows Installer")) return put_name_a("MSIServer", key, cch); KEX_NO_SERVICE(); return FALSE; }
+BOOL KEXAPI kex_GetServiceKeyNameW(ULONG_PTR scm, LPCWSTR disp, LPWSTR key, DWORD *cch)
+{ if (disp && !lstrcmpiW(disp, L"Windows Installer")) return put_name_w(L"MSIServer", key, cch); KEX_NO_SERVICE(); return FALSE; }
+BOOL KEXAPI kex_GetServiceDisplayNameA(ULONG_PTR scm, LPCSTR key, LPSTR disp, DWORD *cch)
+{ if (is_msiserver_a(key)) return put_name_a("Windows Installer", disp, cch); KEX_NO_SERVICE(); return FALSE; }
+BOOL KEXAPI kex_GetServiceDisplayNameW(ULONG_PTR scm, LPCWSTR key, LPWSTR disp, DWORD *cch)
+{ if (is_msiserver_w(key)) return put_name_w(L"Windows Installer", disp, cch); KEX_NO_SERVICE(); return FALSE; }
+static void msi_status(DWORD *st)   /* SERVICE_STATUS: type, state, accepted, exit, specific exit, checkpoint, wait hint */
+{
+    st[0] = 0x10 /* SERVICE_WIN32_OWN_PROCESS */; st[1] = g_msi_running ? 4 /* RUNNING */ : 1 /* STOPPED */;
+    st[2] = g_msi_running ? 1 /* SERVICE_ACCEPT_STOP */ : 0; st[3] = 0; st[4] = 0; st[5] = 0; st[6] = 0;
+}
+BOOL KEXAPI kex_QueryServiceStatus(ULONG_PTR h, DWORD *st)
+{
+    if (h != KEX_MSISERVER) { SetLastError(ERROR_INVALID_HANDLE); return FALSE; }
+    if (!st) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    msi_status(st); return TRUE;
+}
+BOOL KEXAPI kex_QueryServiceStatusEx(ULONG_PTR h, DWORD level, BYTE *buf, DWORD cb, DWORD *need)
+{
+    if (h != KEX_MSISERVER) { SetLastError(ERROR_INVALID_HANDLE); return FALSE; }
+    if (level != 0 /* SC_STATUS_PROCESS_INFO */) { SetLastError(ERROR_INVALID_LEVEL); return FALSE; }
+    if (need) *need = 36;
+    if (!buf || cb < 36) { SetLastError(ERROR_INSUFFICIENT_BUFFER); return FALSE; }
+    msi_status((DWORD *)buf); ((DWORD *)buf)[7] = 0 /* process id */; ((DWORD *)buf)[8] = 0 /* flags */;
+    return TRUE;
+}
+BOOL KEXAPI kex_StartServiceW(ULONG_PTR h, DWORD argc, LPCWSTR *argv)
+{
+    if (h != KEX_MSISERVER) { SetLastError(ERROR_INVALID_HANDLE); return FALSE; }
+    if (g_msi_running) { SetLastError(1056 /* ERROR_SERVICE_ALREADY_RUNNING */); return FALSE; }
+    InterlockedExchange(&g_msi_running, 1); return TRUE;
+}
+BOOL KEXAPI kex_StartServiceA(ULONG_PTR h, DWORD argc, LPCSTR *argv) { return kex_StartServiceW(h, 0, NULL); }
+BOOL KEXAPI kex_ControlService(ULONG_PTR h, DWORD ctl, DWORD *st)
+{
+    if (h != KEX_MSISERVER) { SetLastError(ERROR_INVALID_HANDLE); return FALSE; }
+    if (ctl == 1 /* SERVICE_CONTROL_STOP */) {
+        if (!g_msi_running) { if (st) msi_status(st); SetLastError(1062 /* ERROR_SERVICE_NOT_ACTIVE */); return FALSE; }
+        InterlockedExchange(&g_msi_running, 0);
+    } else if (ctl != 4 /* INTERROGATE */) { if (st) msi_status(st); SetLastError(1052 /* ERROR_INVALID_SERVICE_CONTROL */); return FALSE; }
+    if (st) msi_status(st);
+    return TRUE;
+}
+/* QUERY_SERVICE_CONFIGW: type, start, error control, binary path, load order group, tag, dependencies, start name, display */
+BOOL KEXAPI kex_QueryServiceConfigW(ULONG_PTR h, BYTE *buf, DWORD cb, DWORD *need)
+{
+    static const WCHAR path[] = L"C:\\WINDOWS\\SYSTEM\\msiexec.exe /V", disp[] = L"Windows Installer", sys[] = L"LocalSystem";
+    DWORD n = 36 + sizeof(path) + 2 * sizeof(WCHAR) + sizeof(sys) + sizeof(disp); BYTE *p; DWORD *c = (DWORD *)buf;
+    if (h != KEX_MSISERVER) { SetLastError(ERROR_INVALID_HANDLE); return FALSE; }
+    if (need) *need = n;
+    if (!buf || cb < n) { SetLastError(ERROR_INSUFFICIENT_BUFFER); return FALSE; }
+    p = buf + 36;
+    c[0] = 0x10; c[1] = 3 /* SERVICE_DEMAND_START */; c[2] = 1 /* SERVICE_ERROR_NORMAL */;
+    c[3] = (DWORD)(ULONG_PTR)p; memcpy(p, path, sizeof(path)); p += sizeof(path);
+    c[4] = (DWORD)(ULONG_PTR)p; *(WCHAR *)p = 0; p += sizeof(WCHAR);
+    c[5] = 0;
+    c[6] = (DWORD)(ULONG_PTR)p; *(WCHAR *)p = 0; p += sizeof(WCHAR);
+    c[7] = (DWORD)(ULONG_PTR)p; memcpy(p, sys, sizeof(sys)); p += sizeof(sys);
+    c[8] = (DWORD)(ULONG_PTR)p; memcpy(p, disp, sizeof(disp));
+    return TRUE;
+}
+BOOL KEXAPI kex_ChangeServiceConfigW(ULONG_PTR h, DWORD type, DWORD start, DWORD err, LPCWSTR path, LPCWSTR grp, DWORD *tag,
+                                     LPCWSTR deps, LPCWSTR user, LPCWSTR pwd, LPCWSTR disp)
+{ if (h != KEX_MSISERVER) { SetLastError(ERROR_INVALID_HANDLE); return FALSE; } return TRUE; }
 /* CloseServiceHandle (build 138): closing KernelEx's placeholder service manager handle (0xCAFE, from OpenSCManager)
  * failed with Windows 98's ERROR_CALL_NOT_IMPLEMENTED stub, and WCF's ServiceManagerHandle.ReleaseHandle throws on
- * that (ServiceModelReg's InfoCard component, probe smrcomp.cs). That handle closes; no other service handle exists. */
+ * that (ServiceModelReg's InfoCard component, probe smrcomp.cs). That handle and the MSIServer handle close. */
 BOOL KEXAPI kex_CloseServiceHandle(ULONG_PTR h)
 {
-    if (h == 0xCAFE) return TRUE;
+    if (h == 0xCAFE || h == KEX_MSISERVER) return TRUE;
     SetLastError(ERROR_INVALID_HANDLE); return FALSE;
 }
 

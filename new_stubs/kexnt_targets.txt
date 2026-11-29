@@ -2281,3 +2281,13 @@ IsWinEventHookInstalled USER32
 CoGetObjectContext OLE32
 CLSIDFromProgIDEx OLE32
 CoCreateInstanceFromApp OLE32
+AddAce ADVAPI32
+GetAclInformation ADVAPI32
+MakeAbsoluteSD ADVAPI32
+QueryServiceStatus ADVAPI32
+QueryServiceStatusEx ADVAPI32
+QueryServiceConfigW ADVAPI32
+StartServiceW ADVAPI32
+StartServiceA ADVAPI32
+ControlService ADVAPI32
+ChangeServiceConfigW ADVAPI32

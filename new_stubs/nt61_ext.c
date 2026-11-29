@@ -161,3 +161,74 @@ HRESULT KEXAPI kex_CoCreateInstanceFromApp(REFCLSID clsid, IUnknown *outer, DWOR
     (void)reserved;
     return f ? f(clsid, outer, ctx, NULL, n, res) : E_NOTIMPL;
 }
+
+/* ---- ACL / security descriptor functions that are stubs in Windows 98's ADVAPI32 (ERROR_CALL_NOT_IMPLEMENTED; probe
+ * secapi.c). The .NET Framework 4.8 setup engine builds a descriptor with AddAce: its CAtlException(0x80070078) ended
+ * Setup.exe with exit code 5100 before any log (KEXCRASH C++ throw lines, build 145). Layouts as documented:
+ * ACL = revision, pad, AclSize, AceCount, pad, then ACEs (type, flags, AceSize, ...); a descriptor is revision, pad,
+ * Control, then Owner, Group, Sacl, Dacl (offsets when SE_SELF_RELATIVE 0x8000, else pointers). */
+static int acl_end(const BYTE *a, DWORD *end, DWORD idx, DWORD *at)
+{
+    DWORD size = *(const WORD *)(a + 2), cnt = *(const WORD *)(a + 4), i, off = 8;
+    if (at) *at = (DWORD)-1;
+    for (i = 0; i < cnt; i++) {
+        if (at && i == idx) *at = off;
+        if (off + 4 > size || *(const WORD *)(a + off + 2) < 4) return 0;
+        off += *(const WORD *)(a + off + 2);
+    }
+    if (off > size) return 0;
+    if (at && *at == (DWORD)-1) *at = off;
+    *end = off; return 1;
+}
+BOOL KEXAPI kex_AddAce(PACL acl, DWORD rev, DWORD start, LPVOID list, DWORD len)
+{
+    BYTE *a = (BYTE *)acl, *l = (BYTE *)list; DWORD end, at, n = 0, off = 0;
+    if (!a || !l || IsBadReadPtr(a, 8) || IsBadReadPtr(l, len) || !acl_end(a, &end, start, &at)) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    while (off + 4 <= len) { WORD s = *(WORD *)(l + off + 2); if (s < 4 || off + s > len) break; off += s; n++; }
+    if (off != len || !n) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    if (end + len > *(WORD *)(a + 2)) { SetLastError(ERROR_ALLOTTED_SPACE_EXCEEDED); return FALSE; }
+    memmove(a + at + len, a + at, end - at);
+    memcpy(a + at, l, len);
+    *(WORD *)(a + 4) = (WORD)(*(WORD *)(a + 4) + n);
+    if (rev > a[0]) a[0] = (BYTE)rev;
+    return TRUE;
+}
+BOOL KEXAPI kex_GetAclInformation(PACL acl, LPVOID info, DWORD len, DWORD cls)
+{
+    BYTE *a = (BYTE *)acl; DWORD end;
+    if (!a || !info || IsBadReadPtr(a, 8) || !acl_end(a, &end, 0, NULL)) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    if (cls == 1 /* AclRevisionInformation */) {
+        if (len < 4) { SetLastError(ERROR_INSUFFICIENT_BUFFER); return FALSE; }
+        *(DWORD *)info = a[0]; return TRUE;
+    }
+    if (cls == 2 /* AclSizeInformation */) {
+        if (len < 12) { SetLastError(ERROR_INSUFFICIENT_BUFFER); return FALSE; }
+        ((DWORD *)info)[0] = *(WORD *)(a + 4); ((DWORD *)info)[1] = end; ((DWORD *)info)[2] = *(WORD *)(a + 2) - end;
+        return TRUE;
+    }
+    SetLastError(ERROR_INVALID_PARAMETER); return FALSE;
+}
+BOOL KEXAPI kex_MakeAbsoluteSD(PSECURITY_DESCRIPTOR rel, PSECURITY_DESCRIPTOR abs, LPDWORD abssz, PACL dacl, LPDWORD daclsz,
+                               PACL sacl, LPDWORD saclsz, PSID owner, LPDWORD ownersz, PSID group, LPDWORD groupsz)
+{
+    BYTE *r = (BYTE *)rel; WORD ctl; DWORD o, g, s, d, no, ng, ns, nd; BOOL small;
+    if (!r || IsBadReadPtr(r, 20) || !abssz || !daclsz || !saclsz || !ownersz || !groupsz) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    ctl = *(WORD *)(r + 2);
+    if (!(ctl & 0x8000)) { SetLastError(ERROR_BAD_DESCRIPTOR_FORMAT); return FALSE; }
+    o = *(DWORD *)(r + 4); g = *(DWORD *)(r + 8); s = *(DWORD *)(r + 12); d = *(DWORD *)(r + 16);
+    no = o ? 8 + 4 * r[o + 1] : 0; ng = g ? 8 + 4 * r[g + 1] : 0;
+    ns = (s && (ctl & 0x0010)) ? *(WORD *)(r + s + 2) : 0; nd = (d && (ctl & 0x0004)) ? *(WORD *)(r + d + 2) : 0;
+    small = *abssz < 20 || *ownersz < no || *groupsz < ng || *saclsz < ns || *daclsz < nd;
+    if (small) { *abssz = 20; *ownersz = no; *groupsz = ng; *saclsz = ns; *daclsz = nd; SetLastError(ERROR_INSUFFICIENT_BUFFER); return FALSE; }
+    {   BYTE *b = (BYTE *)abs;
+        b[0] = r[0]; b[1] = 0; *(WORD *)(b + 2) = (WORD)(ctl & ~0x8000);
+        if (no) memcpy(owner, r + o, no);
+        if (ng) memcpy(group, r + g, ng);
+        if (ns) memcpy(sacl, r + s, ns);
+        if (nd) memcpy(dacl, r + d, nd);
+        *(DWORD *)(b + 4) = no ? (DWORD)(ULONG_PTR)owner : 0; *(DWORD *)(b + 8) = ng ? (DWORD)(ULONG_PTR)group : 0;
+        *(DWORD *)(b + 12) = ns ? (DWORD)(ULONG_PTR)sacl : 0; *(DWORD *)(b + 16) = nd ? (DWORD)(ULONG_PTR)dacl : 0;
+    }
+    *abssz = 20; *ownersz = no; *groupsz = ng; *saclsz = ns; *daclsz = nd;
+    return TRUE;
+}
