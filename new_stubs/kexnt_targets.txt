@@ -2276,3 +2276,8 @@ HeapReAlloc KERNEL32
 NtQuerySystemTime NTDLL
 UuidCreateSequential RPCRT4
 _strtoui64 MSVCRT
+IsProcessDPIAware USER32
+IsWinEventHookInstalled USER32
+CoGetObjectContext OLE32
+CLSIDFromProgIDEx OLE32
+CoCreateInstanceFromApp OLE32

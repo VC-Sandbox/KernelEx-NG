@@ -296,3 +296,6 @@ prntvpt.dll PTGetPrintDeviceCapabilities hr:80004001:4
 prntvpt.dll PTGetPrintDeviceResources hr:80004001:5
 prntvpt.dll PTMergeAndValidatePrintTicket hr:80004001:6
 prntvpt.dll PTReleaseMemory hr:0
+# build 144: .NET Framework 4.8 WPF (wpfgfx_v0400.dll) delay-loads D3DCompile; Windows 7 gets the DLL from update KB4019990
+# (delta-compressed, Vista+ only). Without the DLL the render thread died (c06d007e). The stub compiles nothing.
+d3dcompiler_47.dll D3DCompile hr:80004005:10,11

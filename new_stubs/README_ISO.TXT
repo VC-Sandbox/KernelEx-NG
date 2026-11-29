@@ -54,6 +54,13 @@ Explorer crash diagnosis (EXPLDBG) - independent of KernelEx-NG
   c) The log is appended after each crash. Run EXPLDBG.BAT again after each Windows start.
 
 Build history (most recent first)
+  Build 144 (2026-11-28): .NET Framework 4.0 passes the whole test suite (console, LINQ, tasks/PLINQ, WinForms, WCF,
+    sockets, WPF, XPS, WF 3 and WF 4). The .NET Framework 4.8 runtime works too (same suite) once installed; its
+    offline installer now unpacks (very large memory blocks) and starts its setup, which still stops with code 5100 -
+    see ARCHITECTURE.md "Build 144" for the way the test VM installed it. New: Windows 7 functions the 4.8 runtime uses,
+    COM object contexts, sockets for .NET 4, RSA keys in .NET 4, KernelEx's wtsapi32.dll rebuilt, a D3DCompiler_47
+    stub, WPF set to software rendering (only if you have no setting of your own).
+
   Build 143 (2026-11-28): .NET's LocalPrintServer and print queue lists work: kexnt gives programs the local print
     server handle Windows 98 does not have (OpenPrinter with no name) and its own Unicode EnumPrinters (levels 1, 2,
     4, 5; KernelEx's older one reported wrong sizes). XPS 4/4.

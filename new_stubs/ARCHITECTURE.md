@@ -467,6 +467,56 @@ fmap.cs, d3dnet.cs + d3dp.c (Direct3D 9 from .NET vs a Windows 98 program).
 Results: WPFSTEP 13/14, WPF 4/5 (window with animation/binding, XAML, layout, fonts), XPS 3/4, CORE20 25/25, WCF 6/6.
 Open: WindowsCodecs (WIC) for RenderTargetBitmap/encoders; LocalPrintServer "parameter is incorrect"; WF.
 
+## Build 144 - .NET Framework 4.0 and 4.8
+
+.NET 4.0 (installed earlier) failed most of the suite (probes/dotnet built with the v4 compiler: probes/dotnet/v40/*.RSP,
+BUILD.BAT into C:\T4; net40.cs = TPL/PLINQ/concurrent collections/dynamic/BigInteger/memory-mapped files/WF4). Each
+cause proven (GPA.EXE import checks, KEXTRACE, probes), each fixed:
+- System.Data.dll 4.0 (mixed mode) error 31: the .NET 4 GAC is WINDOWS\Microsoft.NET\assembly; its DLLs ran under the
+  program's Default mode, which hides VerifyVersionInfoA. KEXSETUP rule *\MICROSOFT.NET\ASSEMBLY\* = WINXPSP3 (like
+  the build 132 Framework rule).
+- WPF 4 wpftxt_v0400.dll error 31: RPCRT4 I_RpcExceptionFilter, NdrAsyncClientCall, RpcAsyncInitializeHandle,
+  RpcAsyncCompleteCall (rpc_ext.c; the font cache service cannot exist on 98 -> RPC_S_SERVER_UNAVAILABLE).
+- WtsApi32.dll DLL_INIT_FAILED: KernelEx's copy refused GetVersionEx < 5 (rebuilt with GCC like uxtheme in 140:
+  loads in modern programs) and kept a stack variable in its notification list (crash on unregister) - fixed.
+  auxiliary/gcc_compat.h replaces common.h for that build; KEXSETUP installs it (WTSAPI32.ORG kept).
+- Sockets: sock_ext recognised only MSCORWKS.DLL; .NET 4's runtime is CLR.DLL. .NET 4 gets AcceptEx & co. through
+  WSAIoctl(SIO_GET_EXTENSION_FUNCTION_POINTER) - Windows 98 answers WSAEINVAL for all of them (probe wsaext.c);
+  kex_WSAIoctl hands out sock_ext's AcceptEx / GetAcceptExSockaddrs / TransmitFile in .NET processes.
+- RSACryptoServiceProvider NTE_PERM: .NET 4 makes key pairs in a CRYPT_VERIFYCONTEXT handle; 98's providers refuse
+  (probe crypgen.c). In .NET processes such a request gets a temporary key container (KexNG-eph-<pid>-<n>), deleted
+  at the last CryptReleaseContext (CryptContextAddRef counted).
+Result .NET 4.0: CORE20 25/25, NET35 10/10, NET40 13/13, WINFORMS, WCF 6/6, WCFHOST, SOCKIOCP 5/5, WPF 5/5, WPFSTEP 14/14,
+XPS 4/4, WF 3/3. Open: CORE20 did not exit once in 6 runs (thread dump KEXHANG_core20.LOG, not reproduced).
+
+.NET 4.8 (NDP48-x86-x64-AllOS-ENU.exe):
+- Self-extractor: "Failed to extract all files out of box container #0" - its LZMA dictionary is 2^29; probe bigalloc.c:
+  HeapAlloc(GetProcessHeap()) fails for 256 MB+ on 98 (heaps from Windows 98's HeapCreate too). bigheap_ext.c: kexnt
+  routes HeapAlloc/HeapReAlloc/HeapFree/HeapSize for modern programs to the previous implementation (kexbasen's jemalloc
+  heaps - calling Windows directly broke every CRT heap: R6027) and serves refused process-heap blocks >= 128 MB from
+  VirtualAlloc (table lookup only while such blocks exist).
+- Setup.exe error 31: _strtoui64 (MSVCRT), NtQuerySystemTime (NTDLL), UuidCreateSequential (RPCRT4) - nt61_ext.c.
+- KEXSETUP: *\NDP48*.EXE = WIN7 (its Setup.exe blocks < 6.1 SP1; a child without a rule inherits its parent's - probe
+  verchk.c); the build 124 module rule *\SETUPENGINE.DLL = WINXPSP3 is retired (it pinned 4.8's engine to XP).
+- Setup.exe still ends with 5100 before writing a log: SetupEngine throws IronMan::CInvalidXmlException (KEXCRASH +
+  ThrowInfo); the XML files parse with MSXML 3 (xmlchk.js). OPEN. The package's netfx_Full_x86.msi installs with
+  MsiInstallProduct from a modern program (probes/msiinst.c, msicompat) once the language folders (eula.rtf) are beside it
+  (probes/unpack.c moves them in one transfer): Version 4.8.03761, Release 528049. During it aspnet_regiis.exe crashes
+  (WEBENGINE4.DLL delay-load procedure missing; ASP.NET/IIS registration) and ngen waits for the NGEN service (none on
+  98) - closing it lets the install finish.
+- Runtime imports added (gpa.c over clr/clrjit/mscoreei/WPF/System.Data/VC runtime): AddAccessAllowedAceEx,
+  IsTokenRestricted, GetNLSVersionEx, InterlockedCompareExchange64, WerSetFlags, QueryActCtxW, GetAddrInfoW,
+  FreeAddrInfoW, GetNameInfoW, WSAPoll, IsProcessDPIAware, IsWinEventHookInstalled (UIAutomationCore), and from clr.dll's
+  delay imports CoGetObjectContext / CoGetContextToken (a context object per apartment; IContextCallback runs the
+  callback in place - without it RCWs for UI Automation objects failed), CLSIDFromProgIDEx, CoCreateInstanceFromApp.
+- LCMapStringEx / CompareStringEx refused a non-zero sort handle; .NET 4.8 passes the culture's (KEXTRACE 00446aa0) ->
+  String.ToUpper(culture) threw E_INVALIDARG in every type initializer. Accepted (one sorting table per locale on 98).
+- WPF 4.8 delay-loads D3DCOMPILER_47.dll (c06d007e in its render thread): stub DLL (stubs.txt, D3DCompile E_FAIL); its
+  Direct3D path then fails (0x88980406), software rendering works -> KEXSETUP sets WPF's own
+  HKCU\Software\Microsoft\Avalon.Graphics DisableHWAcceleration=1 when the user has no value (removed at uninstall).
+- Diagnostics: Trace=1 now arms KEXCRASH/KEXTRACE in every modern process (crashlog_ext kex_trace_wanted).
+Results: .NET 4.8 suite 108/108 checks (all eleven tests), .NET 3.5 unchanged, kextest 847/0.
+
 ## Build 143 - LocalPrintServer (System.Printing)
 
 new LocalPrintServer() threw PrintServerException "The parameter is incorrect" (error 87). Proven with probes/prtsrv.c

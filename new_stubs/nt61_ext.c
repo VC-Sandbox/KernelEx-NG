@@ -11,6 +11,7 @@
  * (QueryActCtxW: actctx_ext.c; GetAddrInfoW, FreeAddrInfoW, GetNameInfoW, WSAPoll: ws_ext.c.)
  */
 #include "kexnt_common.h"
+#include <objbase.h>
 
 static DWORD sid_len_k(const BYTE *sid) { return 8 + 4 * (DWORD)sid[1]; }
 
@@ -87,4 +88,76 @@ unsigned long long __cdecl kex_c__strtoui64(const char *s, char **end, int base)
     if (end) *end = (char *)(any ? p : s);
     if (over) return ~0ULL;   /* ERANGE: kexnt has no C runtime errno to set */
     return neg ? (unsigned long long)(-(long long)v) : v;
+}
+
+/* ---- COM functions the .NET Framework 4.8 runtime delay-loads from OLE32 (probe gpa.c over clr.dll's delay imports;
+ * a missing delay-loaded function ends the process with exit code 127 - WPF's first window did, KEXCRASH: ExitProcess
+ * 127 from CLR.DLL after UIAutomationCore loaded):
+ *   CoGetObjectContext, CoGetContextToken  see the context objects below
+ *   CLSIDFromProgIDEx        CLSIDFromProgID (the Ex version also activates a class from the class store, which 98 lacks)
+ *   CoCreateInstanceFromApp  (Windows 8, packaged apps) CoCreateInstanceEx with the same arguments */
+typedef HRESULT (WINAPI *T_CFP)(LPCOLESTR, LPCLSID);
+typedef HRESULT (WINAPI *T_CCIEX)(REFCLSID, IUnknown *, DWORD, COSERVERINFO *, DWORD, MULTI_QI *);
+/* Object contexts (build 144). Windows 98's COM has apartments but no COM+ contexts - one context per apartment. The .NET
+ * 4.8 runtime records the context of every COM object it wraps (CoGetContextToken, CoGetObjectContext(IContextCallback))
+ * and refused to wrap UI Automation's objects without one (InvalidCastException in InterfaceMarshaler.ConvertToManaged,
+ * WPF's first window). Each apartment gets a context object: one for the multithreaded apartment, one per thread for
+ * single-threaded ones; the token is its address (as on NT). IContextCallback::ContextCallback runs the callback on the
+ * calling thread - inside one apartment that is what NT does too. IComThreadingInfo answers from CoGetApartmentType. */
+typedef struct KCTX { const void *vtbl_cc; const void *vtbl_ti; DWORD tid; } KCTX;
+static const GUID K_IID_IUnknown = {0x00000000,0,0,{0xC0,0,0,0,0,0,0,0x46}};
+static const GUID K_IID_IContextCallback = {0x000001da,0,0,{0xC0,0,0,0,0,0,0,0x46}};
+static const GUID K_IID_IComThreadingInfo = {0x000001ce,0,0,{0xC0,0,0,0,0,0,0,0x46}};
+static int geq(REFIID a, const GUID *b) { return !memcmp(a, b, sizeof(GUID)); }
+static HRESULT WINAPI cc_qi(void *self, REFIID riid, void **ppv);
+static ULONG WINAPI cc_addref(void *self) { (void)self; return 2; }   /* kept for the life of the process */
+static ULONG WINAPI cc_release(void *self) { (void)self; return 1; }
+typedef HRESULT (WINAPI *PFNCTXCALL_K)(void *);
+static HRESULT WINAPI cc_call(void *self, PFNCTXCALL_K fn, void *param, REFIID riid, int method, IUnknown *unk)
+{ (void)self; (void)riid; (void)method; (void)unk; return fn ? fn(param) : E_POINTER; }
+static HRESULT WINAPI ti_qi(void *self, REFIID riid, void **ppv) { return cc_qi((BYTE *)self - sizeof(void *), riid, ppv); }
+HRESULT KEXAPI kex_CoGetApartmentType(int *type, int *qual);   /* sysdll_ext.c */
+static HRESULT WINAPI ti_apt(void *self, int *apt) { int q; (void)self; return kex_CoGetApartmentType(apt, &q); }
+static HRESULT WINAPI ti_thread(void *self, int *tt) { int a, q; (void)self; if (!tt) return E_POINTER; kex_CoGetApartmentType(&a, &q); *tt = a == 0 ? 1 /* THDTYPE_PROCESSMESSAGES */ : 0 /* THDTYPE_BLOCKMESSAGES */; return S_OK; }
+static HRESULT WINAPI ti_getid(void *self, GUID *g) { (void)self; if (!g) return E_POINTER; memset(g, 0, sizeof *g); g->Data1 = GetCurrentThreadId(); return S_OK; }
+static HRESULT WINAPI ti_setid(void *self, REFGUID g) { (void)self; (void)g; return S_OK; }
+static const void *const g_cc_vtbl[] = { (void *)cc_qi, (void *)cc_addref, (void *)cc_release, (void *)cc_call };
+static const void *const g_ti_vtbl[] = { (void *)ti_qi, (void *)cc_addref, (void *)cc_release, (void *)ti_apt, (void *)ti_thread, (void *)ti_getid, (void *)ti_setid };
+static HRESULT WINAPI cc_qi(void *self, REFIID riid, void **ppv)
+{
+    KCTX *c = (KCTX *)self;
+    if (!ppv) return E_POINTER;
+    if (geq(riid, &K_IID_IUnknown) || geq(riid, &K_IID_IContextCallback)) { *ppv = &c->vtbl_cc; return S_OK; }
+    if (geq(riid, &K_IID_IComThreadingInfo)) { *ppv = &c->vtbl_ti; return S_OK; }
+    *ppv = NULL; return E_NOINTERFACE;
+}
+#define KCTX_N 128
+static KCTX g_mta = { g_cc_vtbl, g_ti_vtbl, 0 };
+static KCTX *g_sta[KCTX_N];
+static volatile LONG g_ctxlk;
+static KCTX *cur_ctx(void)
+{
+    int a = 1, q, i; DWORD me = GetCurrentThreadId(); KCTX *c = NULL;
+    kex_CoGetApartmentType(&a, &q);
+    if (a != 0 && a != 3) return &g_mta;              /* APTTYPE_STA / APTTYPE_MAINSTA have a context per thread */
+    kex_spin_acquire(&g_ctxlk);
+    for (i = 0; i < KCTX_N && g_sta[i]; i++) if (g_sta[i]->tid == me) { c = g_sta[i]; break; }
+    if (!c && i < KCTX_N && (c = (KCTX *)HeapAlloc(GetProcessHeap(), 0, sizeof(KCTX)))) {
+        c->vtbl_cc = g_cc_vtbl; c->vtbl_ti = g_ti_vtbl; c->tid = me; g_sta[i] = c;
+    }
+    InterlockedExchange((LONG *)&g_ctxlk, 0);
+    return c ? c : &g_mta;
+}
+HRESULT KEXAPI kex_CoGetObjectContext(REFIID riid, LPVOID *ppv) { return cc_qi(cur_ctx(), riid, ppv); }
+HRESULT KEXAPI kex_CoGetContextToken(ULONG_PTR *t) { if (!t) return E_POINTER; *t = (ULONG_PTR)&cur_ctx()->vtbl_cc; return S_OK; }
+HRESULT KEXAPI kex_CLSIDFromProgIDEx(LPCOLESTR progid, LPCLSID clsid)
+{
+    T_CFP f = (T_CFP)(void *)kex_sysproc("OLE32.DLL", "CLSIDFromProgID");
+    return f ? f(progid, clsid) : E_NOTIMPL;
+}
+HRESULT KEXAPI kex_CoCreateInstanceFromApp(REFCLSID clsid, IUnknown *outer, DWORD ctx, PVOID reserved, DWORD n, MULTI_QI *res)
+{
+    T_CCIEX f = (T_CCIEX)(void *)kex_sysproc("OLE32.DLL", "CoCreateInstanceEx");
+    (void)reserved;
+    return f ? f(clsid, outer, ctx, NULL, n, res) : E_NOTIMPL;
 }

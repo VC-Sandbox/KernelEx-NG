@@ -539,7 +539,8 @@ int KEXAPI kex_CompareStringEx(LPCWSTR name, DWORD flags, LPCWSTR s1, int l1, LP
     char *a1, *a2;
     int n1, n2, r;
     UINT cp;
-    if (!nl || !s1 || !s2 || reserved || lp) { SetLastError(ERROR_INVALID_PARAMETER); return 0; }
+    (void)lp;   /* build 144: the sort handle .NET 4.8 passes - one sorting table per locale on Windows 98 (see LCMapStringEx) */
+    if (!nl || !s1 || !s2 || reserved) { SetLastError(ERROR_INVALID_PARAMETER); return 0; }
     l = api_lcid(nl);
     flags = map_cmp_flags(flags);
     upstream_init();
@@ -558,8 +559,21 @@ int KEXAPI kex_LCMapStringEx(LPCWSTR name, DWORD flags, LPCWSTR src, int srclen,
     char *a, *o;
     int an, on, r = 0;
     UINT cp;
-    if (!nl || !src || !srclen || dstlen < 0 || reserved || sorthandle) { SetLastError(ERROR_INVALID_PARAMETER); return 0; }
-    if (flags & (LCMAP_SORTHANDLE | LCMAP_HASH)) { SetLastError(ERROR_INVALID_FLAGS); return 0; }
+    /* build 144: the .NET Framework 4.8 runtime passes the sort handle it keeps for a culture (TextInfo.ToUpper/ToLower,
+     * flags LCMAP_UPPERCASE / LCMAP_LOWERCASE, KEXTRACE: sorthandle 00446aa0); refusing it made String.ToUpper(culture)
+     * throw E_INVALIDARG in every .NET 4.8 program (WindowsIdentity, WF, WCF, WPF type initializers). Windows 98 has one
+     * sorting table per locale, so the handle cannot change the result: it is accepted and not used. */
+    (void)sorthandle;
+    if (!nl || !src || !srclen || dstlen < 0 || reserved) {
+        void kex_trace(const char *what, DWORD a, DWORD b, DWORD c, DWORD d);
+        kex_trace("LCMapStringEx refused (lcid flags srclen reserved)", nl, flags, (DWORD)srclen, (DWORD)(ULONG_PTR)reserved);
+        SetLastError(ERROR_INVALID_PARAMETER); return 0;
+    }
+    if (flags & (LCMAP_SORTHANDLE | LCMAP_HASH)) {
+        void kex_trace(const char *what, DWORD a, DWORD b, DWORD c, DWORD d);
+        kex_trace("LCMapStringEx refused flags (lcid flags)", nl, flags, 0, 0);
+        SetLastError(ERROR_INVALID_FLAGS); return 0;
+    }
     flags &= ~LCMAP_LINGUISTIC_CASING;
     if (flags & LCMAP_SORTKEY) flags = (flags & ~(LINGUISTIC_IGNORECASE | LINGUISTIC_IGNOREDIACRITIC)) |
                                        map_cmp_flags(flags & ~LCMAP_SORTKEY) | LCMAP_SORTKEY;

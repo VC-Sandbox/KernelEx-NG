@@ -53,7 +53,7 @@ BOOL KEXAPI kex_GetCurrentActCtx(HANDLE *h)
 }
 
 /* COM+ contexts and interceptors (Windows 2000+ COM): not there on Windows 98 */
-HRESULT KEXAPI kex_CoGetContextToken(ULONG_PTR *t) { if (t) *t = 0; return E_NOTIMPL; }
+/* CoGetContextToken: nt61_ext.c (build 144, with CoGetObjectContext) */
 HRESULT KEXAPI kex_CoGetInterceptor(REFIID a, void *b, REFIID c, void **d) { (void)a; (void)b; (void)c; if (d) *d = NULL; return E_NOTIMPL; }
 HRESULT KEXAPI kex_CoGetInterceptorFromTypeInfo(REFIID a, void *b, void *c, REFIID d, void **e) { (void)a; (void)b; (void)c; (void)d; if (e) *e = NULL; return E_NOTIMPL; }
 

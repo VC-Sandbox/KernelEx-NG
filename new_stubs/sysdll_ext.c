@@ -678,6 +678,13 @@ LONG KEXAPI kex_PdhAddEnglishCounterA(HANDLE q, LPCSTR path, DWORD_PTR user, HAN
 
 /* ============================================== USER32 ================================================ */
 BOOL KEXAPI kex_SetProcessDPIAware(void) { return TRUE; }
+/* build 144: .NET 4.8 WPF asks while creating its first window (HwndTarget.GetProcessDpiAwareness). Windows 98 never
+ * scales a program's coordinates for DPI, so every program sees the real DPI - what NT calls DPI-aware. */
+BOOL KEXAPI kex_IsProcessDPIAware(void) { return TRUE; }
+/* build 144: UIAutomationCore.dll (.NET 3.0's copy in SYSTEM, which WPF 4.8 loads for its automation peers) imports it;
+ * Windows 98 has WinEvent hooks (SetWinEventHook, NotifyWinEvent) but not this query. TRUE = "a hook may be listening":
+ * the caller then raises the event with NotifyWinEvent, which Windows 98 handles. */
+BOOL KEXAPI kex_IsWinEventHookInstalled(DWORD event) { (void)event; return TRUE; }
 BOOL KEXAPI kex_AddClipboardFormatListener(HWND h) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
 BOOL KEXAPI kex_RemoveClipboardFormatListener(HWND h) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
 BOOL KEXAPI kex_CloseTouchInputHandle(HANDLE h) { SetLastError(ERROR_INVALID_HANDLE); return FALSE; }

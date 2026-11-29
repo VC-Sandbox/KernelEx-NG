@@ -352,6 +352,32 @@ static const char *default_profile(const char *exe)
         !strcmp(exe, "*\\MICROSOFT.NET\\ASSEMBLY\\*")) return "WINXPSP3";   /* build 132, 144 */
     return "WINXP";
 }
+/* build 144: .NET Framework 4.8's WPF draws with Direct3D 9 when it can and then compiles shaders with D3DCompiler_47.dll
+ * (Windows 7 gets it from update KB4019990, which only Vista+ can unpack). Without a real shader compiler its render thread
+ * stopped (COMException 0x88980406 UCEERR_RENDERTHREADFAILURE); with WPF's own documented switch
+ * HKCU\Software\Microsoft\Avalon.Graphics DisableHWAcceleration = 1 it renders in software and the window test passes
+ * (measured, .NET 4.8 and 3.5). Set only when the user has no value of their own; uninstall removes only the value this
+ * setup wrote (noted as KexNG\WpfSoftware). */
+static void wpf_software(BOOL add)
+{
+    HKEY k, ng; DWORD v = 1, t, n = sizeof(v), cur = 0, mine = 0, nm = sizeof(mine);
+    if (RegCreateKeyA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\KexNG", &ng) != ERROR_SUCCESS) return;
+    if (RegCreateKeyA(HKEY_CURRENT_USER, "Software\\Microsoft\\Avalon.Graphics", &k) != ERROR_SUCCESS) { RegCloseKey(ng); return; }
+    if (add) {
+        if (RegQueryValueExA(k, "DisableHWAcceleration", NULL, &t, (BYTE *)&cur, &n) == ERROR_SUCCESS)
+            LOG("  WPF DisableHWAcceleration = %lu (the user's own setting, kept)\n", cur);
+        else {
+            RegSetValueExA(k, "DisableHWAcceleration", 0, REG_DWORD, (BYTE *)&v, sizeof(v));
+            RegSetValueExA(ng, "WpfSoftware", 0, REG_DWORD, (BYTE *)&v, sizeof(v));
+            LOG("  WPF DisableHWAcceleration = 1 (software rendering; WPF 4.8 has no shader compiler on Windows 98)\n");
+        }
+    } else if (RegQueryValueExA(ng, "WpfSoftware", NULL, &t, (BYTE *)&mine, &nm) == ERROR_SUCCESS) {
+        RegDeleteValueA(k, "DisableHWAcceleration"); RegDeleteValueA(ng, "WpfSoftware");
+        LOG("  WPF DisableHWAcceleration removed\n");
+    }
+    RegCloseKey(k); RegCloseKey(ng);
+}
+
 static void xul_rule(BOOL add)
 {
     HKEY k, ng; char v[64] = "", old[64] = "", added[512] = ""; DWORD t, n = sizeof(v), no = sizeof(old), na = sizeof(added);
@@ -1051,7 +1077,7 @@ int main(int argc, char **argv)
         join(path, g_kexdir, "KEXNT.DLL");
         install_file(src, path);
         if (g_err) goto done;                 /* don't point core.ini at a DLL that isn't there */
-        known_dll(TRUE); xul_rule(TRUE); loader_boot(TRUE); nt_csd(TRUE); nls_casing(TRUE);
+        known_dll(TRUE); xul_rule(TRUE); wpf_software(TRUE); loader_boot(TRUE); nt_csd(TRUE); nls_casing(TRUE);
         read_old_list();
         apisets_install();
         stubs_install();
@@ -1140,7 +1166,7 @@ int main(int argc, char **argv)
         remove_file(path);
         join(path, g_kexdir, "KEXALIAS.VXD");
         if (GetFileAttributesA(path) != 0xFFFFFFFF) remove_file(path);
-        known_dll(FALSE); xul_rule(FALSE); root_cert(FALSE); loader_boot(FALSE); nt_csd(FALSE); nls_casing(FALSE);
+        known_dll(FALSE); xul_rule(FALSE); wpf_software(FALSE); root_cert(FALSE); loader_boot(FALSE); nt_csd(FALSE); nls_casing(FALSE);
         audio_register(FALSE, NULL);
         join(path, g_sysdir, "KEXAUDIO.DLL");
         if (GetFileAttributesA(path) != 0xFFFFFFFF) remove_file(path);
