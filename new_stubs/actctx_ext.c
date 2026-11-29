@@ -107,3 +107,25 @@ HINSTANCE KEXAPI kex_ShellExecuteA(HWND h, LPCSTR verb, LPCSTR file, LPCSTR para
     if (!prev) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (HINSTANCE)0; }
     return prev(h, is_runas_a(verb) ? NULL : verb, file, params, dir, show);
 }
+
+/* build 144: QueryActCtxW (the .NET Framework 4.8 runtime imports it). Answers as Windows does for a context whose
+ * manifest names no assemblies: basic information (the handle, no flags), detailed information (format 1, no
+ * assemblies, no paths), run level "unspecified", compatibility information with no elements. Other classes:
+ * ERROR_INVALID_PARAMETER. Sizes follow NT: a buffer too small -> ERROR_INSUFFICIENT_BUFFER with the size needed. */
+BOOL KEXAPI kex_QueryActCtxW(DWORD flags, HANDLE ctx, PVOID sub, ULONG cls, PVOID buf, SIZE_T cb, SIZE_T *got)
+{
+    BYTE tmp[48]; SIZE_T need;
+    (void)flags; (void)sub;
+    memset(tmp, 0, sizeof tmp);
+    switch (cls) {
+    case 1: need = 8; *(HANDLE *)tmp = ctx; break;                     /* ActivationContextBasicInformation */
+    case 2: need = 48; ((DWORD *)tmp)[1] = 1; break;                   /* ActivationContextDetailedInformation */
+    case 5: need = 12; break;                                          /* RunlevelInformationInActivationContext */
+    case 6: need = 4; break;                                           /* CompatibilityInformationInActivationContext */
+    default: SetLastError(ERROR_INVALID_PARAMETER); return FALSE;
+    }
+    if (got) *got = need;
+    if (!buf || cb < need) { SetLastError(ERROR_INSUFFICIENT_BUFFER); return FALSE; }
+    memcpy(buf, tmp, need);
+    return TRUE;
+}

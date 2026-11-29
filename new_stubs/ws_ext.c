@@ -726,3 +726,110 @@ int KEXAPI kex_ws2_getsockname(SOCKET s, struct sockaddr *sa, int *len)
     if (!f) { WS_SETERR(WSAENOTSOCK); return SOCKET_ERROR; }
     return gsn_fix(f, fp, s, sa, len);
 }
+
+/* ---------------------------------------------------------------- build 144: Unicode name resolution and WSAPoll
+ * The .NET Framework 4.8 runtime (clr.dll, System.dll's native helpers) imports GetAddrInfoW, FreeAddrInfoW,
+ * GetNameInfoW and WSAPoll from WS2_32 (probe gpa.c over its imports); Windows 98 has none of them. The W functions
+ * convert to kex_getaddrinfo / kex_getnameinfo above (ANSI code page). Each ADDRINFOW node is one heap block holding
+ * the node, its address and its canonical name. WSAPoll runs select() (Windows 98's) on the program's sockets. */
+typedef struct addrinfoW_k {
+    int ai_flags, ai_family, ai_socktype, ai_protocol; size_t ai_addrlen;
+    PWSTR ai_canonname; struct sockaddr *ai_addr; struct addrinfoW_k *ai_next;
+} ADDRINFOW_K;
+
+VOID KEXAPI kex_FreeAddrInfoW(ADDRINFOW_K *ai)
+{
+    while (ai) { ADDRINFOW_K *n = ai->ai_next; HeapFree(GetProcessHeap(), 0, ai); ai = n; }
+}
+
+static char *w2a_dup(PCWSTR w)
+{
+    int n; char *a;
+    if (!w) return NULL;
+    n = WideCharToMultiByte(CP_ACP, 0, w, -1, NULL, 0, NULL, NULL);
+    if (n <= 0 || !(a = (char *)HeapAlloc(GetProcessHeap(), 0, n))) return NULL;
+    WideCharToMultiByte(CP_ACP, 0, w, -1, a, n, NULL, NULL);
+    return a;
+}
+
+INT KEXAPI kex_GetAddrInfoW(PCWSTR node, PCWSTR service, const ADDRINFOW_K *hints, ADDRINFOW_K **res)
+{
+    char *an = w2a_dup(node), *as = w2a_dup(service);
+    struct addrinfo h, *ra = NULL, *p; ADDRINFOW_K *head = NULL, **tail = &head; INT r;
+    if (!res) { HeapFree(GetProcessHeap(), 0, an); HeapFree(GetProcessHeap(), 0, as); return WSAEINVAL; }
+    *res = NULL;
+    if ((node && !an) || (service && !as)) { HeapFree(GetProcessHeap(), 0, an); HeapFree(GetProcessHeap(), 0, as); return WSA_NOT_ENOUGH_MEMORY; }
+    if (hints) {
+        memset(&h, 0, sizeof h);
+        h.ai_flags = hints->ai_flags; h.ai_family = hints->ai_family; h.ai_socktype = hints->ai_socktype; h.ai_protocol = hints->ai_protocol;
+    }
+    r = kex_getaddrinfo(an, as, hints ? &h : NULL, &ra);
+    HeapFree(GetProcessHeap(), 0, an); HeapFree(GetProcessHeap(), 0, as);
+    if (r) return r;
+    for (p = ra; p; p = p->ai_next) {
+        int cn = p->ai_canonname ? MultiByteToWideChar(CP_ACP, 0, p->ai_canonname, -1, NULL, 0) : 0;
+        size_t al = (p->ai_addr ? p->ai_addrlen : 0), sz = sizeof(ADDRINFOW_K) + ((al + 7) & ~(size_t)7) + cn * sizeof(WCHAR);
+        ADDRINFOW_K *w = (ADDRINFOW_K *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sz);
+        if (!w) { kex_FreeAddrInfoW(head); kex_freeaddrinfo(ra); return WSA_NOT_ENOUGH_MEMORY; }
+        w->ai_flags = p->ai_flags; w->ai_family = p->ai_family; w->ai_socktype = p->ai_socktype; w->ai_protocol = p->ai_protocol;
+        w->ai_addrlen = al;
+        if (al) { w->ai_addr = (struct sockaddr *)(w + 1); memcpy(w->ai_addr, p->ai_addr, al); }
+        if (cn) { w->ai_canonname = (PWSTR)((char *)(w + 1) + ((al + 7) & ~(size_t)7)); MultiByteToWideChar(CP_ACP, 0, p->ai_canonname, -1, w->ai_canonname, cn); }
+        *tail = w; tail = &w->ai_next;
+    }
+    kex_freeaddrinfo(ra);
+    *res = head;
+    return 0;
+}
+
+INT KEXAPI kex_GetNameInfoW(const struct sockaddr *sa, socklen_t salen, PWCHAR host, DWORD hostlen, PWCHAR serv, DWORD servlen, INT flags)
+{
+    char h[1025], s[64]; INT r;
+    r = kex_getnameinfo(sa, salen, host ? h : NULL, host ? sizeof h : 0, serv ? s : NULL, serv ? sizeof s : 0, flags);
+    if (r) return r;
+    if (host && hostlen && !MultiByteToWideChar(CP_ACP, 0, h, -1, host, hostlen)) return WSAEFAULT;
+    if (serv && servlen && !MultiByteToWideChar(CP_ACP, 0, s, -1, serv, servlen)) return WSAEFAULT;
+    return 0;
+}
+
+typedef struct { SOCKET fd; SHORT events, revents; } WSAPOLLFD_K;
+#define K_POLLRDNORM 0x0100
+#define K_POLLRDBAND 0x0200
+#define K_POLLWRNORM 0x0010
+#define K_POLLERR    0x0001
+#define K_POLLHUP    0x0002
+#define K_POLLNVAL   0x0004
+SOCKET kex_sock_real(SOCKET s);   /* sock_ext.c */
+int KEXAPI kex_WSAPoll(WSAPOLLFD_K *fds, ULONG n, INT timeout)
+{
+    typedef int (WSAAPI *T_SEL)(int, fd_set *, fd_set *, fd_set *, const struct timeval *);
+    typedef void (WSAAPI *T_SLE)(int);
+    static T_SEL sel; static T_SLE sle;
+    fd_set *rd, *wr, *ex; struct timeval tv; ULONG i; int r, cnt = 0;
+    if (!sel) sel = (T_SEL)(void *)kex_sysproc("WS2_32.DLL", "select");
+    if (!sle) sle = (T_SLE)(void *)kex_sysproc("WS2_32.DLL", "WSASetLastError");
+    if (!sel || !fds || !n || n > FD_SETSIZE) { if (sle) sle(WSAEINVAL); return SOCKET_ERROR; }
+    rd = (fd_set *)HeapAlloc(GetProcessHeap(), 0, 3 * sizeof(fd_set));
+    if (!rd) { if (sle) sle(WSAENOBUFS); return SOCKET_ERROR; }
+    wr = rd + 1; ex = rd + 2;
+    rd->fd_count = wr->fd_count = ex->fd_count = 0;
+    for (i = 0; i < n; i++) {
+        SOCKET s = kex_sock_real(fds[i].fd);
+        fds[i].revents = 0;
+        if (fds[i].events & (K_POLLRDNORM | K_POLLRDBAND)) rd->fd_array[rd->fd_count++] = s;
+        if (fds[i].events & K_POLLWRNORM) wr->fd_array[wr->fd_count++] = s;
+        ex->fd_array[ex->fd_count++] = s;
+    }
+    if (timeout >= 0) { tv.tv_sec = timeout / 1000; tv.tv_usec = (timeout % 1000) * 1000; }
+    r = sel(0, rd->fd_count ? rd : NULL, wr->fd_count ? wr : NULL, ex, timeout >= 0 ? &tv : NULL);
+    if (r == SOCKET_ERROR) { HeapFree(GetProcessHeap(), 0, rd); return SOCKET_ERROR; }
+    for (i = 0; i < n; i++) {
+        SOCKET s = kex_sock_real(fds[i].fd); u_int j;
+        for (j = 0; j < rd->fd_count; j++) if (rd->fd_array[j] == s) fds[i].revents |= fds[i].events & (K_POLLRDNORM | K_POLLRDBAND);
+        for (j = 0; j < wr->fd_count; j++) if (wr->fd_array[j] == s) fds[i].revents |= K_POLLWRNORM;
+        for (j = 0; j < ex->fd_count; j++) if (ex->fd_array[j] == s) fds[i].revents |= K_POLLERR;
+        if (fds[i].revents) cnt++;
+    }
+    HeapFree(GetProcessHeap(), 0, rd);
+    return cnt;
+}

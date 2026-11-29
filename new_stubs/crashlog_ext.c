@@ -667,6 +667,10 @@ static void read_trace_setting(void)
     g_trace_on = v ? 1 : 0;
 }
 
+/* build 144: with the Trace diagnostics switched on (HKLM\Software\KernelEx\KexNG Trace=1), every program kexnt runs
+ * as modern gets KEXCRASH/KEXTRACE logs, not only .NET and NT 6+ programs (the .NET 4.8 setup is neither). */
+int kex_trace_wanted(void) { read_trace_setting(); return g_trace_on; }
+
 /* one line of text for the log (no-op unless armed) */
 void kex_crashlog_text(const char *s)
 {

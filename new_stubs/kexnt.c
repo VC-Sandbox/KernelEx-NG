@@ -71,6 +71,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
             int kex_gate_is_clr(void); void kex_veh_ensure(void); void kex_crashlog_arm(void);
             if (kex_gate_is_clr()) { void kex_clr_validate(void); kex_crashlog_arm(); kex_veh_ensure(); kex_clr_validate(); }
         }
+        { int kex_trace_wanted(void); void kex_crashlog_arm(void); if (kex_trace_wanted()) kex_crashlog_arm(); }   /* build 144 */
         return g_init == 2;           /* PEB patching is driven by the api-ms shells (see peb_ext.c) */
     case DLL_THREAD_ATTACH:
         if (g_init != 2) break;

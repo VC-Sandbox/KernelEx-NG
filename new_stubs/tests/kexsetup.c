@@ -306,7 +306,7 @@ static void edit_core_ini(BOOL add)
  *                      Setup.exe runs from a randomly named folder and "SETUP.EXE" would catch every setup */
 static const char *g_gecko_exes[] = { "*\\MYPAL.EXE", "*\\PALEMOON.EXE", "*\\BASILISK.EXE", "*\\SERPENT.EXE",
                                       "*\\FIREFOX.EXE", "*\\SEAMONKEY.EXE", "*\\K-MELEON.EXE",
-                                      "*\\VCREDIST_X86.EXE", "*\\VC_REDIST.X86.EXE", "*\\SETUPENGINE.DLL",
+                                      "*\\VCREDIST_X86.EXE", "*\\VC_REDIST.X86.EXE",
                                       /* build 131: browser installers (7-Zip SFX + NSIS setup.exe in %TEMP%: the setup
                                        * inherits the SFX's setting - KernelEx core/resolver.cpp takes the parent's) */
                                       "*\\PALEMOON-*.EXE", "*\\FIREFOX?SETUP*.EXE", "*\\FIREFOX?INSTALLER*.EXE",
@@ -326,7 +326,15 @@ static const char *g_gecko_exes[] = { "*\\MYPAL.EXE", "*\\PALEMOON.EXE", "*\\BAS
                                       /* build 144: .NET 4 keeps its global assembly cache in WINDOWS\Microsoft.NET\assembly;
                                        * its mixed-mode assemblies (System.Data.dll: VerifyVersionInfoA, VerSetConditionMask)
                                        * are loaded from there and failed with error 31 under the program's Default mode */
-                                      "*\\MICROSOFT.NET\\ASSEMBLY\\*" };
+                                      "*\\MICROSOFT.NET\\ASSEMBLY\\*",
+                                      /* build 144: .NET Framework 4.8 offline/web installers (NDP48-x86-x64-AllOS-ENU.exe,
+                                       * ndp48-web.exe): their Setup.exe blocks anything older than Windows 7 SP1 */
+                                      "*\\NDP48*.EXE" };
+/* build 144: rules this setup wrote in earlier builds and removes now (only when still the value it wrote):
+ *   *\SETUPENGINE.DLL = WINXPSP3 (build 124) pinned every version of the setup engine to XP SP3, also .NET 4.8's, whose
+ *   Setup.exe then said "not supported on this OS". The setups that load it have rules of their own (DOTNETFX40*.EXE,
+ *   VCREDIST_X86.EXE, NDP48*.EXE) and their Setup.exe follows the program that started it. */
+static const char *const g_retired[][2] = { { "*\\SETUPENGINE.DLL", "WINXPSP3" } };
 /* build 126: Visual C++ 2015-2022 (14.44: bundle condition "VersionNT >= v6.1") needs Windows 7; it then also
  * needs the Universal CRT (SYSTEM\ucrtbase.dll, else it runs wusa.exe for KB2999226, which Windows 98 cannot). */
 /* build 131: Visual C++ v14 14.50+ ("2017-present", 14.52.37029) has the bundle condition "VersionNT >= v6.3"
@@ -338,7 +346,8 @@ static const char *default_profile(const char *exe)
 {
     if (!strcmp(exe, "*\\VC_REDIST.X86.EXE") || !strncmp(exe, "*\\FIREFOX?", 10) || !strncmp(exe, "*\\K-LITE", 9) || !strncmp(exe, "*\\CHROME", 8)) return "WIN10_21H2";
     if (!strcmp(exe, "*\\PALEMOON-*.EXE") || !strcmp(exe, "*\\BASILISK-*.EXE")) return "WIN7";
-    if (!strcmp(exe, "*\\SETUPENGINE.DLL") || !strcmp(exe, "*\\DOTNETFX40*.EXE") ||
+    if (!strcmp(exe, "*\\NDP48*.EXE")) return "WIN7";   /* build 144: 6.1.7601 Service Pack 1 */
+    if (!strcmp(exe, "*\\DOTNETFX40*.EXE") ||
         !strcmp(exe, "*\\MICROSOFT.NET\\FRAMEWORK\\*") || !strcmp(exe, "*\\MSCOREE.DLL") ||
         !strcmp(exe, "*\\MICROSOFT.NET\\ASSEMBLY\\*")) return "WINXPSP3";   /* build 132, 144 */
     return "WINXP";
@@ -372,6 +381,15 @@ static void xul_rule(BOOL add)
             RegSetValueExA(k, g_gecko_exes[i], 0, REG_SZ, (BYTE *)want, lstrlenA(want) + 1);
             if (lstrlenA(added) + lstrlenA(g_gecko_exes[i]) + 2 < (int)sizeof(added)) { lstrcatA(added, g_gecko_exes[i]); lstrcatA(added, ";"); }
             LOG("  default rule %s = %s (the KernelEx tab overrides it)\n", g_gecko_exes[i], want);
+        }
+        for (i = 0; i < (int)(sizeof(g_retired) / sizeof(g_retired[0])); i++) {   /* build 144 */
+            char cur[64] = "", *at; DWORD nc = sizeof(cur);
+            if (RegQueryValueExA(k, g_retired[i][0], NULL, &t, (BYTE *)cur, &nc) != ERROR_SUCCESS) continue;
+            if (!strcmp(cur, g_retired[i][1]) && (at = strstr(added, g_retired[i][0]))) {
+                RegDeleteValueA(k, g_retired[i][0]);
+                memmove(at, at + lstrlenA(g_retired[i][0]) + 1, strlen(at + lstrlenA(g_retired[i][0]) + 1) + 1);
+                LOG("  default rule %s (%s) removed: no longer needed\n", g_retired[i][0], cur);
+            } else LOG("  rule %s = %s (kept)\n", g_retired[i][0], cur);
         }
         RegSetValueExA(ng, "ExeRules", 0, REG_SZ, (BYTE *)added, lstrlenA(added) + 1);
         {   /* build 131: KernelEx 4.5's own settings.reg has "*\FIREFOX SETUP *.EXE" = WINXP (for Firefox 3-4 setups).
