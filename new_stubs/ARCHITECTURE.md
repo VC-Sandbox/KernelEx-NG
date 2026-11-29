@@ -467,6 +467,25 @@ fmap.cs, d3dnet.cs + d3dp.c (Direct3D 9 from .NET vs a Windows 98 program).
 Results: WPFSTEP 13/14, WPF 4/5 (window with animation/binding, XAML, layout, fonts), XPS 3/4, CORE20 25/25, WCF 6/6.
 Open: WindowsCodecs (WIC) for RenderTargetBitmap/encoders; LocalPrintServer "parameter is incorrect"; WF.
 
+## Build 146 - ngen no longer hangs (native CLR hosts are .NET processes)
+
+The .NET 4.8 setup stopped at its native-image step: ngen.exe waited for mscorsvw.exe forever. Proven with the public
+clr.pdb (OMAP-mapped; host only) on KEXHANG/KEXCRASH thread snapshots: mscorsvw's main thread was always in
+LoaderHeap::RealAllocMemUnsafe -> ClrEnterCriticalSection -> CExecutionEngine::AcquireLock -> CrstBase::Enter, polling
+TryEnterCriticalSection + __SwitchToThread; it advanced about one memory page every 1.6 s. That is the build 132
+problem (CrstBase::Enter reads LockCount, NT: -1 = free, and spins its budget on a Windows 98-layout section) in
+processes kexnt did not treat as .NET: the gate (gate_ext.c g_clr) knew only EXEs with a CLR header. ngen.exe,
+mscorsvw.exe, aspnet_regiis.exe and other native hosts load the runtime themselves.
+Fix: kex_LoadLibraryA/ExA (loader_ext.c) - when a modern process loads CLR.DLL / MSCORWKS.DLL / MSCORSVR.DLL, the gate
+marks it a .NET process before the load (so the runtime's own sections get the NT layout) and arms the crash log and
+the fault fixes, like for a .NET EXE.
+Result: ngen install of one assembly 52 s (before: never finished); ngen executeQueuedItems 198 s; .NET 4.8 suite
+108/108, .NET 3.5 suite unchanged, kextest 849/0.
+OPEN: ngen produces no native images - storing mscorlib's fails with 0x800701E7 (VirtualAlloc commit refused in the
+shared arena, 0x84E1C000, error 8); every later assembly then reports "Mscorlib.dll does not have a native image".
+Programs run without native images (JIT). aspnet_regiis -u (removal) ends in a CLR fatal error in
+StubHelpers::GetCOMIPFromRCW (COM interop, event 1023) and waits on an invisible message box; removal then rolls back.
+
 ## Build 145 - the .NET Framework 4.8 offline installer installs
 
 NDP48-x86-x64-AllOS-ENU.exe /q now installs end to end on Windows 98 SE ("Final Result: Installation completed

@@ -54,6 +54,11 @@ Explorer crash diagnosis (EXPLDBG) - independent of KernelEx-NG
   c) The log is appended after each crash. Run EXPLDBG.BAT again after each Windows start.
 
 Build history (most recent first)
+  Build 146 (2026-11-29): the .NET 4.8 setup no longer stops at its native-image step (ngen): programs that load
+    the .NET runtime themselves (ngen, mscorsvw, aspnet_regiis) now get the same .NET fixes as .NET programs.
+    Native images are not generated yet (programs run without them). Known issue: removing 4.8 can stop at
+    aspnet_regiis (a hidden runtime error box) - end it with Ctrl+Alt+Del.
+
   Build 145 (2026-11-29): the .NET Framework 4.8 offline installer (NDP48-x86-x64-AllOS-ENU.exe) installs. kexnt
     now checks Authenticode signatures made with SHA-256 itself when Windows 98 cannot (files, certificate chains
     and timestamps are verified in full; a changed file is still refused), and KEXSETUP adds Microsoft's public 2010
@@ -61,8 +66,7 @@ Build history (most recent first)
     patches merged for packages with external cabinets, and ASP.NET's registration tool no longer crashes (network
     account functions, a loadperf.dll stub; Software Restriction Policy functions the updated .NET 4.8 runtime needs).
     Diagnostics: the crash log names C++ exceptions and missing delay-load imports.
-    Known issue: near the end of the 4.8 install the native-image step (ngen) can stop responding. Press
-    Ctrl+Alt+Del, select Ngen, End Task: the setup then finishes and .NET programs run normally.
+    (Its ngen known issue is fixed in build 146.)
 
   Build 144 (2026-11-28): .NET Framework 4.0 passes the whole test suite (console, LINQ, tasks/PLINQ, WinForms, WCF,
     sockets, WPF, XPS, WF 3 and WF 4). The .NET Framework 4.8 runtime works too (same suite) once installed; its

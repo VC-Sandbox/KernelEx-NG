@@ -155,11 +155,21 @@ static LPSTR w_to_a(LPCWSTR w, char *buf, int cb)
  * Windows 98's refusal to move such a DLL is fixed in KERNEL32 itself (veh_ext.c, kex_KexLoaderFix). */
 
 HMODULE kex_climg_load(const char *name, DWORD flags);     /* climg_ext.c (build 132) */
+/* build 145: a native host loading the .NET runtime becomes a .NET process (gate_ext.c kex_gate_note_load) */
+static void note_runtime_load(const char *name, DWORD flags)
+{
+    int kex_gate_note_load(const char *name); void kex_crashlog_arm(void); void kex_veh_ensure(void);
+    void kex_crashnote(const char *what, DWORD a, DWORD b, DWORD c, DWORD d);
+    if ((flags & 0x62) || !kex_gate_note_load(name)) return;
+    kex_crashlog_arm(); kex_veh_ensure();
+    kex_crashnote("CLR: runtime loaded by a native host - handled as a .NET process from now on (flags, -, -, -)", flags, 0, 0, 0);
+}
 HMODULE KEXAPI kex_LoadLibraryExA(LPCSTR name, HANDLE file, DWORD flags)
 {
     HMODULE h;
     kex_trace(name ? name : "LoadLibraryExA(null)", flags, 0, 0, 0);
     if ((h = kex_climg_load(name, flags))) return h;          /* .NET assembly, DONT_RESOLVE_DLL_REFERENCES: no entry point */
+    note_runtime_load(name, flags);
     kex_tls_before_load();
     if (!(flags & 0x62)) kex_bigsec_prepare(name);
     kex_k32_clear_load_message();
@@ -174,6 +184,7 @@ HMODULE KEXAPI kex_LoadLibraryA(LPCSTR name)
 {
     HMODULE h;
     kex_trace(name ? name : "LoadLibraryA(null)", 0, 0, 0, 0);
+    note_runtime_load(name, 0);
     kex_tls_before_load();
     kex_bigsec_prepare(name);
     kex_k32_clear_load_message();

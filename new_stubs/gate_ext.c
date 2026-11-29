@@ -29,6 +29,25 @@ static int g_why;                              /* for the KEXCRASH note: 1 subsy
 static int g_clr;                              /* build 132: the EXE is a .NET program */
 int kex_gate_is_clr(void) { return g_clr; }
 
+/* build 145: native programs that host the runtime themselves - ngen.exe, mscorsvw.exe, aspnet_regiis.exe, regtlibv12,
+ * setup tools - have no CLR header, so g_clr stayed 0 and the runtime's critical sections kept the Windows 98 layout:
+ * clr.dll CrstBase::Enter reads LockCount (NT: -1 = free) and spins its whole budget on every lock (ntcs_ext.c, build
+ * 132). Measured: ngen install never finished (mscorsvw main thread always in CrstBase::Enter -> __SwitchToThread
+ * under LoaderHeap::RealAllocMemUnsafe, public clr.pdb + OMAP), aspnet_regiis -u ran for minutes. When a modern
+ * process loads the runtime DLL itself, it counts as a .NET process from then on - set before the load, so the
+ * runtime's own DllMain already makes NT-layout sections. Returns 1 the first time. */
+int kex_gate_note_load(const char *name)
+{
+    static const char *const rt[] = { "CLR.DLL", "MSCORWKS.DLL", "MSCORSVR.DLL", NULL };
+    const char *b = name, *p; char u[32]; int i;
+    if (g_clr || !name) return 0;
+    for (p = name; *p; p++) if (*p == '\\' || *p == '/') b = p + 1;
+    for (i = 0; b[i] && i < 31; i++) u[i] = (b[i] >= 'a' && b[i] <= 'z') ? b[i] - 32 : b[i];
+    u[i] = 0;
+    for (i = 0; rt[i]; i++) if (!lstrcmpA(u, rt[i])) { g_clr = 1; return 1; }
+    return 0;
+}
+
 static void upc(char *s) { for (; *s; s++) if (*s >= 'a' && *s <= 'z') *s -= 32; }
 
 /* KernelEx wildcard (* and ?), both strings upper case */
