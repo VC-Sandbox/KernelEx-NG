@@ -717,6 +717,9 @@ LPVOID KEXAPI kex_MapViewOfFileEx(HANDLE h, DWORD access, DWORD hi, DWORD lo, SI
     if (!f) f = (T_MVX)(void *)MapViewOfFileEx;
     {   LPVOID kex_imgsec_map(HANDLE sec, DWORD access, DWORD hi, DWORD lo, SIZE_T n, LPVOID base, BOOL *ours);   /* imgsec_ext.c */
         BOOL ours; r = kex_imgsec_map(h, access, hi, lo, n, base, &ours); if (ours) return r; }
+    {   /* fview_ext.c (build 149): copy/read view at a requested address below 2 GB -> a private copy exactly there */
+        LPVOID kex_fview_map_at(HANDLE sec, DWORD access, DWORD hi, DWORD lo, SIZE_T n, LPVOID base, BOOL *ours);
+        BOOL ours; r = kex_fview_map_at(h, access, hi, lo, n, base, &ours); if (ours) return r; }
     {   /* fview_ext.c: read-only view of a file that is written with WriteFile -> a private, kept-current copy */
         LPVOID kex_fview_map(HANDLE sec, DWORD access, DWORD hi, DWORD lo, SIZE_T n);
         if (!base && (r = kex_fview_map(h, access, hi, lo, n)) != NULL) return r;
