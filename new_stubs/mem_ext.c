@@ -633,6 +633,19 @@ BOOL KEXAPI kex_UnmapViewOfFile(LPCVOID a)
     } else {
         LPCVOID kex_view_from_aligned(LPCVOID a);
         a = kex_view_from_aligned(a);   /* Chromium unmaps AlignDown(view, 64 KB) */
+        {   /* build 149: an address INSIDE one of this process's views means that view (NT) - resolved before the
+             * bookkeeping, which is kept per base: Windows 98's RSABASE.DLL maps a view and unmaps base+1 while it
+             * loads; the record of the base stayed, the next section Windows 98 mapped at that address looked like
+             * "the same section mapped twice" and got a KEXALIAS second view - whose writes FlushViewOfFile did not
+             * write (Java: MappedByteBuffer.force() after SecureRandom had loaded RSABASE; probes/mapcoh.c) */
+            MEMORY_BASIC_INFORMATION m;
+            if (VirtualQuery(a, &m, sizeof(m)) && m.AllocationBase && m.AllocationBase != a && m.State == MEM_COMMIT &&
+                kex_shm_in_view(m.AllocationBase, 1)) {
+                kex_trace("UnmapViewOfFile: address inside a view - its base (address, base, caller, -)",
+                          (DWORD)(ULONG_PTR)a, (DWORD)(ULONG_PTR)m.AllocationBase, (DWORD)(ULONG_PTR)__builtin_return_address(0), 0);
+                a = m.AllocationBase;
+            }
+        }
     }
     left = kex_view_release2(a, via_alias);
     kex_trace("UnmapViewOfFile", (DWORD)(ULONG_PTR)a, (DWORD)left, 0, 0);

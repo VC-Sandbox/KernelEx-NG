@@ -55,9 +55,11 @@ void kex_fview_dup(HANDLE src, HANDLE dst, BOOL same, DWORD access)
 }
 
 /* CreateFileMapping succeeded (shm_ext.c). */
+static void rsec_add(HANDLE sec, HANDLE file, DWORD protect);
 void kex_fview_section(HANDLE sec, HANDLE file, DWORD protect)
 {
     int i;
+    if (sec && file && file != INVALID_HANDLE_VALUE) rsec_add(sec, file, protect);   /* build 149 */
     if (!sec || !file || file == INVALID_HANDLE_VALUE || (protect & 0xFF) != PAGE_READONLY) return;
     if (slot(file) >= NWR || g_wr[slot(file)] != 1 || GetFileType(file) != FILE_TYPE_DISK) return;
     lk();
@@ -90,6 +92,64 @@ LPVOID kex_fview_map(HANDLE sec, DWORD access, DWORD hi, DWORD lo, SIZE_T n)
     ulk();
     if (i == NVIEW) { VirtualFree(b, 0, MEM_RELEASE); return NULL; }
     { static LONG c; if (InterlockedIncrement(&c) <= 60) kex_trace("fview: private view", (DWORD)(ULONG_PTR)b, lo, size, (DWORD)(ULONG_PTR)file); }
+    SetLastError(0);
+    return b;
+}
+
+/* build 149: a view at a REQUESTED address below 2 GB. NT maps it there (or fails); Windows 98 puts every view in the
+ * shared arena and returned another address for it. Java's HotSpot maps its class data sharing archive (classes.jsa,
+ * FILE_MAP_COPY) at the address it has just released and, given another one, released that region a second time:
+ * "os::release_memory failed" (hs_err, virtualspace.cpp:125) - every JRE with a CDS archive died at start. A copy or
+ * read view of a file mapping at such an address is a private copy of the file range at exactly that address (NT:
+ * a copy view is private; a read view does not see later writes here - a snapshot). Not free -> ERROR_INVALID_ADDRESS
+ * as NT. The mapping is remembered by its file's path (the program may close the file handle). */
+#define NRSEC 64
+typedef struct { HANDLE sec; char path[MAX_PATH]; } RSEC;
+static RSEC g_rsec[NRSEC];
+static volatile LONG g_nrsec;
+BOOL kex_fpath_get(HANDLE h, char *buf, DWORD cb);   /* fpath_ext.c */
+static void rsec_add(HANDLE sec, HANDLE file, DWORD protect)
+{
+    char path[MAX_PATH]; int i; DWORD p = protect & 0xFF;
+    if (p != PAGE_READONLY && p != PAGE_WRITECOPY && p != PAGE_EXECUTE_READ && p != PAGE_EXECUTE_WRITECOPY) return;
+    if (GetFileType(file) != FILE_TYPE_DISK || !kex_fpath_get(file, path, sizeof(path))) return;
+    lk();
+    for (i = 0; i < NRSEC; i++) if (!g_rsec[i].sec) { g_rsec[i].sec = sec; lstrcpyA(g_rsec[i].path, path); g_nrsec++; break; }
+    ulk();
+}
+LPVOID kex_fview_map_at(HANDLE sec, DWORD access, DWORD hi, DWORD lo, SIZE_T n, LPVOID base, BOOL *ours)
+{
+    char path[MAX_PATH]; int i; HANDLE f; BYTE *b; DWORD fsz, fhi = 0, size, got = 0, old; BOOL ok;
+    *ours = FALSE;
+    if (!g_nrsec || !base || (ULONG_PTR)base >= 0x80000000UL || hi || (access != FILE_MAP_COPY && access != FILE_MAP_READ)) return NULL;
+    path[0] = 0;
+    lk();
+    for (i = 0; i < NRSEC; i++) if (g_rsec[i].sec == sec) { lstrcpyA(path, g_rsec[i].path); break; }
+    ulk();
+    if (!path[0]) return NULL;
+    *ours = TRUE;
+    if ((ULONG_PTR)base & 0xFFFF) { SetLastError(ERROR_MAPPED_ALIGNMENT); return NULL; }
+    f = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
+    if (f == INVALID_HANDLE_VALUE) f = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    if (f == INVALID_HANDLE_VALUE) return NULL;
+    fsz = GetFileSize(f, &fhi);
+    if (fsz == 0xFFFFFFFF || fhi || lo > fsz || (!n && lo == fsz)) { CloseHandle(f); SetLastError(ERROR_INVALID_PARAMETER); return NULL; }
+    size = n ? (DWORD)n : fsz - lo;
+    b = (BYTE *)VirtualAlloc(base, size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    if (b != (BYTE *)base) {
+        if (b) VirtualFree(b, 0, MEM_RELEASE);
+        CloseHandle(f); kex_trace("fview: view at a requested address - not free", (DWORD)(ULONG_PTR)base, size, 0, 0);
+        SetLastError(ERROR_INVALID_ADDRESS); return NULL;
+    }
+    ok = SetFilePointer(f, (LONG)lo, NULL, FILE_BEGIN) != 0xFFFFFFFF && kex_ReadFile(f, b, size < fsz - lo ? size : fsz - lo, &got, NULL);
+    CloseHandle(f);
+    if (!ok) { VirtualFree(b, 0, MEM_RELEASE); SetLastError(ERROR_READ_FAULT); return NULL; }
+    if (access == FILE_MAP_READ) VirtualProtect(b, size, PAGE_READONLY, &old);
+    lk();
+    for (i = 0; i < NVIEW; i++) if (!g_view[i].base) { g_view[i].base = b; g_view[i].size = size; g_view[i].file = NULL; g_view[i].off = lo; g_nview++; break; }
+    ulk();
+    if (i == NVIEW) { VirtualFree(b, 0, MEM_RELEASE); SetLastError(ERROR_NOT_ENOUGH_MEMORY); return NULL; }
+    { static LONG c; if (InterlockedIncrement(&c) <= 20) kex_trace("fview: private view at the requested address (view, offset, size, access)", (DWORD)(ULONG_PTR)b, lo, size, access); }
     SetLastError(0);
     return b;
 }
@@ -129,6 +189,7 @@ void kex_fview_close(HANDLE h)
 {
     int i;
     if (slot(h) < NWR) g_wr[slot(h)] = 0;
+    if (g_nrsec) { lk(); for (i = 0; i < NRSEC; i++) if (g_rsec[i].sec == h) { g_rsec[i].sec = NULL; g_nrsec--; } ulk(); }
     if (!g_nsec && !g_nview) return;
     lk();
     for (i = 0; i < NSEC; i++) {
@@ -154,7 +215,22 @@ BOOL KEXAPI kex_FlushViewOfFile(LPCVOID a, SIZE_T n)
         ulk();
         if (mine) return TRUE;
     }
-    if ((real = kex_alias_real(a)) != NULL) a = real;
+    if ((real = kex_alias_real(a)) != NULL) {
+        /* build 149: a write through the alias sets the dirty bit in the ALIAS's page-table entry only, so flushing
+         * the real view wrote nothing (the data reached the file only when the alias went - KEXALIAS re-dirties then).
+         * Each writable page of the flushed range is written once through the real view first (lock or [p],0: same
+         * value, dirty bit set), as kex_alias_release does for an old VxD. */
+        MEMORY_BASIC_INFORMATION m; BYTE *p = (BYTE *)((ULONG_PTR)real & ~(ULONG_PTR)0xFFF), *e;
+        BOOL kex_alias_query(LPCVOID a, PMEMORY_BASIC_INFORMATION m);
+        SIZE_T len = n;
+        if (!len && kex_alias_query(a, &m)) len = m.RegionSize;                /* 0 = to the end of the view */
+        e = (BYTE *)real + len;
+        for (; p < e; p += 4096)
+            if (VirtualQuery(p, &m, sizeof(m)) == sizeof(m) && m.State == MEM_COMMIT &&
+                ((m.Protect & 0xFF) == PAGE_READWRITE || (m.Protect & 0xFF) == PAGE_EXECUTE_READWRITE))
+                __atomic_fetch_or((volatile LONG *)p, 0, __ATOMIC_SEQ_CST);
+        a = real;
+    }
     if (FlushViewOfFile(a, n)) return TRUE;
     { static LONG c; DWORD le = GetLastError();
       if (InterlockedIncrement(&c) <= 20) kex_trace("FlushViewOfFile failed", (DWORD)(ULONG_PTR)a, (DWORD)n, le, 0);
