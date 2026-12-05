@@ -467,6 +467,49 @@ fmap.cs, d3dnet.cs + d3dp.c (Direct3D 9 from .NET vs a Windows 98 program).
 Results: WPFSTEP 13/14, WPF 4/5 (window with animation/binding, XAML, layout, fonts), XPS 3/4, CORE20 25/25, WCF 6/6.
 Open: WindowsCodecs (WIC) for RenderTargetBitmap/encoders; LocalPrintServer "parameter is incorrect"; WF.
 
+## Build 148 - removing .NET 4.8 works (NT TEB->ReservedForOle)
+
+Removing 4.8 rolled back: aspnet_regiis -u ended with "The process was terminated due to an internal error in the .NET
+Runtime at IP CLR+3C1F3" (80131506) and waited on a hidden message box. Public clr.pdb (OMAP): CLR+3C1F3 =
+StubHelpers::GetCOMIPFromRCW+0xEF, `mov edx, fs:[0F80h]` - NT's TEB->ReservedForOle (COM's per-thread SOleTlsData),
+an inlined CoGetContextToken fast path that compares [edx+38h] (pCurrentCtx) with the RCW's context cookie; NULL means
+"call SetupOleContext (-> CoGetContextToken) and read again". Probe tebole.c: reading fs:[0F80h] faults on Windows 98
+(its fs segment is far shorter); inside that helper the fault is fatal. (The access violation itself was not in
+KEXCRASH: thousands of first-chance C++ throws had used the 24-report budget first.)
+veh_ext.c: the build 132 TEB TLS-slot rewrite now also takes `mov r32, fs:[0F80h]` and points it at a TLS slot of
+kexnt's (kex_ole_tls); nt61_ext.c kex_CoGetContextToken / kex_CoGetObjectContext keep that slot's per-thread block
+with +38h = the context token they return (the runtime's comparison then sees the context its RCWs recorded).
+Result: aspnet_regiis -u finishes (16 s, exit 0); MSI removal of 4.8 and a fresh NDP48.EXE install succeed.
+Known: the crash note for the rewrite reads "TEB TLS slot read ... index" (the index is kexnt's slot); the 256-byte
+per-thread block is not freed at thread exit.
+
+Reinstalling then froze the WHOLE VM 15-20 minutes into setup (ngen), also on build 146/147. Cause, proven step by
+step: the VMM's memory-object table (pages at C0039728, free count at C0039B30) had a count larger than its zero
+slots - a double free. The allocator (C0034B6F) only grows the table when the count is 0, so it then rescans a full
+table forever (EIP around C0034B8E / C0003xxx). Caught at the free itself: a test-harness script patches the VMM free
+routine (C0034C54) through QEMU's gdbstub to run a check routine that executes one marked byte only when the slot is
+already zero, with a hardware breakpoint on that byte (a plain breakpoint on every free ran at 7 frees/s). The second
+free comes from CloseHandle of a FILE MAPPING (K32 object type 0Dh, pager descriptor C0047BAE...) called by
+kex_CloseHandle; the temporary trace named the file: System.EnterpriseServices.Wrapper.dll, mapped by mscorsvw TWICE
+(CreateFileMapping SEC_IMAGE, then a plain read-only one with a view). probes/aliasloop.c mode 11 reproduces it in a
+plain Windows 9x program: two unnamed read-only mappings of one file, a view of one, process exit -> a double free;
+the same with ONE name for both -> none. (KEXALIAS.VXD was suspected and cleared: aliasloop modes 0-5 alias/unalias
+thousands of times with no change; renaming it away only made ngen fail before compiling.)
+shm_ext.c ro_share_name: every read-only mapping of a file opened read-only now gets a name (path hash, size,
+last-write time, and - outside the build 85 rule for big program files - the process id), so a process has one
+Windows 98 mapping object per unchanged file, as NT shares one section's pages. ngen install System.Design twice (37
+assemblies each) under the catcher: no double free (before: 3 per install, then the freeze). Full cycle on build 148:
+aspnet_regiis -iru, MSI removal of 4.8 (93 s, 0, NDP v4 key gone), NDP48.EXE /q fresh install (231 s, "Installation
+completed successfully", Release 80EB1, 26 native image folders), no freeze; .NET 4.8 suite 88/88 and 3.5 suite 75/75 (CORE20 after the CryptCreateHash fix).
+Known: ngen prints "Cannot delete file ...NativeImages_v4.0.30319_32\Temp\..." for each assembly (temporary copies it
+still has open; the native images are installed) - those Temp folders stay on disk.
+Also in this build: NT critical sections of CLR processes create their wait event only when first contended
+(ntcs_ext.c); CryptGenKey/CryptImportKey with an ephemeral (CRYPT_VERIFYCONTEXT) provider get a per-process key
+container made on first use and deleted at release (stubfix_ext.c; 242 leaked containers were found) - and
+CryptCreateHash / CryptGetUserKey on such a handle go to that container (RSACryptoServiceProvider.SignData hashes on the
+provider handle and signs with its key: CORE20 "crypto" got NTE_PERM until then); kexnt's own
+shared-arena views answer VirtualProtect without calling Windows 98 (mem_ext.c).
+
 ## Build 147 - .NET native images (ngen) are generated and used
 
 ngen ran (build 146) but stored no native image: "Failed to install image to native image cache", then every

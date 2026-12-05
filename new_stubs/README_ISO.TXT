@@ -54,6 +54,11 @@ Explorer crash diagnosis (EXPLDBG) - independent of KernelEx-NG
   c) The log is appended after each crash. Run EXPLDBG.BAT again after each Windows start.
 
 Build history (most recent first)
+  Build 148 (2026-12-05): removing the .NET Framework 4.8 works: ASP.NET's registration tool no longer hits a fatal
+    .NET runtime error (the runtime read NT-only per-thread COM data straight from the thread block). Reinstalling
+    no longer freezes the whole PC during native image generation: two separate Windows 98 mappings of the same file
+    in one program made Windows 98 free one of its memory records twice; kexnt now keeps one mapping per file.
+
   Build 147 (2026-12-05): .NET native images work: ngen now compiles and installs them (mscorlib, System, ...) and
     .NET 4.8 programs use them. Fixed: unmapping a file view by an address inside it, the program's own views of
     native images, and FILE_SHARE_DELETE (renaming or deleting a file that is still open, as NT allows).
