@@ -10,6 +10,7 @@
  *   KERNEL32: GetVersion, GetVersionExA, GetVersionExW, VerifyVersionInfoA, VerifyVersionInfoW, GetProductInfo
  *   NTDLL:    RtlGetVersion, RtlVerifyVersionInfo, RtlGetNtVersionNumbers
  * The values are those of the real releases (RTM build of each version; Windows 11 / Server 2025 = 24H2 26100).
+ * Build 149: profile 16 = the real Windows 98 with VerifyVersionInfo (see "profile 16" below).
  * Build 132: profile 15 = Windows XP SP3 (5.1.2600 SP 3.0). KernelEx's own WINXP reports Service Pack 2, and the
  * .NET Framework 4.0 setup (SetupEngine, ParameterInfo.xml) then requires the Windows Imaging Component
  * ("WICNotFound_x86": TargetOS 5.1.0-5.1.2 and no windowscodecs.dll) -> exit 5100; with SP3 that rule does not apply.
@@ -129,7 +130,8 @@ static NTSTATUS verify_version(const kex_profile *p, DWORD major, DWORD minor, D
     }
     if (type & VER_PLATFORMID) {
         c = field_cond(mask, VER_PLATFORMID);
-        if (cmp_values(VER_PLATFORM_WIN32_NT, platform, c) <= 0) return STATUS_REVISION_MISMATCH_K;
+        if (cmp_values(p->product_type ? VER_PLATFORM_WIN32_NT : VER_PLATFORM_WIN32_WINDOWS, platform, c) <= 0)
+            return STATUS_REVISION_MISMATCH_K;   /* product type 0 = the real Windows 98 (profile 16) */
     }
     if (type & VER_BUILDNUMBER) {
         c = field_cond(mask, VER_BUILDNUMBER);
@@ -220,6 +222,110 @@ PROFILE_FUNCS(0) PROFILE_FUNCS(1) PROFILE_FUNCS(2) PROFILE_FUNCS(3) PROFILE_FUNC
 PROFILE_FUNCS(5) PROFILE_FUNCS(6) PROFILE_FUNCS(7) PROFILE_FUNCS(8) PROFILE_FUNCS(9)
 PROFILE_FUNCS(10) PROFILE_FUNCS(11) PROFILE_FUNCS(12) PROFILE_FUNCS(13) PROFILE_FUNCS(14) PROFILE_FUNCS(15)
 
+/* ---------------------------------------------------------------- profile 16: the real Windows 98 (build 149)
+ * KernelEx's Default mode hides VerifyVersionInfo and VerSetConditionMask so that Windows 98 programs see exactly
+ * Windows 98 - but a few NT-built modules import them and then cannot load at all (Java's deploy.dll: "linked to missing
+ * export KERNEL32.DLL:VerifyVersionInfoW" -> the JRE setup rolled back). Profile WIN98VER, given to such modules by
+ * KEXSETUP's module rules, reports the truth: GetVersion(Ex) are the system's own, and VerifyVersionInfo compares with
+ * the real version on the Windows 9x platform (so "is this XP or later?" answers no). */
+static kex_profile g_real98;
+static const kex_profile *real98(void)
+{
+    if (!g_real98.major) {
+        OSVERSIONINFOA v; v.dwOSVersionInfoSize = sizeof(v);
+        if (!GetVersionExA(&v)) { v.dwMajorVersion = 4; v.dwMinorVersion = 10; v.dwBuildNumber = 2222; }
+        g_real98.build = v.dwBuildNumber & 0xFFFF; g_real98.minor = v.dwMinorVersion;
+        g_real98.product_type = 0; g_real98.suite = 0; g_real98.product_info = 0; g_real98.csd = "";
+        g_real98.major = v.dwMajorVersion;
+    }
+    return &g_real98;
+}
+static DWORD WINAPI GetVersion_16(void) { return GetVersion(); }
+static BOOL WINAPI GetVersionExA_16(LPOSVERSIONINFOA v) { return GetVersionExA(v); }
+static BOOL WINAPI GetVersionExW_16(LPOSVERSIONINFOW v)
+{
+    OSVERSIONINFOEXA a; DWORD size = v ? v->dwOSVersionInfoSize : 0;
+    if (size != sizeof(OSVERSIONINFOW) && size != sizeof(OSVERSIONINFOEXW)) { SetLastError(ERROR_INSUFFICIENT_BUFFER); return FALSE; }
+    ZeroMemory(&a, sizeof(a)); a.dwOSVersionInfoSize = sizeof(OSVERSIONINFOA);
+    if (!GetVersionExA((LPOSVERSIONINFOA)&a)) return FALSE;
+    v->dwMajorVersion = a.dwMajorVersion; v->dwMinorVersion = a.dwMinorVersion; v->dwBuildNumber = a.dwBuildNumber;
+    v->dwPlatformId = a.dwPlatformId;
+    MultiByteToWideChar(CP_ACP, 0, a.szCSDVersion, -1, v->szCSDVersion, 128);
+    if (size == sizeof(OSVERSIONINFOEXW)) {
+        OSVERSIONINFOEXW *x = (OSVERSIONINFOEXW *)v;
+        x->wServicePackMajor = 0; x->wServicePackMinor = 0; x->wSuiteMask = 0; x->wProductType = 0; x->wReserved = 0;
+    }
+    return TRUE;
+}
+static BOOL WINAPI VerifyVersionInfoA_16(LPOSVERSIONINFOEXA v, DWORD t, ULONGLONG m) { return verify_version_ex(real98(), v, FALSE, t, m); }
+static BOOL WINAPI VerifyVersionInfoW_16(LPOSVERSIONINFOEXW v, DWORD t, ULONGLONG m) { return verify_version_ex(real98(), v, TRUE, t, m); }
+static BOOL WINAPI GetProductInfo_16(DWORD a, DWORD b, DWORD c, DWORD d, PDWORD t)
+    { (void)a; (void)b; (void)c; (void)d; if (t) *t = 0; SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
+static NTSTATUS WINAPI RtlGetVersion_16(PVOID v) { return GetVersionExW_16((LPOSVERSIONINFOW)v) ? STATUS_SUCCESS : STATUS_INVALID_PARAMETER; }
+static NTSTATUS WINAPI RtlVerifyVersionInfo_16(PVOID v, ULONG t, ULONGLONG m)
+{
+    const OSVERSIONINFOEXW *w = (const OSVERSIONINFOEXW *)v;
+    if (!w) return STATUS_INVALID_PARAMETER;
+    return verify_version(real98(), w->dwMajorVersion, w->dwMinorVersion, w->dwBuildNumber, w->dwPlatformId,
+                          w->wServicePackMajor, w->wServicePackMinor, w->wSuiteMask, w->wProductType, t, m);
+}
+static VOID WINAPI RtlGetNtVersionNumbers_16(PDWORD maj, PDWORD min, PDWORD build)
+{
+    const kex_profile *p = real98();
+    if (maj) *maj = p->major;
+    if (min) *min = p->minor;
+    if (build) *build = p->build;
+}
+
+/* Profile 16 also has CreateProcessAsUserA/W (ADVAPI32): Windows 98 has one user and no tokens, so the child is made
+ * with CreateProcessA and the token is ignored - as kexnt does for NT programs (procspawn_ext.c). Java's deploy.dll
+ * (RunAsDesktopUser: below Vista always CreateProcessAsUserW, looked up with GetProcAddress) runs inside msiexec, a
+ * Windows 98 program, where the name resolves to Windows 98's stub (ERROR_CALL_NOT_IMPLEMENTED) -> "RegisterDeployEx
+ * return: FALSE" and the JRE setup rolled back. Only modules with the WIN98VER rule get this one. */
+static char *w2a(LPCWSTR w)
+{
+    int n; char *a;
+    if (!w) return NULL;
+    n = WideCharToMultiByte(CP_ACP, 0, w, -1, NULL, 0, NULL, NULL);
+    if (n <= 0 || !(a = (char *)HeapAlloc(GetProcessHeap(), 0, (DWORD)n + 1))) return NULL;
+    WideCharToMultiByte(CP_ACP, 0, w, -1, a, n, NULL, NULL);
+    return a;
+}
+static void hfree(void *p) { if (p) HeapFree(GetProcessHeap(), 0, p); }
+static BOOL WINAPI CreateProcessAsUserA_0(HANDLE tok, LPCSTR app, LPSTR cmd, LPSECURITY_ATTRIBUTES pa, LPSECURITY_ATTRIBUTES ta,
+                                          BOOL inherit, DWORD flags, LPVOID env, LPCSTR dir, LPSTARTUPINFOA si, LPPROCESS_INFORMATION pi)
+{
+    (void)tok;
+    return CreateProcessA(app, cmd, pa, ta, inherit, flags, env, dir, si, pi);
+}
+static BOOL WINAPI CreateProcessAsUserW_0(HANDLE tok, LPCWSTR app, LPWSTR cmd, LPSECURITY_ATTRIBUTES pa, LPSECURITY_ATTRIBUTES ta,
+                                          BOOL inherit, DWORD flags, LPVOID env, LPCWSTR dir, LPSTARTUPINFOW si, LPPROCESS_INFORMATION pi)
+{
+    char *a = w2a(app), *c = w2a(cmd), *d = w2a(dir), *desk = NULL, *title = NULL, *e = NULL; STARTUPINFOA sa; BOOL r; DWORD le;
+    (void)tok;
+    ZeroMemory(&sa, sizeof(sa)); sa.cb = sizeof(sa);
+    if (si) {
+        sa.dwX = si->dwX; sa.dwY = si->dwY; sa.dwXSize = si->dwXSize; sa.dwYSize = si->dwYSize;
+        sa.dwXCountChars = si->dwXCountChars; sa.dwYCountChars = si->dwYCountChars; sa.dwFillAttribute = si->dwFillAttribute;
+        sa.dwFlags = si->dwFlags; sa.wShowWindow = si->wShowWindow;
+        sa.hStdInput = si->hStdInput; sa.hStdOutput = si->hStdOutput; sa.hStdError = si->hStdError;
+        sa.lpDesktop = desk = w2a(si->lpDesktop); sa.lpTitle = title = w2a(si->lpTitle);
+    }
+    if (env && (flags & CREATE_UNICODE_ENVIRONMENT)) {           /* a Unicode environment block -> ANSI */
+        const WCHAR *w = (const WCHAR *)env; int n = 0, k;
+        while (w[n] || w[n + 1]) n++;
+        n += 2;
+        k = WideCharToMultiByte(CP_ACP, 0, w, n, NULL, 0, NULL, NULL);
+        if (k > 0 && (e = (char *)HeapAlloc(GetProcessHeap(), 0, (DWORD)k))) WideCharToMultiByte(CP_ACP, 0, w, n, e, k, NULL, NULL);
+        env = e; flags &= ~CREATE_UNICODE_ENVIRONMENT;
+    }
+    r = CreateProcessA(a, c, pa, ta, inherit, flags, env, d, &sa, pi);
+    le = GetLastError();
+    hfree(a); hfree(c); hfree(d); hfree(desk); hfree(title); hfree(e);
+    SetLastError(le);
+    return r;
+}
+
 /* ---------------------------------------------------------------- KernelEx api table */
 /* Layout must match common/kexcoresdk.h (apilib_named_api / apilib_api_table). Names sorted (strcmp);
  * equal names are consecutive and ordered by profile index = the ".N" in core.ini. */
@@ -230,7 +336,7 @@ typedef struct { const char *target_library; const apilib_named_api *named_apis;
 
 #define E(n, i) { #n, (unsigned long)n##_##i }
 #define ALL(n) E(n,0), E(n,1), E(n,2), E(n,3), E(n,4), E(n,5), E(n,6), E(n,7), E(n,8), E(n,9), \
-               E(n,10), E(n,11), E(n,12), E(n,13), E(n,14), E(n,15)
+               E(n,10), E(n,11), E(n,12), E(n,13), E(n,14), E(n,15), E(n,16)
 static const apilib_named_api k32_apis[] = {
     ALL(GetProductInfo), ALL(GetVersion), ALL(GetVersionExA), ALL(GetVersionExW),
     ALL(VerifyVersionInfoA), ALL(VerifyVersionInfoW),
@@ -238,7 +344,11 @@ static const apilib_named_api k32_apis[] = {
 static const apilib_named_api ntdll_apis[] = {
     ALL(RtlGetNtVersionNumbers), ALL(RtlGetVersion), ALL(RtlVerifyVersionInfo),
 };
+static const apilib_named_api adv_apis[] = {
+    E(CreateProcessAsUserA, 0), E(CreateProcessAsUserW, 0),
+};
 static const apilib_api_table api_table[] = {
+    { "ADVAPI32.DLL", adv_apis, sizeof(adv_apis) / sizeof(adv_apis[0]), NULL, 0 },
     { "KERNEL32.DLL", k32_apis, sizeof(k32_apis) / sizeof(k32_apis[0]), NULL, 0 },
     { "NTDLL.DLL", ntdll_apis, sizeof(ntdll_apis) / sizeof(ntdll_apis[0]), NULL, 0 },
     { NULL, NULL, 0, NULL, 0 }

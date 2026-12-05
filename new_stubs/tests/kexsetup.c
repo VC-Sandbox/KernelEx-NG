@@ -329,7 +329,17 @@ static const char *g_gecko_exes[] = { "*\\MYPAL.EXE", "*\\PALEMOON.EXE", "*\\BAS
                                       "*\\MICROSOFT.NET\\ASSEMBLY\\*",
                                       /* build 144: .NET Framework 4.8 offline/web installers (NDP48-x86-x64-AllOS-ENU.exe,
                                        * ndp48-web.exe): their Setup.exe blocks anything older than Windows 7 SP1 */
-                                      "*\\NDP48*.EXE" };
+                                      "*\\NDP48*.EXE",
+                                      /* build 149: Java's deployment parts (Web Start, control panel, browser plug-in, quick
+                                       * starter, the deploy.dll the JRE setup registers: "RegisterDeploy returned: 2" =
+                                       * LoadLibrary(deploy.dll) failed, "linked to missing export KERNEL32.DLL:VerifyVersionInfoW")
+                                       * import VerifyVersionInfoA/W + VerSetConditionMask, hidden by KernelEx's Default mode.
+                                       * Module rules only: the JVM itself (java.exe, jvm.dll, java.dll, awt.dll) does not use
+                                       * them and keeps seeing Windows 98. Covers jre*\bin and jdk*\jre\bin. */
+                                      "*\\JAVA\\*\\BIN\\DEPLOY.DLL", "*\\JAVA\\*\\BIN\\JAVAWS.EXE", "*\\JAVA\\*\\BIN\\JAVACPL.EXE",
+                                      "*\\JAVA\\*\\BIN\\JP2*", "*\\JAVA\\*\\BIN\\SSV*", "*\\JAVA\\*\\BIN\\JQS.EXE",
+                                      "*\\JAVA\\*\\BIN\\NP*.DLL", "*\\JAVA\\*\\BIN\\JPI*.DLL", "*\\JAVA\\*\\BIN\\AXBRIDGE.DLL",
+                                      "*\\JAVA\\*\\BIN\\DTPLUGIN\\*" };
 /* build 144: rules this setup wrote in earlier builds and removes now (only when still the value it wrote):
  *   *\SETUPENGINE.DLL = WINXPSP3 (build 124) pinned every version of the setup engine to XP SP3, also .NET 4.8's, whose
  *   Setup.exe then said "not supported on this OS". The setups that load it have rules of their own (DOTNETFX40*.EXE,
@@ -350,6 +360,7 @@ static const char *default_profile(const char *exe)
     if (!strcmp(exe, "*\\DOTNETFX40*.EXE") ||
         !strcmp(exe, "*\\MICROSOFT.NET\\FRAMEWORK\\*") || !strcmp(exe, "*\\MSCOREE.DLL") ||
         !strcmp(exe, "*\\MICROSOFT.NET\\ASSEMBLY\\*")) return "WINXPSP3";   /* build 132, 144 */
+    if (!strncmp(exe, "*\\JAVA\\", 7)) return "WIN98VER";   /* build 149: Java deployment modules (truthful version) */
     return "WINXP";
 }
 /* build 144: .NET Framework 4.8's WPF draws with Direct3D 9 when it can and then compiles shaders with D3DCompiler_47.dll
@@ -380,7 +391,7 @@ static void wpf_software(BOOL add)
 
 static void xul_rule(BOOL add)
 {
-    HKEY k, ng; char v[64] = "", old[64] = "", added[512] = ""; DWORD t, n = sizeof(v), no = sizeof(old), na = sizeof(added);
+    HKEY k, ng; char v[64] = "", old[64] = "", added[2048] = ""; DWORD t, n = sizeof(v), no = sizeof(old), na = sizeof(added);
     static const char name[] = "*\\XUL.DLL"; int i;
     if (RegOpenKeyA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\AppSettings\\Configs", &k) != ERROR_SUCCESS) {
         LOG("  app rule %s: KernelEx AppSettings key missing - left alone\n", name); return;
@@ -398,7 +409,8 @@ static void xul_rule(BOOL add)
             const char *want = default_profile(g_gecko_exes[i]);
             if (RegQueryValueExA(k, g_gecko_exes[i], NULL, &t, (BYTE *)cur, &nc) == ERROR_SUCCESS) {
                 /* build 126: a default this setup wrote earlier (in ExeRules, still WINXP) follows a changed default */
-                if (strcmp(want, cur) && (!strcmp(cur, "WINXP") || !strcmp(cur, "WIN7")) && strstr(added, g_gecko_exes[i])) {
+                if (strcmp(want, cur) && (!strcmp(cur, "WINXP") || !strcmp(cur, "WIN7") ||
+                    (!strncmp(g_gecko_exes[i], "*\\JAVA\\", 7) && !strcmp(cur, "WINXPSP3"))) && strstr(added, g_gecko_exes[i])) {
                     RegSetValueExA(k, g_gecko_exes[i], 0, REG_SZ, (BYTE *)want, lstrlenA(want) + 1);
                     LOG("  default rule %s = %s (was this setup's %s)\n", g_gecko_exes[i], want, cur);
                 } else LOG("  default rule %s = %s (kept)\n", g_gecko_exes[i], cur);
@@ -555,6 +567,7 @@ static const struct { const char *name, *desc; } g_profiles[] = {   /* index = k
     { "WIN11",      "Windows 11 24H2" },
     { "WIN2K25",    "Windows Server 2025" },
     { "WINXPSP3",   "Windows XP SP3" },          /* build 132: .NET Framework 4.0 setup (see kexver.c) */
+    { "WIN98VER",   "Windows 98 SE + version API" }, /* build 149: Default mode + VerifyVersionInfo (Java deploy modules) */
 };
 #define NPROFILES (sizeof(g_profiles) / sizeof(g_profiles[0]))
 static const char *g_ver_funcs[] = {
@@ -624,7 +637,8 @@ static void profiles(BOOL add)
         p = body;
         /* build 132: Windows XP SP3 builds on KernelEx's own Windows XP configuration (the XP API set), the others on
          * its newest NT profile */
-        p += sprintf(p, "inherit=%s", (!strcmp(g_profiles[i].name, "WINXPSP3") && GetPrivateProfileStringA("WINXP", "desc", "", sect, sizeof(sect), ini)) ? "WINXP" : "WIN2K8") + 1;
+        p += sprintf(p, "inherit=%s", !strcmp(g_profiles[i].name, "WIN98VER") ? "DCFG1" :
+                     (!strcmp(g_profiles[i].name, "WINXPSP3") && GetPrivateProfileStringA("WINXP", "desc", "", sect, sizeof(sect), ini)) ? "WINXP" : "WIN2K8") + 1;
         sprintf(sect, "%s.names", g_profiles[i].name);
         p += sprintf(p, "contents=KEXVER") + 1;
         p += sprintf(p, "desc=%s", g_profiles[i].desc) + 1;
@@ -634,6 +648,11 @@ static void profiles(BOOL add)
         p = body;
         for (j = 0; j < (int)(sizeof(g_ver_funcs) / sizeof(g_ver_funcs[0])); j++)
             p += sprintf(p, "%s=kexver.%d", g_ver_funcs[j], i) + 1;
+        if (!strcmp(g_profiles[i].name, "WIN98VER")) {
+            p += sprintf(p, "KERNEL32.VerSetConditionMask=kexbases.0") + 1;   /* hidden in DCFG1 */
+            p += sprintf(p, "ADVAPI32.CreateProcessAsUserA=kexver.0") + 1;    /* see kexver.c profile 16 */
+            p += sprintf(p, "ADVAPI32.CreateProcessAsUserW=kexver.0") + 1;
+        }
         *p = 0;
         WritePrivateProfileSectionA(sect, body, ini);
     }
