@@ -115,10 +115,16 @@ HINSTANCE KEXAPI kex_ShellExecuteA(HWND h, LPCSTR verb, LPCSTR file, LPCSTR para
 BOOL KEXAPI kex_QueryActCtxW(DWORD flags, HANDLE ctx, PVOID sub, ULONG cls, PVOID buf, SIZE_T cb, SIZE_T *got)
 {
     BYTE tmp[48]; SIZE_T need;
-    (void)flags; (void)sub;
+    (void)sub;
     memset(tmp, 0, sizeof tmp);
     switch (cls) {
-    case 1: need = 8; *(HANDLE *)tmp = ctx; break;                     /* ActivationContextBasicInformation */
+    /* ActivationContextBasicInformation. Build 149: with QUERY_ACTCTX_FLAG_USE_ACTIVE_ACTCTX (4), _ACTCTX_IS_HMODULE (8)
+     * or _ACTCTX_IS_ADDRESS (0x10) "ctx" is not a context but a module or an address in one; a Windows 98 module has no
+     * context of its own -> NULL (none is active either). Answering with the address itself made the SDK's
+     * IsolationAware code (winbase.inl, statically linked into Java's deploy.dll) activate that address: kexnt's
+     * ActivateActCtx refused it (ERROR_INVALID_HANDLE) and every isolation-aware LoadLibrary / ATL registry update of
+     * the JRE setup failed with error 6 -> "RegisterDeployEx return: FALSE", the JRE install rolled back. */
+    case 1: need = 8; *(HANDLE *)tmp = (flags & 0x1C) ? NULL : ctx; break;
     case 2: need = 48; ((DWORD *)tmp)[1] = 1; break;                   /* ActivationContextDetailedInformation */
     case 5: need = 12; break;                                          /* RunlevelInformationInActivationContext */
     case 6: need = 4; break;                                           /* CompatibilityInformationInActivationContext */
