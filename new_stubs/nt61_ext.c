@@ -148,8 +148,18 @@ static KCTX *cur_ctx(void)
     InterlockedExchange((LONG *)&g_ctxlk, 0);
     return c ? c : &g_mta;
 }
-HRESULT KEXAPI kex_CoGetObjectContext(REFIID riid, LPVOID *ppv) { return cc_qi(cur_ctx(), riid, ppv); }
-HRESULT KEXAPI kex_CoGetContextToken(ULONG_PTR *t) { if (!t) return E_POINTER; *t = (ULONG_PTR)&cur_ctx()->vtbl_cc; return S_OK; }
+/* build 147: the stand-in for NT's TEB->ReservedForOle (veh_ext.c kex_ole_tls): +38h = this thread's context token */
+static KCTX *ole_note(KCTX *c)
+{
+    DWORD kex_ole_tls(void); DWORD k = kex_ole_tls(); DWORD *b;
+    if (k == TLS_OUT_OF_INDEXES || !c) return c;
+    b = (DWORD *)TlsGetValue(k);
+    if (!b && (b = (DWORD *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, 0x100)) != NULL) TlsSetValue(k, b);
+    if (b) b[0x38 / 4] = (DWORD)(ULONG_PTR)&c->vtbl_cc;
+    return c;
+}
+HRESULT KEXAPI kex_CoGetObjectContext(REFIID riid, LPVOID *ppv) { return cc_qi(ole_note(cur_ctx()), riid, ppv); }
+HRESULT KEXAPI kex_CoGetContextToken(ULONG_PTR *t) { if (!t) return E_POINTER; *t = (ULONG_PTR)&ole_note(cur_ctx())->vtbl_cc; return S_OK; }
 HRESULT KEXAPI kex_CLSIDFromProgIDEx(LPCOLESTR progid, LPCLSID clsid)
 {
     T_CFP f = (T_CFP)(void *)kex_sysproc("OLE32.DLL", "CLSIDFromProgID");

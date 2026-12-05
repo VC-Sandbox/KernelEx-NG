@@ -415,6 +415,24 @@ static void list_snapshot(veh_node *head, VEH_FN *out, int max, int *n)
  *     mov r, fs:[2Ch] / mov r, [r + 4*index] / ret            ; no flags touched, LastError untouched
  * (E8 <thunk> + NOPs over the 6- or 7-byte original) and the thread resumes at the call. Reads only
  * (mov r32, fs:[disp32] with disp in 0E10h..0F0Fh = slots 0..63); anything else is left to the normal path. */
+/* build 147: NT's TEB->ReservedForOle (fs:[0F80h]), COM's per-thread data (SOleTlsData). The .NET 4 runtime reads it
+ * directly - StubHelpers::GetCOMIPFromRCW (public clr.pdb, OMAP), an inlined CoGetContextToken fast path:
+ *     mov edx, fs:[0F80h] ; test edx, edx ; jz SetupOleContext ; mov ecx, [edx+38h] (pCurrentCtx) ; cmp ecx, [rcw+6Ch]
+ * Windows 98's fs segment ends long before 0F80h: the read faulted inside a runtime helper with no handler ->
+ * "internal error in the .NET Runtime at IP CLR+3C1F3", 80131506 (aspnet_regiis -u during the 4.8 removal; probe
+ * tebole.c: reading fs:[0F80h] faults on 98). Here the read is rewritten like the TLS slots below, to read a TLS slot
+ * of kexnt's whose value is a per-thread stand-in block; kex_CoGetContextToken / kex_CoGetObjectContext (nt61_ext.c)
+ * create it and keep +38h equal to the context token they return, so the runtime's comparison sees the same context
+ * as its RCWs recorded. NULL until then: the runtime then calls SetupOleContext (-> CoGetContextToken) and reads again. */
+static volatile LONG g_ole_tls = (LONG)TLS_OUT_OF_INDEXES;
+DWORD kex_ole_tls(void)
+{
+    if (g_ole_tls == (LONG)TLS_OUT_OF_INDEXES) {
+        DWORD t = TlsAlloc();
+        if (t != TLS_OUT_OF_INDEXES && InterlockedCompareExchange(&g_ole_tls, (LONG)t, (LONG)TLS_OUT_OF_INDEXES) != (LONG)TLS_OUT_OF_INDEXES) TlsFree(t);
+    }
+    return (DWORD)g_ole_tls;
+}
 void kex_crashnote(const char *what, DWORD a, DWORD b, DWORD c, DWORD d);   /* crashlog_ext.c */
 static BYTE *g_tebfix_pool; static volatile LONG g_tebfix_used; static volatile LONG g_tebfix_n;
 static int teb_tls_fix(PCONTEXT ctx, PEXCEPTION_RECORD rec)
@@ -424,7 +442,13 @@ static int teb_tls_fix(PCONTEXT ctx, PEXCEPTION_RECORD rec)
     if (p[1] == 0xA1) { reg = 0; disp = *(DWORD *)(p + 2); len = 6; }
     else if (p[1] == 0x8B && (p[2] & 0xC7) == 0x05) { reg = (p[2] >> 3) & 7; disp = *(DWORD *)(p + 3); len = 7; }
     else return 0;
-    if (disp < 0xE10 || disp >= 0xE10 + 64 * 4 || (disp & 3) || reg == 4) return 0;
+    if (reg == 4) return 0;
+    if (disp == 0xF80) {                              /* build 147: NT TEB->ReservedForOle (see kex_ole_tls) */
+        DWORD k = kex_ole_tls();
+        if (k == TLS_OUT_OF_INDEXES || k >= 64) return 0;
+        disp = 0xE10 + 4 * k;                        /* read like TLS slot k of Windows 98's array */
+    }
+    if (disp < 0xE10 || disp >= 0xE10 + 64 * 4 || (disp & 3)) return 0;
     if (!g_tebfix_pool) {
         BYTE *np = (BYTE *)VirtualAlloc(NULL, 0x10000, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
         if (!np) return 0;
