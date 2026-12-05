@@ -71,32 +71,41 @@ static const char *strip_ns(const char *n)
  * the shared arena - for every unnamed CreateFileMapping, even of the same file; NT shares the file's pages.
  * Here a read-only mapping of a big file opened read-only gets a name made from the file's path, size and
  * last-write time, so every process that maps the same unchanged file gets the SAME mapping object (Windows 98
- * then maps it at one address for all of them). Returns the name in buf, or NULL to keep the call unchanged. */
+ * then maps it at one address for all of them). Returns the name in buf, or NULL to keep the call unchanged.
+ * Build 148: every other read-only mapping of a file opened read-only gets a name too, one that also holds this
+ * process's id - so a process has ONE Windows 98 mapping object per unchanged file, as NT has one section's pages.
+ * Two unnamed mapping objects of one file in a process (.NET 4: CreateFileMapping(SEC_IMAGE) and a plain one of
+ * the same assembly, ngen install) make Windows 98 free one of its VMM memory-object slots twice (caught at the
+ * free with probes/aliasloop.c mode 11 and in ngen); the VMM's free count then no longer matches its table and the
+ * next allocation that needs a slot loops forever: the whole VM froze during .NET 4.8 setup's ngen. */
 BOOL kex_fpath_get(HANDLE h, char *buf, DWORD cb);   /* fpath_ext.c */
 int kex_fview_access(HANDLE h);                      /* fview_ext.c: 2 = opened read-only */
 static LPCSTR ro_share_name(HANDLE file, DWORD protect, DWORD size_hi, DWORD size_lo, char *buf)
 {
-    char path[MAX_PATH + 8]; DWORD hi = 0, lo, hash = 2166136261u, i; FILETIME wt;
+    char path[MAX_PATH + 8]; DWORD hi = 0, lo, hash = 2166136261u, i, pid = 0; FILETIME wt;
     BY_HANDLE_FILE_INFORMATION fi;
     if (file == INVALID_HANDLE_VALUE || !file || (protect & 0xFF) != PAGE_READONLY || size_hi) return NULL;
     if (kex_fview_access(file) != 2) return NULL;                    /* only handles we saw opened read-only */
     lo = GetFileSize(file, &hi);
-    if (lo == 0xFFFFFFFF || hi || lo < (1u << 20) || (size_lo && size_lo != lo)) return NULL;
+    if (lo == 0xFFFFFFFF || hi || !lo || (size_lo && size_lo != lo)) return NULL;
     if (!GetFileInformationByHandle(file, &fi)) return NULL;
     wt = fi.ftLastWriteTime;
     if (!kex_fpath_get(file, path, sizeof(path)) || !path[0]) return NULL;
     {   /* build 87: only the program's own files (resources.pak, icudtl.dat, chrome.dll - never written while it
          * runs), not profile files that are rewritten (a stale shared mapping would show old contents) */
         char exe[MAX_PATH]; int k, sl = -1;
-        if (!GetModuleFileNameA(NULL, exe, MAX_PATH)) return NULL;
-        for (k = 0; exe[k]; k++) if (exe[k] == '\\') sl = k;
-        if (sl <= 0 || CompareStringA(LOCALE_SYSTEM_DEFAULT, NORM_IGNORECASE, path, sl + 1, exe, sl + 1) != CSTR_EQUAL) return NULL;
+        if (lo < (1u << 20) || !GetModuleFileNameA(NULL, exe, MAX_PATH)) pid = GetCurrentProcessId();
+        else {
+            for (k = 0; exe[k]; k++) if (exe[k] == '\\') sl = k;
+            if (sl <= 0 || CompareStringA(LOCALE_SYSTEM_DEFAULT, NORM_IGNORECASE, path, sl + 1, exe, sl + 1) != CSTR_EQUAL) pid = GetCurrentProcessId();
+        }
     }
     for (i = 0; path[i]; i++) { BYTE c = (BYTE)path[i]; if (c >= 'a' && c <= 'z') c -= 32; if (c == '/') c = '\\'; hash = (hash ^ c) * 16777619u; }
-    {   static const char hx[] = "0123456789ABCDEF"; DWORD v[4]; int k, b; char *o = buf;
-        v[0] = hash; v[1] = lo; v[2] = wt.dwHighDateTime; v[3] = wt.dwLowDateTime;
+    {   static const char hx[] = "0123456789ABCDEF"; DWORD v[5]; int k, b, nv = pid ? 5 : 4; char *o = buf;
+        v[0] = hash; v[1] = lo; v[2] = wt.dwHighDateTime; v[3] = wt.dwLowDateTime; v[4] = pid;
         lstrcpyA(o, "KexNG_RO_"); o += 9;
-        for (k = 0; k < 4; k++) { for (b = 28; b >= 0; b -= 4) *o++ = hx[(v[k] >> b) & 15]; if (k < 2) *o++ = '_'; }
+        for (k = 0; k < nv; k++) { for (b = 28; b >= 0; b -= 4) *o++ = hx[(v[k] >> b) & 15]; if (k < 2 || k == 3) *o++ = '_'; }
+        if (nv == 4) o--;
         *o = 0;
     }
     return buf;
@@ -124,7 +133,7 @@ HANDLE KEXAPI kex_CreateFileMappingA(HANDLE file, LPSECURITY_ATTRIBUTES sa, DWOR
         DWORD le = GetLastError();
         static LONG n; if (InterlockedIncrement(&n) <= 8) {
             void kex_crashnote(const char *what, DWORD a, DWORD b, DWORD c, DWORD d);
-            kex_crashnote("read-only file mapping shared between processes (handle, file size, 1 = reused another process's mapping, error)",
+            kex_crashnote("read-only file mapping given a shared name (handle, file size, 1 = reused an existing mapping object, error)",
                           (DWORD)(ULONG_PTR)h, GetFileSize(file, NULL), le == ERROR_ALREADY_EXISTS ? 1 : 0, h ? 0 : le);
             {   /* build 121: which file (a 288 MB one could not be mapped in build 120) */
                 BOOL kex_fpath_get(HANDLE h, char *buf, DWORD cb); void kex_crashlog_text(const char *s); char t[MAX_PATH + 16];
