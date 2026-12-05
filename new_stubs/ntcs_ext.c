@@ -13,7 +13,7 @@
  *
  * In a .NET process (gate_ext.c) InitializeCriticalSection(*) here builds an NT-layout critical section with the
  * documented Windows XP algorithm: DebugInfo, LockCount (-1 free; +1 per owner/waiter), RecursionCount,
- * OwningThread, LockSemaphore (auto-reset event, created at initialization), SpinCount. Leave hands the lock to one
+ * OwningThread, LockSemaphore (auto-reset event, created at the first contention - build 148), SpinCount. Leave hands the lock to one
  * waiter (SetEvent) as XP does. Such sections carry a marker in DebugInfo; Enter/TryEnter/Leave/Delete use the NT
  * path only for sections with that marker, and pass every other one (Windows 98 layout: made by a system DLL or
  * outside a .NET process) to the previous implementation unchanged. Other programs never get the NT layout.
@@ -63,8 +63,25 @@ void kex_cs_init(LPCRITICAL_SECTION cs, const void *caller)
     NTCS *c = (NTCS *)cs;
     if (!kex_gate_is_clr() || !nt_caller(caller)) { prev_void("InitializeCriticalSection", cs); return; }
     c->LockCount = -1; c->RecursionCount = 0; c->OwningThread = 0; c->SpinCount = 0;
-    c->LockSemaphore = CreateEventA(NULL, FALSE, FALSE, NULL);
+    c->LockSemaphore = NULL;                                  /* build 148: made at the first contention (lock_event) */
     c->DebugInfo = (PVOID)g_ntcs_marker;
+}
+/* build 148: the wait event of an NT-layout section is created at the first contention, as Windows XP does - not at
+ * initialization. Since build 146 the native .NET hosts (ngen, mscorsvw) get NT-layout sections too, and the runtime
+ * creates them by the hundred thousand while compiling large assemblies: one event each exhausted a Windows 98 ring-0
+ * object table - the VM froze in VMM's slot scan (C0034B8E: repne scasd over 0FEh pages of 200h slots, rescanning from
+ * its hint forever once every page is full; 9 freezes during the .NET 4.8 setup's ngen step, also on build 146). */
+static HANDLE lock_event(NTCS *c)
+{
+    HANDLE h = c->LockSemaphore;
+    while (!h) {
+        HANDLE n = CreateEventA(NULL, FALSE, FALSE, NULL);
+        if (n) {
+            if (InterlockedCompareExchange((LONG volatile *)&c->LockSemaphore, (LONG)(ULONG_PTR)n, 0) != 0) CloseHandle(n);
+        } else Sleep(1);                                      /* no event to be had right now: try again */
+        h = c->LockSemaphore;
+    }
+    return h;
 }
 VOID KEXAPI kex_InitializeCriticalSection(LPCRITICAL_SECTION cs) { kex_cs_init(cs, __builtin_return_address(0)); }
 
@@ -75,7 +92,7 @@ VOID KEXAPI kex_EnterCriticalSection(LPCRITICAL_SECTION cs)
     tid = GetCurrentThreadId();
     if (InterlockedIncrement(&c->LockCount) == 0) { c->OwningThread = tid; c->RecursionCount = 1; return; }
     if (c->OwningThread == tid) { c->RecursionCount++; return; }
-    WaitForSingleObject(c->LockSemaphore, INFINITE);          /* Leave handed the lock to us */
+    WaitForSingleObject(lock_event(c), INFINITE);             /* Leave handed the lock to us */
     c->OwningThread = tid; c->RecursionCount = 1;
 }
 
@@ -95,7 +112,8 @@ VOID KEXAPI kex_LeaveCriticalSection(LPCRITICAL_SECTION cs)
     if (!IS_NT(c)) { prev_void("LeaveCriticalSection", cs); return; }
     if (--c->RecursionCount > 0) { InterlockedDecrement(&c->LockCount); return; }
     c->OwningThread = 0;
-    if (InterlockedDecrement(&c->LockCount) >= 0) SetEvent(c->LockSemaphore);   /* a waiter: hand over */
+    if (InterlockedDecrement(&c->LockCount) >= 0) SetEvent(lock_event(c));   /* a waiter: hand over (auto-reset event: set before
+                                                                                the waiter waits = it passes at once) */
 }
 
 VOID KEXAPI kex_DeleteCriticalSection(LPCRITICAL_SECTION cs)

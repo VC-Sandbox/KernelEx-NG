@@ -389,6 +389,15 @@ BOOL KEXAPI kex_VirtualProtect(LPVOID a, SIZE_T n, DWORD prot, PDWORD old)
                           (DWORD)(ULONG_PTR)a, (DWORD)n, (DWORD)(ULONG_PTR)mq.AllocationBase, (DWORD)(ULONG_PTR)__builtin_return_address(0)); }
         SetLastError(ERROR_INVALID_ADDRESS); return FALSE;
     }
+    if (kex_peb_active() && (ULONG_PTR)a >= SHARED_ARENA && (ULONG_PTR)a < SYS_ARENA && own_view(a)) {
+        /* build 148: the program's own file view in the shared arena (the .NET runtime protects 200h bytes of a new
+         * native image): acknowledged without changing Windows 98's shared pages - such views are shared by every
+         * process that maps the file, and VMM livelocks (ring 0, C0034xxx) followed every run where these were passed
+         * through. The pages keep their protection; old protection reported as read/write. */
+        if (old) *old = PAGE_READWRITE;
+        kex_trace("  VirtualProtect on own shared-arena view: acknowledged", (DWORD)(ULONG_PTR)a, (DWORD)n, prot, 0);
+        return TRUE;
+    }
     if (kex_bigsec_owns(a, n)) return kex_bigsec_protect(a, n, p, old ? old : &dummy);   /* see veh_ext.c */
     r = VirtualProtect(a, n, p, old ? old : &dummy);
     if (!r) kex_trace("  -> FALSE", GetLastError(), 0, 0, 0);
@@ -643,7 +652,8 @@ BOOL KEXAPI kex_UnmapViewOfFile(LPCVOID a)
          * Retried with the base of the view that contains the address (only when that base differs). */
         if (!ok && GetLastError() == ERROR_INVALID_ADDRESS) {
             MEMORY_BASIC_INFORMATION m;
-            if (VirtualQuery(a, &m, sizeof(m)) && m.AllocationBase && m.AllocationBase != a && m.State == MEM_COMMIT) {
+            if (VirtualQuery(a, &m, sizeof(m)) && m.AllocationBase && m.AllocationBase != a && m.State == MEM_COMMIT &&
+                kex_shm_in_view(m.AllocationBase, 1)) {   /* only a view this process mapped through kexnt */
                 LPCVOID b = m.AllocationBase;
                 kex_trace("UnmapViewOfFile: address inside a view - unmapping its base (address, base, caller, -)",
                           (DWORD)(ULONG_PTR)a, (DWORD)(ULONG_PTR)b, (DWORD)(ULONG_PTR)__builtin_return_address(0), 0);
