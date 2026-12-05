@@ -467,6 +467,31 @@ fmap.cs, d3dnet.cs + d3dp.c (Direct3D 9 from .NET vs a Windows 98 program).
 Results: WPFSTEP 13/14, WPF 4/5 (window with animation/binding, XAML, layout, fonts), XPS 3/4, CORE20 25/25, WCF 6/6.
 Open: WindowsCodecs (WIC) for RenderTargetBitmap/encoders; LocalPrintServer "parameter is incorrect"; WF.
 
+## Build 147 - .NET native images (ngen) are generated and used
+
+ngen ran (build 146) but stored no native image: "Failed to install image to native image cache", then every
+assembly "NGen cannot proceed because Mscorlib.dll does not have a native image". Three causes, each proven with
+KEXTRACE/crash notes of mscorsvw.exe and fixed:
+- UnmapViewOfFile with an address inside a view (MapViewOfFile -> 84D9E000, UnmapViewOfFile(84D9E001)): NT unmaps the
+  view that contains the address, Windows 98 wants the base (487) - the view leaked. mem_ext.c: on 487 the view's
+  allocation base is unmapped.
+- VirtualProtect on the program's own view of the new native image, made with MapViewOfFileEx at a requested address
+  in the shared arena, was refused by mem_ext.c's "shared Windows DLL" rule (2026-11-01 address limits) (the file starts with MZ) -> 0x800701E7.
+  shm_ext.c now records views at a requested address too; mem_ext.c own_view(): an address whose allocation base is
+  one of the process's views is the program's own.
+- FILE_SHARE_DELETE (sharedel_ext.c, new): mscorsvw writes the image through a handle opened with
+  FILE_SHARE_READ|FILE_SHARE_DELETE, keeps it and MoveFileW's the file into the cache - NT allows renaming/deleting a
+  file opened that way, Windows 98 says 5 (access denied). For handles a modern program opened with
+  FILE_SHARE_DELETE: a MoveFile(Ex)W that fails with 5/32 copies the contents through the open handle and deletes the
+  old name at the last close; a DeleteFileW that fails with 5/32 becomes a pending delete done at the last close.
+Result: ngen install compiles and installs mscorlib.ni.dll, System.ni.dll, System.Xml... into
+WINDOWS\assembly\NativeImages_v4.0.30319_32; .NET 4.8 programs load them (MSCORLIB.NI.DLL / SYSTEM.NI.DLL frames in
+CORE20's log) and the suite passes. Remaining: ngen leaves its Temp copies ("Cannot delete file", cleanup only) and
+compiles slowly (guest mostly idle while compiling); Task Scheduler (mstask.exe, a Windows 98 program) crashed once
+during an ngen run.
+Diagnostics: crash notes for refused VirtualProtect (address, size, allocation base, caller), for MapViewOfFileEx at
+a requested address, and the share mode in failed CreateFileW notes.
+
 ## Build 146 - ngen no longer hangs (native CLR hosts are .NET processes)
 
 The .NET 4.8 setup stopped at its native-image step: ngen.exe waited for mscorsvw.exe forever. Proven with the public

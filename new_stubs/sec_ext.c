@@ -110,6 +110,7 @@ BOOL KEXAPI kex_CloseHandle(HANDLE h)
         int ps = -1, pside = 0; DWORD pgen = 0; BOOL ispipe = kex_pipe_close_begin(h, &ps, &pside, &pgen);   /* build 121 */
         BOOL r = CloseHandle(h); DWORD le = GetLastError();
         void kex_fpath_closed(HANDLE h); if (r) kex_fpath_closed(h);   /* fpath_ext.c: delete-on-close (build 50) */
+        { void kex_sd_closed(HANDLE h); if (r) kex_sd_closed(h); }      /* sharedel_ext.c: FILE_SHARE_DELETE pending delete (build 147) */
         if (r && ispipe) kex_pipe_close_end(ps, pside, pgen);          /* pipe_ext.c: last handle -> slot forgets the event */
         SetLastError(le); return r; }
 }

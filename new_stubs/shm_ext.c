@@ -726,7 +726,13 @@ LPVOID KEXAPI kex_MapViewOfFileEx(HANDLE h, DWORD access, DWORD hi, DWORD lo, SI
     /* Chromium (base/memory/shared_memory_mapping.cc) unmaps AlignDown(view, 64 KB) - NT views start on 64 KB
      * boundaries, Windows 98 ones only on 4 KB. A view that is not 64 KB aligned, or a second view of the same
      * section, is therefore handed out as a 64 KB-aligned KEXALIAS alias (build 17). */
+    if (r && base) { static LONG nb; void kex_crashnote(const char *what, DWORD a, DWORD b, DWORD c, DWORD d);   /* build 147 diagnostics */
+        if (InterlockedIncrement(&nb) <= 10) kex_crashnote("MapViewOfFileEx at a requested address (view, size, offset, caller)", (DWORD)(ULONG_PTR)r, (DWORD)n, lo, (DWORD)(ULONG_PTR)__builtin_return_address(0)); }
     if (r) { InterlockedIncrement((LONG *)&g_n_map); if (!base) sec_mapped(h, r, lo); }
+    /* build 147: a view at an address the program asked for is the program's own view too (kex_shm_in_view): the .NET
+     * runtime maps a new native image with MapViewOfFileEx(base) in the shared arena and then VirtualProtects it -
+     * refused as a "shared DLL" while only base-less views were recorded (crash notes above, ngen 0x800701E7) */
+    if (r && base) view_add(r, (DWORD)(ULONG_PTR)h, lo, (DWORD)n, (DWORD)(ULONG_PTR)__builtin_frame_address(0));
     if (r && !base) {
         LONG c = view_add(r, (DWORD)(ULONG_PTR)h, lo, (DWORD)n, (DWORD)(ULONG_PTR)__builtin_frame_address(0));
         /* the real address can be handed out only once (Win98 gives a second view of a section the same address)

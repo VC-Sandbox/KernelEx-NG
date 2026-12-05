@@ -1051,8 +1051,9 @@ HANDLE KEXAPI kex_CreateFileW(LPCWSTR name, DWORD access, DWORD share, LPSECURIT
     /* build 51: also "not found" when the program wanted to CREATE the file (a missing folder) */
     if (h == INVALID_HANDLE_VALUE && ((le != ERROR_FILE_NOT_FOUND && le != ERROR_PATH_NOT_FOUND && le != ERROR_FILE_EXISTS && le != ERROR_ALREADY_EXISTS) ||
                                       ((le == ERROR_FILE_NOT_FOUND || le == ERROR_PATH_NOT_FOUND) && disp != OPEN_EXISTING && disp != TRUNCATE_EXISTING)))
-    { void kex_filefail(const char *api, const char *path, DWORD err, DWORD a, DWORD b); kex_filefail("CreateFileW (access, disposition)", a, le, access, disp); }
+    { void kex_filefail(const char *api, const char *path, DWORD err, DWORD a, DWORD b); kex_filefail("CreateFileW (access, share | disposition << 24)", a, le, access, share | (disp << 24)); }
     { void kex_fpath_note(HANDLE h, LPCSTR name); if (h != INVALID_HANDLE_VALUE && !(flags & FILE_FLAG_BACKUP_SEMANTICS)) kex_fpath_note(h, a); }
+    { void kex_sd_opened(HANDLE h, const char *path, DWORD share, DWORD flags); if (h != INVALID_HANDLE_VALUE) kex_sd_opened(h, a, share, flags); }   /* build 147 */
     { void kex_dl_note(const char *api, const char *path, BOOL ok, DWORD err, DWORD x); kex_dl_note("CreateFileW", a, h != INVALID_HANDLE_VALUE, le, disp); }
     kex_fview_file_opened(h, access);                      /* fview_ext.c */
     if (a != stack) HeapFree(GetProcessHeap(), 0, a);
@@ -1423,3 +1424,4 @@ void kex_pipe_close_end(int slot, int side, DWORD gen)
     unlock();
     if (gone) changed();
 }
+

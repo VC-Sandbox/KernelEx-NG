@@ -365,11 +365,30 @@ BOOL KEXAPI kex_VirtualFree(LPVOID a, SIZE_T n, DWORD type)
     return r;
 }
 
+/* build 147: an address inside a view this process mapped itself (its allocation base is one of the process's views;
+ * VirtualQuery's region of a large view can be shorter than the view, so the base is what counts) */
+static BOOL own_view(LPCVOID a)
+{
+    MEMORY_BASIC_INFORMATION m;
+    if (kex_shm_in_view(a, 1)) return TRUE;
+    return VirtualQuery(a, &m, sizeof(m)) && m.AllocationBase && kex_shm_in_view(m.AllocationBase, 1);
+}
+
 BOOL KEXAPI kex_VirtualProtect(LPVOID a, SIZE_T n, DWORD prot, PDWORD old)
 {
     BOOL r; DWORD p = fix_protect(prot), dummy;
     MEM_TRACE("VirtualProtect", (DWORD)(ULONG_PTR)a, (DWORD)n, prot, 0);
-    if (kex_peb_active() && ((ULONG_PTR)a >= SYS_ARENA || (shared_image(a) && !kex_laa_owns(a, n)))) { kex_trace("  refused: system arena / shared DLL", 0, 0, 0, 0); SetLastError(ERROR_INVALID_ADDRESS); return FALSE; }
+    /* build 147: the program's own view of a PE file is no shared Windows DLL even though it starts with MZ. Measured
+     * (KEXTRACE_mscorsvw, ngen): MapViewOfFile of the new native image -> 84ED0000, VirtualProtect on it refused here
+     * with ERROR_INVALID_ADDRESS -> "Failed to install image to native image cache" (0x800701E7), no native images. */
+    if (kex_peb_active() && ((ULONG_PTR)a >= SYS_ARENA || (shared_image(a) && !kex_laa_owns(a, n) && !own_view(a)))) {
+        static LONG nr;
+        kex_trace("  refused: system arena / shared DLL", (DWORD)(ULONG_PTR)a, (DWORD)n, prot, (DWORD)(ULONG_PTR)__builtin_return_address(0));
+        if (InterlockedIncrement(&nr) <= 10) { MEMORY_BASIC_INFORMATION mq; ZeroMemory(&mq, sizeof(mq)); VirtualQuery(a, &mq, sizeof(mq));
+            kex_crashnote("VirtualProtect refused: system arena / shared DLL (address, size, allocation base, caller)",
+                          (DWORD)(ULONG_PTR)a, (DWORD)n, (DWORD)(ULONG_PTR)mq.AllocationBase, (DWORD)(ULONG_PTR)__builtin_return_address(0)); }
+        SetLastError(ERROR_INVALID_ADDRESS); return FALSE;
+    }
     if (kex_bigsec_owns(a, n)) return kex_bigsec_protect(a, n, p, old ? old : &dummy);   /* see veh_ext.c */
     r = VirtualProtect(a, n, p, old ? old : &dummy);
     if (!r) kex_trace("  -> FALSE", GetLastError(), 0, 0, 0);
@@ -616,8 +635,26 @@ BOOL KEXAPI kex_UnmapViewOfFile(LPCVOID a)
     {
         void kex_shm_note_unmap(BOOL ok);
         BOOL kex_real_unmap(LPCVOID a); BOOL ok = kex_real_unmap(a);
+        /* build 147: NT unmaps the view that contains the address (MmUnmapViewOfSection takes any address inside it);
+         * Windows 98 wants the exact base and says ERROR_INVALID_ADDRESS. Measured (KEXTRACE_mscorsvw, ngen install):
+         * MapViewOfFile -> 84D9E000, then UnmapViewOfFile(84D9E001) failed with 487 - the view of the new native image
+         * stayed mapped, so Windows 98 could not delete or move the file ("Failed to install image to native image
+         * cache. Cannot delete file ...\Temp\...\mscorlib.dll", 0x800701E7) and no native image was ever stored.
+         * Retried with the base of the view that contains the address (only when that base differs). */
+        if (!ok && GetLastError() == ERROR_INVALID_ADDRESS) {
+            MEMORY_BASIC_INFORMATION m;
+            if (VirtualQuery(a, &m, sizeof(m)) && m.AllocationBase && m.AllocationBase != a && m.State == MEM_COMMIT) {
+                LPCVOID b = m.AllocationBase;
+                kex_trace("UnmapViewOfFile: address inside a view - unmapping its base (address, base, caller, -)",
+                          (DWORD)(ULONG_PTR)a, (DWORD)(ULONG_PTR)b, (DWORD)(ULONG_PTR)__builtin_return_address(0), 0);
+                ok = kex_real_unmap(b);
+                if (ok) { static LONG nn; if (InterlockedIncrement(&nn) <= 5)
+                    kex_crashnote("UnmapViewOfFile with an address inside the view: its base unmapped as NT does (address, base, caller, -)",
+                                  (DWORD)(ULONG_PTR)a, (DWORD)(ULONG_PTR)b, (DWORD)(ULONG_PTR)__builtin_return_address(0), 0); }
+            }
+        }
         kex_shm_note_unmap(ok);
-        if (!ok) kex_trace("UnmapViewOfFile FAILED (view leaks)", (DWORD)(ULONG_PTR)a, GetLastError(), 0, 0);
+        if (!ok) kex_trace("UnmapViewOfFile FAILED (view leaks)", (DWORD)(ULONG_PTR)a, GetLastError(), (DWORD)(ULONG_PTR)__builtin_return_address(0), 0);
         return ok;
     }
 }

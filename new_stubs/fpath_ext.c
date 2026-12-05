@@ -109,6 +109,9 @@ BOOL KEXAPI kex_MoveFileExW(LPCWSTR from, LPCWSTR to, DWORD flags)
     if (!p) p = (T)(void *)kex_prev_impl("KERNEL32.DLL", "MoveFileExW");
     if (!p) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
     r = p(from, to, flags); le = GetLastError();
+    if (!r && (le == ERROR_ACCESS_DENIED || le == ERROR_SHARING_VIOLATION)) {   /* build 147: FILE_SHARE_DELETE (sharedel_ext.c) */
+        BOOL kex_sd_move(const char *from, const char *to, DWORD flags); char fa[MAX_PATH], ta[MAX_PATH]; w2a(from, fa, MAX_PATH); w2a(to, ta, MAX_PATH);
+        if (kex_sd_move(fa, ta, flags)) { r = TRUE; le = 0; } }
     note_move("MoveFileExW", from, to, r, le, flags);
     { char a[MAX_PATH]; w2a(to, a, MAX_PATH); kex_dl_note("MoveFileExW (to)", a, r, le, flags); }
     SetLastError(le); return r;
@@ -119,6 +122,9 @@ BOOL KEXAPI kex_MoveFileW(LPCWSTR from, LPCWSTR to)
     if (!p) p = (T)(void *)kex_prev_impl("KERNEL32.DLL", "MoveFileW");
     if (!p) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
     r = p(from, to); le = GetLastError();
+    if (!r && (le == ERROR_ACCESS_DENIED || le == ERROR_SHARING_VIOLATION)) {   /* build 147: FILE_SHARE_DELETE (sharedel_ext.c) */
+        BOOL kex_sd_move(const char *from, const char *to, DWORD flags); char fa[MAX_PATH], ta[MAX_PATH]; w2a(from, fa, MAX_PATH); w2a(to, ta, MAX_PATH);
+        if (kex_sd_move(fa, ta, 0)) { r = TRUE; le = 0; } }
     note_move("MoveFileW", from, to, r, le, 0);
     SetLastError(le); return r;
 }
@@ -128,6 +134,9 @@ BOOL KEXAPI kex_DeleteFileW(LPCWSTR name)
     if (!p) p = (T)(void *)kex_prev_impl("KERNEL32.DLL", "DeleteFileW");
     if (!p) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
     r = p(name); le = GetLastError();
+    if (!r && (le == ERROR_ACCESS_DENIED || le == ERROR_SHARING_VIOLATION)) {   /* build 147: FILE_SHARE_DELETE (sharedel_ext.c) */
+        BOOL kex_sd_delete(const char *path); char na[MAX_PATH]; w2a(name, na, MAX_PATH);
+        if (kex_sd_delete(na)) { SetLastError(0); return TRUE; } }
     if (!r && le != ERROR_FILE_NOT_FOUND && le != ERROR_PATH_NOT_FOUND) { char a[MAX_PATH]; w2a(name, a, MAX_PATH); kex_filefail("DeleteFileW", a, le, 0, 0); }
     SetLastError(le); return r;
 }

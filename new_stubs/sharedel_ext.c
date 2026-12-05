@@ -1,0 +1,117 @@
+/*
+ * sharedel_ext.c - FILE_SHARE_DELETE for modern programs on Windows 98 (build 147).
+ *
+ * NT: a file opened with FILE_SHARE_DELETE may be renamed (MoveFile) or deleted (DeleteFile) by anyone while the
+ * handle is open; a delete takes effect when the last handle is closed. Windows 98 has no such sharing mode: moving
+ * or deleting an open file fails with ERROR_ACCESS_DENIED / ERROR_SHARING_VIOLATION.
+ * Measured (crash notes, ngen install on Windows 98): mscorsvw.exe writes a new native image through a handle opened
+ * GENERIC_READ|GENERIC_WRITE with FILE_SHARE_READ|FILE_SHARE_DELETE, keeps that handle and calls
+ * MoveFileW(Temp\...\mscorlib.dll -> NativeImages_v4.0.30319_32\mscorlib\<hash>\mscorlib.ni.dll) -> error 5, then
+ * DeleteFileW(temp) -> error 5: "Failed to install image to native image cache", no native image was ever stored.
+ *
+ * Here, for files this process opened with FILE_SHARE_DELETE (only through kexnt: modern programs):
+ *   MoveFile(Ex)W failing with 5/32  -> the contents are copied through the program's own open handle to the new
+ *                                       name and the old name is deleted when its last such handle is closed;
+ *   DeleteFileW failing with 5/32     -> the delete is remembered and done at that last close; TRUE (NT: delete
+ *                                       pending).
+ * Writes made through the old handle after such a move go to the old file (NT: the renamed one) - noted in the log.
+ */
+#include "kexnt_common.h"
+
+void kex_crashnote(const char *what, DWORD a, DWORD b, DWORD c, DWORD d);
+void kex_fpos_lock(HANDLE h);     /* pipe_ext.c */
+void kex_fpos_unlock(HANDLE h);
+
+#define NSD 64
+typedef struct { HANDLE h; char path[MAX_PATH]; BYTE del; } SDH;
+static SDH g_sd[NSD];
+static volatile LONG g_sdlock;
+static void lk(void) { while (InterlockedExchange((LONG *)&g_sdlock, 1)) Sleep(0); }
+static void ulk(void) { InterlockedExchange((LONG *)&g_sdlock, 0); }
+
+static BOOL full(const char *in, char *out)
+{
+    char *fp;
+    DWORD n = GetFullPathNameA(in, MAX_PATH, out, &fp);
+    return n && n < MAX_PATH;
+}
+
+/* CreateFile succeeded (pipe_ext.c) */
+void kex_sd_opened(HANDLE h, const char *path, DWORD share, DWORD flags)
+{
+    char f[MAX_PATH]; int i;
+    if (!(share & FILE_SHARE_DELETE) || (flags & FILE_FLAG_BACKUP_SEMANTICS) || !path || !full(path, f)) return;
+    lk();
+    for (i = 0; i < NSD; i++) if (!g_sd[i].h) { g_sd[i].h = h; lstrcpyA(g_sd[i].path, f); g_sd[i].del = 0; break; }
+    ulk();
+}
+
+/* CloseHandle succeeded (sec_ext.c, after the real close): the last handle of a file with a pending delete deletes it */
+void kex_sd_closed(HANDLE h)
+{
+    char p[MAX_PATH]; int i, k, del = 0, others = 0;
+    if (!h) return;
+    lk();
+    for (i = 0; i < NSD; i++) if (g_sd[i].h == h) break;
+    if (i == NSD) { ulk(); return; }
+    lstrcpyA(p, g_sd[i].path); del = g_sd[i].del; g_sd[i].h = 0;
+    for (k = 0; k < NSD; k++) if (g_sd[k].h && !lstrcmpiA(g_sd[k].path, p)) { others = 1; if (del) g_sd[k].del = 1; }
+    ulk();
+    if (del && !others) {
+        if (!DeleteFileA(p)) kex_crashnote("FILE_SHARE_DELETE: pending delete at last close FAILED (error, -, -, -)", GetLastError(), 0, 0, 0);
+    }
+}
+
+/* an open FILE_SHARE_DELETE handle of this path, or NULL */
+static HANDLE find(const char *f)
+{
+    int i; HANDLE h = NULL;
+    lk();
+    for (i = 0; i < NSD; i++) if (g_sd[i].h && !lstrcmpiA(g_sd[i].path, f)) { h = g_sd[i].h; break; }
+    ulk();
+    return h;
+}
+static void mark_delete(const char *f)
+{
+    int i;
+    lk();
+    for (i = 0; i < NSD; i++) if (g_sd[i].h && !lstrcmpiA(g_sd[i].path, f)) g_sd[i].del = 1;
+    ulk();
+}
+
+/* DeleteFileW failed with 5/32: TRUE if the delete is now pending on our handles */
+BOOL kex_sd_delete(const char *path)
+{
+    char f[MAX_PATH];
+    if (!path || !full(path, f) || !find(f)) return FALSE;
+    mark_delete(f);
+    kex_crashnote("FILE_SHARE_DELETE: DeleteFile of an open file - deleted at its last close, as NT does (-, -, -, -)", 0, 0, 0, 0);
+    return TRUE;
+}
+
+/* MoveFile(Ex)W failed with 5/32: copy through the open handle, delete the old name at last close */
+BOOL kex_sd_move(const char *from, const char *to, DWORD flags)
+{
+    char f[MAX_PATH], t[MAX_PATH]; HANDLE h, d; static BYTE buf[65536]; DWORD got, put, olo; LONG ohi = 0, zhi = 0;
+    BOOL ok = TRUE;
+    if (!from || !to || !full(from, f) || !full(to, t) || !(h = find(f))) return FALSE;
+    d = CreateFileA(t, GENERIC_WRITE, 0, NULL, (flags & MOVEFILE_REPLACE_EXISTING) ? CREATE_ALWAYS : CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (d == INVALID_HANDLE_VALUE) return FALSE;                  /* its error stands (e.g. the target exists) */
+    kex_fpos_lock(h);
+    olo = SetFilePointer(h, 0, &ohi, FILE_CURRENT);
+    if (SetFilePointer(h, 0, &zhi, FILE_BEGIN) == INVALID_SET_FILE_POINTER && GetLastError() != NO_ERROR) ok = FALSE;
+    while (ok) {
+        if (!ReadFile(h, buf, sizeof(buf), &got, NULL)) { ok = FALSE; break; }
+        if (!got) break;
+        if (!WriteFile(d, buf, got, &put, NULL) || put != got) { ok = FALSE; break; }
+    }
+    SetFilePointer(h, (LONG)olo, &ohi, FILE_BEGIN);
+    kex_fpos_unlock(h);
+    { FILETIME c, a, w; if (GetFileTime(h, &c, &a, &w)) SetFileTime(d, &c, &a, &w); }
+    CloseHandle(d);
+    if (!ok) { DWORD e = GetLastError(); DeleteFileA(t); SetLastError(e ? e : ERROR_ACCESS_DENIED); return FALSE; }
+    mark_delete(f);
+    kex_crashnote("FILE_SHARE_DELETE: MoveFile of an open file - copied through its handle, old name deleted at last close (flags, -, -, -)", flags, 0, 0, 0);
+    SetLastError(0);
+    return TRUE;
+}
