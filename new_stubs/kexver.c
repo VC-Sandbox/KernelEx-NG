@@ -326,6 +326,61 @@ static BOOL WINAPI CreateProcessAsUserW_0(HANDLE tok, LPCWSTR app, LPWSTR cmd, L
     return r;
 }
 
+/* ... and OpenProcessToken: Windows 98's is a stub. deploy.dll launches jqs.exe -register through
+ * OpenProcessToken + CreateProcessAsUserW and gave up when the token could not be opened (registerJQS -> 0 ->
+ * RegisterDeployEx FALSE). The "token" is a duplicate of the process handle - a real handle the caller can close;
+ * CreateProcessAsUser above ignores it. */
+static BOOL WINAPI OpenProcessToken_0(HANDLE proc, DWORD access, PHANDLE tok)
+{
+    (void)access;
+    if (!tok) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    return DuplicateHandle(GetCurrentProcess(), proc, GetCurrentProcess(), tok, 0, FALSE, DUPLICATE_SAME_ACCESS);
+}
+
+/* The NT service calls for WIN98VER modules (build 149): the same service records as NT programs (kexnt svc_ext.c).
+ * In a Windows 98 process (msiexec) the kexnt gate hands these names to Windows 98's stubs; kexnt.dll also exports each
+ * kex_ function under its plain name, so these forward to those exports. Java's deploy.dll registers JQS and then
+ * checks OpenServiceW("JavaQuickStarterService") - it failed (stub), registerJQS -> 0, the JRE setup rolled back. */
+static FARPROC kexnt_proc(const char *n)
+{
+    HMODULE k = GetModuleHandleA("KEXNT.DLL");
+    if (!k) k = LoadLibraryA("KEXNT.DLL");
+    return k ? GetProcAddress(k, n) : NULL;
+}
+#define SVCFWD(name, n, params, args) \
+static ULONG_PTR WINAPI name##_0 params \
+{ \
+    static FARPROC f; typedef ULONG_PTR (WINAPI *T) params; \
+    if (!f) f = kexnt_proc(#name); \
+    if (!f) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return 0; } \
+    return ((T)(void *)f) args; \
+}
+SVCFWD(OpenServiceA, 3, (ULONG_PTR a0, ULONG_PTR a1, ULONG_PTR a2), (a0, a1, a2))
+SVCFWD(OpenServiceW, 3, (ULONG_PTR a0, ULONG_PTR a1, ULONG_PTR a2), (a0, a1, a2))
+SVCFWD(CloseServiceHandle, 1, (ULONG_PTR a0), (a0))
+SVCFWD(QueryServiceStatus, 2, (ULONG_PTR a0, ULONG_PTR a1), (a0, a1))
+SVCFWD(QueryServiceStatusEx, 5, (ULONG_PTR a0, ULONG_PTR a1, ULONG_PTR a2, ULONG_PTR a3, ULONG_PTR a4), (a0, a1, a2, a3, a4))
+SVCFWD(StartServiceA, 3, (ULONG_PTR a0, ULONG_PTR a1, ULONG_PTR a2), (a0, a1, a2))
+SVCFWD(StartServiceW, 3, (ULONG_PTR a0, ULONG_PTR a1, ULONG_PTR a2), (a0, a1, a2))
+SVCFWD(ControlService, 3, (ULONG_PTR a0, ULONG_PTR a1, ULONG_PTR a2), (a0, a1, a2))
+SVCFWD(CreateServiceA, 13, (ULONG_PTR a0, ULONG_PTR a1, ULONG_PTR a2, ULONG_PTR a3, ULONG_PTR a4, ULONG_PTR a5, ULONG_PTR a6, ULONG_PTR a7, ULONG_PTR a8, ULONG_PTR a9, ULONG_PTR a10, ULONG_PTR a11, ULONG_PTR a12), (a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12))
+SVCFWD(CreateServiceW, 13, (ULONG_PTR a0, ULONG_PTR a1, ULONG_PTR a2, ULONG_PTR a3, ULONG_PTR a4, ULONG_PTR a5, ULONG_PTR a6, ULONG_PTR a7, ULONG_PTR a8, ULONG_PTR a9, ULONG_PTR a10, ULONG_PTR a11, ULONG_PTR a12), (a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12))
+SVCFWD(DeleteService, 1, (ULONG_PTR a0), (a0))
+SVCFWD(QueryServiceConfigA, 4, (ULONG_PTR a0, ULONG_PTR a1, ULONG_PTR a2, ULONG_PTR a3), (a0, a1, a2, a3))
+SVCFWD(QueryServiceConfigW, 4, (ULONG_PTR a0, ULONG_PTR a1, ULONG_PTR a2, ULONG_PTR a3), (a0, a1, a2, a3))
+SVCFWD(ChangeServiceConfigA, 11, (ULONG_PTR a0, ULONG_PTR a1, ULONG_PTR a2, ULONG_PTR a3, ULONG_PTR a4, ULONG_PTR a5, ULONG_PTR a6, ULONG_PTR a7, ULONG_PTR a8, ULONG_PTR a9, ULONG_PTR a10), (a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10))
+SVCFWD(ChangeServiceConfigW, 11, (ULONG_PTR a0, ULONG_PTR a1, ULONG_PTR a2, ULONG_PTR a3, ULONG_PTR a4, ULONG_PTR a5, ULONG_PTR a6, ULONG_PTR a7, ULONG_PTR a8, ULONG_PTR a9, ULONG_PTR a10), (a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10))
+SVCFWD(ChangeServiceConfig2A, 3, (ULONG_PTR a0, ULONG_PTR a1, ULONG_PTR a2), (a0, a1, a2))
+SVCFWD(ChangeServiceConfig2W, 3, (ULONG_PTR a0, ULONG_PTR a1, ULONG_PTR a2), (a0, a1, a2))
+SVCFWD(QueryServiceConfig2A, 5, (ULONG_PTR a0, ULONG_PTR a1, ULONG_PTR a2, ULONG_PTR a3, ULONG_PTR a4), (a0, a1, a2, a3, a4))
+SVCFWD(QueryServiceConfig2W, 5, (ULONG_PTR a0, ULONG_PTR a1, ULONG_PTR a2, ULONG_PTR a3, ULONG_PTR a4), (a0, a1, a2, a3, a4))
+SVCFWD(GetServiceKeyNameA, 4, (ULONG_PTR a0, ULONG_PTR a1, ULONG_PTR a2, ULONG_PTR a3), (a0, a1, a2, a3))
+SVCFWD(GetServiceKeyNameW, 4, (ULONG_PTR a0, ULONG_PTR a1, ULONG_PTR a2, ULONG_PTR a3), (a0, a1, a2, a3))
+SVCFWD(GetServiceDisplayNameA, 4, (ULONG_PTR a0, ULONG_PTR a1, ULONG_PTR a2, ULONG_PTR a3), (a0, a1, a2, a3))
+SVCFWD(GetServiceDisplayNameW, 4, (ULONG_PTR a0, ULONG_PTR a1, ULONG_PTR a2, ULONG_PTR a3), (a0, a1, a2, a3))
+SVCFWD(EnumServicesStatusA, 8, (ULONG_PTR a0, ULONG_PTR a1, ULONG_PTR a2, ULONG_PTR a3, ULONG_PTR a4, ULONG_PTR a5, ULONG_PTR a6, ULONG_PTR a7), (a0, a1, a2, a3, a4, a5, a6, a7))
+SVCFWD(EnumServicesStatusW, 8, (ULONG_PTR a0, ULONG_PTR a1, ULONG_PTR a2, ULONG_PTR a3, ULONG_PTR a4, ULONG_PTR a5, ULONG_PTR a6, ULONG_PTR a7), (a0, a1, a2, a3, a4, a5, a6, a7))
+
 /* ---------------------------------------------------------------- KernelEx api table */
 /* Layout must match common/kexcoresdk.h (apilib_named_api / apilib_api_table). Names sorted (strcmp);
  * equal names are consecutive and ordered by profile index = the ".N" in core.ini. */
@@ -345,7 +400,7 @@ static const apilib_named_api ntdll_apis[] = {
     ALL(RtlGetNtVersionNumbers), ALL(RtlGetVersion), ALL(RtlVerifyVersionInfo),
 };
 static const apilib_named_api adv_apis[] = {
-    E(CreateProcessAsUserA, 0), E(CreateProcessAsUserW, 0),
+    E(ChangeServiceConfig2A, 0), E(ChangeServiceConfig2W, 0), E(ChangeServiceConfigA, 0), E(ChangeServiceConfigW, 0), E(CloseServiceHandle, 0), E(ControlService, 0), E(CreateProcessAsUserA, 0), E(CreateProcessAsUserW, 0), E(CreateServiceA, 0), E(CreateServiceW, 0), E(DeleteService, 0), E(EnumServicesStatusA, 0), E(EnumServicesStatusW, 0), E(GetServiceDisplayNameA, 0), E(GetServiceDisplayNameW, 0), E(GetServiceKeyNameA, 0), E(GetServiceKeyNameW, 0), E(OpenProcessToken, 0), E(OpenServiceA, 0), E(OpenServiceW, 0), E(QueryServiceConfig2A, 0), E(QueryServiceConfig2W, 0), E(QueryServiceConfigA, 0), E(QueryServiceConfigW, 0), E(QueryServiceStatus, 0), E(QueryServiceStatusEx, 0), E(StartServiceA, 0), E(StartServiceW, 0),
 };
 static const apilib_api_table api_table[] = {
     { "ADVAPI32.DLL", adv_apis, sizeof(adv_apis) / sizeof(adv_apis[0]), NULL, 0 },

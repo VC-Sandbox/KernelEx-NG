@@ -360,6 +360,9 @@ static const char *default_profile(const char *exe)
     if (!strcmp(exe, "*\\DOTNETFX40*.EXE") ||
         !strcmp(exe, "*\\MICROSOFT.NET\\FRAMEWORK\\*") || !strcmp(exe, "*\\MSCOREE.DLL") ||
         !strcmp(exe, "*\\MICROSOFT.NET\\ASSEMBLY\\*")) return "WINXPSP3";   /* build 132, 144 */
+    /* build 149: Java Quick Starter's jqs.exe -register refuses anything but XP-Win7 ("does not support your version of
+     * Windows") and the JRE setup then rolls back; it gets XP SP3 (its service is only recorded, svc_ext.c) */
+    if (!strcmp(exe, "*\\JAVA\\*\\BIN\\JQS.EXE")) return "WINXPSP3";
     if (!strncmp(exe, "*\\JAVA\\", 7)) return "WIN98VER";   /* build 149: Java deployment modules (truthful version) */
     return "WINXP";
 }
@@ -410,7 +413,7 @@ static void xul_rule(BOOL add)
             if (RegQueryValueExA(k, g_gecko_exes[i], NULL, &t, (BYTE *)cur, &nc) == ERROR_SUCCESS) {
                 /* build 126: a default this setup wrote earlier (in ExeRules, still WINXP) follows a changed default */
                 if (strcmp(want, cur) && (!strcmp(cur, "WINXP") || !strcmp(cur, "WIN7") ||
-                    (!strncmp(g_gecko_exes[i], "*\\JAVA\\", 7) && !strcmp(cur, "WINXPSP3"))) && strstr(added, g_gecko_exes[i])) {
+                    (!strncmp(g_gecko_exes[i], "*\\JAVA\\", 7) && (!strcmp(cur, "WINXPSP3") || !strcmp(cur, "WIN98VER")))) && strstr(added, g_gecko_exes[i])) {
                     RegSetValueExA(k, g_gecko_exes[i], 0, REG_SZ, (BYTE *)want, lstrlenA(want) + 1);
                     LOG("  default rule %s = %s (was this setup's %s)\n", g_gecko_exes[i], want, cur);
                 } else LOG("  default rule %s = %s (kept)\n", g_gecko_exes[i], cur);
@@ -621,7 +624,7 @@ static void rebuild_list(const char *ini, BOOL add)
 
 static void profiles(BOOL add)
 {
-    char ini[MAX_PATH], sect[64], body[2048], *p;
+    char ini[MAX_PATH], sect[64], body[4096], *p;
     int i, j;
     join(ini, g_kexdir, "core.ini");
     if (add && !GetPrivateProfileStringA("WIN2K8", "desc", "", sect, sizeof(sect), ini)) {
@@ -652,6 +655,16 @@ static void profiles(BOOL add)
             p += sprintf(p, "KERNEL32.VerSetConditionMask=kexbases.0") + 1;   /* hidden in DCFG1 */
             p += sprintf(p, "ADVAPI32.CreateProcessAsUserA=kexver.0") + 1;    /* see kexver.c profile 16 */
             p += sprintf(p, "ADVAPI32.CreateProcessAsUserW=kexver.0") + 1;
+            p += sprintf(p, "ADVAPI32.OpenProcessToken=kexver.0") + 1;
+            {   static const char *const svc[] = { "OpenServiceA", "OpenServiceW", "CloseServiceHandle", "QueryServiceStatus",
+                    "QueryServiceStatusEx", "StartServiceA", "StartServiceW", "ControlService", "CreateServiceA", "CreateServiceW",
+                    "DeleteService", "QueryServiceConfigA", "QueryServiceConfigW", "ChangeServiceConfigA", "ChangeServiceConfigW",
+                    "ChangeServiceConfig2A", "ChangeServiceConfig2W", "QueryServiceConfig2A", "QueryServiceConfig2W",
+                    "GetServiceKeyNameA", "GetServiceKeyNameW", "GetServiceDisplayNameA", "GetServiceDisplayNameW",
+                    "EnumServicesStatusA", "EnumServicesStatusW" };   /* kexver.c: forwarded to kexnt's service records */
+                int q;
+                for (q = 0; q < (int)(sizeof(svc) / sizeof(svc[0])); q++) p += sprintf(p, "ADVAPI32.%s=kexver.0", svc[q]) + 1;
+            }
         }
         *p = 0;
         WritePrivateProfileSectionA(sect, body, ini);
@@ -1022,6 +1035,7 @@ static void apisets_remove(void)
 #include "msroot2001.h"
 #include "msroot2010.h"
 #include "msroot2011.h"
+#include "verisigng5.h"   /* build 149: Java (Oracle code signing) */
 typedef void *(WINAPI *T_COS)(LPCSTR, DWORD, ULONG_PTR, DWORD, const void *);
 typedef BOOL (WINAPI *T_CAE)(void *, DWORD, const BYTE *, DWORD, DWORD, void **);
 typedef BOOL (WINAPI *T_CCS)(void *, DWORD);
@@ -1044,7 +1058,8 @@ static void root_cert(BOOL add)
         static const struct { const char *name, *flag; const unsigned char *der; DWORD len; } roots[] = {
             { "Microsoft Root Certificate Authority (2001)", "AddedRootCert2001", g_msroot2001, sizeof(g_msroot2001) },
             { "Microsoft Root Certificate Authority 2010", "AddedRootCert2010", g_msroot2010, sizeof(g_msroot2010) },
-            { "Microsoft Root Certificate Authority 2011", "AddedRootCert2011", g_msroot2011, sizeof(g_msroot2011) } };
+            { "Microsoft Root Certificate Authority 2011", "AddedRootCert2011", g_msroot2011, sizeof(g_msroot2011) },
+            { "VeriSign Class 3 Public Primary Certification Authority - G5", "AddedRootVeriSignG5", g_verisigng5, sizeof(g_verisigng5) } };
         int i;
         for (i = 0; i < (int)(sizeof(roots) / sizeof(roots[0])); i++) {
             if (add) {
