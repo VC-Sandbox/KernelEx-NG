@@ -2039,6 +2039,9 @@ RtlQueryPerformanceCounter NTDLL
 RtlRunOnceExecuteOnce NTDLL
 WerUnregisterRuntimeExceptionModule KERNEL32
 CryptBinaryToStringW CRYPT32
+CryptBinaryToStringA CRYPT32
+CryptStringToBinaryA CRYPT32
+CryptStringToBinaryW CRYPT32
 RegDeleteKeyValueW ADVAPI32
 RegDeleteTreeW ADVAPI32
 RegSetKeyValueW ADVAPI32

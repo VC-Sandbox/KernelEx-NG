@@ -928,7 +928,9 @@ api-ms-win-core-sysinfo-l1-2-0 GetNativeSystemInfo kernel32
 api-ms-win-core-sysinfo-l1-2-0 GetProductInfo kexnt
 api-ms-win-core-sysinfo-l1-2-0 GetSystemTimePreciseAsFileTime kexnt
 api-ms-win-core-sysinfo-l1-2-0 SetSystemTime kernel32
-api-ms-win-core-sysinfo-l1-2-0 VerSetConditionMask kernel32
+# build 149: kexnt (ntldr_ext.c) - KERNEL32's VerSetConditionMask is hidden in KernelEx's Default mode, so the thunk
+# found nothing from SYSTEM ("kernel32.dll!VerSetConditionMask is not available": Java 8u513's ucrtbase.dll)
+api-ms-win-core-sysinfo-l1-2-0 VerSetConditionMask kexnt
 # --- api-ms-win-core-sysinfo-l1-2-1
 api-ms-win-core-sysinfo-l1-2-1 SetSystemTimeAdjustment kernel32
 # --- api-ms-win-core-threadpool-legacy-l1-1-0

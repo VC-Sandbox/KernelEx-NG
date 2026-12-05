@@ -239,7 +239,7 @@ static void edit_core_ini(BOOL add)
 {
     char ini[MAX_PATH], bak[MAX_PATH], tmp[MAX_PATH], line[1024];
     FILE *in, *out;
-    int changed = 0;
+    int changed = 0, in_dcfg1 = 0;
     join(ini, g_kexdir, "core.ini");
     join(bak, g_kexdir, "CORE.KNG");
     join(tmp, g_kexdir, "CORE.TMP");
@@ -250,6 +250,7 @@ static void edit_core_ini(BOOL add)
     while (fgets(line, sizeof(line) - 16, in)) {
         char *nl = strpbrk(line, "\r\n"), *val;
         if (nl) *nl = 0;
+        if (line[0] == '[') in_dcfg1 = !strnicmp(line, "[DCFG1]", 7);
         /* SHELL32.SHParseDisplayName in [WINXP.names] stays KernelEx's own "=kexbasen.0". Earlier builds changed it
          * (16:28: ";KEXNG " comment - KernelEx cannot parse it and dropped every XP+ profile; 16:38: "=KEXNT.0") for
          * Mypal's xul.dll; the real cause was KernelEx's app rule *\XUL.DLL = NT2K (see xul_rule). Both are put back. */
@@ -273,8 +274,15 @@ static void edit_core_ini(BOOL add)
             char up[1024];
             strcpy(up, val); strupr(up);
             if (add && stricmp(val, "none") && !strstr(up, "KEXNT")) { strcat(line, ",KEXNT"); changed++; }
+            /* build 149: a ",KEXVER" an earlier test build put into Default mode is taken out */
+            if (strstr(up, ",KEXVER") && in_dcfg1) {
+                char *p = strstr(up, ",KEXVER");
+                memmove(val + (p - up), val + (p - up) + 7, strlen(val + (p - up) + 7) + 1); strcpy(up, val); strupr(up); changed++;
+            }
             if (!add) {
-                char *p = strstr(up, ",KEXNT");
+                char *p = strstr(up, ",KEXVER");
+                if (p) { memmove(val + (p - up), val + (p - up) + 7, strlen(val + (p - up) + 7) + 1); strcpy(up, val); strupr(up); changed++; }
+                p = strstr(up, ",KEXNT");
                 if (p) { memmove(val + (p - up), val + (p - up) + 6, strlen(val + (p - up) + 6) + 1); changed++; }
             }
         }
@@ -339,7 +347,19 @@ static const char *g_gecko_exes[] = { "*\\MYPAL.EXE", "*\\PALEMOON.EXE", "*\\BAS
                                       "*\\JAVA\\*\\BIN\\DEPLOY.DLL", "*\\JAVA\\*\\BIN\\JAVAWS.EXE", "*\\JAVA\\*\\BIN\\JAVACPL.EXE",
                                       "*\\JAVA\\*\\BIN\\JP2*", "*\\JAVA\\*\\BIN\\SSV*", "*\\JAVA\\*\\BIN\\JQS.EXE",
                                       "*\\JAVA\\*\\BIN\\NP*.DLL", "*\\JAVA\\*\\BIN\\JPI*.DLL", "*\\JAVA\\*\\BIN\\AXBRIDGE.DLL",
-                                      "*\\JAVA\\*\\BIN\\DTPLUGIN\\*" };
+                                      "*\\JAVA\\*\\BIN\\DTPLUGIN\\*",
+                                      /* Java 8's net.dll imports VerifyVersionInfoW/VerSetConditionMask (IPv6 stack check); without
+                                       * it java.net, NIO and (through NIO) AWT's fonts fail - "A device attached to the system is
+                                       * not functioning" */
+                                      "*\\JAVA\\*\\BIN\\NET.DLL",
+                                      /* Java 8u513 ships the Universal CRT in bin (ucrtbase.dll + api-ms-win-*.dll), whose
+                                       * api-ms-win-core-sysinfo-l1-2-0 imports VerSetConditionMask: "UCRTBASE.DLL is linked to
+                                       * missing export" -> installer.exe exit 61014, error 1722. Every DLL under a Java folder
+                                       * (and below: client\jvm.dll, plugin2, dtplugin) gets WIN98VER - Windows 98 still reported */
+                                      "*\\JAVA\\*.DLL",
+                                      /* Java 8u513's installer.exe (run by the JRE MSI) loads the Universal CRT, which needs
+                                       * VerifyVersionInfoW; its process gets WIN98VER (msiexec keeps Default mode) */
+                                      "*\\JAVA\\*\\INSTALLER.EXE" };   /* build 149: also the api-ms-win-*.dll forwarders beside installer.exe during setup */
 /* build 144: rules this setup wrote in earlier builds and removes now (only when still the value it wrote):
  *   *\SETUPENGINE.DLL = WINXPSP3 (build 124) pinned every version of the setup engine to XP SP3, also .NET 4.8's, whose
  *   Setup.exe then said "not supported on this OS". The setups that load it have rules of their own (DOTNETFX40*.EXE,
@@ -683,6 +703,21 @@ static void profiles(BOOL add)
         }
     }
     rebuild_list(ini, add);
+    /* build 149: Default mode hides VerSetConditionMask (KernelEx: "=none") together with VerifyVersionInfo. It is only a
+     * bit-packing helper that builds VerifyVersionInfo's condition mask - it reports nothing about the system, and
+     * VerifyVersionInfo stays hidden. The Universal CRT (api-ms-win-core-sysinfo-l1-2-0) imports it, so every program that
+     * ships its own ucrtbase.dll could not load it in Default mode (Java 8u513's installer.exe: "UCRTBASE.DLL is linked to
+     * missing export API-MS-WIN-CORE-SYSINFO-L1-2-0.DLL:VerSetConditionMask", the JRE setup rolled back). /u restores "none". */
+    /* Measured next: exposing VerifyVersionInfo in Default mode as well (truthful) made Windows Installer 2.0 itself take
+     * its NT path - msiexec ended with 1601 "the Windows Installer service could not be accessed". So Default mode keeps it
+     * hidden (and /u or this setup removes such a line), and Java's installer.exe gets profile WIN98VER by rule instead. */
+    {   static const char *const sect[] = { "DCFG1.names.98", "DCFG1.names.Me" }; int q;
+        for (q = 0; q < 2; q++) {
+            WritePrivateProfileStringA(sect[q], "KERNEL32.VerSetConditionMask", add ? "kexbases.0" : "none", ini);
+            WritePrivateProfileStringA(sect[q], "KERNEL32.VerifyVersionInfoA", "none", ini);
+            WritePrivateProfileStringA(sect[q], "KERNEL32.VerifyVersionInfoW", "none", ini);
+        }
+    }
     WritePrivateProfileStringA(NULL, NULL, NULL, ini);                       /* flush the 9x INI cache */
     LOG("  core.ini: %s %d version profiles (list order: KernelEx, Windows 7 ... Server 2025, Disable custom heap)\n",
         add ? "installed" : "removed", (int)NPROFILES);

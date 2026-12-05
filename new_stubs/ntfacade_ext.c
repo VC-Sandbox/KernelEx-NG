@@ -14,6 +14,7 @@
  * gates send them to the previous implementation), and NTDLL itself is not changed.
  */
 #include "kexnt_common.h"
+#include <tlhelp32.h>
 
 typedef struct { const char *name; unsigned long addr; } k_named;
 typedef struct { const char *lib; const k_named *named; int nnamed; const void *unnamed; int nunnamed; } k_table;
@@ -176,10 +177,71 @@ DWORD KEXAPI kex_GetModuleFileNameW(HMODULE h, LPWSTR buf, DWORD len)
     if (!p) { SetLastError(ERROR_PROC_NOT_FOUND); return 0; }
     return p(kex_ntdll_real(h), buf, len);
 }
+/* build 149: forwarder targets keep a reference, as on NT. KernelEx resolves a forwarded export
+ * ("api-ms-win-crt-runtime-l1-1-0.terminate" -> "ucrtbase.terminate") with GetModuleHandleA when the target is
+ * already loaded, so the forwarding DLL holds no reference to it. NT's loader makes the target a dependency of the
+ * forwarding DLL. The Java 8u513 installer loads ucrtbase.dll itself, later frees it (balanced), and on Windows 98
+ * that unloaded the CRT that deploy.dll still called through its api-ms-win-crt forwarders (KEXCRASH_installer.LOG:
+ * access violation in unmapped ucrtbase code from deploy.dll's DllMain; MSI error 1722). So before a module of the
+ * program is freed: if another loaded module of the process forwards exports to it, it gets the one reference the
+ * forwarders would hold on NT (once per process; it then stays loaded until the process ends). */
+static int fwd_targets(BYTE *b, const char *stem, int n)
+{
+    IMAGE_DOS_HEADER *d = (IMAGE_DOS_HEADER *)b; IMAGE_NT_HEADERS *nt; IMAGE_EXPORT_DIRECTORY *e; DWORD rva, size, *fn, i;
+    if (IsBadReadPtr(b, 0x200) || d->e_magic != IMAGE_DOS_SIGNATURE) return 0;
+    nt = (IMAGE_NT_HEADERS *)(b + d->e_lfanew);
+    if (IsBadReadPtr(nt, sizeof(*nt)) || nt->Signature != IMAGE_NT_SIGNATURE) return 0;
+    rva = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT].VirtualAddress;
+    size = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT].Size;
+    if (!rva || !size) return 0;
+    e = (IMAGE_EXPORT_DIRECTORY *)(b + rva);
+    if (IsBadReadPtr(e, sizeof(*e))) return 0;
+    fn = (DWORD *)(b + e->AddressOfFunctions);
+    if (IsBadReadPtr(fn, e->NumberOfFunctions * 4)) return 0;
+    for (i = 0; i < e->NumberOfFunctions; i++)
+        if (fn[i] >= rva && fn[i] < rva + size) {           /* a forwarder string "module.function" */
+            const char *f = (const char *)(b + fn[i]); int k;
+            for (k = 0; k < n; k++) { char x = f[k], y = stem[k]; if (x >= 'a' && x <= 'z') x -= 32; if (y >= 'a' && y <= 'z') y -= 32; if (x != y) break; }
+            if (k == n && f[n] == '.') return 1;
+        }
+    return 0;
+}
+static char g_fwd_pinned[8][64];
+static LONG g_fwd_npinned;
+static void fwd_pin_target(HMODULE h)
+{
+    char path[MAX_PATH], stem[64]; const char *base; int n = 0, i; HANDLE s; MODULEENTRY32 me;
+    if ((DWORD)h >= 0x80000000UL || !GetModuleFileNameA(h, path, MAX_PATH)) return;
+    for (base = path + lstrlenA(path); base > path && base[-1] != '\\' && base[-1] != '/'; base--) ;
+    while (base[n] && base[n] != '.' && n < 63) { stem[n] = base[n]; n++; }
+    stem[n] = 0;
+    if (!n) return;
+    for (i = 0; i < g_fwd_npinned && i < 8; i++) if (!lstrcmpiA(g_fwd_pinned[i], stem)) return;
+    if (g_fwd_npinned >= 8) return;
+    s = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE, GetCurrentProcessId());
+    if (s == INVALID_HANDLE_VALUE) return;
+    me.dwSize = sizeof(me);
+    if (Module32First(s, &me)) do {
+        BYTE *b = me.modBaseAddr;
+        if ((HMODULE)b == h || (DWORD)b >= 0x80000000UL || !fwd_targets(b, stem, n)) continue;
+        if (LoadLibraryA(path)) {
+            void kex_crashnote(const char *what, DWORD a, DWORD b, DWORD c, DWORD d);
+            void kex_crashnote_text(const char *text);
+            lstrcpyA(g_fwd_pinned[g_fwd_npinned++], stem);
+            kex_crashnote("FreeLibrary: a loaded DLL forwards to this module - kept the reference NT gives it (module, forwarding DLL)",
+                          (DWORD)h, (DWORD)b, 0, 0);
+            kex_crashnote_text(path);
+        }
+        break;
+    } while (Module32Next(s, &me));
+    CloseHandle(s);
+}
 BOOL KEXAPI kex_FreeLibrary(HMODULE h)
 {
     PREV(T_FL, p, "FreeLibrary");
     if (g_fac && h == (HMODULE)g_fac) return TRUE;     /* the facade is never "loaded" */
     if (kex_climg_free(h)) return TRUE;                   /* climg_ext.c: an assembly mapped without its entry point */
-    return p ? p(h) : FALSE;
+    if (!p) return FALSE;
+    fwd_pin_target(h);
+    return p(h);
 }

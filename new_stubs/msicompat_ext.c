@@ -793,6 +793,109 @@ static LONG wvt_inner(HWND hwnd, GUID *action, void *data)
     return r;
 }
 
+
+/* ---- msiexec command lines (build 149) ----
+ * Measured: the Java 8u181 JDK setup starts "msiexec.exe /i <jdk1.8.0_181.msi> /qn ... [/log file]" itself. Windows 98's
+ * msiexec (Windows Installer 2.0, a Windows 98 program - none of the calls above reach it) cannot open the version-4
+ * package (exit 1620) and does not know Windows Installer 3's switches ("/log": "Incorrect command line parameters").
+ * When a program that runs through kexnt starts msiexec, the command line is rewritten: the package / patch after
+ * /i /a /x /f... /j... /package /uninstall /p and the files in PATCH= point to the converted copy (as above), and
+ * /log -> /L*, /quiet -> /qn, /passive -> /qb-!, /norestart -> REBOOT=ReallySuppress, /forcerestart -> REBOOT=Force,
+ * /promptrestart -> (dropped), /package -> /i, /uninstall -> /x. Returns a new heap string, or NULL (unchanged). */
+static int lc(int c) { return c >= 'A' && c <= 'Z' ? c + 32 : c; }
+static int ieq(const char *a, const char *b) { while (*a && lc(*a) == lc(*b)) { a++; b++; } return !*a && !*b; }
+static int is_msiexec(const char *path, int len)
+{
+    int i, b = 0; char n[16];
+    for (i = 0; i < len; i++) if (path[i] == '\\' || path[i] == '/' || path[i] == ':') b = i + 1;
+    if (len - b <= 0 || len - b >= (int)sizeof(n)) return 0;
+    memcpy(n, path + b, len - b); n[len - b] = 0;
+    return ieq(n, "msiexec") || ieq(n, "msiexec.exe");
+}
+char *kex_msiexec_cmd_a(const char *app, const char *cmd)
+{
+    const char *p = cmd; char *out, *o, tok[MAX_PATH + 8], conv[MAX_PATH]; int changed = 0, want_path = 0, first = 1, cap;
+    if (!cmd) return NULL;
+    if (app && !is_msiexec(app, lstrlenA(app))) return NULL;
+    cap = lstrlenA(cmd) * 2 + 2 * MAX_PATH + 64;
+    if (!(out = (char *)HeapAlloc(GetProcessHeap(), 0, cap))) return NULL;
+    o = out;
+    while (*p) {
+        const char *st; int q = 0, n = 0, raw;
+        while (*p == ' ' || *p == '\t') *o++ = *p++;
+        if (!*p) break;
+        st = p;
+        while (*p && (q || (*p != ' ' && *p != '\t'))) { if (*p == '"') q = !q; else if (n < MAX_PATH) tok[n++] = *p; p++; }
+        tok[n] = 0; raw = (int)(p - st);
+        if (first) {                                          /* the program itself */
+            first = 0;
+            if (!app && !is_msiexec(tok, n)) { HeapFree(GetProcessHeap(), 0, out); return NULL; }
+            memcpy(o, st, raw); o += raw; continue;
+        }
+        if (want_path) {
+            want_path = 0;
+            if (conv_a(tok, conv)) { *o++ = '"'; lstrcpyA(o, conv); o += lstrlenA(conv); *o++ = '"'; changed = 1; continue; }
+            memcpy(o, st, raw); o += raw; continue;
+        }
+        if (tok[0] == '/' || tok[0] == '-') {
+            const char *rep = NULL; char sw[32]; int k;
+            for (k = 0; k < (int)sizeof(sw) - 1 && tok[k + 1]; k++) sw[k] = (char)lc(tok[k + 1]);
+            sw[k] = 0;
+            if (!lstrcmpA(sw, "log")) rep = "/L*";
+            else if (!lstrcmpA(sw, "quiet")) rep = "/qn";
+            else if (!lstrcmpA(sw, "passive")) rep = "/qb-!";
+            else if (!lstrcmpA(sw, "norestart")) rep = "REBOOT=ReallySuppress";
+            else if (!lstrcmpA(sw, "forcerestart")) rep = "REBOOT=Force";
+            else if (!lstrcmpA(sw, "promptrestart")) rep = "";
+            else if (!lstrcmpA(sw, "package")) { rep = "/i"; want_path = 1; }
+            else if (!lstrcmpA(sw, "uninstall")) { rep = "/x"; want_path = 1; }
+            else if (sw[0] == 'i' || sw[0] == 'a' || sw[0] == 'x' || sw[0] == 'f' || sw[0] == 'j' || (sw[0] == 'p' && !sw[1]))
+                want_path = !(sw[0] == 'i' && sw[1]);        /* /i /a /x /f[opts] /j[um] /p - not /i... words */
+            if (rep) { lstrcpyA(o, rep); o += lstrlenA(rep); changed = 1; continue; }
+            memcpy(o, st, raw); o += raw; continue;
+        }
+        if (n > 6 && (tok[0] == 'P' || tok[0] == 'p') && !memcmp("ATCH=", tok + 1, 5) ) {
+            /* PATCH=a;b: every file that needs it -> its converted copy */
+            char *v = tok + 6, *e2; int any = 0;
+            lstrcpyA(o, "PATCH=\""); o += 7;
+            while (*v) {
+                for (e2 = v; *e2 && *e2 != ';'; e2++) ;
+                { char one[MAX_PATH]; int l = (int)(e2 - v); if (l >= MAX_PATH) l = MAX_PATH - 1; memcpy(one, v, l); one[l] = 0;
+                  if (conv_a(one, conv)) { lstrcpyA(o, conv); o += lstrlenA(conv); any = 1; } else { lstrcpyA(o, one); o += l; } }
+                if (*e2 == ';') { *o++ = ';'; e2++; }
+                v = e2;
+            }
+            *o++ = '"';
+            if (any) changed = 1;
+            continue;
+        }
+        memcpy(o, st, raw); o += raw;
+    }
+    *o = 0;
+    if (!changed) { HeapFree(GetProcessHeap(), 0, out); return NULL; }
+    {   static LONG nl; void kex_crashlog_text(const char *s);
+        if (InterlockedIncrement(&nl) <= 10) { char t[600]; lstrcpyA(t, "--- msiexec command line for Windows Installer 2.0: "); lstrcpynA(t + lstrlenA(t), out, 520); kex_crashlog_text(t); } }
+    return out;
+}
+WCHAR *kex_msiexec_cmd_w(LPCWSTR app, LPCWSTR cmd)
+{
+    char *a = NULL, *c, *r; int n; WCHAR *w = NULL;
+    if (!cmd) return NULL;
+    n = WideCharToMultiByte(CP_ACP, 0, cmd, -1, NULL, 0, NULL, NULL);
+    if (n <= 0 || !(c = (char *)HeapAlloc(GetProcessHeap(), 0, n))) return NULL;
+    WideCharToMultiByte(CP_ACP, 0, cmd, -1, c, n, NULL, NULL);
+    if (app) { int m = WideCharToMultiByte(CP_ACP, 0, app, -1, NULL, 0, NULL, NULL);
+               if (m > 0 && (a = (char *)HeapAlloc(GetProcessHeap(), 0, m))) WideCharToMultiByte(CP_ACP, 0, app, -1, a, m, NULL, NULL); }
+    r = kex_msiexec_cmd_a(app ? a : NULL, c);
+    if (r) {
+        n = MultiByteToWideChar(CP_ACP, 0, r, -1, NULL, 0);
+        if (n > 0 && (w = (WCHAR *)HeapAlloc(GetProcessHeap(), 0, n * sizeof(WCHAR)))) MultiByteToWideChar(CP_ACP, 0, r, -1, w, n);
+        HeapFree(GetProcessHeap(), 0, r);
+    }
+    HeapFree(GetProcessHeap(), 0, c); if (a) HeapFree(GetProcessHeap(), 0, a);
+    return w;
+}
+
 /* process end: remove the converted copies that are no longer open */
 void kex_msicompat_exit(void)
 {

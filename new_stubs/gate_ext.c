@@ -121,8 +121,13 @@ void kex_full_init(void);                      /* kexnt.c: kexnt's own start-up,
  *   GetPrivateProfileStringW  default value as on NT (installer_ext.c) - NSIS 3 installers looped forever
  *   GetPrivateProfileIntW, WritePrivateProfileStringW  (build 126, uini_ext.c) UTF-16 INI files as on NT; every
  *                             other file goes to the previous implementation unchanged
+ *   SHGetFolderPathA/W  (build 149, sysdll_ext.c) the x86 folders Windows 2000 added (CSIDL_PROGRAM_FILESX86,
+ *                             _PROGRAM_FILES_COMMONX86, _SYSTEMX86), which Windows 98 refuses; for a Windows 9x program every
+ *                             other folder goes to the previous implementation unchanged. Measured: Java 8's JDK setup asks
+ *                             for CSIDL_PROGRAM_FILES_COMMONX86 from msiexec (a Windows 98 program) and rolled back (1603).
  */
-static const char *const g_always[] = { "GetPrivateProfileStringW", "GetPrivateProfileIntW", "WritePrivateProfileStringW", NULL };
+static const char *const g_always[] = { "GetPrivateProfileStringW", "GetPrivateProfileIntW", "WritePrivateProfileStringW",
+                                        "SHGetFolderPathW", "SHGetFolderPathA", NULL };
 static BOOL always_kexnt(int i)
 {
     int k;

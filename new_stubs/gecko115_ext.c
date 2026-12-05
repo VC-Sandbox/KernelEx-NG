@@ -78,47 +78,7 @@ NTSTATUS KEXAPI kex_RtlRunOnceExecuteOnce(PINIT_ONCE once, PINIT_ONCE_FN fn, PVO
 /* ------------------------------------------------------------------ KERNEL32 */
 HRESULT KEXAPI kex_WerUnregisterRuntimeExceptionModule(PCWSTR dll, PVOID ctx) { return E_NOTIMPL; }   /* as the Register call */
 
-/* ------------------------------------------------------------------ CRYPT32: CryptBinaryToStringW */
-#define K_STR_BASE64HEADER 0x0
-#define K_STR_BASE64       0x1
-#define K_STR_HEX          0x4
-#define K_STR_HEXRAW       0xC
-#define K_STR_NOCRLF       0x40000000
-#define K_STR_NOCR         0x80000000
-BOOL KEXAPI kex_CryptBinaryToStringW(const BYTE *bin, DWORD n, DWORD flags, LPWSTR out, DWORD *cch)
-{
-    static const char b64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    static const char hx[] = "0123456789abcdef";
-    DWORD type = flags & 0xFFFF, need = 0, i, k = 0, col = 0;
-    BOOL nocrlf = (flags & K_STR_NOCRLF) != 0, nocr = (flags & K_STR_NOCR) != 0;
-    const DWORD eol = nocrlf ? 0 : (nocr ? 1 : 2);
-    if (!cch || (!bin && n)) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
-    if (type == K_STR_BASE64) {
-        DWORD chars = (n + 2) / 3 * 4;
-        need = chars + (chars ? ((chars + 63) / 64) * eol : 0) + 1;
-    } else if (type == K_STR_HEXRAW) {
-        need = n * 2 + eol + 1;
-    } else { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
-    if (!out) { *cch = need; return TRUE; }
-    if (*cch < need) { *cch = need; SetLastError(ERROR_MORE_DATA); return FALSE; }
-    if (type == K_STR_BASE64) {
-        for (i = 0; i < n; i += 3) {
-            DWORD v = (DWORD)bin[i] << 16 | (i + 1 < n ? (DWORD)bin[i + 1] << 8 : 0) | (i + 2 < n ? bin[i + 2] : 0);
-            out[k++] = (WCHAR)b64[(v >> 18) & 63]; out[k++] = (WCHAR)b64[(v >> 12) & 63];
-            out[k++] = (WCHAR)(i + 1 < n ? b64[(v >> 6) & 63] : '=');
-            out[k++] = (WCHAR)(i + 2 < n ? b64[v & 63] : '=');
-            col += 4;
-            if (col == 64 || i + 3 >= n) { if (eol == 2) out[k++] = L'\r'; if (eol) out[k++] = L'\n'; col = 0; }
-        }
-    } else {
-        for (i = 0; i < n; i++) { out[k++] = (WCHAR)hx[bin[i] >> 4]; out[k++] = (WCHAR)hx[bin[i] & 15]; }
-        if (eol == 2) out[k++] = L'\r';
-        if (eol) out[k++] = L'\n';
-    }
-    out[k] = 0;
-    *cch = k;                                                        /* without the terminator */
-    return TRUE;
-}
+/* CRYPT32 CryptBinaryToStringW: cryptstr_ext.c (build 149, with the A function and CryptStringToBinary) */
 
 /* ------------------------------------------------------------------ ADVAPI32 */
 static BOOL to_a(LPCWSTR w, char *a, int n)

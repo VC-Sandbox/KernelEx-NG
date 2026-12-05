@@ -532,6 +532,9 @@ static LONG CALLBACK crash_logger(PEXCEPTION_POINTERS ep)
      * memory that way and handle it themselves) */
     if (code == 0x406D1388 || code == 0x40010006 || code == 0x4001000A) return EXCEPTION_CONTINUE_SEARCH;
     if (code == EXCEPTION_ACCESS_VIOLATION && addr >= 0x80000000UL) return EXCEPTION_CONTINUE_SEARCH;
+    /* build 149: C++ throws already have their one-line note above. The Java 8 installer throws hundreds while
+     * reading its settings; counting them used up the 24 full reports before the fault that ended it. */
+    if (code == 0xE06D7363UL) return EXCEPTION_CONTINUE_SEARCH;
     if (InterlockedIncrement((LONG *)&g_reports) > 24) return EXCEPTION_CONTINUE_SEARCH;
     report(ep, "exception");
     return EXCEPTION_CONTINUE_SEARCH;
@@ -942,6 +945,14 @@ void kex_crashnote(const char *what, DWORD a, DWORD b, DWORD c, DWORD d)
     kex_spin_acquire((volatile LONG *)&g_lock);
     put("--- "); put(what); put(" "); hex(a, 8); put(" "); hex(b, 8); put(" "); hex(c, 8); put(" "); hex(d, 8);
     put("  thread "); hex(GetCurrentThreadId(), 8); put("\r\n"); flush();
+    InterlockedExchange((LONG *)&g_lock, 0);
+}
+/* build 149: a free-text line under the previous note (a module or file name). */
+void kex_crashnote_text(const char *text)
+{
+    if (!g_armed || !g_path[0] || !text) return;
+    kex_spin_acquire((volatile LONG *)&g_lock);
+    put("    "); putn(text, 260); put("\r\n"); flush();
     InterlockedExchange((LONG *)&g_lock, 0);
 }
 void kex_filefail(const char *api, const char *path, DWORD err, DWORD a, DWORD b)

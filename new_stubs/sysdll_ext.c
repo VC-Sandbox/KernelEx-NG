@@ -471,17 +471,24 @@ static int pf_path(int csidl, char *out)
     if (c == 0x29) return GetSystemDirectoryA(out, MAX_PATH) != 0;      /* CSIDL_SYSTEMX86 */
     return 0;
 }
+BOOL kex_gate_modern(void); FARPROC kex_prev_impl(const char *dll, const char *name);
+/* build 149: a Windows 9x program gets only the folders Windows 98 does not know (x86 variants) from here */
+static int only_new_or_modern(int csidl) { int c = csidl & 0xFF; return kex_gate_modern() || c == 0x29 || c == 0x2A || c == 0x2C; }
 typedef HRESULT (WINAPI *T_SGFPW)(HWND, int, HANDLE, DWORD, LPWSTR);
 typedef HRESULT (WINAPI *T_SGFPA)(HWND, int, HANDLE, DWORD, LPSTR);
 typedef BOOL (WINAPI *T_SGSPW)(HWND, LPWSTR, int, BOOL);
 HRESULT KEXAPI kex_SHGetFolderPathW(HWND w, int csidl, HANDLE tok, DWORD flags, LPWSTR path)
 {
     char p[MAX_PATH]; static T_SGFPW f;
-    if (pf_path(csidl, p)) {
+    if (only_new_or_modern(csidl) && pf_path(csidl, p)) {
         if (!path) return HR_INVALIDARG;
         if ((csidl & 0x8000) && GetFileAttributesA(p) == 0xFFFFFFFF) CreateDirectoryA(p, NULL);
         MultiByteToWideChar(CP_ACP, 0, p, -1, path, MAX_PATH);
         return S_OK;
+    }
+    if (!kex_gate_modern()) {   /* build 149: a Windows 9x program (gate_ext.c g_always) - everything else as before */
+        static T_SGFPW pv; if (!pv) pv = (T_SGFPW)(void *)kex_prev_impl("SHELL32.DLL", "SHGetFolderPathW");
+        if (pv) return pv(w, csidl, tok, flags, path);
     }
     if (!f) f = (T_SGFPW)(void *)kex_sysproc("SHELL32.DLL", "SHGetFolderPathW");
     if (!f) f = (T_SGFPW)(void *)kex_sysproc("SHFOLDER.DLL", "SHGetFolderPathW");
@@ -490,9 +497,13 @@ HRESULT KEXAPI kex_SHGetFolderPathW(HWND w, int csidl, HANDLE tok, DWORD flags, 
 HRESULT KEXAPI kex_SHGetFolderPathA(HWND w, int csidl, HANDLE tok, DWORD flags, LPSTR path)
 {
     static T_SGFPA f;
-    if (path && pf_path(csidl, path)) {
+    if (path && only_new_or_modern(csidl) && pf_path(csidl, path)) {
         if ((csidl & 0x8000) && GetFileAttributesA(path) == 0xFFFFFFFF) CreateDirectoryA(path, NULL);
         return S_OK;
+    }
+    if (!kex_gate_modern()) {   /* build 149: a Windows 9x program - everything else as before */
+        static T_SGFPA pv; if (!pv) pv = (T_SGFPA)(void *)kex_prev_impl("SHELL32.DLL", "SHGetFolderPathA");
+        if (pv) return pv(w, csidl, tok, flags, path);
     }
     if (!f) f = (T_SGFPA)(void *)kex_sysproc("SHELL32.DLL", "SHGetFolderPathA");
     if (!f) f = (T_SGFPA)(void *)kex_sysproc("SHFOLDER.DLL", "SHGetFolderPathA");
