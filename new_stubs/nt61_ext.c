@@ -4,6 +4,7 @@
  * Measured with probes/gpa.c over the imports of the 4.8 native DLLs (clr.dll, clrjit.dll, mscoreei.dll, WPF's
  * wpfgfx/wpftxt/PresentationNative, System.Data, the private VC++ runtime): missing on Windows 98 + KernelEx were
  *   AddAccessAllowedAceEx     the ACE is appended to the ACL (the layout Windows uses), with its inheritance flags
+ *                             (AddAccessDeniedAceEx the same, build 149: Java 7's nio.dll)
  *   IsTokenRestricted         FALSE: Windows 98 has no restricted tokens
  *   GetNLSVersionEx           the sorting version of the one sorting table Windows 98 has (fixed values, no custom GUID)
  *   InterlockedCompareExchange64  CMPXCHG8B (every Pentium has it; no SSE)
@@ -15,7 +16,7 @@
 
 static DWORD sid_len_k(const BYTE *sid) { return 8 + 4 * (DWORD)sid[1]; }
 
-BOOL KEXAPI kex_AddAccessAllowedAceEx(PACL acl, DWORD rev, DWORD aceflags, DWORD mask, PSID sid)
+static BOOL add_ace(BYTE type, PACL acl, DWORD rev, DWORD aceflags, DWORD mask, PSID sid)
 {
     BYTE *a = (BYTE *)acl, *p; DWORD i, cnt, size, end, sl, as;
     if (!a || !sid || IsBadReadPtr(a, 8) || IsBadReadPtr(sid, 8) || ((BYTE *)sid)[0] != 1 || ((BYTE *)sid)[1] > 15 ||
@@ -27,12 +28,18 @@ BOOL KEXAPI kex_AddAccessAllowedAceEx(PACL acl, DWORD rev, DWORD aceflags, DWORD
     }
     end = (DWORD)(p - a); sl = sid_len_k((BYTE *)sid); as = 8 + sl;
     if (end + as > size) { SetLastError(ERROR_ALLOTTED_SPACE_EXCEEDED); return FALSE; }
-    p[0] = 0 /* ACCESS_ALLOWED_ACE_TYPE */; p[1] = (BYTE)aceflags; *(WORD *)(p + 2) = (WORD)as;
+    p[0] = type; p[1] = (BYTE)aceflags; *(WORD *)(p + 2) = (WORD)as;
     *(DWORD *)(p + 4) = mask; memcpy(p + 8, sid, sl);
     *(WORD *)(a + 4) = (WORD)(cnt + 1);
     if (rev > a[0]) a[0] = (BYTE)rev;
     return TRUE;
 }
+
+BOOL KEXAPI kex_AddAccessAllowedAceEx(PACL acl, DWORD rev, DWORD aceflags, DWORD mask, PSID sid)
+{ return add_ace(0 /* ACCESS_ALLOWED_ACE_TYPE */, acl, rev, aceflags, mask, sid); }
+/* build 149: Java 7's nio.dll imports it (KEXIMP: the DLL could not load -> no java.nio.file, no time zones) */
+BOOL KEXAPI kex_AddAccessDeniedAceEx(PACL acl, DWORD rev, DWORD aceflags, DWORD mask, PSID sid)
+{ return add_ace(1 /* ACCESS_DENIED_ACE_TYPE */, acl, rev, aceflags, mask, sid); }
 
 BOOL KEXAPI kex_IsTokenRestricted(HANDLE token) { (void)token; SetLastError(ERROR_SUCCESS); return FALSE; }
 
