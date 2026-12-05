@@ -2308,6 +2308,14 @@ StartServiceW ADVAPI32
 StartServiceA ADVAPI32
 ControlService ADVAPI32
 ChangeServiceConfigW ADVAPI32
+# svc_ext.c (build 149): recorded NT services
+CreateServiceA ADVAPI32
+CreateServiceW ADVAPI32
+DeleteService ADVAPI32
+QueryServiceConfigA ADVAPI32
+ChangeServiceConfigA ADVAPI32
+EnumServicesStatusA ADVAPI32
+EnumServicesStatusW ADVAPI32
 WTHelperProvDataFromStateData WINTRUST
 WTHelperGetProvSignerFromChain WINTRUST
 CertVerifyCertificateChainPolicy CRYPT32

@@ -862,11 +862,18 @@ DWORD KEXAPI kex_CM_Register_Notification(PVOID filter, PVOID ctx, PVOID cb, PVO
 DWORD KEXAPI kex_CM_Unregister_Notification(PVOID h) { return 0; }
 
 /* Google Chrome standalone setup (Omaha): no service manager on Windows 98; one foreground rule */
-BOOL KEXAPI kex_ChangeServiceConfig2W(HANDLE svc, DWORD level, LPVOID info) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
-BOOL KEXAPI kex_ChangeServiceConfig2A(HANDLE svc, DWORD level, LPVOID info) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
+/* build 149: services recorded by svc_ext.c answer these (description kept, other levels accepted); anything else as before */
+int kex_svc_is(ULONG_PTR h); BOOL kex_svc_change_config2(ULONG_PTR h, DWORD level, LPVOID info, BOOL wide);
+BOOL kex_svc_query_config2(ULONG_PTR h, DWORD level, BYTE *buf, DWORD cb, DWORD *need, BOOL wide);
+BOOL KEXAPI kex_ChangeServiceConfig2W(HANDLE svc, DWORD level, LPVOID info)
+{ if (kex_svc_is((ULONG_PTR)svc)) return kex_svc_change_config2((ULONG_PTR)svc, level, info, TRUE); SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
+BOOL KEXAPI kex_ChangeServiceConfig2A(HANDLE svc, DWORD level, LPVOID info)
+{ if (kex_svc_is((ULONG_PTR)svc)) return kex_svc_change_config2((ULONG_PTR)svc, level, info, FALSE); SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
 /* .NET 3.5 SP1 setup: its WiX custom-action DLL (WixCA, XmlConfig) imports QueryServiceConfig2W statically */
 BOOL KEXAPI kex_QueryServiceConfig2W(HANDLE svc, DWORD level, LPBYTE buf, DWORD len, LPDWORD need)
-{ if (need) *need = 0; SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
+{ if (kex_svc_is((ULONG_PTR)svc)) { kex_svc_query_config2((ULONG_PTR)svc, level, buf, len, need, TRUE); return GetLastError() == 0; }
+  if (need) *need = 0; SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
 BOOL KEXAPI kex_QueryServiceConfig2A(HANDLE svc, DWORD level, LPBYTE buf, DWORD len, LPDWORD need)
-{ if (need) *need = 0; SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
+{ if (kex_svc_is((ULONG_PTR)svc)) { kex_svc_query_config2((ULONG_PTR)svc, level, buf, len, need, FALSE); return GetLastError() == 0; }
+  if (need) *need = 0; SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
 BOOL KEXAPI kex_AllowSetForegroundWindow(DWORD pid) { return TRUE; }   /* Windows 98 has no foreground lock */
