@@ -116,34 +116,78 @@ BOOL KEXAPI kex_CryptAcquireContextW(ULONG_PTR *prov, LPCWSTR container, LPCWSTR
  * a named new container -> key, signature and private export work. So in a .NET process a verify-context request without
  * a container gets a temporary key container of its own (CRYPT_NEWKEYSET, unique name), deleted when its last handle is
  * released (CryptReleaseContext / CryptContextAddRef counted). If that fails, the verify context is used as before. */
-#define EPH_N 128
-typedef struct { ULONG_PTR prov; LONG refs; DWORD type, mflags; char name[32]; char provider[96]; } EPH;
+/* build 148: the container is made only when a key pair is really needed. Build 144 made one (CRYPT_NEWKEYSET) for EVERY
+ * verify-context request of a .NET process and deleted it at release; since build 146 ngen/mscorsvw are .NET processes
+ * too, and the runtime's strong-name identity checks (id_CheckAndFixPublicKeyAndPublicKeyToken, public clr.pdb) ask for a
+ * verify context thousands of times while compiling: KEXHANG_mscorsvw showed the compiling thread inside acq()'s
+ * CryptAcquireContext(NEWKEYSET), the guest CPU mostly idle, and 242 KexNG-eph-* containers were left in
+ * HKCU\Software\Microsoft\Cryptography\UserKeys by processes that ended before releasing them.
+ * Now: a verify-context request stays a verify context and is remembered; CryptGenKey / CryptImportKey on it that fail
+ * with NTE_PERM (Windows 98: no key pair without a container) are done in a temporary container made then, tied to that
+ * handle (a key handle carries its own provider) and deleted at the handle's last release. The first time one is made,
+ * containers left by processes that no longer exist are deleted. */
+#define EPH_N 256
+typedef struct { ULONG_PTR prov, eph; LONG refs; DWORD type, mflags; char name[32]; char provider[96]; } EPH;
 static EPH g_eph[EPH_N];
 static volatile LONG g_ephlk;
 static int kex_gate_is_clr_s(void) { int kex_gate_is_clr(void); return kex_gate_is_clr(); }
 static void hex8(char *d, DWORD v) { int i; for (i = 0; i < 8; i++) d[i] = "0123456789abcdef"[(v >> (28 - 4 * i)) & 15]; d[8] = 0; }
 static BOOL acq(T_CACA f, ULONG_PTR *prov, LPCSTR container, LPCSTR provider, DWORD type, DWORD flags)
 {
-    if (!container && (flags & 0xF0000000UL) == 0xF0000000UL && kex_gate_is_clr_s() && (!provider || lstrlenA(provider) < 96)) {
-        static volatile LONG seq; char name[32]; int i;
-        lstrcpyA(name, "KexNG-eph-"); hex8(name + 10, GetCurrentProcessId()); name[18] = '-';
-        hex8(name + 19, (DWORD)InterlockedIncrement(&seq));
-        if (f(prov, name, provider, type, (flags & ~0xF0000000UL) | 0x8 /* CRYPT_NEWKEYSET */)) {
-            kex_spin_acquire(&g_ephlk);
-            for (i = 0; i < EPH_N && g_eph[i].prov; i++) ;
-            if (i < EPH_N) {
-                g_eph[i].prov = *prov; g_eph[i].refs = 1; g_eph[i].type = type; g_eph[i].mflags = flags & 0x20 /* MACHINE */;
-                lstrcpyA(g_eph[i].name, name); lstrcpyA(g_eph[i].provider, provider ? provider : "");
-            }
-            InterlockedExchange((LONG *)&g_ephlk, 0);
-            if (i < EPH_N) return TRUE;
-            {   typedef BOOL (WINAPI *T_REL)(ULONG_PTR, DWORD); ULONG_PTR x;       /* table full: undo, plain verify context */
-                T_REL rel = (T_REL)(void *)kex_sysproc("ADVAPI32.DLL", "CryptReleaseContext");
-                if (rel) rel(*prov, 0);
-                f(&x, name, provider, type, 0x10 | (flags & 0x20)); }
+    BOOL r = f(prov, container, provider, type, flags);
+    if (r && !container && (flags & 0xF0000000UL) == 0xF0000000UL && kex_gate_is_clr_s() && (!provider || lstrlenA(provider) < 96)) {
+        int i;
+        kex_spin_acquire(&g_ephlk);
+        for (i = 0; i < EPH_N && g_eph[i].prov; i++) ;
+        if (i < EPH_N) {
+            g_eph[i].prov = *prov; g_eph[i].eph = 0; g_eph[i].refs = 1; g_eph[i].type = type; g_eph[i].mflags = flags & 0x20 /* MACHINE */;
+            g_eph[i].name[0] = 0; lstrcpyA(g_eph[i].provider, provider ? provider : "");
         }
+        InterlockedExchange((LONG *)&g_ephlk, 0);
     }
-    return f(prov, container, provider, type, flags);
+    return r;
+}
+/* containers named KexNG-eph-<pid>-<n> whose process is gone (HKCU\Software\Microsoft\Cryptography\UserKeys) */
+static void eph_sweep(void)
+{
+    static volatile LONG done; HKEY k; char nm[64]; DWORD i = 0, n; int left = 0;
+    if (InterlockedExchange((LONG *)&done, 1)) return;
+    if (RegOpenKeyExA(HKEY_CURRENT_USER, "Software\\Microsoft\\Cryptography\\UserKeys", 0, KEY_ALL_ACCESS, &k) != ERROR_SUCCESS) return;
+    for (;;) {
+        DWORD pid = 0; int j; HANDLE h;
+        n = sizeof(nm);
+        if (RegEnumKeyExA(k, i, nm, &n, NULL, NULL, NULL, NULL) != ERROR_SUCCESS) break;
+        if (n != 27 || memcmp(nm, "KexNG-eph-", 10)) { i++; continue; }
+        for (j = 10; j < 18; j++) pid = (pid << 4) | (DWORD)(nm[j] <= '9' ? nm[j] - '0' : (nm[j] | 32) - 'a' + 10);
+        if (pid == GetCurrentProcessId() || (h = OpenProcess(PROCESS_QUERY_INFORMATION, FALSE, pid)) != NULL) {
+            if (pid != GetCurrentProcessId()) CloseHandle(h);
+            i++; continue;
+        }
+        if (RegDeleteKeyA(k, nm) != ERROR_SUCCESS) { i++; left++; }   /* deleted: the next one moved to index i */
+    }
+    RegCloseKey(k);
+    (void)left;
+}
+/* a temporary container for this verify handle (made on first need); 0 if not one of ours */
+static ULONG_PTR eph_for(ULONG_PTR prov)
+{
+    static T_CACA a; static volatile LONG seq; int i; ULONG_PTR e = 0; EPH c; char name[32];
+    if (!a) a = (T_CACA)(void *)kex_sysproc("ADVAPI32.DLL", "CryptAcquireContextA");
+    if (!a || !prov) return 0;
+    kex_spin_acquire(&g_ephlk);
+    for (i = 0; i < EPH_N; i++) if (g_eph[i].prov == prov) break;
+    if (i < EPH_N) { e = g_eph[i].eph; c = g_eph[i]; }
+    InterlockedExchange((LONG *)&g_ephlk, 0);
+    if (i == EPH_N || e) return e;
+    eph_sweep();
+    lstrcpyA(name, "KexNG-eph-"); hex8(name + 10, GetCurrentProcessId()); name[18] = '-';
+    hex8(name + 19, (DWORD)InterlockedIncrement(&seq));
+    if (!a(&e, name, c.provider[0] ? c.provider : NULL, c.type, 0x8 /* CRYPT_NEWKEYSET */ | c.mflags)) return 0;
+    kex_spin_acquire(&g_ephlk);
+    if (g_eph[i].prov == prov && !g_eph[i].eph) { g_eph[i].eph = e; lstrcpyA(g_eph[i].name, name); e = g_eph[i].eph; }
+    else e = 0;
+    InterlockedExchange((LONG *)&g_ephlk, 0);
+    return e;
 }
 
 BOOL KEXAPI kex_CryptContextAddRef(ULONG_PTR prov, DWORD *res, DWORD flags)
@@ -167,7 +211,8 @@ BOOL KEXAPI kex_CryptReleaseContext(ULONG_PTR prov, DWORD flags)
         kex_spin_acquire(&g_ephlk);
         for (i = 0; i < EPH_N; i++) if (g_eph[i].prov == prov) { if (--g_eph[i].refs <= 0) { e = g_eph[i]; g_eph[i].prov = 0; } break; }
         InterlockedExchange((LONG *)&g_ephlk, 0);
-        if (e.prov && a) { ULONG_PTR x; DWORD le = GetLastError();
+        if (e.prov && e.eph && a) { ULONG_PTR x; DWORD le = GetLastError();
+            f(e.eph, 0);
             a(&x, e.name, e.provider[0] ? e.provider : NULL, e.type, 0x10 /* CRYPT_DELETEKEYSET */ | e.mflags); SetLastError(le); }
     }
     return r;
@@ -212,10 +257,52 @@ BOOL KEXAPI kex_CryptGenKey(ULONG_PTR prov, UINT alg, DWORD flags, ULONG_PTR *ke
     if (!f) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
     r = f(prov, alg, flags, key);
     e = GetLastError();
+    if (!r && e == 0x80090010UL /* NTE_PERM */) { ULONG_PTR x = eph_for(prov); if (x) { r = f(x, alg, flags, key); e = GetLastError(); } }   /* build 148 */
     kex_trace("crypt CryptGenKey alg/flags/ok/err", alg, flags, r, r ? 0 : e);
     SetLastError(e);
     return r;
 }
+/* build 148: importing a private key into a verify context needs a key container on Windows 98 too (see eph_for) */
+typedef BOOL (WINAPI *T_CIK)(ULONG_PTR, const BYTE *, DWORD, ULONG_PTR, DWORD, ULONG_PTR *);
+BOOL KEXAPI kex_CryptImportKey(ULONG_PTR prov, const BYTE *data, DWORD len, ULONG_PTR pub, DWORD flags, ULONG_PTR *key)
+{
+    static T_CIK f; BOOL r; DWORD e;
+    if (!f) f = (T_CIK)(void *)kex_sysproc("ADVAPI32.DLL", "CryptImportKey");
+    if (!f) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
+    r = f(prov, data, len, pub, flags, key); e = GetLastError();
+    if (!r && e == 0x80090010UL /* NTE_PERM */) { ULONG_PTR x = eph_for(prov); if (x) { r = f(x, data, len, pub, flags, key); e = GetLastError(); } }
+    SetLastError(e);
+    return r;
+}
+/* build 148: once a key pair lives in the temporary container of a verify handle, the calls that name the key through
+ * the PROVIDER handle go there too - CryptCreateHash (then CryptSignHash(hash, AT_...) signs with that container's key:
+ * .NET RSACryptoServiceProvider.SignData, CORE20 "crypto" got NTE_PERM) and CryptGetUserKey */
+static ULONG_PTR eph_have(ULONG_PTR prov)
+{
+    int i; ULONG_PTR e = 0;
+    if (!prov) return 0;
+    kex_spin_acquire(&g_ephlk);
+    for (i = 0; i < EPH_N; i++) if (g_eph[i].prov == prov) { e = g_eph[i].eph; break; }
+    InterlockedExchange((LONG *)&g_ephlk, 0);
+    return e;
+}
+typedef BOOL (WINAPI *T_CCH)(ULONG_PTR, UINT, ULONG_PTR, DWORD, ULONG_PTR *);
+BOOL KEXAPI kex_CryptCreateHash(ULONG_PTR prov, UINT alg, ULONG_PTR key, DWORD flags, ULONG_PTR *hash)
+{
+    static T_CCH f; ULONG_PTR e = eph_have(prov);
+    if (!f) f = (T_CCH)(void *)kex_sysproc("ADVAPI32.DLL", "CryptCreateHash");
+    if (!f) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
+    return f(e ? e : prov, alg, key, flags, hash);
+}
+typedef BOOL (WINAPI *T_CGUK)(ULONG_PTR, DWORD, ULONG_PTR *);
+BOOL KEXAPI kex_CryptGetUserKey(ULONG_PTR prov, DWORD spec, ULONG_PTR *key)
+{
+    static T_CGUK f; ULONG_PTR e = eph_have(prov);
+    if (!f) f = (T_CGUK)(void *)kex_sysproc("ADVAPI32.DLL", "CryptGetUserKey");
+    if (!f) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
+    return f(e ? e : prov, spec, key);
+}
+
 /* build 132: CryptVerifySignatureW is a stub on Windows 98 (probe rsaver.c: the A function verifies a 1024-bit
  * RSA / SHA-1 signature, the W one fails with 0x78 = ERROR_CALL_NOT_IMPLEMENTED). The .NET 4 runtime's strong-name
  * check calls the W one, so every signed assembly failed (StrongNameSignatureVerificationEx -> 0x8013141A, the .NET
