@@ -255,6 +255,29 @@ static FARPROC loadlib_9x(const char *name, FARPROC prev)
     p_llew = (T_LLEW)(void *)prev; return (FARPROC)g9_LoadLibraryExW;
 }
 
+/* build 154: Windows 9x programs get the MSLU rule of kex_ntdll9x_gpa too (ntfacade_ext.c). In such a process the
+ * gate sends GetProcAddress to KernelEx's own resolver, which applies the caller's API configuration - and every
+ * configuration contains kexnt's NTDLL functions. Microsoft's Layer for Unicode asks GetProcAddress(ntdll,
+ * "LdrUnloadDll") to decide whether it runs on NT; since build 152 published LdrUnloadDll (for XP's update.exe) the
+ * answer was yes, MSLU passed its W calls to the "real" W functions, KernelEx sent those back into MSLU, and the
+ * thread died in a stack fault. Measured 2026-12-06: Mypal's setup (a Windows 9x program), "SETUP caused a stack
+ * fault in module UNICOWS.DLL" in unicows!wsprintfW calling USER32!wsprintfW; with build 151 it runs.
+ * KernelEx's GetProcAddress picks the API configuration by its caller's return address, so the previous implementation
+ * is entered by a jump with the caller's frame as it was (a C wrapper made kexnt the caller: no KernelEx functions). */
+FARPROC WINAPI kex_ntdll9x_gpa(HMODULE h, LPCSTR name, void *ra);   /* ntfacade_ext.c */
+void *kex_g9_gpa_prev;
+extern char g9_GetProcAddress[] __asm__("_g9_GetProcAddress");
+__asm__(".text\n"
+        "_g9_GetProcAddress:\n"
+        "    pushl (%esp)\n"                   /* return address */
+        "    pushl 12(%esp)\n"                 /* name */
+        "    pushl 12(%esp)\n"                 /* module */
+        "    call _kex_ntdll9x_gpa@12\n"
+        "    cmpl $-1, %eax\n"
+        "    je 1f\n"
+        "    ret $8\n"
+        "1:  jmp *_kex_g9_gpa_prev\n");
+
 void *__cdecl kexgate_resolve(int i)
 {
     FARPROC p;
@@ -275,7 +298,10 @@ void *__cdecl kexgate_resolve(int i)
         if (p && (BYTE *)p >= b && (BYTE *)p < b + sz) p = NULL;
     }
     if (!p) { kex_full_init(); p = (FARPROC)kexgate_tab[i].real; }   /* exists only in kexnt */
-    else if (!lstrcmpiA(kexgate_tab[i].dll, "KERNEL32.DLL")) p = loadlib_9x(kexgate_tab[i].name, p);
+    else if (!lstrcmpiA(kexgate_tab[i].dll, "KERNEL32.DLL")) {
+        if (!lstrcmpA(kexgate_tab[i].name, "GetProcAddress")) { kex_g9_gpa_prev = (void *)p; p = (FARPROC)(void *)g9_GetProcAddress; }   /* build 154 */
+        else p = loadlib_9x(kexgate_tab[i].name, p);
+    }
     if (g_prev) g_prev[i] = p;
     return (void *)p;
 }
