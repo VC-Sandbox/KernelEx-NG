@@ -166,7 +166,7 @@ seh-check:
 	  if [ -n "$$bad" ]; then echo "seh-check: __try without kexseh.h in: $$bad"; exit 1; fi; echo "seh-check: OK"
 
 DLLS = $(OUT)/KernelEx.dll $(OUT)/kexbases.dll $(OUT)/kexbasen.dll
-all: $(DLLS) $(OUT)/VKrnlEx.vxd sse-check seh-check
+all: $(DLLS) $(OUT)/VKrnlEx.vxd sse-check seh-check vxd-check
 clean:
 	rm -rf $(OUT)
 .PHONY: all clean sse-check asm-import-check seh-check
@@ -182,13 +182,18 @@ clean:
 WATCOM  ?= /home/claude/ow
 WPP     = PATH=$(WATCOM)/binl64:$$PATH WATCOM=$(WATCOM) INCLUDE=$(WATCOM)/h:$(WATCOM)/h/nt $(WATCOM)/binl64/wpp386
 WCC     = PATH=$(WATCOM)/binl64:$$PATH WATCOM=$(WATCOM) INCLUDE=$(WATCOM)/h:$(WATCOM)/h/nt $(WATCOM)/binl64/wcc386
-WFLAGS  = -q -zq -s -zls -mf -5s -oeatxhn -DNDEBUG -i=watcom -i=.
+# NO -oe (KEXALIAS uses it): Watcom would inline the naked VMM jump wrappers of vxdwraps.h into their callers -
+# no arguments pushed, and the VMM service returning to the caller's caller. vxd-check guards this.
+WFLAGS  = -q -zq -s -zls -mf -5s -oatxhn -DNDEBUG -i=watcom -i=.
 VXD_CPP = vxdmain patch patch_kernel32 patch_ifsmgr pemanip
-VXD_OBJ = $(addprefix $(OUT)/vxd/,$(addsuffix .obj,$(VXD_CPP)) vxdrt.obj)
+VXD_OBJ = $(addprefix $(OUT)/vxd/,$(addsuffix .obj,$(VXD_CPP)) vxdwraps.obj vxdrt.obj)
 FIXLINK = $(OUT)/fixlink.bin
 
-$(OUT)/vxd/%.obj: vxd/%.cpp
+VXD_HDR = $(wildcard vxd/*.h vxd/watcom/*.h)
+$(OUT)/vxd/%.obj: vxd/%.cpp $(VXD_HDR)
 	@mkdir -p $(dir $@); cd vxd && $(WPP) $(WFLAGS) -fo=$(abspath $@) $(notdir $<)
+$(OUT)/vxd/vxdwraps.obj: vxd/watcom/vxdwraps.cpp $(VXD_HDR)
+	@mkdir -p $(dir $@); cd vxd && $(WPP) $(WFLAGS) -fo=$(abspath $@) watcom/vxdwraps.cpp
 $(OUT)/vxd/vxdrt.obj: vxd/watcom/vxdrt.c
 	@mkdir -p $(dir $@); cd vxd && $(WCC) $(WFLAGS) -fo=$(abspath $@) watcom/vxdrt.c
 $(FIXLINK): ../new_stubs/vxd_alias/fixlink.c
@@ -200,3 +205,7 @@ $(OUT)/VKrnlEx.vxd: $(VXD_OBJ) vxd/watcom/vkrnlex.lnk $(FIXLINK)
 
 vxd: $(OUT)/VKrnlEx.vxd
 .PHONY: vxd
+
+vxd-check: $(VXD_OBJ)
+	@WATCOM=$(WATCOM) python3 tools/vxdjmpcheck.py $(VXD_OBJ) && echo "vxd-check: OK"
+.PHONY: vxd-check

@@ -17,51 +17,14 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-
-static PVOID __declspec(naked) __cdecl _HeapAllocate(ULONG nbytes, ULONG flags)
-{
-	VMMJmp(_HeapAllocate)
-}
-
-static ULONG __declspec(naked) __cdecl _HeapFree(PVOID hAddress, ULONG flags)
-{
-	VMMJmp(_HeapFree)
-}
-
-static ULONG __declspec(naked) __cdecl _HeapGetSize(PVOID hAddress, ULONG flags)
-{
-	VMMJmp(_HeapGetSize)
-}
-
-static ULONG __declspec(naked) __cdecl _LinPageLock(ULONG HLinPgNum, ULONG nPages, ULONG flags)
-{
-	VMMJmp(_LinPageLock)
-}
-
-/* VMM version in AX (95: 0x0400, 98: 0x040A, ME: 0x045A) */
-static WORD __declspec(naked) __cdecl Get_VMM_Version(void)
-{
-	_asm push ebx
-	_asm push ecx
-	VMMCall(Get_VMM_Version)
-	_asm movzx eax, ax
-	_asm pop ecx
-	_asm pop ebx
-	_asm ret
-}
-
-/* TRUE when hVM is the system VM (the service sets ZF) */
-static BOOL __declspec(naked) __cdecl Test_Sys_VM_Handle(HVM hVM)
-{
-	_asm push ebx
-	_asm mov ebx, [esp+8]
-	VMMCall(Test_Sys_VM_Handle)
-	_asm setz al
-	_asm movzx eax, al
-	_asm pop ebx
-	_asm ret
-}
-
+/* Defined out of line in vxdwraps.c on purpose: they are naked and end in a VMM jump or "ret", so they
+ * must never be inlined into a caller (Watcom -ox inlines static functions). tools/vxdjmpcheck.py checks it. */
+PVOID __cdecl _HeapAllocate(ULONG nbytes, ULONG flags);
+ULONG __cdecl _HeapFree(PVOID hAddress, ULONG flags);
+ULONG __cdecl _HeapGetSize(PVOID hAddress, ULONG flags);
+ULONG __cdecl _LinPageLock(ULONG HLinPgNum, ULONG nPages, ULONG flags);
+WORD __cdecl Get_VMM_Version(void);
+BOOL __cdecl Test_Sys_VM_Handle(HVM hVM);
 #ifdef __cplusplus
 }
 #endif
