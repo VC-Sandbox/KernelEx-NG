@@ -27,6 +27,11 @@
 
 class PEmanip;
 
+/* win95 port: VMM version of the running system (0x0400 = Windows 95, 0x040A = 98, 0x045A = ME), set by
+ * vxdmain.cpp before patching; selects the KERNEL32 patterns. */
+extern WORD kex_vmm_version;
+#define KEX_IS_WIN95 (kex_vmm_version < 0x040A)
+
 class Patch_kernel32 : public Patch
 {
 public:

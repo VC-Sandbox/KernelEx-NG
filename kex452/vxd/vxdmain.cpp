@@ -162,6 +162,7 @@ BOOL _stdcall VKernelEx_Begin_PM_App(HVM hVM)
 		return TRUE;
 
 	version = Get_VMM_Version();
+	kex_vmm_version = version; /* win95 port: selects the KERNEL32 patterns */
 
 	if (version >= 0x045A)
 		k32ptr = (void*) 0xBFF60000; //WINME
