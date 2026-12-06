@@ -467,6 +467,37 @@ fmap.cs, d3dnet.cs + d3dp.c (Direct3D 9 from .NET vs a Windows 98 program).
 Results: WPFSTEP 13/14, WPF 4/5 (window with animation/binding, XAML, layout, fonts), XPS 3/4, CORE20 25/25, WCF 6/6.
 Open: WindowsCodecs (WIC) for RenderTargetBitmap/encoders; LocalPrintServer "parameter is incorrect"; WF.
 
+## Build 149 - Java 7 / 8 / latest 8; junctions and symbolic links; critical-section speed
+
+Java (probes/java/JTest.java, 12 checks: files, NIO, threads, zip, time, charsets, sockets, HTTP, processes, memory,
+AWT/Swing): Java 7u80, 8u181 and 8u513 install from their offline setups and pass 12/12 (8u513 also started through
+the junction Java\latest\jre-1.8).
+
+- **Speed (ntcs_ext.c).** Ordinary (Windows 98 layout) critical sections were passed on through kex_prev_impl, a
+  by-name search of KernelEx's API tables, on every Enter/Leave since build 132. Looked up once now. Mypal (KEXPROF:
+  KERNEL32 heap + lstrcmpA, KERNELEX.DLL, kex_prev_impl hot): DOM 3042 -> 78 ms, canvas 2270 -> 68 ms, load 9 -> 0.5 s.
+- **Forwarder targets keep a reference (ntfacade_ext.c kex_FreeLibrary).** KernelEx resolves a forwarder to an
+  already loaded target with GetModuleHandleA (no reference). The 8u513 installer loads ucrtbase.dll itself and frees
+  it later: Windows 98 unloaded the CRT deploy.dll still used through its api-ms-win-crt forwarders (MSI 1722). Before
+  a module is freed, if another loaded module forwards to it, it gets the one reference NT's loader gives (once).
+- **Junctions / symbolic links (link_ext.c).** Empty folder/file + record (registry KexNG\Links + shared table
+  "KexNG.Links.1"). kexnt's file functions translate paths through links (CreateFile, attributes, FindFirst/Next,
+  Create/RemoveDirectory, Delete/Move/CopyFile, SetCurrentDirectory, change notifications, LoadLibrary, CreateProcess);
+  the link answers as on NT (reparse attribute/tag, FSCTL_GET/SET/DELETE_REPARSE_POINT, CreateSymbolicLink, removing
+  a link never touches its target). No link: one compare per call. probes/linktest.c: 42/42 (NT build), 9x build sees
+  plain folders. Java's MSIMaintainJunction runs inside msiexec (a 9x program): profile WIN98VER for *\MSI*.TMP maps
+  the link calls to kexver.dll jump thunks -> kexnt KexLink_*; a module built for 9x keeps its own functions
+  (return-address check; the service forwarders got the same check).
+- **Java rules (KEXSETUP).** KernelEx's stock *\JAVA.EXE / *\JAVAW.EXE = DCFG1 sort before more specific rules and
+  KernelEx resolves forwarders with the EXE's configuration: 8u513's ucrtbase forwarder (VerifyVersionInfoW, hidden in
+  Default mode) failed. Retargeted to WIN98VER (restored on uninstall); WIN98VER counts as a 9x profile in the gate.
+- **Also:** records-only NT services (svc_ext.c), msiexec command lines for Windows Installer 2.0 (msicompat_ext.c),
+  CryptBinaryToString/CryptStringToBinary (cryptstr_ext.c), SaferiIsExecutableFileType (8u513 awt.dll),
+  GetFinalPathNameByHandleA, crash log: C++ throws no longer use up the 24 full exception reports.
+- Known: Java Auto Updater MSI fails (not investigated); LoadLibraryEx(AS_DATAFILE) of an EXE returns error 11;
+  after a failed JRE install the MSI rollback showed a fatal exception 0D in 16-bit code (not seen once the install
+  succeeded).
+
 ## Build 148 - removing .NET 4.8 works (NT TEB->ReservedForOle)
 
 Removing 4.8 rolled back: aspnet_regiis -u ended with "The process was terminated due to an internal error in the .NET

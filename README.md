@@ -38,6 +38,8 @@ Windows 10 API level. It plugs into KernelEx as an extra *API library* (`kexnt.d
 - **Version profiles** (Windows 7 … Windows 11 / Server 2025) that you choose per program on the KernelEx tab.
 - **Fixes for KernelEx 4.5 behaviour** that modern programs trip over. Examples: shared file locks for SQLite,
   `SwitchToThread`, Unicode INI files, layered windows, file dialogs.
+- **NTFS junctions and symbolic links on FAT32** for programs built for NT (a translation layer; Windows 98 and
+  9x programs see an ordinary empty folder).
 - **Diagnostics built in:** a crash log, a hang dump, a sampling profiler and a test suite.
 - **No effect on Windows 98 programs.** A program built for Windows 9x (PE subsystem 4.x) is sent to the normal
   KernelEx/Windows 98 code. Only programs built for NT 5+, or given an NT profile, use the new layer.
@@ -58,6 +60,7 @@ The full story of how each part works, and why it was built that way, is in the 
 | .NET Framework 3.5 SP1 | Installs; console, LINQ, WinForms, WCF (HTTP and TCP), WPF (windows, XAML, bitmaps), XPS, printing queues (LocalPrintServer) and Workflow Foundation run |
 | .NET Framework 4.0 | Installs; console, LINQ/PLINQ/tasks, WinForms, WCF, WPF, XPS, WF 3/4 run |
 | .NET Framework 4.8 | Installs with Microsoft's offline installer (signatures verified, SHA-256 included) and runs the same programs |
+| Java 7, Java 8u181, Java 8u513 (build 149) | Install from Oracle's offline setups; files, NIO, threads, sockets, HTTP, processes and AWT/Swing run |
 
 This is a moving target; see `docs/wiki/10-Status-and-Limitations.md` and `new_stubs/ARCHITECTURE.md` for the current state.
 

@@ -30,6 +30,39 @@ State at build 131–132. For the per-build details, see `new_stubs/ARCHITECTURE
   software.
 - **64-bit programs.**
 
+## Known limitation: places where program code is rewritten
+
+KernelEx-NG's rule is to change Windows' answers, not the programs. Two older mechanisms break that rule. They
+are kept because no Windows-side alternative was found that keeps Windows 98 itself, 9x programs and DOS
+programs working. New code rewriting is added only when no Windows-side fix exists.
+
+- **NT PEB reads (`peb_ext.c`, see [Core Techniques](04-Core-Techniques.md)).** Modules built for NT 6+ read the
+  process environment block through `fs:[30h]`. On Windows 98 that slot points to the process database, which
+  Windows 98's own KERNEL32 and KernelEx also use, so it cannot be changed. Before such a module runs, each
+  `mov reg, fs:[30h]` is rewritten to a `call` of a helper that loads the address of an emulated Windows 10 PEB.
+  Scope: only modules built for NT 6 or later; Windows 98 programs are never scanned.
+- **NT TLS slots read straight from the thread block (`veh_ext.c`, `teb_tls_fix`).** NT keeps the first 64 TLS
+  slots inside the TEB at `fs:[0E10h + 4*i]` (and COM's data at `fs:[0F80h]`); Windows 98 keeps them in an array
+  that `fs:[2Ch]` points to. Programs (the .NET runtime) read the slots directly. When such a read faults, the
+  instruction is rewritten once into a call to a 14-byte thunk that reads the same slot from Windows 98's array.
+  Scope: only an instruction that has already faulted, only those two exact forms.
+
+Why not an NT-shaped thread block or PEB for everyone? Windows 98 and every 9x and DOS program rely on the
+Windows 98 layout of the same structures, so changing them would break Windows 98 itself.
+
+Not program patching (Windows-side changes only):
+- **msiexec command lines** from NT programs are rewritten for Windows Installer 2.0 when they are started (the
+  package path points to KernelEx-NG's converted copy; `/quiet`, `/passive`, `/norestart`, `/log`, `/package`,
+  `/uninstall` become their 2.0 forms). msiexec and the program are not modified.
+
+## Junctions and symbolic links on FAT32
+
+FAT32 cannot store reparse points. KernelEx-NG emulates NTFS junctions and symbolic links (build 149,
+`link_ext.c`): a link is an empty folder (or file) plus a record in `HKLM\Software\KernelEx\KexNG\Links`.
+Programs built for NT follow it (files, folders, LoadLibrary, CreateProcess, current folder) and see it as a
+reparse point. Limits: Explorer, Windows 9x programs and MS-DOS see only the empty folder; uninstalling KernelEx
+leaves the empty folders; at most 64 links.
+
 ## Known weak spots
 
 - **Memory.** 2 GB per process, a shared arena for everything shared, and slow paging. Modern browsers are heavy.

@@ -54,6 +54,14 @@ Explorer crash diagnosis (EXPLDBG) - independent of KernelEx-NG
   c) The log is appended after each crash. Run EXPLDBG.BAT again after each Windows start.
 
 Build history (most recent first)
+  Build 149 (2026-12-05): Java 7, Java 8u181 and the latest Java 8 (8u513) install and run (Java test 12/12 each).
+    Every program built for newer Windows is much faster again: since build 132 each lock/unlock of a critical
+    section searched KernelEx's function tables by name (Mypal: a page with 3000 text rows 3 s -> 0.08 s).
+    New: NTFS junctions and symbolic links on FAT32 for programs built for NT (Java's "latest\jre-1.8");
+    Explorer and Windows 9x programs see an empty folder. NT services are recorded (not run). msiexec command
+    lines from NT programs are converted for Windows Installer 2.0. A DLL that other DLLs still forward to is no
+    longer unloaded under them. CryptBinaryToString / CryptStringToBinary, SaferiIsExecutableFileType.
+
   Build 148 (2026-12-05): removing the .NET Framework 4.8 works: ASP.NET's registration tool no longer hits a fatal
     .NET runtime error (the runtime read NT-only per-thread COM data straight from the thread block). Reinstalling
     no longer freezes the whole PC during native image generation: two separate Windows 98 mappings of the same file
