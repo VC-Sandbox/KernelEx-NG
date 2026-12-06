@@ -26,6 +26,9 @@ PROC ExportFromOrdinalStatic_thunk(IMAGE_NT_HEADERS* PEh, WORD ordinal);
 PROC ExportFromNameStatic_thunk(IMAGE_NT_HEADERS* PEh, WORD hint, LPCSTR name);
 PROC ExportFromOrdinalDynamic_thunk(IMAGE_NT_HEADERS* PEh, WORD ordinal);
 PROC ExportFromNameDynamic_thunk(IMAGE_NT_HEADERS* PEh, WORD hint, LPCSTR name);
+/* win95 port: the 95 import loop keeps its ImplicitImports cursor at [ebp-48h] */
+PROC ExportFromOrdinalStatic95_thunk(IMAGE_NT_HEADERS* PEh, WORD ordinal);
+PROC ExportFromNameStatic95_thunk(IMAGE_NT_HEADERS* PEh, WORD hint, LPCSTR name);
 void SubSysCheck();
 extern BYTE mod_ext_ena;
 

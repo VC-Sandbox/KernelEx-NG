@@ -27,10 +27,7 @@
 
 long ProcessStorage::count;
 
-struct PDB_KEX : PDB98
-{
-	void* kex_storage;
-};
+/* win95 port: kex_storage follows the PDB, whose size differs - see k9xlayout.h */
 
 ProcessStorage::ProcessStorage()
 {
@@ -40,10 +37,10 @@ ProcessStorage::ProcessStorage()
 
 ProcessStorage* ProcessStorage::get_instance()
 {
-	PDB_KEX* pdb = (PDB_KEX*) *pppdbCur;
-	if (!pdb->kex_storage)
+	PDB98* pdb = *pppdbCur;
+	if (!pdb_kex_storage(pdb))
 		return create_instance();
-	return (ProcessStorage*) pdb->kex_storage;
+	return (ProcessStorage*) pdb_kex_storage(pdb);
 }
 
 void* ProcessStorage::get(int index)
@@ -74,22 +71,22 @@ int ProcessStorage::allocate()
 ProcessStorage* ProcessStorage::create_instance()
 {
 	ProcessStorage* ret;
-	PDB_KEX* pdb = (PDB_KEX*) *pppdbCur;
+	PDB98* pdb = *pppdbCur;
 
 	_EnterSysLevel(krnl32lock);
 	//double check - we might have been waiting on krnl32lock for create_instance
-	if (pdb->kex_storage)
+	if (pdb_kex_storage(pdb))
 	{
 		_LeaveSysLevel(krnl32lock);
-		return (ProcessStorage*) pdb->kex_storage;
+		return (ProcessStorage*) pdb_kex_storage(pdb);
 	}
 
-	pdb->kex_storage = HeapAlloc(_GetProcessHeap(), 0, sizeof(ProcessStorage));
+	pdb_kex_storage(pdb) = HeapAlloc(_GetProcessHeap(), 0, sizeof(ProcessStorage));
 	
-	ret = new (pdb->kex_storage) ProcessStorage();
+	ret = new (pdb_kex_storage(pdb)) ProcessStorage();
 	_LeaveSysLevel(krnl32lock);
 
-	DBGASSERT(pdb->kex_storage != NULL && ret != NULL);
+	DBGASSERT(pdb_kex_storage(pdb) != NULL && ret != NULL);
 
 	return ret;
 }

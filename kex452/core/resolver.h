@@ -23,6 +23,7 @@
 #define __RESOLVER_H
 
 #include "kstructs.h"
+#include "k9xlayout.h" /* win95 port */
 #include "apilib.h"
 
 /***** loader flags *****/
@@ -54,7 +55,7 @@ struct appsetting
 struct MODREF_KEX
 {
 	MODREF_KEX(PMODREF pmr) : mr(*pmr), 
-		as(*(appsetting*)(mr.ImplicitImports + mr.cImportedModules)) {}
+		as(*(appsetting*)(mr_implicit_imports(pmr) + mr.cImportedModules)) {} /* win95 port: list offset differs */
 	MODREF& mr;
 	appsetting& as;
 };

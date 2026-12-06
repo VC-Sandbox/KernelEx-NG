@@ -38,6 +38,7 @@ extern "C" int snprintf(char*, size_t, const char*, ...);
 #endif
 
 static bool is_winme;
+bool is_win95; /* win95 port: see k9xlayout.h */
 HINSTANCE hInstance;
 
 IMTE*** volatile ppmteModTable = NULL;
@@ -175,7 +176,7 @@ MODREF* MRfromCallerAddr(DWORD addr)
 	PDB98* ppdbCur = *pppdbCur;
 	IMTE** pmteModTable = *ppmteModTable;
 
-	mr = ppdbCur->pExeMODREF;
+	mr = pdb_exe_modref(ppdbCur);
 	if (mr)
 	{
 		IMTE* imte = pmteModTable[mr->mteIndex];
@@ -205,7 +206,7 @@ HANDLE _OpenThread(DWORD dwDesiredAccess, BOOL bInheritHandle, DWORD dwThreadId)
 {
 	HANDLE ret;
 	TDB98* tdb = TIDtoTDB(dwThreadId);
-	if (!tdb || tdb->Type != WIN98_K32OBJ_THREAD)
+	if (!tdb || tdb->Type != (is_win95 ? 6 : WIN98_K32OBJ_THREAD)) /* win95 port: 95 thread type is 6 */
 	{
 		SetLastError(ERROR_INVALID_PARAMETER);
 		return NULL;
@@ -227,7 +228,7 @@ HANDLE _GetProcessHeap()
 	if (!hp)
 	{
 		PDB98* pdb = *pppdbCur;
-		IMAGE_NT_HEADERS* nth = (*ppmteModTable)[pdb->pExeMODREF->mteIndex]->pNTHdr;
+		IMAGE_NT_HEADERS* nth = (*ppmteModTable)[pdb_exe_modref(pdb)->mteIndex]->pNTHdr;
 		//create new default heap
 		hp = pdb->DefaultHeap = HeapCreate(0, nth->OptionalHeader.SizeOfHeapCommit, 0);
 		//this will prevent the system from creating another default heap
@@ -333,6 +334,12 @@ static TIDtoTDB_t find_TIDtoTDB()
 	static const char* pat_name = _D("TIDtoTDB");
 	static const short pat[] = {0x89,-1,0xFF,0x75,0xFC,0xFF,0x77,0x14,0xE8,-2,-2,-2,-2,0x50};
 	static const int pat_len = sizeof(pat) / sizeof(short);
+	/* win95 port: KERNEL32 4.00.950-1111 - no such call site; match the function itself: a TID is XORed with
+	 * the obfuscator, the block must be >= 1D4h bytes (TDB size) and of type 6 (thread) */
+	static const short pat95[] = {-2,0x3D,-1,-1,-1,-1,0x00,0x56,0x74,-1,0x8B,0x74,0x24,0x08,0xA1,-1,-1,-1,-1,
+		0x33,0x35,-1,-1,-1,-1,0x56,0x6A,0x00,0x50,0xE8,-1,-1,-1,-1,0x3D,0xD4,0x01,0x00,0x00,0x72,-1,0x8B,0xC6,
+		0x83,0x3E,0x06,0x74,-1,0x6A,0x57,0xE8,-1,-1,-1,-1,0x33,0xC0,0x5E,0xC2,0x04,0x00};
+	static const int pat95_len = sizeof(pat95) / sizeof(short);
 	static const char* sec_name = ".text";
 	
 	TIDtoTDB_t ret;
@@ -340,11 +347,12 @@ static TIDtoTDB_t find_TIDtoTDB()
 	if (!pe.HasTarget())
 		return NULL;
 
-	DWORD* res = find_unique_pattern(pe.GetSectionByName(sec_name), pe.GetSectionSize(sec_name), pat, pat_len, pat_name);
+	DWORD* res = find_unique_pattern(pe.GetSectionByName(sec_name), pe.GetSectionSize(sec_name),
+			is_win95 ? pat95 : pat, is_win95 ? pat95_len : pat_len, pat_name);
 	if (!res)
 		return NULL;
 
-	ret = (TIDtoTDB_t)decode_calljmp(res);
+	ret = is_win95 ? (TIDtoTDB_t)res : (TIDtoTDB_t)decode_calljmp(res);
 	DBGPRINTF(("%s @ 0x%08x\n", pat_name, ret));
 	return ret;
 }
@@ -354,6 +362,10 @@ static MRLoadTree_t find_MRLoadTree()
 	static const char* pat_name = _D("MRLoadTree");
 	static const short pat[] = {0x33,0xF6,0xE8,-1,-1,-1,-1,0x39,0x35,-1,-1,-1,-1,0x74,0x11,0xA1,-1,-1,-1,-1,0x50,0xE8,-1,-1,-1,-1,0x89,0x35,-1,-1,-1,-1,0xFF,0x74,0x24,0x14,0xE8,-2,-2,-2,-2,0x8B,0xF0,0x85,0xF6};
 	static const int pat_len = sizeof(pat) / sizeof(short);
+	/* win95 port: KERNEL32 4.00.950-1111 - the call in LoadLibraryEx's path takes the name from edi and reads
+	 * the returned MODREF's mteIndex */
+	static const short pat95[] = {0x8B,0x7C,0x24,0x18,0x57,0xE8,-2,-2,-2,-2,0x8B,0xF0,0x85,0xF6,0x74,-1,0x66,0x8B,0x46,0x10};
+	static const int pat95_len = sizeof(pat95) / sizeof(short);
 	static const char* sec_name = ".text";
 
 	MRLoadTree_t ret;
@@ -361,7 +373,8 @@ static MRLoadTree_t find_MRLoadTree()
 	if (!pe.HasTarget())
 		return NULL;
 
-	DWORD* res = find_unique_pattern(pe.GetSectionByName(sec_name), pe.GetSectionSize(sec_name), pat, pat_len, pat_name);
+	DWORD* res = find_unique_pattern(pe.GetSectionByName(sec_name), pe.GetSectionSize(sec_name),
+			is_win95 ? pat95 : pat, is_win95 ? pat95_len : pat_len, pat_name);
 	if (!res)
 		return NULL;
 
@@ -413,10 +426,15 @@ static AllocHandle_t find_AllocHandle()
 	static const char* pat_name = _D("AllocHandle");
 	static const short pat[] = {0x83,0xD1,0xFF,0x81,0xE2,0xFF,0x0F,0x1F,0x00,0x81,0xE1,0x00,0x00,0x00,0x80,0x0B,0xCA,0x8B,0x15,-1,-1,-1,-1,0x51,0x50,0xFF,0x32,0xE8,-2,-2,-2,-2};
 	static const int pat_len = sizeof(pat) / sizeof(short);
+	/* win95 port: KERNEL32 4.00.950-1111 - OpenProcess masks the access with 1FFFBFh and sets 40h */
+	static const short pat95[] = {0x81,0xE2,0xBF,0xFF,0x1F,0x00,0x81,0xE1,0x00,0x00,0x00,0x80,0x0B,0xCA,0x8B,0x15,-1,-1,-1,-1,
+		0x80,0xC9,0x40,0x51,0x50,0xFF,0x32,0xE8,-2,-2,-2,-2};
+	static const int pat95_len = sizeof(pat95) / sizeof(short);
 	
 	AllocHandle_t ret;
 	
-	DWORD* res = find_unique_pattern((void*) iGetProcAddress(h_kernel32, "OpenProcess"), 0x80, pat, pat_len, pat_name);
+	DWORD* res = find_unique_pattern((void*) iGetProcAddress(h_kernel32, "OpenProcess"), 0x80,
+			is_win95 ? pat95 : pat, is_win95 ? pat95_len : pat_len, pat_name);
 	if (!res)
 		return NULL;
 
@@ -472,6 +490,7 @@ int internals_init()
 {
 	DBGPRINTF(("KernelEx loaded @ %08x\n", hInstance));
 	DBGPRINTF(("internals_init()\n"));
+	is_win95 = (LOBYTE(LOWORD(GetVersion())) == 4 && HIBYTE(LOWORD(GetVersion())) == 0); /* win95 port */
 	h_kernel32 = GetModuleHandle("kernel32");
 	ppmteModTable = find_mod_table();
 	MRFromHLib = find_MRFromHLib();

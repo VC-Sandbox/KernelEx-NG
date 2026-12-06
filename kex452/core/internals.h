@@ -23,6 +23,7 @@
 #define __INTERNALS_H
 
 #include "kstructs.h"
+#include "k9xlayout.h" /* win95 port */
 #include "sharedmem.h"
 #include "sstring.hpp"
 #include "resource.h"

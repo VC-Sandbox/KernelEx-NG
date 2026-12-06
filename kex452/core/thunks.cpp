@@ -65,6 +65,46 @@ __asm {
 	}
 }
 
+__declspec(naked) 
+PROC ExportFromOrdinalStatic95_thunk(IMAGE_NT_HEADERS* PEh, WORD ordinal)
+{
+__asm {
+	mov eax, [ebp-48h] //win95 port: cursor into the importer's ImplicitImports, KERNEL32 4.00.950-1111
+	mov ecx, [eax]
+	mov ax, [ecx+10h]
+	movzx eax, ax
+	mov edx, ppmteModTable
+	mov edx, [edx]
+	mov eax, [edx+4*eax]
+	push eax //target IMTE
+	push dword ptr [esp+4] //return address
+	mov eax, [ebp+8]
+	mov [esp+8], eax //caller MODREF
+	mov dword ptr [esp+12], 1
+	jmp ExportFromOrdinal
+	}
+}
+
+__declspec(naked) 
+PROC ExportFromNameStatic95_thunk(IMAGE_NT_HEADERS* PEh, WORD hint, LPCSTR name)
+{
+__asm {
+	mov eax, [ebp-48h] //win95 port: cursor into the importer's ImplicitImports, KERNEL32 4.00.950-1111
+	mov ecx, [eax]
+	mov ax, [ecx+10h]
+	movzx eax, ax
+	mov edx, ppmteModTable
+	mov edx, [edx]
+	mov eax, [edx+4*eax]
+	push eax //target IMTE
+	push dword ptr [esp+4] //return address
+	mov eax, [ebp+8]
+	mov [esp+8], eax //caller MODREF
+	mov dword ptr [esp+12], 1
+	jmp ExportFromName
+	}
+}
+
 /* stack on entry:
  * ret_addr
  * PEh

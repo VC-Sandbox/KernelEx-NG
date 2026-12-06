@@ -54,8 +54,8 @@ static bool get_config(MODREF* moduleMR, config_params& cp)
 	IMTE** pmteModTable = *ppmteModTable;
 	PDB98* ppdbCur = *pppdbCur;
 	volatile MODREF_KEX module(moduleMR);
-	DBGASSERT(ppdbCur->pExeMODREF != NULL);
-	MODREF_KEX process(ppdbCur->pExeMODREF);
+	DBGASSERT(pdb_exe_modref(ppdbCur) != NULL);
+	MODREF_KEX process(pdb_exe_modref(ppdbCur));
 
 	//shared modules should use standard api
 	if (IS_SHARED(pmteModTable[module.mr.mteIndex]->baseAddress))
@@ -82,7 +82,7 @@ static bool get_config(MODREF* moduleMR, config_params& cp)
 			if (ppdbParent && !(ppdbParent->Flags & (fTerminated | fTerminating | 
 					  fNearlyTerminating | fDosProcess | fWin16Process)))
 			{
-				MODREF_KEX parent(ppdbParent->pExeMODREF);
+				MODREF_KEX parent(pdb_exe_modref(ppdbParent));
 
 				//...unless parent disallows us to inherit them
 				if ((parent.as.flags & LDR_VALID_FLAG) && !(parent.as.flags & LDR_NO_INHERIT))
@@ -495,7 +495,7 @@ PROC WINAPI ExportFromOrdinal(IMTE_KEX* target, MODREF* caller, BOOL is_static, 
 	
 	//if caller is unknown - assume it is process's exe
 	if (!caller)
-		caller = (*pppdbCur)->pExeMODREF;
+		caller = pdb_exe_modref((*pppdbCur));
 	
 	config_params cp;
 	if (get_config(caller, cp))
@@ -553,7 +553,7 @@ PROC WINAPI ExportFromName(IMTE_KEX* target, MODREF* caller, BOOL is_static, WOR
 
 	//if caller is unknown - assume it is process's exe
 	if (!caller)
-		caller = (*pppdbCur)->pExeMODREF;
+		caller = pdb_exe_modref((*pppdbCur));
 
 	config_params cp;
 	if (get_config(caller, cp))
@@ -601,7 +601,7 @@ PROC WINAPI ExportFromName(IMTE_KEX* target, MODREF* caller, BOOL is_static, WOR
 bool are_extensions_enabled()
 {
 	config_params cp;
-	MODREF* exe = (*pppdbCur)->pExeMODREF;
+	MODREF* exe = pdb_exe_modref((*pppdbCur));
 	DBGASSERT(exe != NULL);
 	return get_config(exe, cp);
 }
@@ -619,7 +619,7 @@ bool are_extensions_enabled_module(const char* path)
 	{
 		//...no entry? try process exe settings...
 		PDB98* ppdbCur = *pppdbCur;
-		MODREF* exe = ppdbCur->pExeMODREF;
+		MODREF* exe = pdb_exe_modref(ppdbCur);
 
 		if (exe != NULL)
 		{
@@ -637,7 +637,7 @@ bool are_extensions_enabled_module(const char* path)
 			if (ppdbParent && !(ppdbParent->Flags & (fTerminated | fTerminating | 
 					fNearlyTerminating | fDosProcess | fWin16Process)))
 			{
-				MODREF_KEX parent(ppdbParent->pExeMODREF);
+				MODREF_KEX parent(pdb_exe_modref(ppdbParent));
 
 				//...unless parent disallows us to inherit
 				if ((parent.as.flags & LDR_VALID_FLAG) && !(parent.as.flags & LDR_NO_INHERIT))
@@ -671,7 +671,7 @@ static BOOL WINAPI IsKnownKexDLL(char* name, const char* ext)
 	if (ext && strcmp(ext, "DLL") != 0)
 		return FALSE;
 	
-	if ((*pppdbCur)->pExeMODREF == NULL)
+	if (pdb_exe_modref((*pppdbCur)) == NULL)
 		return FALSE;
 	
 	if (are_extensions_enabled())
@@ -832,7 +832,7 @@ void dump_imtes(void)
 				printf("\t%02x %-7s %-12s\n", 
 					kmr.as.flags,
 					kmr.as.conf ? kmr.as.conf->get_name() : "none",
-					pmteModTable[mr->ppdb->pExeMODREF->mteIndex]->pszModName);
+					pmteModTable[pdb_exe_modref(mr->ppdb)->mteIndex]->pszModName);
 			}
 
 			total++;
@@ -902,9 +902,11 @@ void resolver_hook()
 {
 	DBGPRINTF(("resolver_hook()\n"));
 	old_jtab[JTAB_EFO_DYN] = InterlockedExchange(jtab + JTAB_EFO_DYN, (LONG) ExportFromOrdinalDynamic_thunk);
-	old_jtab[JTAB_EFO_STA] = InterlockedExchange(jtab + JTAB_EFO_STA, (LONG) ExportFromOrdinalStatic_thunk);
+	old_jtab[JTAB_EFO_STA] = InterlockedExchange(jtab + JTAB_EFO_STA, is_win95 /* win95 port */
+			? (LONG) ExportFromOrdinalStatic95_thunk : (LONG) ExportFromOrdinalStatic_thunk);
 	old_jtab[JTAB_EFN_DYN] = InterlockedExchange(jtab + JTAB_EFN_DYN, (LONG) ExportFromNameDynamic_thunk);
-	old_jtab[JTAB_EFN_STA] = InterlockedExchange(jtab + JTAB_EFN_STA, (LONG) ExportFromNameStatic_thunk);
+	old_jtab[JTAB_EFN_STA] = InterlockedExchange(jtab + JTAB_EFN_STA, is_win95 /* win95 port */
+			? (LONG) ExportFromNameStatic95_thunk : (LONG) ExportFromNameStatic_thunk);
 	old_jtab[JTAB_KNO_DLL] = InterlockedExchange(jtab + JTAB_KNO_DLL, (LONG) IsKnownKexDLL);
 	old_jtab[JTAB_FLD_TRN] = InterlockedExchange(jtab + JTAB_FLD_TRN, (LONG) KexLoadTreeNotify);
 	old_jtab[JTAB_SYS_CHK] = InterlockedExchange(jtab + JTAB_SYS_CHK, (LONG) SubSysCheck);

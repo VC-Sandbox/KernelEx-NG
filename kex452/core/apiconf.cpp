@@ -240,7 +240,8 @@ bool ApiConfiguration::merge(const ApiLibrary* apilib)
 						sfirst++;
 				}
 
-				break;
+				/* win95 port: no break - an api library may give more than one table for a module (kexbases adds
+				 * its Windows 95 tables after the main ones); they are merged in order. One table each on 98/ME. */
 			}
 			psrc++;
 		}
