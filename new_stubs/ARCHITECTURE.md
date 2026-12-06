@@ -467,6 +467,30 @@ fmap.cs, d3dnet.cs + d3dp.c (Direct3D 9 from .NET vs a Windows 98 program).
 Results: WPFSTEP 13/14, WPF 4/5 (window with animation/binding, XAML, layout, fonts), XPS 3/4, CORE20 25/25, WCF 6/6.
 Open: WindowsCodecs (WIC) for RenderTargetBitmap/encoders; LocalPrintServer "parameter is incorrect"; WF.
 
+## Build 154 - regressions of builds 150-153 fixed (Mypal start, MSLU in Windows 9x programs)
+
+1. Thread stacks (mem_ext.c kex_stack_usable_base). Build 150 reports a thread's own stack from its usable start
+   (Windows 98 ends a stack 0x12000 above its AllocationBase). Mypal 29 reserves exactly 1 MB; Windows 98 makes that
+   region 0x110000, the usable part was 0xFE000, and Mozilla's GetWindowsStackSize
+   (MOZ_RELEASE_ASSERT(stackSize >= 1 MB)) stopped Mypal at start: "Couldn't load XPCOM", then "exception 03H in module
+   XUL.DLL" (int3 at XUL+4bdff3, ECX -> the assert text; VirtualQuery's MEMORY_BASIC_INFORMATION on the stack showed
+   AllocationBase 006c2000 = 006b0000 + 0x12000, StackBase 007c0000). The reported base is now at most StackBase - 1 MB
+   when the region holds 1 MB: Mozilla's JS limit (base + 40 KB) still ends 0x8000 above the last usable byte. Measured:
+   Mypal starts, BENCH.HTM runs, a deep-recursion page ends in InternalError (depth 53627) and Mypal stays up. Stacks
+   with more room (Pale Moon 35) keep the full correction.
+2. MSLU in Windows 9x programs (gate_ext.c g9_GetProcAddress). Build 152 published LdrUnloadDll under NTDLL. In a
+   Windows 9x program the gate hands GetProcAddress to KernelEx's resolver, whose configurations contain kexnt's NTDLL
+   functions; MSLU takes a found LdrUnloadDll as "running on NT" and forwarded its W calls (unicows!wsprintfW ->
+   USER32!wsprintfW) back into itself: Mypal's setup "caused a stack fault in module UNICOWS.DLL". Build 152's MSLU rule
+   (ntfacade_ext.c kex_ntdll9x_gpa) covered modern programs only; the 9x gate now runs GetProcAddress through it too. The
+   gate enters KernelEx's GetProcAddress by a jump with the caller's frame unchanged - KernelEx picks the API
+   configuration from the caller's return address (a C wrapper made kexnt the caller). Measured: Mypal's setup shows
+   its own "requires Windows XP" message, as with build 151.
+Results on a clean Windows 98 SE with build 154: .NET 3.5 SP1 setup exit 0 (no error windows in per-minute screenshots),
+suite CORE20 24/1 (RSA), NET35 10, WF 3, WCF 6, WPF 5, XPS 4, WINFORMS 2; kextest 849/0. The WINOLDAP general
+protection fault a user saw in the interactive .NET 3.5 setup with build 153 did not occur in the quiet setup; its cause
+is not proven.
+
 ## Build 153 - .NET 4.8 keeps its mscoree.dll
 
 On Windows 7+ the .NET 4 shim SYSTEM32\mscoree.dll is part of Windows; the 4.8 setup (run with the Windows 7 profile)

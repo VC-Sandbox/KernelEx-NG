@@ -57,6 +57,11 @@ Explorer crash diagnosis (EXPLDBG) - independent of KernelEx-NG
   c) The log is appended after each crash. Run EXPLDBG.BAT again after each Windows start.
 
 Build history (most recent first)
+  Build 154 (2026-12-06): fixes two regressions. Mypal (and other Mozilla browsers with a 1 MB stack) stopped at start
+    with "Couldn't load XPCOM" and an illegal operation in XUL.DLL since build 150: KernelEx-NG reported a stack a few
+    KB smaller than 1 MB, which Mozilla refuses. Since build 152, installers and other Windows 9x programs that use
+    Microsoft's Layer for Unicode (UNICOWS.DLL) could die with "stack fault in module UNICOWS.DLL" (Mypal's setup).
+
   Build 153 (2026-12-06): .NET Framework 4.8 works on Windows 98 when .NET 4.0 is installed first. Windows 7 and later
     have the .NET 4 start-up file mscoree.dll built in, so the 4.8 setup never installs it; on Windows 98 it comes with
     .NET 4.0. Upgrading 4.0 to 4.8 used to delete it (no .NET program started any more); KEXSETUP now registers it as
