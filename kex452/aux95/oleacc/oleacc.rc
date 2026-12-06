@@ -1,0 +1,2 @@
+/* KernelEx - Windows 95 port (GPL v2): the IAccessible type library (built from oleacc.idl) */
+1 TYPELIB "oleacc.tlb"

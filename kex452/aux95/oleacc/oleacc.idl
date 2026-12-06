@@ -1,0 +1,57 @@
+/*
+ *  KernelEx - Windows 95 port (GPL v2)
+ *
+ *  The type library of OLEACC.DLL for Windows 95 (built with widl into oleacc.tlb, a TYPELIB resource of the
+ *  DLL): the IAccessible interface as Microsoft Active Accessibility documents it. Registered, it lets COM's
+ *  universal marshaler carry IAccessible between processes (LresultFromObject / ObjectFromLresult) and lets
+ *  IDispatch clients call it.
+ */
+import "oaidl.idl";
+
+[
+	uuid(1ea4dbf0-3c3b-11cf-810c-00aa00389b71),
+	version(1.1),
+	helpstring("Microsoft Active Accessibility")
+]
+library Accessibility
+{
+	importlib("stdole2.tlb");
+
+	[
+		object,
+		uuid(618736e0-3c3d-11cf-810c-00aa00389b71),
+		hidden,
+		dual,
+		oleautomation
+	]
+	interface IAccessible : IDispatch
+	{
+		[id(-5000), propget, hidden] HRESULT accParent([out, retval] IDispatch** ppdispParent);
+		[id(-5001), propget, hidden] HRESULT accChildCount([out, retval] long* pcountChildren);
+		[id(-5002), propget, hidden] HRESULT accChild([in] VARIANT varChild, [out, retval] IDispatch** ppdispChild);
+		[id(-5003), propget, hidden] HRESULT accName([in, optional] VARIANT varChild, [out, retval] BSTR* pszName);
+		[id(-5004), propget, hidden] HRESULT accValue([in, optional] VARIANT varChild, [out, retval] BSTR* pszValue);
+		[id(-5005), propget, hidden] HRESULT accDescription([in, optional] VARIANT varChild,
+				[out, retval] BSTR* pszDescription);
+		[id(-5006), propget, hidden] HRESULT accRole([in, optional] VARIANT varChild, [out, retval] VARIANT* pvarRole);
+		[id(-5007), propget, hidden] HRESULT accState([in, optional] VARIANT varChild, [out, retval] VARIANT* pvarState);
+		[id(-5008), propget, hidden] HRESULT accHelp([in, optional] VARIANT varChild, [out, retval] BSTR* pszHelp);
+		[id(-5009), propget, hidden] HRESULT accHelpTopic([out] BSTR* pszHelpFile, [in, optional] VARIANT varChild,
+				[out, retval] long* pidTopic);
+		[id(-5010), propget, hidden] HRESULT accKeyboardShortcut([in, optional] VARIANT varChild,
+				[out, retval] BSTR* pszKeyboardShortcut);
+		[id(-5011), propget, hidden] HRESULT accFocus([out, retval] VARIANT* pvarChild);
+		[id(-5012), propget, hidden] HRESULT accSelection([out, retval] VARIANT* pvarChildren);
+		[id(-5013), propget, hidden] HRESULT accDefaultAction([in, optional] VARIANT varChild,
+				[out, retval] BSTR* pszDefaultAction);
+		[id(-5014), hidden] HRESULT accSelect([in] long flagsSelect, [in, optional] VARIANT varChild);
+		[id(-5015), hidden] HRESULT accLocation([out] long* pxLeft, [out] long* pyTop, [out] long* pcxWidth,
+				[out] long* pcyHeight, [in, optional] VARIANT varChild);
+		[id(-5016), hidden] HRESULT accNavigate([in] long navDir, [in, optional] VARIANT varStart,
+				[out, retval] VARIANT* pvarEndUpAt);
+		[id(-5017), hidden] HRESULT accHitTest([in] long xLeft, [in] long yTop, [out, retval] VARIANT* pvarChild);
+		[id(-5018), hidden] HRESULT accDoDefaultAction([in, optional] VARIANT varChild);
+		[id(-5003), propput, hidden] HRESULT accName([in, optional] VARIANT varChild, [in] BSTR szName);
+		[id(-5004), propput, hidden] HRESULT accValue([in, optional] VARIANT varChild, [in] BSTR szValue);
+	};
+};

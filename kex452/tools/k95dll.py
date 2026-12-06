@@ -3,7 +3,8 @@
 lacks, built by KernelEx for Windows 95 (aux95/, installed in the KernelEx folder, listed under KnownDLLs95).
 
 Every function Windows 98's DLL exports gets an export with the same name and ordinal:
-  * a function implemented in IMPL.c (declared "X95 <type> WINAPI x95_Name(...)")      -> that function
+  * a function implemented in IMPL.c (declared "X95 <type> WINAPI x95_Name(...)", or
+    "X95 <type> __cdecl x95_Name(...)" for the cdecl ones)                             -> that function
   * data implemented in IMPL.c (declared "X95DATA <type> x95_Name")                     -> that data
   * any other with an argument count in the llvm-mingw import library                    -> a stub that fails the
     way the DLL reports errors (see FAIL below) and cleans the right number of bytes off the stack
@@ -23,6 +24,7 @@ FAIL = {
     'IPHLPAPI': ('50', None),                          # ERROR_NOT_SUPPORTED
     'SETUPAPI': ('0', 'ERROR_CALL_NOT_IMPLEMENTED'),
     'SHFOLDER': ('0x80004001', None),
+    'CABINET':  ('0x80004001', None),                  # E_NOTIMPL (Extract, DeleteExtractedFiles)
 }
 OVERRIDE = {
     'HID': [(r'^HidP_', '0xC0110020', None)],          # HIDP_STATUS_NOT_IMPLEMENTED
@@ -62,7 +64,7 @@ def main():
     impl, data = set(), set()
     for f in sys.argv[4:]:
         txt = open(f).read()
-        impl |= set(re.findall(r'X95\s+[\w\s\*]+?WINAPI\s+x95_(\w+)\s*\(', txt))
+        impl |= set(re.findall(r'X95\s+[\w\s\*]+?(?:WINAPI|__cdecl)\s+x95_(\w+)\s*\(', txt))
         data |= set(re.findall(r'X95DATA\s+[\w\s\*]+?\bx95_(\w+)', txt))
     impl |= data
     exports = pe_exports(dll98)
