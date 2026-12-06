@@ -80,22 +80,42 @@ one behaviour.
 | DLL | What Windows 95 gets |
 |---|---|
 | KERNEL32 | calendars (GetCalendarInfoA answers only the two-digit-year limit, as 98), EnumCalendarInfoExA, EnumDateFormatsExA, write watching (VirtualAlloc `MEM_WRITE_WATCH`; GetWriteWatch reports the committed pages of a watched region - a superset), RequestDeviceWakeup (FALSE as 98), plus the `common/k95imp.c` functions |
-| USER32 | GetTitleBarInfo, GetScrollBarInfo, GetMenuBarInfo, Get/SetMenuInfo (stored; 95 does not draw MNS_ styles), EndMenu, GetComboBoxInfo, GetListBoxInfo, GetWindowModuleFileNameW, Register/UnregisterDeviceNotification |
+| USER32 | GetTitleBarInfo, GetScrollBarInfo, GetMenuBarInfo, Get/SetMenuInfo (stored; MNS_NOTIFYBYPOS menus send WM_MENUCOMMAND with 98's parameters; other MNS_ styles are not drawn), EndMenu, GetComboBoxInfo, GetListBoxInfo, GetWindowModuleFileNameW, Register/UnregisterDeviceNotification, GetClipboardSequenceNumber (a clipboard viewer in KernelEx core counts the changes), BlockInput (a journal playback hook makes Windows ignore keyboard and mouse until BlockInput(FALSE) or the blocking thread ends; Ctrl+Alt+Del still cancels it, as on 98) |
 | ADVAPI32 | CryptEnumProviders, CryptEnumProviderTypes, CryptGet/SetDefaultProvider, CryptContextAddRef (CryptReleaseContext replaced on 95) |
 | SHELL32 4.72 | the `*_RunDLLA/W` entries, SHExitWindowsEx, SHGetPathFromIDListW, SHGetNewLinkInfo (95's ordinal 179), DllGetVersion (95's real 4.00), SHQueryRecycleBin, SHEmptyRecycleBin (4.00's own command 141; without confirmation the bin is emptied directly), SHGetSettings; SHGetDataFromIDListW is E_NOTIMPL as on 98 |
 | COMCTL32 | FlatSB_* on the standard scroll bars, Init/GetMUILanguage, ImageList_Duplicate, ImageList_DrawIndirect |
 | SHLWAPI 5.0 | all 137 functions IE 5 added to 95's SHLWAPI 4.70: strings, wnsprintf (own wide formatter), paths, colours, SHReg*US*, key helpers, registry and file streams, the Url* family, HashData/UrlHash (98's permutation table, measured), AssocQueryString/Key |
 | IMM32, RASAPI32 | ImmAssociateContextEx & co. (FALSE without an IME, as 98), RasConnectionNotification (a watcher thread) |
 
-Not possible on 95: **fibers** - Windows 95 keeps the per-thread list of free LDT selectors for 16-bit thunks at
-TIB+10h, where programs read the current fiber (seen in 95's KERNEL32 thunk code); GetClipboardSequenceNumber,
-BlockInput and a few internal USER/GDI functions stay failing stubs. The generated `k95_apilist.c` lists every
-function and what it is.
+Not possible on 95:
+- **fibers** - Windows 95 keeps the per-thread list of free LDT selectors for 16-bit thunks at TIB+10h, where
+  programs read the current fiber (17 places in 95's KERNEL32 use it; 98 moved the list to TIB+34h). The 95 TIB
+  ends at 33h (FS limit), and TIB+34h..3Fh are the thread's flags, exit code and selector, so there is no free
+  slot to move the list to. ConvertThreadToFiber & co. stay failing stubs - better than corrupting thunks.
+- **exact write watching** - GetWriteWatch reports every committed page of a watched region (a superset, which
+  callers handle); tracking real writes needs a page-fault hook in the VxD.
+- a few internal USER/GDI functions stay failing stubs, as do device features without drivers (HID devices,
+  ACPI power states). The generated `k95_apilist.c` lists every function and what it is.
 
 **DLLs Windows 95 does not have** (`aux95/`, built by `Makefile.clang`): SHFOLDER (SHGetFolderPath), SENSAPI,
 POWRPROF (APM standby, no schemes), IPHLPAPI (the TCP/IP tables from 95's MSTCP through WsControl, as 98's
-IPHLPAPI asks for them), HID, OLEACC, CFGMGR32, SETUPAPI. Exports keep Windows 98's names and ordinals; what is
-not implemented fails cleanly (`tools/k95dll.py` generates those stubs). Core loads them from the KernelEx folder
+IPHLPAPI asks for them; DHCP data from the VxD's registry), HID (no devices), and:
+- CFGMGR32 - the device tree from Configuration Manager's dynamic registry (`HKEY_DYN_DATA\Config Manager\Enum`),
+  device properties from `HKLM\Enum`, class GUIDs from a table (95 has none in the registry);
+- SETUPAPI - device information sets over that tree (SetupDiGetClassDevs, ...Enum/Get/SetDeviceRegistryProperty,
+  class keys) and INF files (SetupOpenInfFile & the Setup*Line/Field functions, with 98's parsing quirks);
+- CABINET - FDI extracts none/MSZIP/LZX cabinets and cabinet sets, FCI makes cabinets (none or MSZIP; LZX and
+  Quantum requests are written as MSZIP). The decoders are checked on the build machine (`tools/cabtest.c`):
+  all 6949 files of the Windows 98 SE CD cabinets come out byte-identical to 7-Zip's extraction;
+- OLEACC - Active Accessibility: the standard objects of windows, their frame parts and the common controls
+  (names from labels, mnemonics, roles, states, values, default actions, locations, children, focus, hit tests),
+  AccessibleObjectFromWindow/Point/Event, AccessibleChildren, and LresultFromObject/ObjectFromLresult through
+  COM marshaling, also between processes (IAccessible's type library, built from `aux95/oleacc/oleacc.idl` with
+  widl, is a resource of the DLL and registered on first use). Windows 95 sends no WinEvents, so clients that
+  wait for events get none.
+
+Exports keep Windows 98's names and ordinals; what is not implemented fails cleanly (`tools/k95dll.py` generates
+those stubs). Core loads them from the KernelEx folder
 for names listed under `HKLM\Software\KernelEx\KnownDLLs95` (`aux95/knowndlls95.reg`) - on 95 only, and only
 while the system has no DLL of that name, so a real one installed later (e.g. by Internet Explorer 5) wins.
 Components Microsoft shipped as updates for Windows 95 (Internet Explorer 5.x, DirectX, Windows Installer, MDAC,
@@ -118,7 +138,7 @@ GetAncestor, the monitor API, SHGetFolderPath) through static imports:
 
 The two failures are Unicode window text with characters the ANSI code page cannot hold - a Windows 9x limit.
 
-The Windows 98 API level is measured with four more programs, each run on stock Windows 98 SE and on Windows 95
+The Windows 98 API level is measured with more programs, each run on stock Windows 98 SE and on Windows 95
 with this build:
 
 | Test | Windows 98 SE (Microsoft's code) | Windows 95 + this build |
@@ -127,6 +147,10 @@ with this build:
 | `verify/k98shlw.c` (SHLWAPI 5.0, ~800 results) | reference | the same lines except each machine's file associations |
 | `verify/k98aux.c` (the DLLs 95 lacks) | all load | all load (KernelEx's aux95 DLLs) |
 | `verify/k98iph.c` (IPHLPAPI) | reference | the same tables and parameters; interface numbers are each stack's own |
+| `verify/k98ui.c` (clipboard sequence, BlockInput, MNS_NOTIFYBYPOS) | reference | the same behaviour (window handles differ) |
+| `verify/k98dev.c` (CFGMGR32, SETUPAPI) | reference | INF results identical; the devices are each machine's own |
+| `verify/k98cab.c` (CABINET: CD cabinet sets, every FDI notification, FCI) | reference (5.00.2147) | identical except the module address and how often FCI's progress callback is called |
+| `verify/k98acc.c` (OLEACC: texts, standard objects of 11 control types, WM_GETOBJECT in and between processes) | reference (4.02.2209) | identical |
 
 Windows 98 SE with this build gives exactly the stock 98 results in all of them, and kextest 566/44 as stock.
 

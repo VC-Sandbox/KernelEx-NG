@@ -20,10 +20,12 @@ proven, and what is still missing - is [kex452/WIN95.md](../../kex452/WIN95.md).
 5. **Windows 98 API level.** On Windows 95 only, KernelEx adds what Windows 98 SE has and 95 lacks: the 98
    functions of KERNEL32, USER32, ADVAPI32, SHELL32 4.72, COMCTL32, IMM32, RASAPI32 and NTDLL, all of SHLWAPI 5.0
    (Internet Explorer 5's version), and the DLLs 95 does not have at all (SHFOLDER, IPHLPAPI, SENSAPI, POWRPROF,
-   HID, OLEACC, CFGMGR32, SETUPAPI - `kex452/aux95`). Test programs in `kex452/verify` run on stock 98 and on 95
+   HID, OLEACC, CFGMGR32, SETUPAPI, CABINET - `kex452/aux95`): real device-tree and INF functions, cabinet
+   extraction and creation, and Active Accessibility objects that work between processes. Test programs in `kex452/verify` run on stock 98 and on 95
    and their results are compared line by line; where 98 itself fails or behaves oddly, 95 does the same.
    Microsoft's own updates for 95 (Internet Explorer 5.x, DirectX, Windows Installer, the runtimes) are installed
    from Microsoft's packages; KernelEx ships none of them.
 
 What cannot work on 95: fibers - Windows 95 keeps a per-thread selector list at `fs:[10h]`, exactly where programs
-expect the current fiber.
+expect the current fiber, and its smaller TIB has no free slot to move it to; exact write watching (it would need a
+page-fault hook); hardware features without drivers (HID devices, ACPI power states).
