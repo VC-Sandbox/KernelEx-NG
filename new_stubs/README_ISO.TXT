@@ -57,6 +57,10 @@ Explorer crash diagnosis (EXPLDBG) - independent of KernelEx-NG
   c) The log is appended after each crash. Run EXPLDBG.BAT again after each Windows start.
 
 Build history (most recent first)
+  Build 151 (2026-12-05): fixes build 150's "Windows XP SP3" profile. Build 150 listed it above "Windows XP SP2",
+    but KernelEx builds its profiles in list order and XP SP3 was based on XP SP2, so the XP SP3 profile failed to
+    load (the .NET 4.0 setup could not start its Setup.exe). XP SP3 now carries XP SP2's settings itself.
+
   Build 150 (2026-12-05): the CD keeps its files in folders (SYSTEM, APISETS, STUBS, TOOLS, TESTS; copy it with
     XCOPY /S /E). Pale Moon / Mozilla "stack fault in MOZJS.DLL" fixed: Windows 98 ends a thread's stack 72 KB above
     its start, NT almost at it; programs now get told only the usable part. "Windows XP SP3" is listed right above

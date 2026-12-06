@@ -693,7 +693,7 @@ static void rebuild_list(const char *ini, BOOL add)
 static void profiles(BOOL add)
 {
     char ini[MAX_PATH], sect[64], body[4096], *p;
-    int i, j;
+    int i, j, xp;
     join(ini, g_kexdir, "core.ini");
     if (add && !GetPrivateProfileStringA("WIN2K8", "desc", "", sect, sizeof(sect), ini)) {
         ERR("core.ini has no WIN2K8 configuration to inherit from - version profiles not added\n");
@@ -703,20 +703,45 @@ static void profiles(BOOL add)
         sprintf(sect, "%s.names", g_profiles[i].name);
         WritePrivateProfileStringA(g_profiles[i].name, NULL, NULL, ini);   /* drop old version of the section */
         WritePrivateProfileStringA(sect, NULL, NULL, ini);
+        {   char os[64]; sprintf(os, "%s.ordinals", g_profiles[i].name); WritePrivateProfileStringA(os, NULL, NULL, ini); }
         if (!add) continue;
         /* [NAME]: inherit the newest KernelEx NT profile, load KEXVER, describe it */
         p = body;
-        /* build 132: Windows XP SP3 builds on KernelEx's own Windows XP configuration (the XP API set), the others on
-         * its newest NT profile */
-        p += sprintf(p, "inherit=%s", !strcmp(g_profiles[i].name, "WIN98VER") ? "DCFG1" :
-                     (!strcmp(g_profiles[i].name, "WINXPSP3") && GetPrivateProfileStringA("WINXP", "desc", "", sect, sizeof(sect), ini)) ? "WINXP" : "WIN2K8") + 1;
+        /* build 132: Windows XP SP3 = KernelEx's own Windows XP configuration (the XP API set) + version profile; the
+         * others build on its newest NT profile.
+         * build 150: KernelEx builds configurations in list order and an "inherit" must name one built earlier
+         * (apiconfmgr.cpp: "Cannot inherit" -> the configuration is lost). XP SP3 is now listed BEFORE WINXP, so it
+         * inherits WINXP's own parent (NT2K) and takes WINXP's entries itself (below) - the same content. */
+        xp = !strcmp(g_profiles[i].name, "WINXPSP3") && GetPrivateProfileStringA("WINXP", "desc", "", sect, sizeof(sect), ini);
+        if (xp) {
+            char par[64], cont[128];
+            if (!GetPrivateProfileStringA("WINXP", "inherit", "", par, sizeof(par), ini)) strcpy(par, "none");
+            p += sprintf(p, "inherit=%s", par) + 1;
+            if (GetPrivateProfileStringA("WINXP", "contents", "", cont, sizeof(cont), ini) && stricmp(cont, "none"))
+                p += sprintf(p, "contents=%s,KEXVER", cont) + 1;
+            else p += sprintf(p, "contents=KEXVER") + 1;
+        } else {
+            p += sprintf(p, "inherit=%s", !strcmp(g_profiles[i].name, "WIN98VER") ? "DCFG1" : "WIN2K8") + 1;
+            p += sprintf(p, "contents=KEXVER") + 1;
+        }
         sprintf(sect, "%s.names", g_profiles[i].name);
-        p += sprintf(p, "contents=KEXVER") + 1;
         p += sprintf(p, "desc=%s", g_profiles[i].desc) + 1;
         *p = 0;
         WritePrivateProfileSectionA(g_profiles[i].name, body, ini);
         /* [NAME.names]: every version function -> kexver.<profile index> */
         p = body;
+        if (xp) {   /* build 150: WINXP's own entries first (not its version functions - replaced below) */
+            static char xn[4096]; char *q; DWORD nx = GetPrivateProfileSectionA("WINXP.names", xn, sizeof(xn), ini);
+            for (q = xn; nx && *q; q += strlen(q) + 1) {
+                int k, skip = 0; size_t kl = strcspn(q, "=");
+                for (k = 0; k < (int)(sizeof(g_ver_funcs) / sizeof(g_ver_funcs[0])); k++)
+                    if (strlen(g_ver_funcs[k]) == kl && !strnicmp(g_ver_funcs[k], q, kl)) skip = 1;
+                if (!skip && p + strlen(q) + 2 < body + sizeof(body) - 1024) p += sprintf(p, "%s", q) + 1;
+            }
+            {   char os[64]; sprintf(os, "%s.ordinals", g_profiles[i].name);
+                nx = GetPrivateProfileSectionA("WINXP.ordinals", xn, sizeof(xn), ini);
+                WritePrivateProfileSectionA(os, nx ? xn : NULL, ini); }
+        }
         for (j = 0; j < (int)(sizeof(g_ver_funcs) / sizeof(g_ver_funcs[0])); j++)
             p += sprintf(p, "%s=kexver.%d", g_ver_funcs[j], i) + 1;
         if (!strcmp(g_profiles[i].name, "WIN98VER")) {

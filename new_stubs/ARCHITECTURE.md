@@ -467,6 +467,14 @@ fmap.cs, d3dnet.cs + d3dp.c (Direct3D 9 from .NET vs a Windows 98 program).
 Results: WPFSTEP 13/14, WPF 4/5 (window with animation/binding, XAML, layout, fonts), XPS 3/4, CORE20 25/25, WCF 6/6.
 Open: WindowsCodecs (WIC) for RenderTargetBitmap/encoders; LocalPrintServer "parameter is incorrect"; WF.
 
+## Build 151 - XP SP3 profile independent of its list position
+
+KernelEx builds configurations in [ApiConfigurations] order and an "inherit" must name one built earlier
+(core/apiconfmgr.cpp: "Cannot inherit ... Configuration not found" -> __error). Build 150 listed WINXPSP3 (inherit=WINXP)
+before WINXP, so XP SP3 was lost: the .NET 4.0 SFX could not start Setup.exe (0x80070667). KEXSETUP now writes WINXPSP3
+with WINXP's own parent (inherit=NT2K), WINXP's contents and WINXP.names/.ordinals entries (minus the version functions it
+replaces): the same configuration, valid in any position. Verified: core.ini, .NET 4.0 SFX starts Setup.exe again.
+
 ## Build 150 - usable stack size; CD folders; XP SP3 list position
 
 - **Thread stacks (mem_ext.c).** probes/stackp.c: on Windows 98 the last usable ESP of every thread (main and
