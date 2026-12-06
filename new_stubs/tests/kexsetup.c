@@ -23,6 +23,7 @@
 #include <string.h>
 #include <stdlib.h>
 #include <ctype.h>
+#include "cpu486.h"   /* build 153: CPUID only where the CPU has it (486) */
 
 static FILE *g_log;
 static int g_err;
@@ -998,6 +999,12 @@ static BOOL is_microsoft_dll(const char *path)
     for (i = 0; i + sizeof(w) - 1 <= n && !hit; i++) if (!memcmp(buf + i, w, sizeof(w) - 1)) hit = TRUE;
     return hit;
 }
+/* build 153: Windows 10's DLLs need SSE2 (see win10_install); without it our stubs are installed instead */
+static int cpu_sse2(void)
+{
+    unsigned r[4];
+    return cpu486_cpuid(0, 0, r) && r[0] >= 1 && cpu486_cpuid(1, 0, r) && (r[3] & (1u << 26));
+}
 static void stubs_install(void)
 {
     char lstp[MAX_PATH], list[MAX_PATH], line[MAX_PATH], src[MAX_PATH], dst[MAX_PATH];
@@ -1015,7 +1022,7 @@ static void stubs_install(void)
         join(src, g_srcdir, "WIN10");
         join(dst, src, line);
         {   char w[MAX_PATH], *d; join(w, g_srcdir, line); if ((d = strrchr(w, '.'))) strcpy(d, ".w10");
-            if (GetFileAttributesA(dst) != 0xFFFFFFFF || GetFileAttributesA(w) != 0xFFFFFFFF) {
+            if (cpu_sse2() && (GetFileAttributesA(dst) != 0xFFFFFFFF || GetFileAttributesA(w) != 0xFFFFFFFF)) {
                 LOG("  skipped  stub %s (your Windows 10 copy is next to kexsetup.exe)\n", line); continue; } }
         srcfile(src, line);
         join(dst, g_sysdir, line);
@@ -1067,6 +1074,13 @@ static void win10_install(void)
 {
     char pat[MAX_PATH], src[MAX_PATH], dir[MAX_PATH], lstp[MAX_PATH], name[MAX_PATH], *dot;
     WIN32_FIND_DATAA fd; HANDLE h; FILE *l; int n = 0, kept = 0;
+    /* build 153: Windows 10's DLLs are built for SSE2 CPUs (Windows 10 needs SSE2; ucrtbase/DWrite use SSE2 and CMOV
+     * throughout). On an older CPU (486, Pentium, Pentium II, Athlon before XP...) they would crash every program that
+     * loads them - our stubs, which fail cleanly, stay instead. */
+    if (!cpu_sse2()) {
+        LOG("  Windows 10 DLLs not installed: this CPU has no SSE2, which they need (Windows 10 itself needs SSE2) - our stubs stay\n");
+        return;
+    }
     join(lstp, g_kexdir, "KEXNG.LST");
     l = fopen(lstp, "a");
     join(pat, g_srcdir, "*.w10");
