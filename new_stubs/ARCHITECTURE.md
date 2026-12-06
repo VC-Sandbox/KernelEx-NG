@@ -467,6 +467,21 @@ fmap.cs, d3dnet.cs + d3dp.c (Direct3D 9 from .NET vs a Windows 98 program).
 Results: WPFSTEP 13/14, WPF 4/5 (window with animation/binding, XAML, layout, fonts), XPS 3/4, CORE20 25/25, WCF 6/6.
 Open: WindowsCodecs (WIC) for RenderTargetBitmap/encoders; LocalPrintServer "parameter is incorrect"; WF.
 
+## Build 156 - SysLink for modern programs (.NET 4.0 setup's requirement dialog)
+
+The user's .NET 4.0 setup (MSXML 3 present) still ended after its splash screen. Their KEXCRASH_setup.LOG: the setup
+reads its XML, loads SetupUi.dll, then ExitProcess 5100 ("requirements not met") within the same second, no window.
+SetupUi.dll shows unmet requirements in dialog 111 of 1033\SetupResources.dll (RichEdit20W + SysLink, Print/Save/
+Continue/Close). SysLink comes with COMCTL32 6 on XP and later; Windows 98 has none, and KernelEx's own SysLink
+(kexbases comctl32/syslink.c) is registered only when a program asks InitCommonControlsEx for ICC_LINK_CLASS - SetupUi
+asks for 0xFF. The dialog could not be created and the setup ended silently. taskdlg_ext.c kex_InitCommonControlsEx:
+in a modern program the call also asks KernelEx's implementation for ICC_LINK_CLASS (only when the previous
+implementation is not COMCTL32's own, which fails on unknown flags). Measured on a clean 98 SE (.NET 3.5 + MSXML 3,
+setup copy started without /x86 - the ArchitectureSwitchMissing blocker): build 155 exit 5100 and no window; build 156
+"Blocking Issues" dialog with its links. The windowed setup with all prerequisites shows its licence page (the
+RebootPending blocker applies only without /q; Windows Update's SystemInformation object is missing on 98 and the setup
+then assumes no reboot is pending). kextest 849/0.
+
 ## Build 155 - KernelEx tab list order, review fixes, .NET 4.0 MSXML 3 finding
 
 1. .NET 4.0 needs MSXML 3 - measured why it cannot be MSXML 6. The .NET 4.0 setup creates DOMDocument30 first; Windows 98

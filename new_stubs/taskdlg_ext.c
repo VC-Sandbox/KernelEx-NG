@@ -237,3 +237,33 @@ HRESULT KEXAPI kex_TaskDialog(HWND parent, HINSTANCE inst, LPCWSTR title, LPCWST
     c.pszWindowTitle = title; c.pszMainInstruction = instr; c.pszContent = content; c.pszMainIcon = icon;
     return kex_TaskDialogIndirect(&c, pnButton, NULL, NULL);
 }
+
+/* build 156: SysLink for modern programs. On XP and later the SysLink control comes with COMCTL32 6 (a program's
+ * manifest selects it, and COMCTL32 6 registers all its classes at load). Windows 98's COMCTL32 5.81 has none;
+ * KernelEx's own InitCommonControlsEx (kexbases comctl32/newclassreg.c) registers its SysLink only when asked for
+ * ICC_LINK_CLASS (0x8000) or one particular flag mix. Measured 2026-12-06 (user's machine, KEXCRASH_setup.LOG): the
+ * .NET 4.0 setup's UI (SetupUi.dll) calls InitCommonControlsEx(0xFF); when a system requirement is not met it shows
+ * dialog 111 of SetupResources.dll (RichEdit20W + SysLink), which could not be created, and the setup ended at once
+ * with 5100 and no message ("splash screen, then nothing"). Here a modern program's InitCommonControlsEx also asks
+ * for the link class - only when the previous implementation is KernelEx's (Windows 98's COMCTL32 fails the whole
+ * call on a flag it does not know). Windows 9x programs keep KernelEx's behaviour (the gate). */
+typedef struct { DWORD dwSize, dwICC; } kex_iccx;
+typedef BOOL (WINAPI *T_ICCX)(const kex_iccx *);
+BOOL KEXAPI kex_InitCommonControlsEx(const kex_iccx *p)
+{
+    static T_ICCX prev; static int prev_ok = -1;
+    if (!prev) prev = (T_ICCX)(void *)kex_prev_impl("COMCTL32.DLL", "InitCommonControlsEx");
+    if (!prev) { SetLastError(ERROR_PROC_NOT_FOUND); return FALSE; }
+    if (prev_ok < 0) {   /* the link class can be added only if the previous implementation is not COMCTL32's own */
+        MEMORY_BASIC_INFORMATION m; HMODULE cc = GetModuleHandleA("COMCTL32.DLL");
+        prev_ok = !(cc && VirtualQuery((LPCVOID)prev, &m, sizeof(m)) && (HMODULE)m.AllocationBase == cc);
+    }
+    if (p && prev_ok && p->dwSize == sizeof(kex_iccx) && !(p->dwICC & 0x8000)) {
+        kex_iccx q = *p; BOOL ok;
+        q.dwICC |= 0x8000;
+        ok = prev(&q);
+        {   static LONG n; if (InterlockedIncrement(&n) == 1) kex_crashnote("InitCommonControlsEx: SysLink class registered too, as COMCTL32 6 has it (classes asked for, result)", p->dwICC, (DWORD)ok, 0, 0); }
+        return ok;
+    }
+    return prev(p);
+}
