@@ -62,7 +62,7 @@ CRT486_B   := $(B)/crt486
 CRT486_LIBOBJS := $(addprefix $(CRT486_B)/,gccmain.o pesect.o pseudo-reloc.o pseudo-reloc-list.o tlssup.o tlsthrd.o tlsmcrt.o \
                   merr.o usermatherr.o mingw_matherr.o onexit_table.o invalid_parameter_handler.o _vscprintf.o cinitexe.o \
                   CRT_fp10.o crt_handler.o dllargv.o mingw_helpers.o natstart.o _newmode.o wildcard.o xncommod.o \
-                  xtxtmode.o)
+                  xtxtmode.o _initterm_e.o)
 # crtexewin.o (main() for a program that only has WinMain) is not in the library: link it after the program's objects
 CRT486_DEPS := $(CRT486_B)/crtexe.o $(CRT486_B)/crtexewin.o $(CRT486_B)/crtdll.o $(CRT486_B)/crtbegin.o $(CRT486_B)/crtend.o $(CRT486_B)/libcrt486.a
 CRT486_EXE := -nostartfiles $(CRT486_B)/crtexe.o $(CRT486_B)/crtbegin.o $(CRT486_B)/libcrt486.a $(CRT486_B)/crtend.o
@@ -71,7 +71,7 @@ CRT486_CFLAGS := -O2 $(CPUFLAGS) -fno-stack-protector -fno-asynchronous-unwind-t
                  -D_WIN32_WINNT=0x0f00 -D__MSVCRT_VERSION__=0x600 -D__USE_MINGW_ANSI_STDIO=0 -I$(CRT486_SRC)/include
 $(CRT486_B):
 	mkdir -p $@
-$(CRT486_B)/invalid_parameter_handler.o $(CRT486_B)/_vscprintf.o: CRT486_X := -D__LIBMSVCRT__ -D__LIBMSVCRT_OS__
+$(CRT486_B)/invalid_parameter_handler.o $(CRT486_B)/_vscprintf.o $(CRT486_B)/_initterm_e.o: CRT486_X := -D__LIBMSVCRT__ -D__LIBMSVCRT_OS__
 $(CRT486_B)/%.o: $(CRT486_SRC)/%.c | $(CRT486_B)
 	$(CC) $(CRT486_CFLAGS) $(or $(CRT486_X),-D_SYSCRT=1 -DCRTDLL=1) -c $< -o $@
 $(CRT486_B)/libcrt486.a: $(CRT486_LIBOBJS)
