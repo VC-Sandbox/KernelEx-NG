@@ -66,7 +66,7 @@ unsigned long __stdcall GetUnicowsAddress(const char* name);
 	"LOC_" #name ":\n\t" \
 		"movl _ref_" #name ", %eax\n\t" \
 		"jmp *%eax\n" \
-	".lcomm _ref_" #name ",4\n\t"
+	".lcomm _ref_" #name ",4\n\t") /* clang port: the closing parenthesis was missing */
 
 #else
 

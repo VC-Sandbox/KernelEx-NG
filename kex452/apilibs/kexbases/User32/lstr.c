@@ -27,7 +27,7 @@
 #include <string.h>
 
 #include <windows.h>
-#include "../kernel32/locale_unicode.h"
+#include "../Kernel32/locale_unicode.h" /* clang port: the folder is "Kernel32" (case matters outside Windows) */
 
 
 /***********************************************************************

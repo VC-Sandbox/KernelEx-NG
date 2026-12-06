@@ -22,7 +22,7 @@
 #include "common.h"
 #include "kexcoresdk.h"
 #include "_shell32_apilist.h"
-#include "../kernel32/_kernel32_apilist.h"
+#include "../Kernel32/_kernel32_apilist.h" /* clang port: the folder is "Kernel32" (case matters outside Windows) */
 
 BOOL init_shell32()
 {

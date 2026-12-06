@@ -34,8 +34,8 @@
 
 #include "common.h"
 #include <commctrl.h>
-#include "../kernel32/_kernel32_apilist.h"
-#include "../user32/_user32_apilist.h"
+#include "../Kernel32/_kernel32_apilist.h" /* clang port: the folder is "Kernel32" (case matters outside Windows) */
+#include "../User32/_user32_apilist.h" /* clang port: file name case (case matters outside Windows) */
 
 /* PORTING STUFF */
 #ifdef _MSC_VER

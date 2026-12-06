@@ -300,7 +300,9 @@ typedef unsigned __int64 uintmax_t;
 typedef unsigned long long uint64_t;
 typedef unsigned long long uintmax_t;
 #endif
+#ifndef _SSIZE_T_DEFINED /* clang port: mingw headers already define ssize_t */
 typedef long ssize_t;
+#endif
 
 #define	MALLOC_DECOMMIT
 #endif

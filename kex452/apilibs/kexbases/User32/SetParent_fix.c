@@ -21,6 +21,9 @@
 
 #include <windows.h>
 #include "thuni_layer.h"
+#include "asmimp.h" /* clang port: imported functions used in __asm blocks */
+ASM_IMPORT(SetParent, 8)
+ASM_IMPORT(SetLastError, 4)
 
 /* returns TRUE if hwnd is a parent of hwndNewParent */
 static BOOL WINAPI TestChild(HWND hwnd, HWND hwndNewParent)
@@ -72,7 +75,7 @@ __hwndok:
 	jnz     __childfail
 
 	/* return control to SetParent */
-	jmp     dword ptr [SetParent]
+	jmp     dword ptr [IMP(SetParent)]
 
 __childfail:
 	/* circular reference detected - stop! */
@@ -80,7 +83,7 @@ __childfail:
 
 __error:
 	/* return error */
-	call    dword ptr [SetLastError]
+	call    dword ptr [IMP(SetLastError)]
 	xor     eax, eax
 	retn    8
 

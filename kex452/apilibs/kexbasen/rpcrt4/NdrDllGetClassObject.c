@@ -22,7 +22,7 @@
 //PITA to compile alltogether right
 #define CINTERFACE
 #include <windows.h>
-#include <RpcProxy.h>
+#include <rpcproxy.h> /* clang port: lower-case file name (case matters outside Windows) */
 #ifdef LOAD_TLB_AS_64BIT
 #undef LOAD_TLB_AS_64BIT
 #endif

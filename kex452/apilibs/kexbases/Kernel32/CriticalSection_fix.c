@@ -23,6 +23,8 @@
 
 #include <windows.h>
 #include "kstructs.h"
+#include "asmimp.h" /* clang port: imported functions used in __asm blocks */
+ASM_IMPORT(EnterCriticalSection, 4)
 
 /* MAKE_EXPORT DeleteCriticalSection_fix=DeleteCriticalSection */
 void WINAPI DeleteCriticalSection_fix(PCRITICAL_SECTION lpCriticalSection)
@@ -48,7 +50,7 @@ __asm {
 	mov eax, [esp+4]
 	cmp byte ptr [eax], WIN98_K32OBJ_CRITICAL_SECTION
 	jnz __error
-	jmp dword ptr [EnterCriticalSection]
+	jmp dword ptr [IMP(EnterCriticalSection)]
 __error:
 	jmp orphaned_cs_handler
 	}

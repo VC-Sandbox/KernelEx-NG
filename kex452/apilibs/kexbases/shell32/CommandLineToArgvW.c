@@ -21,7 +21,7 @@
 
 #include <windows.h>
 #include "common.h"
-#include "../kernel32/_kernel32_apilist.h"
+#include "../Kernel32/_kernel32_apilist.h" /* clang port: the folder is "Kernel32" (case matters outside Windows) */
 
 /*************************************************************************
  * CommandLineToArgvW            [SHELL32.@]

@@ -20,9 +20,10 @@ DLLTOOL = $(LLVM_MINGW)/bin/llvm-dlltool
 LIBGCC ?= $(shell i686-w64-mingw32-gcc -print-libgcc-file-name)
 
 ARCH    = -march=i586 -mno-sse -mno-mmx
-MSFLAGS = -fms-extensions -fasm-blocks
+MSFLAGS = -fms-extensions -fasm-blocks -fno-auto-import
 CFLAGS  = $(ARCH) $(MSFLAGS) -O2 -fno-strict-aliasing -fno-exceptions -Wno-everything \
-          -DWIN32 -DNDEBUG -D_WINDOWS -D_MBCS -D__USE_MINGW_ANSI_STDIO=0 -D_CRTIMP= -include common/msvc_quirks.h -iquote common
+          -DWIN32 -DNDEBUG -D_WINDOWS -D_MBCS -D__USE_MINGW_ANSI_STDIO=0 -D_CRTIMP= -include common/msvc_quirks.h -idirafter common
+# common/ is searched AFTER the system headers: it carries a VC6-era stdint.h that must not hide the real one
 CXXFLAGS = $(CFLAGS) -fno-rtti
 LDFLAGS = -nostdlib -Wl,--enable-stdcall-fixup
 
@@ -85,13 +86,42 @@ $(OUT)/KernelEx.dll: $(CORE_OBJ) $(OUT)/core.def $(OUT)/libkexcrt.a $(OUT)/libk3
 	  -Wl,--image-base,0xBFA00000 -Wl,-e,_PreDllMain@12 -Wl,--out-implib,$(OUT)/libKernelEx.a $(PE4) $(SHARED_ALL) \
 	  $(OUT)/libkexcrt.a $(OUT)/libk32ord.a -lkernel32 -luser32 -lgdi32 -ladvapi32 -lcomctl32 -lkernel32 $(LIBGCC)
 
+# ---------------------------------------------------------------- kexbases / kexbasen (API libraries)
+# File lists come from the .dsp projects. They are compiled as C++ like the original (/TP) with _WIN32_WINNT=0x0500.
+dsp_sources = $(shell cd apilibs/$(1) && tr -d '\r' < $(1).dsp | sed -n 's/^SOURCE=\(.*\.c\(pp\)\?\)$$/\1/p' | tr '\\' '/' | xargs realpath -m --relative-to=../..)
+KEXBASES_SRC = $(call dsp_sources,kexbases)
+KEXBASEN_SRC = $(call dsp_sources,kexbasen)
+KEXBASES_OBJ = $(patsubst %,$(OUT)/obj/%.o,$(KEXBASES_SRC))
+KEXBASEN_OBJ = $(patsubst %,$(OUT)/obj/%.o,$(KEXBASEN_SRC))
+APILIB_FLAGS = -x c++ -D_USRDLL -D_WIN32_WINNT=0x0500 '-Dmin(a,b)=(((a)<(b))?(a):(b))' '-Dmax(a,b)=(((a)>(b))?(a):(b))'
+# (MSVC's windows.h defines min/max in C++ too; mingw's only for C - libc++ shields itself from the macros)
+
+$(OUT)/obj/apilibs/kexbases/%.o: apilibs/kexbases/%
+	@mkdir -p $(dir $@); $(CXX) $(APILIB_FLAGS) $(CXXFLAGS) -iquote apilibs/kexbases -iquote $(dir $<) -c $< -o $@
+$(OUT)/obj/apilibs/kexbasen/%.o: apilibs/kexbasen/%
+	@mkdir -p $(dir $@); $(CXX) $(APILIB_FLAGS) $(CXXFLAGS) -iquote apilibs/kexbasen -iquote $(dir $<) -c $< -o $@
+
+$(OUT)/obj/common/%.c.o: common/%.c
+	@mkdir -p $(dir $@); $(CXX) $(APILIB_FLAGS) $(CXXFLAGS) -c $< -o $@
+
+apilib-objs: $(KEXBASES_OBJ) $(KEXBASEN_OBJ)
+.PHONY: apilib-objs
+
 # ---------------------------------------------------------------- checks
 sse-check: $(OUT)/KernelEx.dll
 	@for f in $(OUT)/*.dll; do n=$$($(OBJDUMP) -d $$f | grep -c 'xmm\|mxcsr'); echo "$$f: $$n SSE instructions"; \
 	  [ $$n = 0 ] || exit 1; done
 
+# clang port check: no __asm block may reach an imported function through a register (see common/asmimp.h)
+ASM_SRC = $(CORE_SRC) $(KEXBASES_SRC) $(KEXBASEN_SRC)   # all of them: asm also comes from macros in headers
+asm_flags = $(if $(filter core/% common/pemanip.cpp,$(1)),$(CXXFLAGS) $(CORE_FLAGS),$(APILIB_FLAGS) $(CXXFLAGS) -iquote $(word 1,$(subst /, ,$(1)))/$(word 2,$(subst /, ,$(1))))
+asm-import-check:
+	@mkdir -p $(OUT)/asmcheck
+	@$(foreach f,$(ASM_SRC),$(CXX) $(call asm_flags,$(f)) -iquote $(dir $(f)) -S $(f) -o $(OUT)/asmcheck/$(subst /,_,$(f)).s &&) true
+	@python3 tools/asmimpcheck.py $(OUT)/asmcheck/*.s && echo "asm-import-check: OK ($(words $(ASM_SRC)) files)"
+
 all: $(OUT)/KernelEx.dll sse-check
 clean:
 	rm -rf $(OUT)
-.PHONY: all clean sse-check
+.PHONY: all clean sse-check asm-import-check
 .DEFAULT_GOAL := all

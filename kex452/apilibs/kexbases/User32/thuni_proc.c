@@ -24,6 +24,8 @@
 #include "thuni_macro.h"
 #include "thuni_thunk.h"
 #include "thuni_layer.h"
+#include "asmimp.h" /* clang port: imported functions used in __asm blocks */
+ASM_IMPORT(CallWindowProcA, 20)
 
 static DWORD g_LastInputTime;
 
@@ -37,7 +39,7 @@ LRESULT WINAPI CallWindowProcA_fix(WNDPROC lpPrevWndFunc, HWND hWnd,
 __asm {
 	mov ecx, [esp+4] ;lpPrevWndFunc
 	jecxz FAIL
-	jmp dword ptr [CallWindowProcA]
+	jmp dword ptr [IMP(CallWindowProcA)]
 FAIL:
 	xor eax,eax
 	ret 20

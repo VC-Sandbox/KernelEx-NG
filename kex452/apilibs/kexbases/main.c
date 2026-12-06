@@ -21,10 +21,10 @@
 
 #include "common.h"
 #include "kexcoresdk.h"
-#include "kernel32/_kernel32_apilist.h"
-#include "gdi32/_gdi32_apilist.h"
-#include "user32/_user32_apilist.h"
-#include "advapi32/_advapi32_apilist.h"
+#include "Kernel32/_kernel32_apilist.h" /* clang port: the folder is "Kernel32" (case matters outside Windows) */
+#include "Gdi32/_gdi32_apilist.h" /* clang port: file name case (case matters outside Windows) */
+#include "User32/_user32_apilist.h" /* clang port: file name case (case matters outside Windows) */
+#include "Advapi32/_advapi32_apilist.h" /* clang port: file name case (case matters outside Windows) */
 #include "comdlg32/_comdlg32_apilist.h"
 #include "shell32/_shell32_apilist.h"
 #include "version/_version_apilist.h"
