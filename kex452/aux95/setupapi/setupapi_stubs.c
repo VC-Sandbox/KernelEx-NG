@@ -23,7 +23,6 @@ DWORD WINAPI k95stub_SetupAdjustDiskSpaceListA(DWORD a0, DWORD a1, DWORD a2, DWO
 DWORD WINAPI k95stub_SetupAdjustDiskSpaceListW(DWORD a0, DWORD a1, DWORD a2, DWORD a3, DWORD a4, DWORD a5) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }
 DWORD WINAPI k95stub_SetupCancelTemporarySourceList(void) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }
 DWORD WINAPI k95stub_SetupCloseFileQueue(DWORD a0) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }
-DWORD WINAPI k95stub_SetupCloseInfFile(DWORD a0) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }
 DWORD WINAPI k95stub_SetupCloseLog(void) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }
 DWORD WINAPI k95stub_SetupCommitFileQueue(DWORD a0, DWORD a1, DWORD a2, DWORD a3) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }
 DWORD WINAPI k95stub_SetupCommitFileQueueA(DWORD a0, DWORD a1, DWORD a2, DWORD a3) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }
@@ -43,25 +42,19 @@ DWORD WINAPI k95stub_SetupDeleteErrorA(DWORD a0, DWORD a1, DWORD a2, DWORD a3, D
 DWORD WINAPI k95stub_SetupDeleteErrorW(DWORD a0, DWORD a1, DWORD a2, DWORD a3, DWORD a4) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }
 DWORD WINAPI k95stub_SetupDestroyDiskSpaceList(DWORD a0) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }
 DWORD WINAPI k95stub_SetupDiAskForOEMDisk(DWORD a0, DWORD a1) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }
-DWORD WINAPI k95stub_SetupDiBuildClassInfoList(DWORD a0, DWORD a1, DWORD a2, DWORD a3) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }
 DWORD WINAPI k95stub_SetupDiBuildClassInfoListExA(DWORD a0, DWORD a1, DWORD a2, DWORD a3, DWORD a4, DWORD a5) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }
 DWORD WINAPI k95stub_SetupDiBuildClassInfoListExW(DWORD a0, DWORD a1, DWORD a2, DWORD a3, DWORD a4, DWORD a5) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }
 DWORD WINAPI k95stub_SetupDiBuildDriverInfoList(DWORD a0, DWORD a1, DWORD a2) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }
 DWORD WINAPI k95stub_SetupDiCallClassInstaller(DWORD a0, DWORD a1, DWORD a2) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }
 DWORD WINAPI k95stub_SetupDiCancelDriverInfoSearch(DWORD a0) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }
 DWORD WINAPI k95stub_SetupDiChangeState(DWORD a0, DWORD a1) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }
-DWORD WINAPI k95stub_SetupDiClassGuidsFromNameA(DWORD a0, DWORD a1, DWORD a2, DWORD a3) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }
 DWORD WINAPI k95stub_SetupDiClassGuidsFromNameExA(DWORD a0, DWORD a1, DWORD a2, DWORD a3, DWORD a4, DWORD a5) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }
 DWORD WINAPI k95stub_SetupDiClassGuidsFromNameExW(DWORD a0, DWORD a1, DWORD a2, DWORD a3, DWORD a4, DWORD a5) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }
-DWORD WINAPI k95stub_SetupDiClassGuidsFromNameW(DWORD a0, DWORD a1, DWORD a2, DWORD a3) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }
-DWORD WINAPI k95stub_SetupDiClassNameFromGuidA(DWORD a0, DWORD a1, DWORD a2, DWORD a3) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }
 DWORD WINAPI k95stub_SetupDiClassNameFromGuidExA(DWORD a0, DWORD a1, DWORD a2, DWORD a3, DWORD a4, DWORD a5) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }
 DWORD WINAPI k95stub_SetupDiClassNameFromGuidExW(DWORD a0, DWORD a1, DWORD a2, DWORD a3, DWORD a4, DWORD a5) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }
-DWORD WINAPI k95stub_SetupDiClassNameFromGuidW(DWORD a0, DWORD a1, DWORD a2, DWORD a3) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }
 DWORD WINAPI k95stub_SetupDiCreateDevRegKeyA(DWORD a0, DWORD a1, DWORD a2, DWORD a3, DWORD a4, DWORD a5, DWORD a6) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) (DWORD) -1; }
 DWORD WINAPI k95stub_SetupDiCreateDevRegKeyW(DWORD a0, DWORD a1, DWORD a2, DWORD a3, DWORD a4, DWORD a5, DWORD a6) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) (DWORD) -1; }
 DWORD WINAPI k95stub_SetupDiCreateDeviceInfoA(DWORD a0, DWORD a1, DWORD a2, DWORD a3, DWORD a4, DWORD a5, DWORD a6) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }
-DWORD WINAPI k95stub_SetupDiCreateDeviceInfoList(DWORD a0, DWORD a1) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) (DWORD) -1; }
 DWORD WINAPI k95stub_SetupDiCreateDeviceInfoListExA(DWORD a0, DWORD a1, DWORD a2, DWORD a3) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) (DWORD) -1; }
 DWORD WINAPI k95stub_SetupDiCreateDeviceInfoListExW(DWORD a0, DWORD a1, DWORD a2, DWORD a3) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) (DWORD) -1; }
 DWORD WINAPI k95stub_SetupDiCreateDeviceInfoW(DWORD a0, DWORD a1, DWORD a2, DWORD a3, DWORD a4, DWORD a5, DWORD a6) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }
@@ -74,44 +67,31 @@ DWORD WINAPI k95stub_SetupDiDeleteDeviceInfo(DWORD a0, DWORD a1) { SetLastError(
 DWORD WINAPI k95stub_SetupDiDeleteDeviceInterfaceData(DWORD a0, DWORD a1) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }
 DWORD WINAPI k95stub_SetupDiDeleteDeviceInterfaceRegKey(DWORD a0, DWORD a1, DWORD a2) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }
 DWORD WINAPI k95stub_SetupDiDestroyClassImageList(DWORD a0) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }
-DWORD WINAPI k95stub_SetupDiDestroyDeviceInfoList(DWORD a0) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }
 DWORD WINAPI k95stub_SetupDiDestroyDriverInfoList(DWORD a0, DWORD a1, DWORD a2) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }
 DWORD WINAPI k95stub_SetupDiDrawMiniIcon(DWORD a0, DWORD a1, DWORD a2, DWORD a3, DWORD a4, DWORD a5, DWORD a6) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }
-DWORD WINAPI k95stub_SetupDiEnumDeviceInfo(DWORD a0, DWORD a1, DWORD a2) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }
 DWORD WINAPI k95stub_SetupDiEnumDeviceInterfaces(DWORD a0, DWORD a1, DWORD a2, DWORD a3, DWORD a4) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }
 DWORD WINAPI k95stub_SetupDiEnumDriverInfoA(DWORD a0, DWORD a1, DWORD a2, DWORD a3, DWORD a4) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }
 DWORD WINAPI k95stub_SetupDiEnumDriverInfoW(DWORD a0, DWORD a1, DWORD a2, DWORD a3, DWORD a4) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }
 DWORD WINAPI k95stub_SetupDiGetActualSectionToInstallA(DWORD a0, DWORD a1, DWORD a2, DWORD a3, DWORD a4, DWORD a5) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }
 DWORD WINAPI k95stub_SetupDiGetActualSectionToInstallW(DWORD a0, DWORD a1, DWORD a2, DWORD a3, DWORD a4, DWORD a5) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }
 DWORD WINAPI k95stub_SetupDiGetClassBitmapIndex(DWORD a0, DWORD a1) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }
-DWORD WINAPI k95stub_SetupDiGetClassDescriptionA(DWORD a0, DWORD a1, DWORD a2, DWORD a3) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }
 DWORD WINAPI k95stub_SetupDiGetClassDescriptionExA(DWORD a0, DWORD a1, DWORD a2, DWORD a3, DWORD a4, DWORD a5) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }
 DWORD WINAPI k95stub_SetupDiGetClassDescriptionExW(DWORD a0, DWORD a1, DWORD a2, DWORD a3, DWORD a4, DWORD a5) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }
-DWORD WINAPI k95stub_SetupDiGetClassDescriptionW(DWORD a0, DWORD a1, DWORD a2, DWORD a3) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }
 DWORD WINAPI k95stub_SetupDiGetClassDevPropertySheetsA(DWORD a0, DWORD a1, DWORD a2, DWORD a3, DWORD a4, DWORD a5) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }
 DWORD WINAPI k95stub_SetupDiGetClassDevPropertySheetsW(DWORD a0, DWORD a1, DWORD a2, DWORD a3, DWORD a4, DWORD a5) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }
-DWORD WINAPI k95stub_SetupDiGetClassDevsA(DWORD a0, DWORD a1, DWORD a2, DWORD a3) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) (DWORD) -1; }
-DWORD WINAPI k95stub_SetupDiGetClassDevsExA(DWORD a0, DWORD a1, DWORD a2, DWORD a3, DWORD a4, DWORD a5, DWORD a6) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) (DWORD) -1; }
-DWORD WINAPI k95stub_SetupDiGetClassDevsExW(DWORD a0, DWORD a1, DWORD a2, DWORD a3, DWORD a4, DWORD a5, DWORD a6) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) (DWORD) -1; }
-DWORD WINAPI k95stub_SetupDiGetClassDevsW(DWORD a0, DWORD a1, DWORD a2, DWORD a3) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) (DWORD) -1; }
 DWORD WINAPI k95stub_SetupDiGetClassImageIndex(DWORD a0, DWORD a1, DWORD a2) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }
 DWORD WINAPI k95stub_SetupDiGetClassImageList(DWORD a0) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) (DWORD) -1; }
 DWORD WINAPI k95stub_SetupDiGetClassImageListExA(DWORD a0, DWORD a1, DWORD a2) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) (DWORD) -1; }
 DWORD WINAPI k95stub_SetupDiGetClassImageListExW(DWORD a0, DWORD a1, DWORD a2) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) (DWORD) -1; }
 DWORD WINAPI k95stub_SetupDiGetClassInstallParamsA(DWORD a0, DWORD a1, DWORD a2, DWORD a3, DWORD a4) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }
 DWORD WINAPI k95stub_SetupDiGetClassInstallParamsW(DWORD a0, DWORD a1, DWORD a2, DWORD a3, DWORD a4) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }
-DWORD WINAPI k95stub_SetupDiGetDeviceInfoListClass(DWORD a0, DWORD a1) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }
 DWORD WINAPI k95stub_SetupDiGetDeviceInfoListDetailA(DWORD a0, DWORD a1) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }
 DWORD WINAPI k95stub_SetupDiGetDeviceInfoListDetailW(DWORD a0, DWORD a1) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }
 DWORD WINAPI k95stub_SetupDiGetDeviceInstallParamsA(DWORD a0, DWORD a1, DWORD a2) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }
 DWORD WINAPI k95stub_SetupDiGetDeviceInstallParamsW(DWORD a0, DWORD a1, DWORD a2) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }
-DWORD WINAPI k95stub_SetupDiGetDeviceInstanceIdA(DWORD a0, DWORD a1, DWORD a2, DWORD a3, DWORD a4) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }
-DWORD WINAPI k95stub_SetupDiGetDeviceInstanceIdW(DWORD a0, DWORD a1, DWORD a2, DWORD a3, DWORD a4) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }
 DWORD WINAPI k95stub_SetupDiGetDeviceInterfaceAlias(DWORD a0, DWORD a1, DWORD a2, DWORD a3) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }
 DWORD WINAPI k95stub_SetupDiGetDeviceInterfaceDetailA(DWORD a0, DWORD a1, DWORD a2, DWORD a3, DWORD a4, DWORD a5) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }
 DWORD WINAPI k95stub_SetupDiGetDeviceInterfaceDetailW(DWORD a0, DWORD a1, DWORD a2, DWORD a3, DWORD a4, DWORD a5) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }
-DWORD WINAPI k95stub_SetupDiGetDeviceRegistryPropertyA(DWORD a0, DWORD a1, DWORD a2, DWORD a3, DWORD a4, DWORD a5, DWORD a6) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }
-DWORD WINAPI k95stub_SetupDiGetDeviceRegistryPropertyW(DWORD a0, DWORD a1, DWORD a2, DWORD a3, DWORD a4, DWORD a5, DWORD a6) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }
 DWORD WINAPI k95stub_SetupDiGetDriverInfoDetailA(DWORD a0, DWORD a1, DWORD a2, DWORD a3, DWORD a4, DWORD a5) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }
 DWORD WINAPI k95stub_SetupDiGetDriverInfoDetailW(DWORD a0, DWORD a1, DWORD a2, DWORD a3, DWORD a4, DWORD a5) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }
 DWORD WINAPI k95stub_SetupDiGetDriverInstallParamsA(DWORD a0, DWORD a1, DWORD a2, DWORD a3) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }
@@ -141,7 +121,6 @@ DWORD WINAPI k95stub_SetupDiMoveDuplicateDevice(DWORD a0, DWORD a1) { SetLastErr
 DWORD WINAPI k95stub_SetupDiOpenClassRegKey(DWORD a0, DWORD a1) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) (DWORD) -1; }
 DWORD WINAPI k95stub_SetupDiOpenClassRegKeyExA(DWORD a0, DWORD a1, DWORD a2, DWORD a3, DWORD a4) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) (DWORD) -1; }
 DWORD WINAPI k95stub_SetupDiOpenClassRegKeyExW(DWORD a0, DWORD a1, DWORD a2, DWORD a3, DWORD a4) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) (DWORD) -1; }
-DWORD WINAPI k95stub_SetupDiOpenDevRegKey(DWORD a0, DWORD a1, DWORD a2, DWORD a3, DWORD a4, DWORD a5) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) (DWORD) -1; }
 DWORD WINAPI k95stub_SetupDiOpenDeviceInfoA(DWORD a0, DWORD a1, DWORD a2, DWORD a3, DWORD a4) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }
 DWORD WINAPI k95stub_SetupDiOpenDeviceInfoW(DWORD a0, DWORD a1, DWORD a2, DWORD a3, DWORD a4) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }
 DWORD WINAPI k95stub_SetupDiOpenDeviceInterfaceA(DWORD a0, DWORD a1, DWORD a2, DWORD a3) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }
@@ -168,15 +147,8 @@ DWORD WINAPI k95stub_SetupDiSetSelectedDriverW(DWORD a0, DWORD a1, DWORD a2) { S
 DWORD WINAPI k95stub_SetupDiUnremoveDevice(DWORD a0, DWORD a1) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }
 DWORD WINAPI k95stub_SetupDuplicateDiskSpaceListA(DWORD a0, DWORD a1, DWORD a2, DWORD a3) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }
 DWORD WINAPI k95stub_SetupDuplicateDiskSpaceListW(DWORD a0, DWORD a1, DWORD a2, DWORD a3) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }
-DWORD WINAPI k95stub_SetupFindFirstLineA(DWORD a0, DWORD a1, DWORD a2, DWORD a3) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }
-DWORD WINAPI k95stub_SetupFindFirstLineW(DWORD a0, DWORD a1, DWORD a2, DWORD a3) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }
-DWORD WINAPI k95stub_SetupFindNextLine(DWORD a0, DWORD a1) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }
-DWORD WINAPI k95stub_SetupFindNextMatchLineA(DWORD a0, DWORD a1, DWORD a2) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }
-DWORD WINAPI k95stub_SetupFindNextMatchLineW(DWORD a0, DWORD a1, DWORD a2) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }
 DWORD WINAPI k95stub_SetupFreeSourceListA(DWORD a0, DWORD a1) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }
 DWORD WINAPI k95stub_SetupFreeSourceListW(DWORD a0, DWORD a1) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }
-DWORD WINAPI k95stub_SetupGetBinaryField(DWORD a0, DWORD a1, DWORD a2, DWORD a3, DWORD a4) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }
-DWORD WINAPI k95stub_SetupGetFieldCount(DWORD a0) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }
 DWORD WINAPI k95stub_SetupGetFileCompressionInfoA(DWORD a0, DWORD a1, DWORD a2, DWORD a3, DWORD a4) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }
 DWORD WINAPI k95stub_SetupGetFileCompressionInfoW(DWORD a0, DWORD a1, DWORD a2, DWORD a3, DWORD a4) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }
 DWORD WINAPI k95stub_SetupGetInfFileListA(DWORD a0, DWORD a1, DWORD a2, DWORD a3, DWORD a4) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }
@@ -184,14 +156,6 @@ DWORD WINAPI k95stub_SetupGetInfFileListW(DWORD a0, DWORD a1, DWORD a2, DWORD a3
 DWORD WINAPI k95stub_SetupGetInfInformationA(DWORD a0, DWORD a1, DWORD a2, DWORD a3, DWORD a4) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }
 DWORD WINAPI k95stub_SetupGetInfInformationW(DWORD a0, DWORD a1, DWORD a2, DWORD a3, DWORD a4) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }
 DWORD WINAPI k95stub_SetupGetInfSections(DWORD a0, DWORD a1, DWORD a2, DWORD a3) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }
-DWORD WINAPI k95stub_SetupGetIntField(DWORD a0, DWORD a1, DWORD a2) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }
-DWORD WINAPI k95stub_SetupGetLineByIndexA(DWORD a0, DWORD a1, DWORD a2, DWORD a3) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }
-DWORD WINAPI k95stub_SetupGetLineByIndexW(DWORD a0, DWORD a1, DWORD a2, DWORD a3) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }
-DWORD WINAPI k95stub_SetupGetLineCountA(DWORD a0, DWORD a1) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }
-DWORD WINAPI k95stub_SetupGetLineCountW(DWORD a0, DWORD a1) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }
-DWORD WINAPI k95stub_SetupGetLineTextA(DWORD a0, DWORD a1, DWORD a2, DWORD a3, DWORD a4, DWORD a5, DWORD a6) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }
-DWORD WINAPI k95stub_SetupGetLineTextW(DWORD a0, DWORD a1, DWORD a2, DWORD a3, DWORD a4, DWORD a5, DWORD a6) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }
-DWORD WINAPI k95stub_SetupGetMultiSzFieldA(DWORD a0, DWORD a1, DWORD a2, DWORD a3, DWORD a4) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }
 DWORD WINAPI k95stub_SetupGetMultiSzFieldW(DWORD a0, DWORD a1, DWORD a2, DWORD a3, DWORD a4) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }
 DWORD WINAPI k95stub_SetupGetSourceFileLocationA(DWORD a0, DWORD a1, DWORD a2, DWORD a3, DWORD a4, DWORD a5, DWORD a6) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }
 DWORD WINAPI k95stub_SetupGetSourceFileLocationW(DWORD a0, DWORD a1, DWORD a2, DWORD a3, DWORD a4, DWORD a5, DWORD a6) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }
@@ -199,8 +163,6 @@ DWORD WINAPI k95stub_SetupGetSourceFileSizeA(DWORD a0, DWORD a1, DWORD a2, DWORD
 DWORD WINAPI k95stub_SetupGetSourceFileSizeW(DWORD a0, DWORD a1, DWORD a2, DWORD a3, DWORD a4, DWORD a5) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }
 DWORD WINAPI k95stub_SetupGetSourceInfoA(DWORD a0, DWORD a1, DWORD a2, DWORD a3, DWORD a4, DWORD a5) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }
 DWORD WINAPI k95stub_SetupGetSourceInfoW(DWORD a0, DWORD a1, DWORD a2, DWORD a3, DWORD a4, DWORD a5) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }
-DWORD WINAPI k95stub_SetupGetStringFieldA(DWORD a0, DWORD a1, DWORD a2, DWORD a3, DWORD a4) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }
-DWORD WINAPI k95stub_SetupGetStringFieldW(DWORD a0, DWORD a1, DWORD a2, DWORD a3, DWORD a4) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }
 DWORD WINAPI k95stub_SetupGetTargetPathA(DWORD a0, DWORD a1, DWORD a2, DWORD a3, DWORD a4, DWORD a5) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }
 DWORD WINAPI k95stub_SetupGetTargetPathW(DWORD a0, DWORD a1, DWORD a2, DWORD a3, DWORD a4, DWORD a5) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }
 DWORD WINAPI k95stub_SetupInitDefaultQueueCallback(DWORD a0) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) (DWORD) -1; }
@@ -228,8 +190,6 @@ DWORD WINAPI k95stub_SetupLogFileW(DWORD a0, DWORD a1, DWORD a2, DWORD a3, DWORD
 DWORD WINAPI k95stub_SetupOpenAppendInfFileA(DWORD a0, DWORD a1, DWORD a2) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) (DWORD) -1; }
 DWORD WINAPI k95stub_SetupOpenAppendInfFileW(DWORD a0, DWORD a1, DWORD a2) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) (DWORD) -1; }
 DWORD WINAPI k95stub_SetupOpenFileQueue(void) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) (DWORD) -1; }
-DWORD WINAPI k95stub_SetupOpenInfFileA(DWORD a0, DWORD a1, DWORD a2, DWORD a3) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) (DWORD) -1; }
-DWORD WINAPI k95stub_SetupOpenInfFileW(DWORD a0, DWORD a1, DWORD a2, DWORD a3) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) (DWORD) -1; }
 DWORD WINAPI k95stub_SetupOpenLog(DWORD a0) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }
 DWORD WINAPI k95stub_SetupOpenMasterInf(void) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) (DWORD) -1; }
 DWORD WINAPI k95stub_SetupPromptForDiskA(DWORD a0, DWORD a1, DWORD a2, DWORD a3, DWORD a4, DWORD a5, DWORD a6, DWORD a7, DWORD a8, DWORD a9) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return (DWORD) 0; }

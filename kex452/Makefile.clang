@@ -188,7 +188,7 @@ $(OUT)/obj/aux95/%.c.o: aux95/%.c
 define AUX95_RULE
 $(OUT)/aux95/$(1).dll: $(patsubst %,$(OUT)/obj/%.o,$(wildcard aux95/$(1)/*.c)) aux95/$(1)/$(1).def $(OUT)/libkexcrt.a
 	@mkdir -p $$(dir $$@); $$(CC) $$(LDFLAGS) -shared -o $$@ $$(filter %.o,$$^) aux95/$(1)/$(1).def -Wl,-e,_DllMain@12 \
-	  $$(PE4) $$(OUT)/libkexcrt.a -lkernel32 -luser32 -ladvapi32 -lgdi32 -lshell32 -lkernel32 $$(LIBGCC)
+	  $$(PE4) $$(OUT)/libkexcrt.a -lcfgmgr32 -lkernel32 -luser32 -ladvapi32 -lgdi32 -lshell32 -lkernel32 $$(LIBGCC)
 endef
 $(foreach d,$(AUX95),$(eval $(call AUX95_RULE,$(d))))
 aux95: $(AUX95_DLLS)
