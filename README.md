@@ -195,6 +195,15 @@ Some programs also need older Microsoft runtimes, installed the normal way:
 
 ---
 
+## Windows 95 port (branch `win95-port`, in progress)
+
+The `kex452/` folder holds the KernelEx 4.5.2 source, rebuilt with clang/lld (DLLs) and Open Watcom (VxD) - on
+Windows 98 it behaves like the stock release. On this branch the same build also runs on **Windows 95** (OSR 2.5
+tested): the VxD patches the 95 KERNEL32, core handles the 95 process/module structures, and kexbases adds the
+functions Windows 98 added to KERNEL32, USER32, GDI32 and ADVAPI32. Details, proofs and the list of what is still
+missing: [kex452/WIN95.md](kex452/WIN95.md) and the wiki page
+[Windows 95 port](docs/wiki/12-Windows-95-Port.md). KernelEx-NG (`kexnt.dll`) on Windows 95 comes after this.
+
 ## Repository layout
 
 | Path | Contents |
