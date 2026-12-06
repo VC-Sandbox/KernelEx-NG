@@ -503,6 +503,12 @@ kexnt used CPUID at process attach (proctime_ext has_tsc) and RDTSC/CMPXCHG8B un
   stubs (e.g. dwrite.dll) are installed instead of being skipped for the Windows 10 copy.
 Not ours (documented): Windows 10 DLLs, Chromium/Firefox-class programs (SSE2), SoftGPU's VMHAL9X.DLL (Tray3d:
 "pxor xmm1,xmm1" on the 486 VM), KernelEx 4.5.2 itself (not rebuilt here).
+- kextest: OpenGL 1.x (Windows 98's GDI Generic, which a 486/Pentium VM gets when SoftGPU's Mesa cannot run) has no
+  non-power-of-two textures -> the texture check is skipped there instead of failing with GL error 1281.
+Results (same overlay of the clean base, build installed by KEXSETUP on the emulated CPU): TCG -cpu 486 838/0,
+TCG -cpu pentium 838/1 before the GL 1.x skip (only that check), KVM 844/0 (more CPU tests run there). On the 486
+KEXSETUP logs "Windows 10 DLLs not installed: this CPU has no SSE2" and installs the dwrite.dll stub; timeGetTime
+without a TSC: 254091 calls in 2.5 s, never backwards.
 Test harness (private): vmharness/agent486 - throwaway overlay on the clean base, TCG `-cpu 486` / `-cpu pentium`,
 agent built with crt486 on port 8486.
 
