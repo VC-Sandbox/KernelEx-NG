@@ -31,10 +31,16 @@ static BYTE g_ntcs_marker[32];                                /* DebugInfo of ev
 
 typedef void (WINAPI *T_CS)(LPCRITICAL_SECTION);
 typedef BOOL (WINAPI *T_TCS)(LPCRITICAL_SECTION);
-static void prev_void(const char *name, LPCRITICAL_SECTION cs)
+/* build 149: the previous implementation is looked up ONCE per function. Until now every Enter/Leave of an ordinary
+ * (Windows 98 layout) section in any modern process searched KernelEx's API tables by name (kex_prev_impl: string
+ * compares over kexbasen/kexbases) - since build 132. Mypal: KEXPROF showed KERNEL32 heap/lstrcmpA + KERNELEX.DLL
+ * + kex_prev_impl as the hot code; a page building 3000 text rows took 3 s, canvas text 2.2 s. */
+static T_CS g_prev_cs[4];      /* Initialize, Enter, Leave, Delete */
+static void prev_void(int i, const char *name, LPCRITICAL_SECTION cs)
 {
-    T_CS f = (T_CS)(void *)kex_prev_impl("KERNEL32.DLL", name);
-    if (f) f(cs);
+    T_CS f = g_prev_cs[i];
+    if (!f) { f = (T_CS)(void *)kex_prev_impl("KERNEL32.DLL", name); if (!f) return; g_prev_cs[i] = f; }
+    f(cs);
 }
 
 /* build 140: the NT layout only for sections the .NET runtime itself makes. Other code in a .NET process can be built
@@ -61,7 +67,7 @@ static BOOL nt_caller(const void *ret)
 void kex_cs_init(LPCRITICAL_SECTION cs, const void *caller)
 {
     NTCS *c = (NTCS *)cs;
-    if (!kex_gate_is_clr() || !nt_caller(caller)) { prev_void("InitializeCriticalSection", cs); return; }
+    if (!kex_gate_is_clr() || !nt_caller(caller)) { prev_void(0, "InitializeCriticalSection", cs); return; }
     c->LockCount = -1; c->RecursionCount = 0; c->OwningThread = 0; c->SpinCount = 0;
     c->LockSemaphore = NULL;                                  /* build 148: made at the first contention (lock_event) */
     c->DebugInfo = (PVOID)g_ntcs_marker;
@@ -88,7 +94,7 @@ VOID KEXAPI kex_InitializeCriticalSection(LPCRITICAL_SECTION cs) { kex_cs_init(c
 VOID KEXAPI kex_EnterCriticalSection(LPCRITICAL_SECTION cs)
 {
     NTCS *c = (NTCS *)cs; DWORD tid;
-    if (!IS_NT(c)) { prev_void("EnterCriticalSection", cs); return; }
+    if (!IS_NT(c)) { prev_void(1, "EnterCriticalSection", cs); return; }
     tid = GetCurrentThreadId();
     if (InterlockedIncrement(&c->LockCount) == 0) { c->OwningThread = tid; c->RecursionCount = 1; return; }
     if (c->OwningThread == tid) { c->RecursionCount++; return; }
@@ -99,7 +105,7 @@ VOID KEXAPI kex_EnterCriticalSection(LPCRITICAL_SECTION cs)
 BOOL KEXAPI kex_TryEnterCriticalSection(LPCRITICAL_SECTION cs)
 {
     NTCS *c = (NTCS *)cs; DWORD tid;
-    if (!IS_NT(c)) { T_TCS f = (T_TCS)(void *)kex_prev_impl("KERNEL32.DLL", "TryEnterCriticalSection"); return f ? f(cs) : FALSE; }
+    if (!IS_NT(c)) { static T_TCS f; if (!f) f = (T_TCS)(void *)kex_prev_impl("KERNEL32.DLL", "TryEnterCriticalSection"); return f ? f(cs) : FALSE; }
     tid = GetCurrentThreadId();
     if (InterlockedCompareExchange(&c->LockCount, 0, -1) == -1) { c->OwningThread = tid; c->RecursionCount = 1; return TRUE; }
     if (c->OwningThread == tid) { InterlockedIncrement(&c->LockCount); c->RecursionCount++; return TRUE; }
@@ -109,7 +115,7 @@ BOOL KEXAPI kex_TryEnterCriticalSection(LPCRITICAL_SECTION cs)
 VOID KEXAPI kex_LeaveCriticalSection(LPCRITICAL_SECTION cs)
 {
     NTCS *c = (NTCS *)cs;
-    if (!IS_NT(c)) { prev_void("LeaveCriticalSection", cs); return; }
+    if (!IS_NT(c)) { prev_void(2, "LeaveCriticalSection", cs); return; }
     if (--c->RecursionCount > 0) { InterlockedDecrement(&c->LockCount); return; }
     c->OwningThread = 0;
     if (InterlockedDecrement(&c->LockCount) >= 0) SetEvent(lock_event(c));   /* a waiter: hand over (auto-reset event: set before
@@ -119,7 +125,7 @@ VOID KEXAPI kex_LeaveCriticalSection(LPCRITICAL_SECTION cs)
 VOID KEXAPI kex_DeleteCriticalSection(LPCRITICAL_SECTION cs)
 {
     NTCS *c = (NTCS *)cs;
-    if (!IS_NT(c)) { prev_void("DeleteCriticalSection", cs); return; }
+    if (!IS_NT(c)) { prev_void(3, "DeleteCriticalSection", cs); return; }
     if (c->LockSemaphore) CloseHandle(c->LockSemaphore);
     c->LockSemaphore = NULL; c->DebugInfo = NULL; c->LockCount = -1;
 }
