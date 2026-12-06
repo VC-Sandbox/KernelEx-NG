@@ -4025,7 +4025,14 @@ out2d:
             err = ge();
             LOG("    OpenGL: frame drawn as a texture, centre pixel %02x%02x%02x (expected about %02x%02x%02x), GL error %u\n",
                 c[2], c[1], c[0], 0x7f, 0x7f, 0x40, err);
-            CHECK(err == 0, "OpenGL texture upload + draw without a GL error (%u)", err);
+            {   /* build 153: OpenGL 1.x (Windows 98's own "GDI Generic" - what a 486/Pentium VM gets when the SoftGPU Mesa
+                 * driver cannot run) has no non-power-of-two textures: GL_INVALID_VALUE (1281) is that driver's answer */
+                T_GLGS gs = (T_GLGS)(void *)GetProcAddress(gl, "glGetString");
+                const unsigned char *ver = gs ? gs(0x1F02 /* GL_VERSION */) : NULL;
+                if (err == 0x0501 && ver && ver[0] == '1' && ver[1] == '.')
+                    LOG("    (OpenGL %s has no non-power-of-two textures - texture check skipped)\n", (const char *)ver);
+                else CHECK(err == 0, "OpenGL texture upload + draw without a GL error (%u)", err);
+            }
             t0 = GetTickCount();
             for (i = 0; i < 60; i++) { QUAD(); SwapBuffers(dc); }
             fin();
