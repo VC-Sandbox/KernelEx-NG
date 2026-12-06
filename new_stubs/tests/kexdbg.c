@@ -36,6 +36,7 @@
 typedef struct { DWORD base, size; char name[64]; } MOD;
 static MOD   g_mod[512];
 static int   g_nmod;
+static BOOL  g_child; static DWORD g_root;   /* build 152: KEXDBG_CHILD */
 static struct { DWORD id; HANDLE h; } g_thr[256];
 static int   g_nthr;
 static HANDLE g_proc;
@@ -362,10 +363,14 @@ int main(int argc, char **argv)
     L("kexdbg: %s\n", cmd);
     bp_load(bpfile);
     memset(&si, 0, sizeof(si)); si.cb = sizeof(si);
-    if (!CreateProcessA(NULL, cmd, NULL, NULL, FALSE, DEBUG_ONLY_THIS_PROCESS, NULL, NULL, &si, &pi)) {
+    /* build 152: KEXDBG_CHILD=1 also debugs the processes it starts (DEBUG_PROCESS) and follows the newest one: the
+     * module list and memory reads switch to it (a package wrapper that runs the real installer, e.g. WIC_x86_enu.exe
+     * -> update.exe). The log ends when the first process exits. */
+    {   char e[8]; g_child = GetEnvironmentVariableA("KEXDBG_CHILD", e, sizeof(e)) && e[0] == '1'; }
+    if (!CreateProcessA(NULL, cmd, NULL, NULL, FALSE, g_child ? DEBUG_PROCESS : DEBUG_ONLY_THIS_PROCESS, NULL, NULL, &si, &pi)) {
         L("CreateProcess failed %lu\n", GetLastError()); printf("CreateProcess failed %lu\n", GetLastError()); return 1;
     }
-    g_proc = pi.hProcess;
+    g_proc = pi.hProcess; g_root = pi.dwProcessId;
     printf("running under kexdbg - log goes to %s\n", logname);
     }
 
@@ -381,6 +386,10 @@ int main(int argc, char **argv)
         quiet = 0; stalled = 0;
         switch (ev.dwDebugEventCode) {
         case CREATE_PROCESS_DEBUG_EVENT:
+            if (g_child && g_root && ev.dwProcessId != g_root) {   /* a child: its own modules and initial breakpoint */
+                L("CHILD process %08lx\n", ev.dwProcessId);
+                g_nmod = 0; first_bp = TRUE;
+            }
             if (ev.u.CreateProcessInfo.hProcess) g_proc = ev.u.CreateProcessInfo.hProcess;
             g_thr[g_nthr].id = ev.dwThreadId; g_thr[g_nthr++].h = ev.u.CreateProcessInfo.hThread;
             mod_add((DWORD)ev.u.CreateProcessInfo.lpBaseOfImage, "EXE");
@@ -442,8 +451,8 @@ int main(int argc, char **argv)
             break;
         }
         case EXIT_PROCESS_DEBUG_EVENT:
-            L("EXIT process code %08lx\n", ev.u.ExitProcess.dwExitCode);
-            done = TRUE;
+            L("EXIT process %08lx code %08lx\n", ev.dwProcessId, ev.u.ExitProcess.dwExitCode);
+            if (!g_child || !g_root || ev.dwProcessId == g_root) done = TRUE;
             break;
         case RIP_EVENT:
             L("RIP error %lu type %lu\n", ev.u.RipInfo.dwError, ev.u.RipInfo.dwType);
