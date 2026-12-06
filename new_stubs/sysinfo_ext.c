@@ -232,7 +232,8 @@ VOID KEXAPI kex_GetCurrentThreadStackLimits(PULONG_PTR low, PULONG_PTR high)
     if (high) *high = (ULONG_PTR)tib->StackBase;
     if (low) {
         *low = (ULONG_PTR)tib->StackLimit;
-        if (VirtualQuery(tib->StackLimit, &mbi, sizeof(mbi))) *low = (ULONG_PTR)mbi.AllocationBase;
+        DWORD kex_stack_usable_base(DWORD alloc);   /* mem_ext.c (build 149): Windows 98's last 72 KB are not usable */
+        if (VirtualQuery(tib->StackLimit, &mbi, sizeof(mbi))) *low = kex_stack_usable_base((DWORD)(ULONG_PTR)mbi.AllocationBase);
     }
 }
 

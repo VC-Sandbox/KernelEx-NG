@@ -463,6 +463,33 @@ static void stack_guard(LPCVOID a, PMEMORY_BASIC_INFORMATION m)
     } else m->RegionSize -= 0x1000;
 }
 
+/* build 149: the usable part of a thread stack. Windows 98 ends every thread's stack 72 KB (0x12000) above the
+ * region's AllocationBase (probes/stackp.c: main thread and CreateThread stacks, the last good ESP is exactly
+ * base + 0x12000; below it the thread dies with a "stack fault"). On NT nearly the whole region is usable. Mozilla
+ * (GetWindowsStackSize: TIB StackBase - VirtualQuery(stack).AllocationBase - 40 KB) set its JS recursion limit 32 KB
+ * past the real end: Pale Moon 35 "caused a stack fault in module MOZJS.DLL" on a deep script (user, Google search).
+ * Queries about the calling thread's own stack report the region from the usable start. */
+#define KEX_STACK_DEAD 0x12000
+DWORD kex_stack_usable_base(DWORD alloc)
+{
+    NT_TIB *tib; DWORD here = (DWORD)(ULONG_PTR)&tib; MEMORY_BASIC_INFORMATION me;
+    __asm__ __volatile__("movl %%fs:0x18, %0" : "=r"(tib));
+    if (here < alloc || here >= (DWORD)(ULONG_PTR)tib->StackBase || (DWORD)(ULONG_PTR)tib->StackBase - alloc <= KEX_STACK_DEAD * 2) return alloc;
+    /* the region must BE this thread's stack (the EXE image below the stack also passes the range test) */
+    if (!VirtualQuery(&me, &me, sizeof(me)) || (DWORD)(ULONG_PTR)me.AllocationBase != alloc) return alloc;
+    return alloc + KEX_STACK_DEAD;
+}
+static void stack_usable(LPCVOID a, PMEMORY_BASIC_INFORMATION m)
+{
+    DWORD alloc = (DWORD)(ULONG_PTR)m->AllocationBase, ub;
+    if (!alloc || (ub = kex_stack_usable_base(alloc)) == alloc || (DWORD)(ULONG_PTR)a < ub) return;
+    m->AllocationBase = (PVOID)(ULONG_PTR)ub;
+    if ((DWORD)(ULONG_PTR)m->BaseAddress < ub) {
+        DWORD end = (DWORD)(ULONG_PTR)m->BaseAddress + m->RegionSize;
+        m->BaseAddress = (PVOID)(ULONG_PTR)ub; m->RegionSize = end - ub;
+    }
+}
+
 SIZE_T KEXAPI kex_VirtualQuery(LPCVOID a, PMEMORY_BASIC_INFORMATION m, SIZE_T n)
 {
     SIZE_T r; DWORD bp;
@@ -476,7 +503,7 @@ SIZE_T KEXAPI kex_VirtualQuery(LPCVOID a, PMEMORY_BASIC_INFORMATION m, SIZE_T n)
         kex_trace("  bigsec reported protect", bp, 0, 0, 0);
     }
     if (m) fix_type(a, m, r);
-    if (m && r >= sizeof(*m)) stack_guard(a, m);
+    if (m && r >= sizeof(*m)) { stack_guard(a, m); stack_usable(a, m); }
     return r;
 }
 
