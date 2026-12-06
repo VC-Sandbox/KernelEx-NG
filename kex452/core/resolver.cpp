@@ -269,7 +269,9 @@ BOOL resolver_process_attach()
 		{
 			char dllpath[MAX_PATH];
 			lib->get_dll_path(dllpath);
-			if (!LoadLibrary(dllpath))
+			HMODULE hm_ = LoadLibrary(dllpath); DWORD le_ = GetLastError();
+			DBGPRINTF(("DIAG process_attach: LoadLibrary(%s) = %x err %u\n", dllpath, (DWORD) hm_, le_));
+			if (!hm_)
 				return FALSE;
 		}
 	}
@@ -668,6 +670,7 @@ static BOOL WINAPI IsKnownKexDLL(char* name, const char* ext)
 	char new_path[MAX_PATH];
 	DWORD size = sizeof(new_path);
 
+	DBGPRINTF(("DIAG IsKnownKexDLL [%s] ext [%s]\n", name, ext ? ext : "-"));
 	if (ext && strcmp(ext, "DLL") != 0)
 		return FALSE;
 	
@@ -723,10 +726,13 @@ static BOOL WINAPI IsKnownKexDLL(char* name, const char* ext)
 static BOOL WINAPI KexLoadTreeNotify(MODREF* mr, BOOL is_static)
 {
 	ModuleInitializer* mi = ModuleInitializer::get_instance(false);
+	DBGPRINTF(("DIAG KexLoadTreeNotify mr %x static %d mi %x has_init %d\n", (DWORD) mr, is_static, (DWORD) mi, mi ? (int) mi->has_initialize() : -1));
 	if (mi && mi->has_initialize() && !mi->initialize_modules())
-		return TRUE;
+	{ DBGPRINTF(("DIAG   initialize_modules FAILED\n")); return TRUE; }
 
-	return FLoadTreeNotify(mr, is_static);
+	BOOL r_ = FLoadTreeNotify(mr, is_static);
+	DBGPRINTF(("DIAG   FLoadTreeNotify -> %d\n", r_));
+	return r_;
 }
 
 typedef BOOL (WINAPI * GetOrdinal_t)(DWORD, DWORD, DWORD, DWORD*, WORD*, DWORD);

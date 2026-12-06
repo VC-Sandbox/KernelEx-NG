@@ -72,9 +72,16 @@ DEFCLEAN = sed -e 's/[[:space:]]*BASE=[0-9A-Fa-fx]*//' -e '/^SECTIONS/,/^EXPORTS
 SHARED_ALL = -Wl,--Xlink=/merge:.bss=.data -Wl,--Xlink=/merge:.CRT=.data -Wl,--Xlink=/merge:.tls=.data \
   -Wl,--Xlink=/merge:.edata=.rdata -Wl,--Xlink=/merge:.idata=.rdata -Wl,--Xlink=/merge:.buildid=.rdata -Wl,--Xlink=/merge:.eh_frame=.rdata \
   -Xlinker --Xlink=/section:.text,ERS -Xlinker --Xlink=/section:.rdata,RS -Xlinker --Xlink=/section:.data,RWS
+# The PE TimeDateStamp must NOT be 0. Windows 9x KERNEL32 binds a shared-arena DLL's imports once and writes each
+# imported DLL's TimeDateStamp into the import descriptors in shared memory; in every later process it reuses that
+# binding only when the stamps still match and are non-zero. With 0 (lld --no-insert-timestamp) kexbases.dll looked
+# unbound in every process after the first, and KERNEL32 refuses to re-bind a shared module that is in use:
+# LoadLibrary(kexbases) = NULL, KernelEx.dll's process attach failed, kexbasen error 1114, Explorer crashed.
+# Deterministic value: the time of the last commit touching this folder (falls back to the build time).
+PE_TIMESTAMP ?= $(or $(shell git log -1 --format=%ct -- . 2>/dev/null),$(shell date +%s))
 PE4 = -Wl,--major-subsystem-version,4 -Wl,--minor-subsystem-version,0 -Wl,--major-os-version,4 \
   -Wl,--minor-os-version,0 -Wl,--disable-dynamicbase -Wl,--disable-nxcompat -Wl,--disable-high-entropy-va \
-  -Wl,--enable-reloc-section -Wl,--no-insert-timestamp
+  -Wl,--enable-reloc-section -Wl,--Xlink=/timestamp:$(PE_TIMESTAMP)
 
 $(OUT)/libk32ord.a: common/k32ord_gnu.def
 	@mkdir -p $(OUT); $(DLLTOOL) -m i386 -k -d $< -l $@
@@ -166,7 +173,11 @@ seh-check:
 	  if [ -n "$$bad" ]; then echo "seh-check: __try without kexseh.h in: $$bad"; exit 1; fi; echo "seh-check: OK"
 
 DLLS = $(OUT)/KernelEx.dll $(OUT)/kexbases.dll $(OUT)/kexbasen.dll
-all: $(DLLS) $(OUT)/VKrnlEx.vxd sse-check seh-check vxd-check
+pe-check: $(DLLS)
+	@python3 tools/pecheck.py $(DLLS)
+.PHONY: pe-check
+
+all: $(DLLS) $(OUT)/VKrnlEx.vxd sse-check seh-check vxd-check pe-check
 clean:
 	rm -rf $(OUT)
 .PHONY: all clean sse-check asm-import-check seh-check
