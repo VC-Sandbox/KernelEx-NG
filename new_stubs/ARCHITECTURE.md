@@ -509,6 +509,13 @@ Results (same overlay of the clean base, build installed by KEXSETUP on the emul
 TCG -cpu pentium 838/1 before the GL 1.x skip (only that check), KVM 844/0 (more CPU tests run there). On the 486
 KEXSETUP logs "Windows 10 DLLs not installed: this CPU has no SSE2" and installs the dwrite.dll stub; timeGetTime
 without a TSC: 254091 calls in 2.5 s, never backwards.
+- Performance condition (user: only if performance and compatibility stay as in b152): A/B on two fresh overlays of the
+  same clean base, KVM, b152 rebuilt from 7ce0805 vs this build. kextest 849/0 on both. First 486 build: timeGetTime
+  26-32M calls/2.5 s vs b152 34M (each RDTSC/CMPXCHG8B went through kex_cpu_features + out-of-line helpers). Now the
+  hot paths (timeGetTime, GetTickCount64, InterlockedCompareExchange64, SList push/pop/flush/pushlist) are built twice
+  with KEX_P6_CLONE (kexnt_common.h): target("arch=i686") = build 152's inline code, chosen once at DLL attach when
+  CPUID has CMOV+CX8+TSC (g_kex_cpu_p6), else the i486 version; dispatcher = load, compare, jump. After: 34.3/29.9/
+  34.7M vs b152 33.9/34.2/33.6/34.8/34.8M. -mtune=i686 (b152's scheduling). Re-checked: TCG 486 838/0, Pentium 838/0.
 Test harness (private): vmharness/agent486 - throwaway overlay on the clean base, TCG `-cpu 486` / `-cpu pentium`,
 agent built with crt486 on port 8486.
 
