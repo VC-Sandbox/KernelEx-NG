@@ -347,10 +347,26 @@ static FARPROC kexnt_proc(const char *n)
     if (!k) k = LoadLibraryA("KEXNT.DLL");
     return k ? GetProcAddress(k, n) : NULL;
 }
+/* build 149: a module built for Windows 9x that has this profile (an MSI custom action extracted to TEMP\MSI*.TMP)
+ * keeps Windows 98's own function. */
+static int caller_nt(void *ra)
+{
+    MEMORY_BASIC_INFORMATION m; BYTE *b; IMAGE_NT_HEADERS *nt;
+    if (!VirtualQuery(ra, &m, sizeof(m)) || !(b = (BYTE *)m.AllocationBase)) return 1;
+    if (IsBadReadPtr(b, 0x40) || ((IMAGE_DOS_HEADER *)b)->e_magic != IMAGE_DOS_SIGNATURE) return 1;
+    nt = (IMAGE_NT_HEADERS *)(b + ((IMAGE_DOS_HEADER *)b)->e_lfanew);
+    if (IsBadReadPtr(nt, sizeof(*nt)) || nt->Signature != IMAGE_NT_SIGNATURE) return 1;
+    return nt->OptionalHeader.MajorSubsystemVersion >= 5;
+}
 #define SVCFWD(name, n, params, args) \
 static ULONG_PTR WINAPI name##_0 params \
 { \
-    static FARPROC f; typedef ULONG_PTR (WINAPI *T) params; \
+    static FARPROC f, w; typedef ULONG_PTR (WINAPI *T) params; \
+    if (!caller_nt(__builtin_return_address(0))) { \
+        if (!w) w = GetProcAddress(LoadLibraryA("ADVAPI32.DLL"), #name); \
+        if (!w) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return 0; } \
+        return ((T)(void *)w) args; \
+    } \
     if (!f) f = kexnt_proc(#name); \
     if (!f) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return 0; } \
     return ((T)(void *)f) args; \
@@ -382,6 +398,36 @@ SVCFWD(EnumServicesStatusA, 8, (ULONG_PTR a0, ULONG_PTR a1, ULONG_PTR a2, ULONG_
 SVCFWD(EnumServicesStatusW, 8, (ULONG_PTR a0, ULONG_PTR a1, ULONG_PTR a2, ULONG_PTR a3, ULONG_PTR a4, ULONG_PTR a5, ULONG_PTR a6, ULONG_PTR a7), (a0, a1, a2, a3, a4, a5, a6, a7))
 
 /* ---------------------------------------------------------------- KernelEx api table */
+/* build 149: junctions and symbolic links for NT modules in Windows 98 processes (kexnt link_ext.c). msiexec is a
+ * Windows 98 program; the JRE's custom action DLL (built for NT) creates the junction "Java\latest\jre-1.8". These
+ * thunks JUMP to kexnt's KexLink_<name> so the program's return address stays on the stack: kexnt checks that the
+ * caller is a module built for NT and otherwise calls the function the module had before. */
+__attribute__((used)) FARPROC lnk_resolve(const char *n)
+{
+    char k[64]; FARPROC f;
+    lstrcpyA(k, "KexLink_"); lstrcatA(k, n);
+    if ((f = kexnt_proc(k))) return f;
+    return GetProcAddress(GetModuleHandleA("KERNEL32.DLL"), n);
+}
+#define LNK(n) \
+__attribute__((used)) FARPROC lnkp_##n; \
+__attribute__((used)) const char lnkn_##n[] = #n; \
+__attribute__((naked)) static void n##_0(void) \
+{ \
+    __asm__ volatile("movl _lnkp_" #n ", %eax\n\t" \
+                     "testl %eax, %eax\n\t" \
+                     "jnz 1f\n\t" \
+                     "pushl $_lnkn_" #n "\n\t" \
+                     "call _lnk_resolve\n\t" \
+                     "addl $4, %esp\n\t" \
+                     "movl %eax, _lnkp_" #n "\n" \
+                     "1:\n\t" \
+                     "jmp *%eax\n\t"); \
+}
+LNK(CloseHandle) LNK(CreateFileA) LNK(CreateFileW) LNK(CreateSymbolicLinkA) LNK(CreateSymbolicLinkW) LNK(DeviceIoControl)
+LNK(GetFileAttributesA) LNK(GetFileAttributesExA) LNK(GetFileAttributesExW) LNK(GetFileAttributesW)
+LNK(RemoveDirectoryA) LNK(RemoveDirectoryW)
+
 /* Layout must match common/kexcoresdk.h (apilib_named_api / apilib_api_table). Names sorted (strcmp);
  * equal names are consecutive and ordered by profile index = the ".N" in core.ini. */
 typedef struct { const char *name; unsigned long addr; } apilib_named_api;
@@ -393,7 +439,11 @@ typedef struct { const char *target_library; const apilib_named_api *named_apis;
 #define ALL(n) E(n,0), E(n,1), E(n,2), E(n,3), E(n,4), E(n,5), E(n,6), E(n,7), E(n,8), E(n,9), \
                E(n,10), E(n,11), E(n,12), E(n,13), E(n,14), E(n,15), E(n,16)
 static const apilib_named_api k32_apis[] = {
+    E(CloseHandle, 0), E(CreateFileA, 0), E(CreateFileW, 0), E(CreateSymbolicLinkA, 0), E(CreateSymbolicLinkW, 0),
+    E(DeviceIoControl, 0), E(GetFileAttributesA, 0), E(GetFileAttributesExA, 0), E(GetFileAttributesExW, 0),
+    E(GetFileAttributesW, 0),
     ALL(GetProductInfo), ALL(GetVersion), ALL(GetVersionExA), ALL(GetVersionExW),
+    E(RemoveDirectoryA, 0), E(RemoveDirectoryW, 0),
     ALL(VerifyVersionInfoA), ALL(VerifyVersionInfoW),
 };
 static const apilib_named_api ntdll_apis[] = {

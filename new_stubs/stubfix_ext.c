@@ -521,3 +521,23 @@ BOOL KEXAPI kex_ReportEventA(ULONG_PTR h, WORD type, WORD cat, DWORD id, PVOID s
     for (i = 0; i < n && s && i < 8; i++) if (s[i]) kex_crashlog_text(s[i]);
     return TRUE;
 }
+
+/* build 149: SaferiIsExecutableFileType (ADVAPI32, XP+): is this file of an executable type? Java 8u513's awt.dll imports
+ * it statically ("AWT.DLL is linked to missing export ADVAPI32.DLL:SaferiIsExecutableFileType" - every Swing/AWT program
+ * stopped). Answer from Windows' default SAFER list of executable extensions (the policy value ExecutableTypes). */
+BOOL KEXAPI kex_SaferiIsExecutableFileType(LPCWSTR path, BOOLEAN from_shell)
+{
+    static const char *const types[] = { "ADE", "ADP", "BAS", "BAT", "CHM", "CMD", "COM", "CPL", "CRT", "EXE", "HLP", "HTA",
+        "INF", "INS", "ISP", "LNK", "MDB", "MDE", "MSC", "MSI", "MSP", "MST", "OCX", "PCD", "PIF", "REG", "SCR", "SHS", "URL",
+        "VB", "WSC", NULL };
+    const WCHAR *dot = NULL, *p; char ext[8]; int i;
+    (void)from_shell;
+    if (!path) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    for (p = path; *p; p++) { if (*p == L'.') dot = p; else if (*p == L'\\' || *p == L'/') dot = NULL; }
+    if (!dot) return FALSE;
+    for (i = 0; dot[1 + i] && i < 7; i++) { WCHAR c = dot[1 + i]; if (c >= L'a' && c <= L'z') c -= 32; if (c > 127) return FALSE; ext[i] = (char)c; }
+    if (dot[1 + i]) return FALSE;
+    ext[i] = 0;
+    for (i = 0; types[i]; i++) if (!lstrcmpA(types[i], ext)) return TRUE;
+    return FALSE;
+}

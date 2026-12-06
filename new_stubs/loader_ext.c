@@ -166,7 +166,8 @@ static void note_runtime_load(const char *name, DWORD flags)
 }
 HMODULE KEXAPI kex_LoadLibraryExA(LPCSTR name, HANDLE file, DWORD flags)
 {
-    HMODULE h;
+    HMODULE h; char lk[MAX_PATH];
+    {   LPCSTR kex_link_path_if_dir(LPCSTR in, char *buf); name = kex_link_path_if_dir(name, lk); }   /* build 149: link_ext.c */
     kex_trace(name ? name : "LoadLibraryExA(null)", flags, 0, 0, 0);
     if ((h = kex_climg_load(name, flags))) return h;          /* .NET assembly, DONT_RESOLVE_DLL_REFERENCES: no entry point */
     note_runtime_load(name, flags);

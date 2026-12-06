@@ -108,6 +108,9 @@ BOOL KEXAPI kex_MoveFileExW(LPCWSTR from, LPCWSTR to, DWORD flags)
     typedef BOOL (WINAPI *T)(LPCWSTR, LPCWSTR, DWORD); static T p; BOOL r; DWORD le;
     if (!p) p = (T)(void *)kex_prev_impl("KERNEL32.DLL", "MoveFileExW");
     if (!p) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
+    {   /* build 149: junctions / symbolic links (link_ext.c) */
+        int kex_link_any(void); BOOL KEXAPI kex_MoveFileExA(LPCSTR, LPCSTR, DWORD); char fa[MAX_PATH], ta[MAX_PATH];
+        if (kex_link_any() && from) { w2a(from, fa, MAX_PATH); if (to) w2a(to, ta, MAX_PATH); return kex_MoveFileExA(fa, to ? ta : NULL, flags); } }
     r = p(from, to, flags); le = GetLastError();
     if (!r && (le == ERROR_ACCESS_DENIED || le == ERROR_SHARING_VIOLATION)) {   /* build 147: FILE_SHARE_DELETE (sharedel_ext.c) */
         BOOL kex_sd_move(const char *from, const char *to, DWORD flags); char fa[MAX_PATH], ta[MAX_PATH]; w2a(from, fa, MAX_PATH); w2a(to, ta, MAX_PATH);
@@ -121,6 +124,8 @@ BOOL KEXAPI kex_MoveFileW(LPCWSTR from, LPCWSTR to)
     typedef BOOL (WINAPI *T)(LPCWSTR, LPCWSTR); static T p; BOOL r; DWORD le;
     if (!p) p = (T)(void *)kex_prev_impl("KERNEL32.DLL", "MoveFileW");
     if (!p) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
+    {   int kex_link_any(void); BOOL KEXAPI kex_MoveFileExA(LPCSTR, LPCSTR, DWORD); char fa[MAX_PATH], ta[MAX_PATH];   /* build 149 */
+        if (kex_link_any() && from && to) { w2a(from, fa, MAX_PATH); w2a(to, ta, MAX_PATH); return kex_MoveFileExA(fa, ta, MOVEFILE_COPY_ALLOWED); } }
     r = p(from, to); le = GetLastError();
     if (!r && (le == ERROR_ACCESS_DENIED || le == ERROR_SHARING_VIOLATION)) {   /* build 147: FILE_SHARE_DELETE (sharedel_ext.c) */
         BOOL kex_sd_move(const char *from, const char *to, DWORD flags); char fa[MAX_PATH], ta[MAX_PATH]; w2a(from, fa, MAX_PATH); w2a(to, ta, MAX_PATH);
@@ -133,6 +138,13 @@ BOOL KEXAPI kex_DeleteFileW(LPCWSTR name)
     typedef BOOL (WINAPI *T)(LPCWSTR); static T p; BOOL r; DWORD le;
     if (!p) p = (T)(void *)kex_prev_impl("KERNEL32.DLL", "DeleteFileW");
     if (!p) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
+    {   /* build 149: junctions / symbolic links (link_ext.c) */
+        int kex_link_any(void); int kex_link_delete(LPCSTR name, char *t, LPCSTR *use); char na[MAX_PATH], t[MAX_PATH]; LPCSTR use; int lr;
+        if (kex_link_any() && name) {
+            w2a(name, na, MAX_PATH);
+            if ((lr = kex_link_delete(na, t, &use)) >= 0) return (BOOL)lr;
+            if (use != na) return DeleteFileA(use);
+        } }
     r = p(name); le = GetLastError();
     if (!r && (le == ERROR_ACCESS_DENIED || le == ERROR_SHARING_VIOLATION)) {   /* build 147: FILE_SHARE_DELETE (sharedel_ext.c) */
         BOOL kex_sd_delete(const char *path); char na[MAX_PATH]; w2a(name, na, MAX_PATH);
@@ -145,6 +157,8 @@ BOOL KEXAPI kex_CreateDirectoryW(LPCWSTR name, LPSECURITY_ATTRIBUTES sa)
     typedef BOOL (WINAPI *T)(LPCWSTR, LPSECURITY_ATTRIBUTES); static T p; BOOL r; DWORD le;
     if (!p) p = (T)(void *)kex_prev_impl("KERNEL32.DLL", "CreateDirectoryW");
     if (!p) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
+    {   BOOL kex_link_create_dir_w(LPCWSTR name, LPSECURITY_ATTRIBUTES sa, BOOL *done); BOOL done;   /* build 149: link_ext.c */
+        r = kex_link_create_dir_w(name, sa, &done); if (done) return r; }
     r = p(name, sa); le = GetLastError();
     {   char a[MAX_PATH]; w2a(name, a, MAX_PATH);
         if (!r && le != ERROR_ALREADY_EXISTS) kex_filefail("CreateDirectoryW", a, le, 0, 0);

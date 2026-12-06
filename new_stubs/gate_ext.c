@@ -74,7 +74,8 @@ static BOOL nt_profile_chosen(const char *exe)
         if (lstrcmpA(ex, exe) && !wild(ex, exe)) continue;
         found = TRUE;
         modern = lstrcmpA(conf, "DCFG1") && lstrcmpA(conf, "WIN95") && lstrcmpA(conf, "WIN98") &&
-                 lstrcmpA(conf, "WINME") && lstrcmpA(conf, "NOHEAP");
+                 lstrcmpA(conf, "WINME") && lstrcmpA(conf, "NOHEAP") &&
+                 lstrcmpA(conf, "WIN98VER");   /* build 149: Default mode + version API (Java): a 9x program stays one */
     }
     RegCloseKey(k);
     return modern;

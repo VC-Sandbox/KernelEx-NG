@@ -978,8 +978,13 @@ static LPCSTR strip_long_prefix(LPCSTR name, char *buf, int cb)
 static HANDLE create_file_a_kex(LPCSTR name, DWORD access, DWORD share, LPSECURITY_ATTRIBUTES sa,
                                 DWORD disp, DWORD flags, HANDLE templ)
 {
-    char unc[MAX_PATH * 2];
+    char unc[MAX_PATH * 2], lk[MAX_PATH];
     name = strip_long_prefix(name, unc, sizeof(unc));
+    {   /* build 149: junctions and symbolic links (link_ext.c): the target, or the link itself with OPEN_REPARSE_POINT */
+        LPCSTR kex_link_open_path(LPCSTR name, DWORD flags, char *buf);
+        name = kex_link_open_path(name, flags, lk);
+        flags &= ~0x00200000UL;                        /* FILE_FLAG_OPEN_REPARSE_POINT: unknown to Windows 98 */
+    }
     if (access & ~0xF0010100UL) {
         DWORD old = access;
         access &= 0xF0010100UL;
@@ -1027,7 +1032,7 @@ HANDLE KEXAPI kex_CreateFileA(LPCSTR name, DWORD access, DWORD share, LPSECURITY
     {
         HANDLE h = create_file_a_kex(name, access, share, sa, disp, flags, templ);
         DWORD le = GetLastError();
-        { void kex_fpath_note(HANDLE h, LPCSTR name); if (h != INVALID_HANDLE_VALUE && !(flags & FILE_FLAG_BACKUP_SEMANTICS)) kex_fpath_note(h, name); }
+        { void kex_fpath_note(HANDLE h, LPCSTR name); BOOL kex_dir_is(HANDLE h); if (h != INVALID_HANDLE_VALUE && !kex_dir_is(h)) kex_fpath_note(h, name); }   /* build 149: also files opened with BACKUP_SEMANTICS */
         kex_fview_file_opened(h, access);                  /* fview_ext.c: can this handle write? */
         SetLastError(le);
         return h;
@@ -1052,7 +1057,7 @@ HANDLE KEXAPI kex_CreateFileW(LPCWSTR name, DWORD access, DWORD share, LPSECURIT
     if (h == INVALID_HANDLE_VALUE && ((le != ERROR_FILE_NOT_FOUND && le != ERROR_PATH_NOT_FOUND && le != ERROR_FILE_EXISTS && le != ERROR_ALREADY_EXISTS) ||
                                       ((le == ERROR_FILE_NOT_FOUND || le == ERROR_PATH_NOT_FOUND) && disp != OPEN_EXISTING && disp != TRUNCATE_EXISTING)))
     { void kex_filefail(const char *api, const char *path, DWORD err, DWORD a, DWORD b); kex_filefail("CreateFileW (access, share | disposition << 24)", a, le, access, share | (disp << 24)); }
-    { void kex_fpath_note(HANDLE h, LPCSTR name); if (h != INVALID_HANDLE_VALUE && !(flags & FILE_FLAG_BACKUP_SEMANTICS)) kex_fpath_note(h, a); }
+    { void kex_fpath_note(HANDLE h, LPCSTR name); BOOL kex_dir_is(HANDLE h); if (h != INVALID_HANDLE_VALUE && !kex_dir_is(h)) kex_fpath_note(h, a); }
     { void kex_sd_opened(HANDLE h, const char *path, DWORD share, DWORD flags); if (h != INVALID_HANDLE_VALUE) kex_sd_opened(h, a, share, flags); }   /* build 147 */
     { void kex_dl_note(const char *api, const char *path, BOOL ok, DWORD err, DWORD x); kex_dl_note("CreateFileW", a, h != INVALID_HANDLE_VALUE, le, disp); }
     kex_fview_file_opened(h, access);                      /* fview_ext.c */

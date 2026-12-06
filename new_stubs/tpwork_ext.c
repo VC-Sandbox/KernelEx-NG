@@ -266,10 +266,7 @@ HRESULT KEXAPI kex_CopyFile2(LPCWSTR src, LPCWSTR dst, const KCF2P *p)
     return CopyFileA(a, b, fail_if) ? S_OK : HRESULT_FROM_WIN32(GetLastError());
 }
 /* Windows 98 file systems have no symbolic links: what NT says on FAT */
-BOOLEAN KEXAPI kex_CreateSymbolicLinkW(LPCWSTR link, LPCWSTR target, DWORD flags)
-{ (void)link; (void)target; (void)flags; SetLastError(ERROR_NOT_SUPPORTED); return FALSE; }
-BOOLEAN KEXAPI kex_CreateSymbolicLinkA(LPCSTR link, LPCSTR target, DWORD flags)
-{ (void)link; (void)target; (void)flags; SetLastError(ERROR_NOT_SUPPORTED); return FALSE; }
+/* CreateSymbolicLinkA/W: link_ext.c (build 149) */
 
 /* ---- build 131: more that Pale Moon 35's xul.dll imports statically (gaps.py over its import table) ---- */
 VOID KEXAPI kex_GetNativeSystemInfo(LPSYSTEM_INFO si) { GetSystemInfo(si); }     /* 32-bit Windows: the same */

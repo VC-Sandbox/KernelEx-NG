@@ -212,6 +212,7 @@ BOOL KEXAPI kex_CreateProcessW(LPCWSTR app, LPWSTR cmd, LPSECURITY_ATTRIBUTES pa
     static T_CPW cp;
     STARTUPINFOW s; char *aenv = NULL; BOOL r; DWORD e;
     const HANDLE *keep = NULL; int nkeep = 0, hidden = 0; BOOL narrowed = FALSE; WCHAR *mcmd = NULL;
+    WCHAR lk_ab[MAX_PATH], lk_db[MAX_PATH];
     if (!cp) cp = (T_CPW)(void *)kex_prev_impl("KERNEL32.DLL", "CreateProcessW");
     if (!cp) { SetLastError(ERROR_PROC_NOT_FOUND); return FALSE; }
     if (!kex_is_win9x()) return cp(app, cmd, pa, ta, inherit, flags, env, dir, si, pi);
@@ -226,6 +227,9 @@ BOOL KEXAPI kex_CreateProcessW(LPCWSTR app, LPWSTR cmd, LPSECURITY_ATTRIBUTES pa
     }
     {   WCHAR *kex_msiexec_cmd_w(LPCWSTR app, LPCWSTR cmd);   /* msicompat_ext.c (build 149): msiexec for Windows Installer 2.0 */
         if ((mcmd = kex_msiexec_cmd_w(app, cmd)) != NULL) cmd = mcmd; }
+    {   /* build 149: program and working folder through junctions / symbolic links (link_ext.c) */
+        WCHAR *kex_link_proc_w(LPCWSTR, LPCWSTR, LPCWSTR, WCHAR *, WCHAR *, LPCWSTR *, LPCWSTR *); WCHAR *lc;
+        if ((lc = kex_link_proc_w(app, cmd, dir, lk_ab, lk_db, &app, &dir)) != NULL) { if (mcmd) HeapFree(GetProcessHeap(), 0, mcmd); cmd = mcmd = lc; } }
     if (inherit && (flags & EXTENDED_STARTUPINFO_PRESENT) && si->cb >= sizeof(STARTUPINFOW) + sizeof(void *)) {
         LPPROC_THREAD_ATTRIBUTE_LIST al = *(LPPROC_THREAD_ATTRIBUTE_LIST *)((BYTE *)si + sizeof(STARTUPINFOW));
         SIZE_T sz = 0;
@@ -296,7 +300,7 @@ BOOL KEXAPI kex_CreateProcessA(LPCSTR app, LPSTR cmd, LPSECURITY_ATTRIBUTES pa, 
                                LPPROCESS_INFORMATION pi)
 {
     static T_CPA cp;
-    STARTUPINFOA s; char *aenv = NULL, *mcmd = NULL; BOOL r; DWORD e;
+    STARTUPINFOA s; char *aenv = NULL, *mcmd = NULL; BOOL r; DWORD e; char lk_ab[MAX_PATH], lk_db[MAX_PATH];
     if (!cp) cp = (T_CPA)(void *)kex_prev_impl("KERNEL32.DLL", "CreateProcessA");
     if (!cp) { SetLastError(ERROR_PROC_NOT_FOUND); return FALSE; }
     if (!kex_is_win9x()) return cp(app, cmd, pa, ta, inherit, flags, env, dir, si, pi);
@@ -312,6 +316,9 @@ BOOL KEXAPI kex_CreateProcessA(LPCSTR app, LPSTR cmd, LPSECURITY_ATTRIBUTES pa, 
     flags = fix_flags(flags);
     {   char *kex_msiexec_cmd_a(const char *app, const char *cmd);   /* msicompat_ext.c (build 149) */
         if ((mcmd = kex_msiexec_cmd_a(app, cmd)) != NULL) cmd = mcmd; }
+    {   /* build 149: program and working folder through junctions / symbolic links (link_ext.c) */
+        char *kex_link_proc_a(LPCSTR, LPCSTR, LPCSTR, char *, char *, LPCSTR *, LPCSTR *); char *lc;
+        if ((lc = kex_link_proc_a(app, cmd, dir, lk_ab, lk_db, &app, &dir)) != NULL) { if (mcmd) HeapFree(GetProcessHeap(), 0, mcmd); cmd = mcmd = lc; } }
     r = cp(app, cmd, pa, ta, inherit, flags, env, dir, &s, pi);
     e = GetLastError();
     if (r && pi) { DWORD kex_pid_nt(DWORD); char x[MAX_PATH]; exe_of(app, cmd, x, sizeof(x)); kex_fpeb_note_child(pi->dwProcessId, pi->hProcess, x); pi->dwProcessId = kex_pid_nt(pi->dwProcessId); }   /* build 131 */

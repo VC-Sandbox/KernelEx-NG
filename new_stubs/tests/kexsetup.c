@@ -359,7 +359,23 @@ static const char *g_gecko_exes[] = { "*\\MYPAL.EXE", "*\\PALEMOON.EXE", "*\\BAS
                                       "*\\JAVA\\*.DLL",
                                       /* Java 8u513's installer.exe (run by the JRE MSI) loads the Universal CRT, which needs
                                        * VerifyVersionInfoW; its process gets WIN98VER (msiexec keeps Default mode) */
-                                      "*\\JAVA\\*\\INSTALLER.EXE" };   /* build 149: also the api-ms-win-*.dll forwarders beside installer.exe during setup */
+                                      "*\\JAVA\\*\\INSTALLER.EXE",
+                                      /* build 149: Java 8u2xx+'s launchers and tools. Their bin folder brings the Universal CRT;
+                                       * its api-ms-win-core-kernel32-legacy forwarder names VerifyVersionInfoW, and KernelEx
+                                       * resolves forwarders with the EXE's configuration: in Default mode java.exe stopped at
+                                       * once ("UCRTBASE.DLL is linked to missing export ...:VerifyVersionInfoW", msvcp140 then
+                                       * called a NULL _initialize_onexit_table). Windows 98 is still reported. */
+                                      "*\\JAVA\\*\\BIN\\JAVA.EXE", "*\\JAVA\\*\\BIN\\JAVAW.EXE", "*\\JAVA\\*\\BIN\\JAVA-RMI.EXE",
+                                      "*\\JAVA\\*\\BIN\\KEYTOOL.EXE", "*\\JAVA\\*\\BIN\\KINIT.EXE", "*\\JAVA\\*\\BIN\\KLIST.EXE",
+                                      "*\\JAVA\\*\\BIN\\KTAB.EXE", "*\\JAVA\\*\\BIN\\JJS.EXE", "*\\JAVA\\*\\BIN\\RMIREGISTRY.EXE",
+                                      "*\\JAVA\\*\\BIN\\RMID.EXE", "*\\JAVA\\*\\BIN\\ORBD.EXE", "*\\JAVA\\*\\BIN\\SERVERTOOL.EXE",
+                                      "*\\JAVA\\*\\BIN\\TNAMESERV.EXE", "*\\JAVA\\*\\BIN\\PACK200.EXE", "*\\JAVA\\*\\BIN\\UNPACK200.EXE",
+                                      "*\\JAVA\\*\\BIN\\POLICYTOOL.EXE", "*\\JAVA\\*\\BIN\\JABSWITCH.EXE",
+                                      /* build 149: MSI custom actions (Windows Installer 2.0 extracts them to TEMP\MSIxxxx.TMP and
+                                       * msiexec, a Windows 98 program, loads them): the JRE's MSIMaintainJunction creates the
+                                       * junction Java\latest\jre-1.8 (kexnt link_ext.c). Modules built for Windows 9x keep
+                                       * Windows 98's functions (kexver.c checks the caller). */
+                                      "*\\MSI*.TMP" };   /* build 149: also the api-ms-win-*.dll forwarders beside installer.exe during setup */
 /* build 144: rules this setup wrote in earlier builds and removes now (only when still the value it wrote):
  *   *\SETUPENGINE.DLL = WINXPSP3 (build 124) pinned every version of the setup engine to XP SP3, also .NET 4.8's, whose
  *   Setup.exe then said "not supported on this OS". The setups that load it have rules of their own (DOTNETFX40*.EXE,
@@ -383,7 +399,7 @@ static const char *default_profile(const char *exe)
     /* build 149: Java Quick Starter's jqs.exe -register refuses anything but XP-Win7 ("does not support your version of
      * Windows") and the JRE setup then rolls back; it gets XP SP3 (its service is only recorded, svc_ext.c) */
     if (!strcmp(exe, "*\\JAVA\\*\\BIN\\JQS.EXE")) return "WINXPSP3";
-    if (!strncmp(exe, "*\\JAVA\\", 7)) return "WIN98VER";   /* build 149: Java deployment modules (truthful version) */
+    if (!strncmp(exe, "*\\JAVA\\", 7) || !strcmp(exe, "*\\MSI*.TMP")) return "WIN98VER";   /* build 149: Java deployment modules (truthful version) */
     return "WINXP";
 }
 /* build 144: .NET Framework 4.8's WPF draws with Direct3D 9 when it can and then compiles shaders with D3DCompiler_47.dll
@@ -461,8 +477,13 @@ static void xul_rule(BOOL add)
                 /* KernelEx's Default mode for every firefox.exe: Firefox 115 ESR then fails with error 31
                  * (NtOpenFile...); Windows 7 is Firefox 115's own minimum. An exact path set on the KernelEx tab
                  * (your Firefox 52) still wins over this wildcard. */
-                { "*\\FIREFOX.EXE", "DCFG1", "WIN7" } };
-            char ret[512] = ""; DWORD nr = sizeof(ret);
+                { "*\\FIREFOX.EXE", "DCFG1", "WIN7" },
+                /* build 149: KernelEx's Default mode for every java.exe / javaw.exe sorts before the *\JAVA\*\BIN rules.
+                 * Java 8u2xx+ then stopped at once (its Universal CRT forwarders name VerifyVersionInfoW, hidden in
+                 * Default mode). WIN98VER is Default mode + the version API, Windows 98 still reported; a JVM built
+                 * for Windows 9x stays a Windows 9x program (gate_ext.c). */
+                { "*\\JAVA.EXE", "DCFG1", "WIN98VER" }, { "*\\JAVAW.EXE", "DCFG1", "WIN98VER" } };
+            char ret[1024] = ""; DWORD nr = sizeof(ret);
             RegQueryValueExA(ng, "KxRetarget", NULL, &t, (BYTE *)ret, &nr);
             for (i = 0; i < (int)(sizeof(kx_def) / sizeof(kx_def[0])); i++) {
                 char cur[64] = ""; DWORD nc = sizeof(cur);
@@ -488,7 +509,7 @@ static void xul_rule(BOOL add)
             while (*p && (e = strchr(p, ';'))) { *e = 0; RegDeleteValueA(k, p); LOG("  default rule %s removed\n", p); p = e + 1; }
             RegDeleteValueA(ng, "ExeRules");
         }
-        {   char ret[512] = ""; DWORD nr = sizeof(ret);
+        {   char ret[1024] = ""; DWORD nr = sizeof(ret);
             if (RegQueryValueExA(ng, "KxRetarget", NULL, &t, (BYTE *)ret, &nr) == ERROR_SUCCESS) {
                 char *p = ret, *e, *eq;
                 while (*p && (e = strchr(p, ';'))) {
@@ -684,6 +705,12 @@ static void profiles(BOOL add)
                     "EnumServicesStatusA", "EnumServicesStatusW" };   /* kexver.c: forwarded to kexnt's service records */
                 int q;
                 for (q = 0; q < (int)(sizeof(svc) / sizeof(svc[0])); q++) p += sprintf(p, "ADVAPI32.%s=kexver.0", svc[q]) + 1;
+            }
+            {   static const char *const lnk[] = { "CloseHandle", "CreateFileA", "CreateFileW", "CreateSymbolicLinkA",
+                    "CreateSymbolicLinkW", "DeviceIoControl", "GetFileAttributesA", "GetFileAttributesExA", "GetFileAttributesExW",
+                    "GetFileAttributesW", "RemoveDirectoryA", "RemoveDirectoryW" };   /* build 149: kexver.c LNK -> kexnt link_ext.c */
+                int q;
+                for (q = 0; q < (int)(sizeof(lnk) / sizeof(lnk[0])); q++) p += sprintf(p, "KERNEL32.%s=kexver.0", lnk[q]) + 1;
             }
         }
         *p = 0;

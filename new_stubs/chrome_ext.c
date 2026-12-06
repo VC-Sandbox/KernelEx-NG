@@ -275,8 +275,8 @@ BOOL KEXAPI kex_SetFileInformationByHandle(HANDLE h, int cls, LPVOID buf, DWORD 
 DWORD KEXAPI kex_GetFinalPathNameByHandleW(HANDLE h, LPWSTR buf, DWORD cch, DWORD flags)
 {
     {   /* build 50: from the path kexnt noted at CreateFile (fpath_ext.c); "\\?\C:\..." as NT returns it */
-        BOOL kex_fpath_get(HANDLE h, char *buf, DWORD cb); char p[MAX_PATH + 8]; int n;
-        if (kex_fpath_get(h, p + 4, MAX_PATH)) {
+        BOOL kex_fpath_get(HANDLE h, char *buf, DWORD cb); BOOL kex_dir_path_of(HANDLE h, char *out); char p[MAX_PATH + 8]; int n;
+        if (kex_fpath_get(h, p + 4, MAX_PATH) || kex_dir_path_of(h, p + 4)) {     /* build 149: also folder handles */
             const char *src = (flags & 7) ? p + 4 : p;                    /* VOLUME_NAME_DOS (0) gets the \\?\ prefix */
             p[0] = '\\'; p[1] = '\\'; p[2] = '?'; p[3] = '\\';
             n = MultiByteToWideChar(CP_ACP, 0, src, -1, NULL, 0);      /* includes the terminator */
@@ -291,8 +291,13 @@ DWORD KEXAPI kex_GetFinalPathNameByHandleW(HANDLE h, LPWSTR buf, DWORD cch, DWOR
 }
 
 DWORD KEXAPI kex_GetFinalPathNameByHandleA(HANDLE h, LPSTR buf, DWORD cch, DWORD flags)
-{
-    SetLastError(ERROR_NOT_SUPPORTED); return 0;
+{   /* build 149: the same answer as the W version (was "not supported") */
+    WCHAR w[MAX_PATH + 8]; DWORD n = kex_GetFinalPathNameByHandleW(h, w, MAX_PATH + 8, flags); int need;
+    if (!n || n > MAX_PATH + 8) return n ? n : 0;
+    need = WideCharToMultiByte(CP_ACP, 0, w, -1, NULL, 0, NULL, NULL);
+    if (!buf || cch < (DWORD)need) return (DWORD)need;
+    WideCharToMultiByte(CP_ACP, 0, w, -1, buf, (int)cch, NULL, NULL);
+    return (DWORD)(need - 1);
 }
 
 /* ------------------------------------------------------------------------------------------------

@@ -46,6 +46,7 @@ static BOOL dir_path(HANDLE h, char *out)
 }
 
 BOOL kex_dir_is(HANDLE h) { return dir_path(h, NULL); }
+BOOL kex_dir_path_of(HANDLE h, char *out) { return dir_path(h, out); }   /* build 149: link_ext.c */
 
 /* ReadDirectoryChangesW (build 21). Win98's KERNEL32 export fails it. With an OVERLAPPED the request is
  * accepted and stays pending (no change is ever reported); closing the directory handle completes it with

@@ -614,7 +614,12 @@ DWORD KEXAPI kex_ResumeThread(HANDLE t) { kex_trace("ResumeThread", (DWORD)(ULON
 DWORD kex_pid_real(DWORD id);   /* pid_ext.c */
 HANDLE KEXAPI kex_OpenProcess(DWORD acc, BOOL inh, DWORD pid) { HANDLE r; kex_trace("OpenProcess", acc, pid, 0, 0); r = OpenProcess(acc, inh, kex_pid_real(pid)); kex_trace("  ->", (DWORD)(ULONG_PTR)r, r ? 0 : GetLastError(), 0, 0); return r; }
 BOOL KEXAPI kex_DeviceIoControl(HANDLE h, DWORD code, LPVOID in, DWORD nin, LPVOID out, DWORD nout, LPDWORD ret, LPOVERLAPPED ov)
-{ kex_trace("DeviceIoControl", (DWORD)(ULONG_PTR)h, code, nin, nout); return DeviceIoControl(h, code, in, nin, out, nout, ret, ov); }
+{
+    BOOL ok; int kex_link_ioctl(HANDLE h, DWORD code, LPVOID in, DWORD nin, LPVOID out, DWORD nout, LPDWORD ret, BOOL *ok);
+    kex_trace("DeviceIoControl", (DWORD)(ULONG_PTR)h, code, nin, nout);
+    if (kex_link_ioctl(h, code, in, nin, out, nout, ret, &ok)) return ok;     /* build 149: reparse points (link_ext.c) */
+    return DeviceIoControl(h, code, in, nin, out, nout, ret, ov);
+}
 BOOL KEXAPI kex_FlushInstructionCache(HANDLE h, LPCVOID a, SIZE_T n) { kex_trace("FlushInstructionCache", (DWORD)(ULONG_PTR)h, (DWORD)(ULONG_PTR)a, (DWORD)n, 0); return FlushInstructionCache(h, a, n); }
 DWORD_PTR KEXAPI kex_SetThreadAffinityMask(HANDLE t, DWORD_PTR m) { kex_trace("SetThreadAffinityMask", (DWORD)(ULONG_PTR)t, (DWORD)m, 0, 0); return SetThreadAffinityMask(t, m); }
 BOOL KEXAPI kex_VirtualLock(LPVOID a, SIZE_T n) { kex_trace("VirtualLock", (DWORD)(ULONG_PTR)a, (DWORD)n, 0, 0); return VirtualLock(a, n); }
