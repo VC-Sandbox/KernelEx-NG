@@ -20,37 +20,11 @@
 
 struct kex_jmp_buf { DWORD ebx, esi, edi, ebp, esp, eip; };
 
-/* returns 0 when called, 1 when kex_seh_longjmp jumps back */
-static int __declspec(naked) __cdecl kex_seh_setjmp(kex_jmp_buf* b)
-{
-	_asm {
-		mov eax, [esp+4]
-		mov [eax], ebx
-		mov [eax+4], esi
-		mov [eax+8], edi
-		mov [eax+12], ebp
-		lea ecx, [esp+4]
-		mov [eax+16], ecx
-		mov ecx, [esp]
-		mov [eax+20], ecx
-		xor eax, eax
-		ret
-	}
-}
-
-static void __declspec(naked) __cdecl kex_seh_longjmp(kex_jmp_buf* b)
-{
-	_asm {
-		mov edx, [esp+4]
-		mov ebx, [edx]
-		mov esi, [edx+4]
-		mov edi, [edx+8]
-		mov ebp, [edx+12]
-		mov esp, [edx+16]
-		mov eax, 1
-		jmp dword ptr [edx+20]
-	}
-}
+/* returns 0 when called, 1 when kex_seh_longjmp jumps back. Defined out of line in kexseh_w.cpp ON PURPOSE:
+ * they are naked and end in "ret"/jmp - an inlined copy (Watcom -ox inlines static functions) returns from the
+ * CALLER (found in the VM: Begin_PM_App returned in the middle, leaving fs:[0] on a dead frame). */
+extern "C" int __cdecl kex_seh_setjmp(kex_jmp_buf* b);
+extern "C" void __cdecl kex_seh_longjmp(kex_jmp_buf* b);
 
 static DWORD kex_seh_get_fs0(void);
 #pragma aux kex_seh_get_fs0 = "mov eax, fs:[0]" value [eax];
