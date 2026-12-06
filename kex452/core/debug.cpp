@@ -32,7 +32,7 @@ void dbgvprintf(const char* format, void* _argp)
 	va_list argp = (va_list) _argp;
 	int cnt = vsnprintf(msg, sizeof(msg), format, argp);
 
-	{ /* TEMP DIAGNOSTIC: to a file */ char pre[24]; DWORD w; HANDLE f = CreateFileA("C:\\KXDIAG.TXT", GENERIC_WRITE, FILE_SHARE_READ|FILE_SHARE_WRITE, NULL, OPEN_ALWAYS, 0, NULL); if (f != INVALID_HANDLE_VALUE) { SetFilePointer(f, 0, NULL, FILE_END); wsprintfA(pre, "%08lx ", GetCurrentProcessId()); WriteFile(f, pre, lstrlenA(pre), &w, NULL); WriteFile(f, msg, lstrlenA(msg), &w, NULL); CloseHandle(f); } }
+	OutputDebugString(msg);
 }
 
 void dbgprintf(const char* format, ...)
