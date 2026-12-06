@@ -40,13 +40,13 @@ export APISET_TABLES
 APISETS := $(shell awk '!/^\#/ && NF==3 {print $$1}' $(APISET_TABLES) | sort -u)
 APISET_DLLS := $(addprefix $(B)/,$(addsuffix .dll,$(APISETS)))
 
-KEXNT_SRCS := kexnt.c chrome_ext.c ntreg_ext.c shm_ext.c sec_ext.c crashlog_ext.c pipe_ext.c sysdll_ext.c ntdll_ext.c kernel32_ext.c sync_ext.c fls_ext.c sysinfo_ext.c locale_ext.c peb_ext.c veh_ext.c loader_ext.c tls_ext.c reloc_ext.c mem_ext.c lockfile_ext.c dirhandle_ext.c ws_ext.c font_ext.c gdiguard_ext.c guard_gen.c prof_ext.c w10_ext.c msvcrt_ext.c proctime_ext.c nttoken_ext.c filever_ext.c secsid_ext.c stubfix_ext.c procspawn_ext.c knowndll_ext.c iocp_ext.c spi_ext.c dpapi_ext.c fview_ext.c wait_ext.c layered_ext.c hang_ext.c fpath_ext.c realos_ext.c filedlg_ext.c memstat_ext.c yield_ext.c res_ext.c gate_ext.c job_ext.c laa_ext.c installer_ext.c msicompat_ext.c fmtmsg_ext.c uini_ext.c actctx_ext.c net_ext.c ntldr_ext.c manifest_ext.c ntcrt_ext.c tpwork_ext.c gecko115_ext.c ntfacade_ext.c pid_ext.c assoc_ext.c taskdlg_ext.c fwdload_pic.c imgsec_ext.c ntcs_ext.c lsa_ext.c setupapi_ext.c env_ext.c climg_ext.c slip_ext.c sock_ext.c spool_ext.c rpc_ext.c nt61_ext.c bigheap_ext.c authsha2_ext.c sharedel_ext.c svc_ext.c cryptstr_ext.c link_ext.c kexnt_crt.c
+KEXNT_SRCS := kexnt.c chrome_ext.c ntreg_ext.c shm_ext.c sec_ext.c crashlog_ext.c pipe_ext.c sysdll_ext.c ntdll_ext.c kernel32_ext.c sync_ext.c fls_ext.c sysinfo_ext.c locale_ext.c peb_ext.c veh_ext.c loader_ext.c tls_ext.c reloc_ext.c mem_ext.c lockfile_ext.c dirhandle_ext.c ws_ext.c font_ext.c gdiguard_ext.c guard_gen.c prof_ext.c w10_ext.c msvcrt_ext.c proctime_ext.c nttoken_ext.c filever_ext.c secsid_ext.c stubfix_ext.c procspawn_ext.c knowndll_ext.c iocp_ext.c spi_ext.c dpapi_ext.c fview_ext.c wait_ext.c layered_ext.c hang_ext.c fpath_ext.c realos_ext.c filedlg_ext.c memstat_ext.c yield_ext.c res_ext.c gate_ext.c job_ext.c laa_ext.c installer_ext.c msicompat_ext.c fmtmsg_ext.c uini_ext.c actctx_ext.c net_ext.c ntldr_ext.c manifest_ext.c ntcrt_ext.c tpwork_ext.c gecko115_ext.c ntfacade_ext.c pid_ext.c assoc_ext.c taskdlg_ext.c fwdload_pic.c imgsec_ext.c ntcs_ext.c lsa_ext.c setupapi_ext.c env_ext.c climg_ext.c slip_ext.c sock_ext.c spool_ext.c rpc_ext.c nt61_ext.c bigheap_ext.c authsha2_ext.c sharedel_ext.c svc_ext.c cryptstr_ext.c link_ext.c ntupd_ext.c wintrust_ext.c kexnt_crt.c
 KEXNT_OBJS := $(addprefix $(B)/,$(KEXNT_SRCS:.c=.o))
 HDRS := $(wildcard *.h)
 # Win98 SE reference DLLs (extracted from the CD CABs) used by "make verify".
 WIN98_DLLS ?= $(HOME)/cd98
 
-all: $(B)/kexnt.dll $(B)/kexver.dll $(APISET_DLLS) $(STUB_DLLS) $(B)/kextest.exe $(B)/vertest.exe $(B)/kexcfg.exe $(B)/kexroute.exe $(B)/kexsetup.exe $(B)/ucrtload.exe $(B)/kexdbg.exe $(B)/keximp.exe $(B)/kxlegacy.exe $(B)/kexdump.exe $(B)/chrvar.exe $(B)/thunktst.exe $(B)/sheet.dll $(B)/psapi.dll $(B)/userenv.dll $(B)/uxtheme.dll $(B)/wtsapi32.dll $(B)/kextls.dll $(B)/kexnotls.dll $(B)/sqltest.exe $(B)/kexaudio.dll $(UCRTTEST)
+all: $(B)/kexnt.dll $(B)/kexver.dll $(APISET_DLLS) $(STUB_DLLS) $(B)/kextest.exe $(B)/vertest.exe $(B)/kexcfg.exe $(B)/kexroute.exe $(B)/kexsetup.exe $(B)/ucrtload.exe $(B)/kexdbg.exe $(B)/keximp.exe $(B)/kxlegacy.exe $(B)/kexdump.exe $(B)/chrvar.exe $(B)/thunktst.exe $(B)/sheet.dll $(B)/psapi.dll $(B)/userenv.dll $(B)/pidgen.dll $(B)/hal.dll $(B)/uxtheme.dll $(B)/wtsapi32.dll $(B)/kextls.dll $(B)/kexnotls.dll $(B)/sqltest.exe $(B)/kexaudio.dll $(UCRTTEST)
 
 $(B):
 	mkdir -p $@
@@ -186,13 +186,20 @@ $(B)/wtsapi32.dll: ../auxiliary/wtsapi32/wtsapi32.c ../auxiliary/winsta/winsta.c
 	  -Wl,--enable-stdcall-fixup -Wl,-e,_DllMain@12 -Wl,--subsystem,windows:4.0 -Wl,--major-os-version,4 -Wl,--minor-os-version,0 \
 	  -Wl,--disable-dynamicbase -Wl,--disable-nxcompat -Wl,--enable-reloc-section
 
+# build 152: data-only PIDGEN.DLL and HAL.DLL for the Windows XP hotfix engine (ntdata/dataonly.c)
+$(B)/pidgen.dll $(B)/hal.dll: $(B)/%.dll: ntdata/dataonly.c ntdata/%.rc | $(B)
+	$(CROSS)windres -O coff ntdata/$*.rc -o $(B)/$*_res.o
+	$(CC) -O2 -march=i686 -mno-sse -fno-stack-protector -fno-asynchronous-unwind-tables -nostdlib -shared -s -o $@ ntdata/dataonly.c $(B)/$*_res.o \
+	  -Wl,-e,_DllMain@12 -Wl,--subsystem,windows:4.0 -Wl,--major-os-version,4 -Wl,--minor-os-version,0 \
+	  -Wl,--disable-dynamicbase -Wl,--disable-nxcompat -Wl,--enable-reloc-section
+
 # build 131: KernelEx's userenv.dll (../auxiliary/userenv/userenv.c, unchanged) + userenv/userenv_ng.c
 # (EnterCriticalPolicySection / LeaveCriticalPolicySection). KEXSETUP: KernelEx folder, original kept as USERENV.ORG.
 $(B)/userenv.dll: ../auxiliary/userenv/userenv.c userenv/userenv_ng.c userenv/userenv.def | $(B)
 	$(CC) -O2 -march=i686 -mno-sse -fno-stack-protector -fno-asynchronous-unwind-tables -Iuserenv -include userenv/compat.h -w -shared -s -o $@ \
 	  ../auxiliary/userenv/userenv.c userenv/userenv_ng.c userenv/userenv.def -Wl,--subsystem,windows:4.0 -Wl,--major-os-version,4 \
 	  -Wl,--minor-os-version,0 -Wl,--disable-dynamicbase -Wl,--disable-nxcompat -Wl,--enable-reloc-section -Wl,--image-base,0x7D0A0000 \
-	  -lkernel32 -lshell32 -lshlwapi -luser32 -ladvapi32
+	  -lkernel32 -lshell32 -lshlwapi -luser32 -ladvapi32 -lole32 -luuid
 
 # Windows 98 USER/GDI thunk return checker (VMware vs 86Box), build 55e.
 $(B)/thunktst.exe: tests/thunktst.c | $(B)
@@ -299,7 +306,7 @@ iso: all stubs
 	# build 150: one folder per kind of file; KEXSETUP.EXE and README.TXT stay in the root
 	rm -rf $(B)/iso && mkdir -p $(B)/iso/SYSTEM $(B)/iso/APISETS $(B)/iso/STUBS $(B)/iso/TOOLS $(B)/iso/TESTS
 	cp $(B)/kexsetup.exe $(B)/iso/KEXSETUP.EXE
-	cp $(B)/kexnt.dll $(B)/kexver.dll $(B)/kexaudio.dll $(B)/sheet.dll $(B)/psapi.dll $(B)/uxtheme.dll $(B)/wtsapi32.dll $(B)/userenv.dll $(B)/iso/SYSTEM/
+	cp $(B)/kexnt.dll $(B)/kexver.dll $(B)/kexaudio.dll $(B)/sheet.dll $(B)/psapi.dll $(B)/uxtheme.dll $(B)/wtsapi32.dll $(B)/userenv.dll $(B)/pidgen.dll $(B)/hal.dll $(B)/iso/SYSTEM/
 	cp vxd_alias/kexalias.vxd $(B)/iso/SYSTEM/KEXALIAS.VXD
 	python3 -I gen_l_intl.py $(B)/iso/SYSTEM/L_INTL.NLS   # NT casing table from Unicode data (.NET 2.0-3.5 runtime)
 	cp $(APISET_DLLS) $(B)/iso/APISETS/

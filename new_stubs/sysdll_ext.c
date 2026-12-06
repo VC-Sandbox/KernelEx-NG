@@ -956,14 +956,9 @@ DWORD KEXAPI kex_CM_Get_Device_IDW(DWORD dev, PWSTR buf, ULONG len, ULONG flags)
     return 0;
 }
 DWORD KEXAPI kex_CM_Get_DevNode_PropertyW(DWORD dev, const void *key, PULONG type, PBYTE buf, PULONG size, ULONG flags) { return 0x25; /* CR_NO_SUCH_VALUE */ }
-BOOL KEXAPI kex_CryptCATAdminAcquireContext(HANDLE *h, const GUID *sub, DWORD flags) { if (h) *h = NULL; SetLastError(ERROR_NOT_SUPPORTED); return FALSE; }
+/* the other CryptCAT* functions call Windows 98's MSCAT32 (wintrust_ext.c, build 152); the ...2 forms have no 98 equivalent */
 BOOL KEXAPI kex_CryptCATAdminAcquireContext2(HANDLE *h, const GUID *sub, PCWSTR alg, const void *pol, DWORD flags) { if (h) *h = NULL; SetLastError(ERROR_NOT_SUPPORTED); return FALSE; }
-BOOL KEXAPI kex_CryptCATAdminCalcHashFromFileHandle(HANDLE f, DWORD *n, BYTE *hash, DWORD flags) { SetLastError(ERROR_NOT_SUPPORTED); return FALSE; }
 BOOL KEXAPI kex_CryptCATAdminCalcHashFromFileHandle2(HANDLE a, HANDLE f, DWORD *n, BYTE *hash, DWORD flags) { SetLastError(ERROR_NOT_SUPPORTED); return FALSE; }
-HANDLE KEXAPI kex_CryptCATAdminEnumCatalogFromHash(HANDLE a, BYTE *hash, DWORD n, DWORD flags, HANDLE *prev) { SetLastError(ERROR_NOT_FOUND); return NULL; }
-BOOL KEXAPI kex_CryptCATAdminReleaseCatalogContext(HANDLE a, HANDLE c, DWORD flags) { return TRUE; }
-BOOL KEXAPI kex_CryptCATAdminReleaseContext(HANDLE a, DWORD flags) { return TRUE; }
-BOOL KEXAPI kex_CryptCATCatalogInfoFromContext(HANDLE c, PVOID info, DWORD flags) { SetLastError(ERROR_INVALID_HANDLE); return FALSE; }
 
 /* ================================================ WinRT ===============================================
  * HSTRING: our header {flags, length, refcount, buffer, reserved} fits the caller-provided

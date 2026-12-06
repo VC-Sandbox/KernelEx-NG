@@ -105,3 +105,86 @@ BOOL KEXAPI kex_GetFileVersionInfoExA(DWORD fl, LPCSTR name, DWORD h, DWORD len,
 { return gfvix("GetFileVersionInfoExA", "GetFileVersionInfoA", &cx_a, &c_a, fl, name, h, len, data, 0); }
 BOOL KEXAPI kex_GetFileVersionInfoExW(DWORD fl, LPCWSTR name, DWORD h, DWORD len, LPVOID data)
 { return gfvix("GetFileVersionInfoExW", "GetFileVersionInfoW", &cx_w, &c_w, fl, name, h, len, data, 1); }
+
+/* Build 152: VerQueryValueA on a raw 32-bit (UTF-16) version resource. Windows NT's VerQueryValueA reads such a block
+ * (as LoadResource returns it) and hands back strings converted to ANSI in the upper part of the caller's buffer,
+ * which callers size at 1.5 times the resource for that. Windows 98's VerQueryValueA reads only the ANSI blocks of its
+ * own GetFileVersionInfoA. The Windows XP hotfix engine (update.exe 6.3) reads hal.dll's InternalName exactly that
+ * way (MapViewOfFileEx, FindResourceA(view|1, 1, RT_VERSION), copy to len*1.5, VerQueryValueA): Translation was found,
+ * "\StringFileInfo\040904b0\InternalName" was not, and the WIC install stopped ("GetInternalHalFileName ... Failed:
+ * 0xf00b"; probes/halver.c, 2026-12-06). Windows 98's function runs first; only when it fails on a UTF-16 block is the
+ * value looked up here: strings are converted to ANSI at block + wLength + (offset of the UTF-16 value) / 2, the place
+ * NT uses, and *len is the value length in characters; other values are returned in place. */
+typedef BOOL (WINAPI *T_VQVA)(LPCVOID, LPCSTR, LPVOID *, PUINT);
+static int vw_is_unicode(const BYTE *b)
+{
+    static const char k[] = "VS_VERSION_INFO";
+    int i;
+    for (i = 0; k[i]; i++) if (((const WCHAR *)(b + 6))[i] != (WCHAR)k[i]) return 0;
+    return 1;
+}
+static const BYTE *vw_align(const BYTE *base, const BYTE *p) { return base + (((p - base) + 3) & ~3); }
+/* child of node whose key matches comp[0..n) (ASCII, case-insensitive) */
+static const BYTE *vw_child(const BYTE *base, const BYTE *node, const char *comp, int n)
+{
+    const BYTE *end = node + *(const WORD *)node, *p;
+    const WCHAR *key = (const WCHAR *)(node + 6);
+    WORD vl = *(const WORD *)(node + 2), type = *(const WORD *)(node + 4);
+    while (*key) key++;
+    p = vw_align(base, (const BYTE *)(key + 1));
+    p = vw_align(base, p + (type == 1 ? vl * 2 : vl));
+    while (p + 6 < end) {
+        WORD cl = *(const WORD *)p;
+        const WCHAR *ck = (const WCHAR *)(p + 6);
+        int i;
+        if (cl < 6 || p + cl > end) return NULL;
+        for (i = 0; i < n && ck[i]; i++) {
+            WCHAR a = ck[i], c = (WCHAR)(unsigned char)comp[i];
+            if (a >= 'A' && a <= 'Z') a += 32;
+            if (c >= 'A' && c <= 'Z') c += 32;
+            if (a != c) break;
+        }
+        if (i == n && !ck[n]) return p;
+        p = vw_align(base, p + cl);
+    }
+    return NULL;
+}
+static BOOL vw_query(BYTE *base, LPCSTR sub, LPVOID *out, PUINT len)
+{
+    const BYTE *node = base, *val;
+    const WCHAR *key;
+    WORD vl, type;
+    while (*sub) {
+        int n = 0;
+        while (*sub == '\\') sub++;
+        if (!*sub) break;
+        while (sub[n] && sub[n] != '\\') n++;
+        if (!(node = vw_child(base, node, sub, n))) return FALSE;
+        sub += n;
+    }
+    key = (const WCHAR *)(node + 6);
+    while (*key) key++;
+    val = vw_align(base, (const BYTE *)(key + 1));
+    vl = *(const WORD *)(node + 2); type = *(const WORD *)(node + 4);
+    if (!vl) return FALSE;
+    if (type == 1 && node != base) {
+        char *a = (char *)base + *(const WORD *)base + (val - base) / 2;
+        int c = WideCharToMultiByte(CP_ACP, 0, (LPCWSTR)val, vl, a, vl * 2, NULL, NULL);
+        if (c <= 0) return FALSE;
+        if (a[c - 1]) a[c] = 0;
+        *out = a; if (len) *len = vl;
+        return TRUE;
+    }
+    *out = (LPVOID)val; if (len) *len = vl;
+    return TRUE;
+}
+BOOL KEXAPI kex_VerQueryValueA(LPCVOID blk, LPCSTR sub, LPVOID *out, PUINT len)
+{
+    static T_VQVA prev;
+    BOOL r;
+    if (!prev) prev = (T_VQVA)(void *)kex_prev_impl("VERSION.DLL", "VerQueryValueA");
+    r = prev ? prev(blk, sub, out, len) : FALSE;
+    if (r || !blk || !sub || !out || IsBadReadPtr(blk, 6 + 32) || !vw_is_unicode((const BYTE *)blk)) return r;
+    if (IsBadReadPtr(blk, *(const WORD *)blk)) return FALSE;
+    return vw_query((BYTE *)blk, sub, out, len);
+}

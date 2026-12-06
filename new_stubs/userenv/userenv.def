@@ -18,3 +18,6 @@ EXPORTS
 	UnregisterGPNotification
 	EnterCriticalPolicySection
 	LeaveCriticalPolicySection
+	CreateLinkFileA @119 NONAME
+	DeleteLinkFileA @121 NONAME
+	CreateLinkFileExA @138 NONAME

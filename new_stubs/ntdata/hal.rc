@@ -1,0 +1,26 @@
+/* HAL.DLL (see dataonly.c): only the version resource. InternalName "hal.dll" is the name of the standard PC HAL,
+ * which the XP hotfix engine treats as a HAL without a special variant. */
+#include <winver.h>
+VS_VERSION_INFO VERSIONINFO
+FILEVERSION 1,0,152,0
+PRODUCTVERSION 1,0,152,0
+FILEOS VOS__WINDOWS32
+FILETYPE VFT_DLL
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "CompanyName", "KernelEx-NG\0"
+            VALUE "FileDescription", "KernelEx-NG system data (version resource only)\0"
+            VALUE "FileVersion", "1.0.152.0\0"
+            VALUE "InternalName", "hal.dll\0"
+            VALUE "OriginalFilename", "HAL.DLL\0"
+            VALUE "ProductName", "KernelEx-NG\0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 0x04B0
+    END
+END

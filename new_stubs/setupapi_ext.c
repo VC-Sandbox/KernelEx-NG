@@ -224,3 +224,222 @@ BOOL KEXAPI kex_SetupIterateCabinetW(PCWSTR cab, DWORD reserved, T_MSGW handler,
     SetLastError(e);
     return r;
 }
+
+/* ===================== private SETUPAPI functions of Windows XP (build 152) =====================
+ * The XP hotfix engine (update.exe 6.3, used by the Windows Imaging Component and XPS packages of the .NET 3.5 setup)
+ * loads SetupApi.DLL and takes these by GetProcAddress when GetVersionEx reports 5.1 or later. Windows 98's
+ * SETUPAPI has none of them (its StringTable* functions are ANSI and named without "pSetup"), so update.exe found
+ * pSetupStringTableInitializeEx missing, logged "InitializeCustomStringTable: Failed to create a custom string
+ * table" (error 8) and the WIC install ended with 1603 (2026-12-06, update.exe /log on a clean 98 SE machine).
+ * Signatures from update.exe's call wrappers (stdcall sizes) and the documented semantics of XP's string table:
+ * a case-insensitive (flag 1: case-sensitive) Unicode set of strings, each with optional fixed-size extra data;
+ * ids are opaque and never 0 or -1; -1 = not found / failure. */
+#define ST_CASE_SENSITIVE   0x1
+#define ST_NEW_EXTRADATA    0x8
+#define ST_NBUCKET          1024
+typedef struct st_ent { struct st_ent *next; DWORD hash, id; WCHAR *s, *key; BYTE extra[1]; } ST_ENT;
+typedef struct { DWORD magic, extra_max, count, cap; ST_ENT **byid; ST_ENT *bucket[ST_NBUCKET]; CRITICAL_SECTION cs; } ST_TAB;
+#define ST_MAGIC 0x6B585354u
+
+int KEXAPI kex_LCMapStringW(LCID l, DWORD f, LPCWSTR s, int n, LPWSTR d, int dn);
+
+static void *st_alloc(SIZE_T n) { return HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, n); }
+static void st_free(void *p) { if (p) HeapFree(GetProcessHeap(), 0, p); }
+static int st_len(LPCWSTR s) { int n = 0; while (s[n]) n++; return n; }
+
+/* upper-case copy for case-insensitive keys (the system's Unicode case map; ASCII fold if it fails) */
+static WCHAR *st_fold(LPCWSTR s, int n)
+{
+    WCHAR *k = (WCHAR *)st_alloc((n + 1) * sizeof(WCHAR));
+    int i;
+    if (!k) return NULL;
+    if (n == 0 || kex_LCMapStringW(0x0409, LCMAP_UPPERCASE, s, n, k, n) != n)
+        for (i = 0; i < n; i++) k[i] = (s[i] >= 'a' && s[i] <= 'z') ? (WCHAR)(s[i] - 32) : s[i];
+    k[n] = 0;
+    return k;
+}
+static DWORD st_hash(LPCWSTR k) { DWORD h = 2166136261u; while (*k) { h ^= *k++; h *= 16777619u; } return h; }
+static BOOL st_eq(LPCWSTR a, LPCWSTR b) { while (*a && *a == *b) { a++; b++; } return *a == *b; }
+static ST_TAB *st_tab(PVOID t) { ST_TAB *x = (ST_TAB *)t; return (x && x->magic == ST_MAGIC) ? x : NULL; }
+
+/* entry for string s or NULL; *pk receives the folded key (caller frees) */
+static ST_ENT *st_find(ST_TAB *t, LPCWSTR s, DWORD flags, WCHAR **pk)
+{
+    WCHAR *k = st_fold(s, st_len(s));
+    ST_ENT *e = NULL;
+    if (k) {
+        DWORD h = st_hash(k);
+        for (e = t->bucket[h % ST_NBUCKET]; e; e = e->next)
+            if (e->hash == h && st_eq(e->key, k) && (!(flags & ST_CASE_SENSITIVE) || st_eq(e->s, s))) break;
+    }
+    if (pk) *pk = k; else st_free(k);
+    return e;
+}
+
+PVOID KEXAPI kex_pSetupStringTableInitializeEx(UINT extra, UINT reserved)
+{
+    ST_TAB *t = (ST_TAB *)st_alloc(sizeof(ST_TAB));
+    (void)reserved;
+    if (!t) { SetLastError(ERROR_NOT_ENOUGH_MEMORY); return NULL; }
+    t->magic = ST_MAGIC; t->extra_max = extra;
+    InitializeCriticalSection(&t->cs);
+    return t;
+}
+PVOID KEXAPI kex_pSetupStringTableInitialize(void) { return kex_pSetupStringTableInitializeEx(0, 0); }
+
+VOID KEXAPI kex_pSetupStringTableDestroy(PVOID table)
+{
+    ST_TAB *t = st_tab(table);
+    DWORD i;
+    if (!t) return;
+    for (i = 0; i < t->count; i++) { st_free(t->byid[i]->s); st_free(t->byid[i]->key); st_free(t->byid[i]); }
+    st_free(t->byid);
+    DeleteCriticalSection(&t->cs);
+    t->magic = 0;
+    st_free(t);
+}
+
+DWORD KEXAPI kex_pSetupStringTableAddStringEx(PVOID table, PWSTR s, DWORD flags, PVOID extra, UINT esize)
+{
+    ST_TAB *t = st_tab(table);
+    ST_ENT *e; WCHAR *k = NULL; DWORD id = (DWORD)-1;
+    if (!t || !s) { SetLastError(ERROR_INVALID_PARAMETER); return (DWORD)-1; }
+    if (esize > t->extra_max) esize = t->extra_max;
+    EnterCriticalSection(&t->cs);
+    e = st_find(t, s, flags, &k);
+    if (e) {
+        if ((flags & ST_NEW_EXTRADATA) && extra && t->extra_max) {
+            memset(e->extra, 0, t->extra_max);
+            memcpy(e->extra, extra, esize);
+        }
+        id = e->id;
+    } else if (k) {
+        int n = st_len(s);
+        e = (ST_ENT *)st_alloc(sizeof(ST_ENT) + t->extra_max);
+        if (e) e->s = (WCHAR *)st_alloc((n + 1) * sizeof(WCHAR));
+        if (e && e->s && t->count == t->cap) {
+            DWORD nc = t->cap ? t->cap * 2 : 64;
+            ST_ENT **nb = (ST_ENT **)st_alloc(nc * sizeof(ST_ENT *));
+            if (nb) { if (t->byid) { memcpy(nb, t->byid, t->count * sizeof(ST_ENT *)); st_free(t->byid); } t->byid = nb; t->cap = nc; }
+        }
+        if (e && e->s && t->count < t->cap) {
+            memcpy(e->s, s, (n + 1) * sizeof(WCHAR));
+            e->key = k; k = NULL;
+            e->hash = st_hash(e->key);
+            if (extra && esize) memcpy(e->extra, extra, esize);
+            e->next = t->bucket[e->hash % ST_NBUCKET];
+            t->bucket[e->hash % ST_NBUCKET] = e;
+            t->byid[t->count++] = e;
+            id = e->id = t->count;
+        } else {
+            if (e) { st_free(e->s); st_free(e); }
+            SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        }
+    }
+    LeaveCriticalSection(&t->cs);
+    st_free(k);
+    return id;
+}
+DWORD KEXAPI kex_pSetupStringTableAddString(PVOID table, PWSTR s, DWORD flags)
+{
+    return kex_pSetupStringTableAddStringEx(table, s, flags, NULL, 0);
+}
+
+DWORD KEXAPI kex_pSetupStringTableLookUpStringEx(PVOID table, PWSTR s, DWORD flags, PVOID extra, UINT esize)
+{
+    ST_TAB *t = st_tab(table);
+    ST_ENT *e; DWORD id = (DWORD)-1;
+    if (!t || !s) return (DWORD)-1;
+    EnterCriticalSection(&t->cs);
+    e = st_find(t, s, flags, NULL);
+    if (e) {
+        id = e->id;
+        if (extra && esize) memcpy(extra, e->extra, esize < t->extra_max ? esize : t->extra_max);
+    }
+    LeaveCriticalSection(&t->cs);
+    return id;
+}
+DWORD KEXAPI kex_pSetupStringTableLookUpString(PVOID table, PWSTR s, DWORD flags)
+{
+    return kex_pSetupStringTableLookUpStringEx(table, s, flags, NULL, 0);
+}
+
+typedef BOOL (CALLBACK *ST_ENUM_CB)(PVOID, DWORD, PCWSTR, PVOID, UINT, LPARAM);
+BOOL KEXAPI kex_pSetupStringTableEnum(PVOID table, PVOID buf, UINT bsize, ST_ENUM_CB cb, LPARAM lp)
+{
+    ST_TAB *t = st_tab(table);
+    DWORD i;
+    BOOL ok = TRUE;
+    if (!t || !cb) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    for (i = 0; i < t->count && ok; i++) {
+        ST_ENT *e = t->byid[i];
+        if (buf && bsize) memcpy(buf, e->extra, bsize < t->extra_max ? bsize : t->extra_max);
+        ok = cb(table, i + 1, e->s, buf, bsize, lp);
+    }
+    return ok;
+}
+
+static DWORD g_setup_flags;
+DWORD KEXAPI kex_pSetupGetGlobalFlags(void) { return g_setup_flags; }
+VOID KEXAPI kex_pSetupSetGlobalFlags(DWORD f) { g_setup_flags = f; }
+
+VOID KEXAPI kex_pSetupGetRealSystemTime(LPSYSTEMTIME st) { if (st) GetSystemTime(st); }
+
+PCWSTR KEXAPI kex_pSetupGetFileTitle(PCWSTR path)
+{
+    PCWSTR t = path;
+    if (!path) return NULL;
+    for (; *path; path++) if (*path == '\\' || *path == '/' || *path == ':') t = path + 1;
+    return t;
+}
+
+/* Catalogs. Windows 98 SE keeps a catalog database of its own (MSCAT32: %windir%\SYSTEM\CatRoot\{F750E6C3-...}\
+ * CATMAST/HASHMAST, its driver catalogs). pSetupInstallCatalog adds the catalog there the way NT does, through
+ * CryptCATAdminAddCatalog of the driver subsystem (wintrust_ext.c calls Windows 98's MSCAT32), and reports the
+ * installed path. pSetupVerifyCatalogFile only checks that the file exists: the signature itself is checked by
+ * WinVerifyTrust where the program asks for it. */
+BOOL KEXAPI kex_CryptCATAdminAcquireContext(HANDLE *admin, const GUID *sub, DWORD flags);
+BOOL KEXAPI kex_CryptCATAdminReleaseContext(HANDLE admin, DWORD flags);
+HANDLE KEXAPI kex_CryptCATAdminAddCatalog(HANDLE admin, LPWSTR file, LPWSTR base, DWORD flags);
+BOOL KEXAPI kex_CryptCATCatalogInfoFromContext(HANDLE info, PVOID ci, DWORD flags);
+BOOL KEXAPI kex_CryptCATAdminReleaseCatalogContext(HANDLE admin, HANDLE info, DWORD flags);
+static const GUID g_driver_verify = { 0xF750E6C3, 0x38EE, 0x11D1, { 0x85, 0xE5, 0x00, 0xC0, 0x4F, 0xC2, 0x95, 0xEE } };
+
+DWORD KEXAPI kex_pSetupVerifyCatalogFile(PCWSTR cat)
+{
+    return (cat && GetFileAttributesW(cat) != INVALID_FILE_ATTRIBUTES) ? NO_ERROR : ERROR_FILE_NOT_FOUND;
+}
+DWORD KEXAPI kex_pSetupInstallCatalog(PCWSTR cat, PCWSTR base, PWSTR full)
+{
+    struct { DWORD cb; WCHAR file[MAX_PATH]; } ci;
+    WCHAR nm[MAX_PATH];
+    HANDLE admin = NULL, info;
+    DWORD err = NO_ERROR;
+    PCWSTR t;
+    int i;
+    if (!cat || !base) return ERROR_INVALID_PARAMETER;
+    t = kex_pSetupGetFileTitle(base);
+    for (i = 0; t[i] && i < MAX_PATH - 1; i++) nm[i] = t[i];
+    nm[i] = 0;
+    if (!kex_CryptCATAdminAcquireContext(&admin, &g_driver_verify, 0)) return GetLastError() ? GetLastError() : ERROR_GEN_FAILURE;
+    info = kex_CryptCATAdminAddCatalog(admin, (LPWSTR)cat, nm, 0);
+    if (!info) err = GetLastError() ? GetLastError() : ERROR_GEN_FAILURE;
+    else {
+        if (full) {
+            ci.cb = sizeof(ci); ci.file[0] = 0;
+            if (kex_CryptCATCatalogInfoFromContext(info, &ci, 0)) { for (i = 0; ci.file[i] && i < MAX_PATH - 1; i++) full[i] = ci.file[i]; full[i] = 0; }
+            else full[0] = 0;
+        }
+        kex_CryptCATAdminReleaseCatalogContext(admin, info, 0);
+    }
+    kex_CryptCATAdminReleaseContext(admin, 0);
+    return err;
+}
+
+/* SetupVerifyInfFileW: no INF on Windows 98 is catalog-signed; answer as XP does for an unsigned INF. */
+BOOL KEXAPI kex_SetupVerifyInfFileW(PCWSTR inf, PVOID alt, PVOID signer)
+{
+    (void)alt; (void)signer;
+    SetLastError(inf ? 0xE000022F /* ERROR_NO_CATALOG_FOR_OEM_INF */ : ERROR_INVALID_PARAMETER);
+    return FALSE;
+}

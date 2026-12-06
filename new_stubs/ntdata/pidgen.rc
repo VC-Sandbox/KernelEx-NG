@@ -1,0 +1,32 @@
+/* PIDGEN.DLL (see dataonly.c). "BINK" resource, id 1: update.exe reads only the first DWORD (the key group id). 0x2C is outside the ids that
+ * update.exe 6.3 treats as special editions (0x0D, 0x28, 0x2E, 0x30, 0x31 on 5.1; 0x54, 0x56, 0x5A, 0x64 on 5.2),
+ * so it selects the standard edition (its "BuildType.Sel" section). The rest is zero. */
+#include <winver.h>
+1 BINK
+BEGIN
+    0x002CL, 0x0000L, 0x0000L, 0x0000L
+END
+
+VS_VERSION_INFO VERSIONINFO
+FILEVERSION 1,0,152,0
+PRODUCTVERSION 1,0,152,0
+FILEOS VOS__WINDOWS32
+FILETYPE VFT_DLL
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "CompanyName", "KernelEx-NG\0"
+            VALUE "FileDescription", "KernelEx-NG edition data (BINK resource only)\0"
+            VALUE "FileVersion", "1.0.152.0\0"
+            VALUE "InternalName", "pidgen.dll\0"
+            VALUE "OriginalFilename", "PIDGEN.DLL\0"
+            VALUE "ProductName", "KernelEx-NG\0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 0x04B0
+    END
+END

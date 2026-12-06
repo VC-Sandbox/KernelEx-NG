@@ -59,3 +59,7 @@
     ZwOpenFile=kex_NtOpenFile@24
     _allmul=kex_allmul@16
     ZwDuplicateObject=kex_NtDuplicateObject@28
+    ZwWriteVirtualMemory=kex_NtWriteVirtualMemory@20
+    ZwYieldExecution=kex_NtYieldExecution@0
+    ZwOpenSection=kex_NtOpenSection@12
+    ZwSetSystemInformation=kex_NtSetSystemInformation@12

@@ -2,11 +2,16 @@
  * The .NET Framework 4.0 packages look for windowscodecs.dll in SYSTEM with a file version of at least
  * 6.0.5840.16387 (netfx_Core_x86.msi: AppSearch DetectWIC -> CA_Block_WIC_NotPresent_x86 "You must install the
  * 32-bit Windows Imaging Component (WIC)"). .NET itself does not use WIC (only WPF imaging does), so the stub
- * states the WIC API level of the Windows XP release; its functions still return E_NOTIMPL. */
+ * states the WIC API level of the Windows XP release; its functions still return E_NOTIMPL.
+ * Build 152: 6.0.5840.16387, one below the real WIC 1.0 package (16388). The .NET Framework 3.5 SP1 setup installs WIC
+ * (WIC_x86_enu.exe, which now runs on Windows 98) unless [winsys]windowscodecs.dll is at least 16388 (baseline.dat
+ * DetectFileVersion); with 16388 it took this stub for WIC and skipped it (WPF RenderTargetBitmap: EntryPointNotFound
+ * IWICBitmapSource_GetPixelFormat_Proxy). 16387 still satisfies the .NET 4.0 check, and the WIC package replaces the
+ * stub (its own prerequisite: windowscodecs.dll at most 16388). */
 #include <winver.h>
 VS_VERSION_INFO VERSIONINFO
-FILEVERSION 6,0,5840,16388
-PRODUCTVERSION 6,0,5840,16388
+FILEVERSION 6,0,5840,16387
+PRODUCTVERSION 6,0,5840,16387
 FILEFLAGSMASK 0x3F
 FILEFLAGS 0
 FILEOS VOS_NT_WINDOWS32
@@ -19,11 +24,11 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "KernelEx-NG"
             VALUE "FileDescription", "KernelEx-NG Windows Imaging Component stub (no imaging - functions return E_NOTIMPL)"
-            VALUE "FileVersion", "6.0.5840.16388"
+            VALUE "FileVersion", "6.0.5840.16387"
             VALUE "InternalName", "windowscodecs"
             VALUE "OriginalFilename", "windowscodecs.dll"
             VALUE "ProductName", "KernelEx-NG"
-            VALUE "ProductVersion", "6.0.5840.16388"
+            VALUE "ProductVersion", "6.0.5840.16387"
         END
     END
     BLOCK "VarFileInfo"

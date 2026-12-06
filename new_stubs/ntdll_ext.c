@@ -152,15 +152,19 @@ NTSTATUS KEXAPI kex_NtQuerySystemInformation(ULONG cls, PVOID buf, ULONG len, PU
         pi->Arch = PROCESSOR_ARCHITECTURE_INTEL; pi->Level = si.wProcessorLevel;
         pi->Revision = si.wProcessorRevision; pi->MaxProcs = 1; pi->FeatureBits = 0;
         return STATUS_SUCCESS; }
-    case 3: { /* SystemTimeOfDayInformation */
-        K_SYS_TOD *t = (K_SYS_TOD *)buf; FILETIME ft; TIME_ZONE_INFORMATION tz; DWORD id;
-        NEED(sizeof(K_SYS_TOD)); memset(t, 0, sizeof(*t));
+    case 3: { /* SystemTimeOfDayInformation. NT copies as much as the caller asks for, up to the whole structure (larger:
+               * LENGTH_MISMATCH); XP-era callers pass its 32-byte form (update.exe 6.3 got LENGTH_MISMATCH, build 152) */
+        K_SYS_TOD tt, *t = &tt; FILETIME ft; TIME_ZONE_INFORMATION tz; DWORD id;
+        if (len > sizeof(K_SYS_TOD)) { if (retlen) *retlen = 0; return STATUS_INFO_LENGTH_MISMATCH; }
+        memset(t, 0, sizeof(*t));
         GetSystemTimeAsFileTime(&ft);
         t->CurrentTime.LowPart = ft.dwLowDateTime; t->CurrentTime.HighPart = (LONG)ft.dwHighDateTime;
         t->BootTime.QuadPart = t->CurrentTime.QuadPart - (LONGLONG)GetTickCount() * 10000;
         id = GetTimeZoneInformation(&tz);
         t->TimeZoneBias.QuadPart = (LONGLONG)(tz.Bias + (id == TIME_ZONE_ID_DAYLIGHT ? tz.DaylightBias : 0)) * 600000000LL;
         t->TimeZoneId = id;
+        if (len) memcpy(buf, t, len);
+        if (retlen) *retlen = len;
         return STATUS_SUCCESS; }
     case 5: /* SystemProcessInformation */
         return query_processes(buf, len, retlen);

@@ -346,6 +346,11 @@ static const char *g_gecko_exes[] = { "*\\MYPAL.EXE", "*\\PALEMOON.EXE", "*\\BAS
                                        * -> "Unable to find a volume for file extraction" on every drive. Its setup.exe and
                                        * DLLs follow the program that started them. (The VM had this rule only by hand.) */
                                       "*\\DOTNETFX35*.EXE",
+                                      /* build 152: the Windows Imaging Component package (WIC_x86_enu.exe: an XP hotfix
+                                       * SFX that runs update.exe 6.3). Inside the .NET 3.5 setup it follows the setup's rule;
+                                       * started alone (needed for WPF with .NET 4.x) it needs the same Windows XP SP3 profile,
+                                       * or its SFX stops at once (exit 0x20000008, measured). */
+                                      "*\\WIC_X86*.EXE",
                                       /* build 132: the .NET Framework's own native DLLs (clr.dll, clrjit.dll, mscoreei.dll, ...)
                                        * and its loader shim SYSTEM\mscoree.dll import XP API (clr.dll: VerifyVersionInfoW,
                                        * hidden by KernelEx's Default mode) - KernelEx picks the configuration per module, and
@@ -413,7 +418,7 @@ static const char *default_profile(const char *exe)
     if (!strcmp(exe, "*\\VC_REDIST.X86.EXE") || !strncmp(exe, "*\\FIREFOX?", 10) || !strncmp(exe, "*\\K-LITE", 9) || !strncmp(exe, "*\\CHROME", 8)) return "WIN10_21H2";
     if (!strcmp(exe, "*\\PALEMOON-*.EXE") || !strcmp(exe, "*\\BASILISK-*.EXE")) return "WIN7";
     if (!strcmp(exe, "*\\NDP48*.EXE")) return "WIN7";   /* build 144: 6.1.7601 Service Pack 1 */
-    if (!strcmp(exe, "*\\DOTNETFX40*.EXE") || !strcmp(exe, "*\\DOTNETFX35*.EXE") ||
+    if (!strcmp(exe, "*\\DOTNETFX40*.EXE") || !strcmp(exe, "*\\DOTNETFX35*.EXE") || !strcmp(exe, "*\\WIC_X86*.EXE") ||
         !strcmp(exe, "*\\MICROSOFT.NET\\FRAMEWORK\\*") || !strcmp(exe, "*\\MSCOREE.DLL") ||
         !strcmp(exe, "*\\MICROSOFT.NET\\ASSEMBLY\\*")) return "WINXPSP3";   /* build 132, 144 */
     /* build 149: Java Quick Starter's jqs.exe -register refuses anything but XP-Win7 ("does not support your version of
@@ -592,6 +597,42 @@ static void nt_csd(BOOL add)
         else ERR("cannot write Control\\Windows\\CSDVersion\n");
     } else if (!add && t == REG_DWORD && v == 0x300 && RegDeleteValueA(k, "CSDVersion") == ERROR_SUCCESS) LOG("  registry: Control\\Windows CSDVersion removed\n");
     RegCloseKey(k);
+}
+
+/* build 152: HKLM\Software\Microsoft\Windows NT\CurrentVersion "CurrentType" (REG_SZ), "Uniprocessor Free" on a
+ * single-CPU retail Windows XP. The XP hotfix engine (update.exe 6.3, the WIC and XPS packages of the .NET 3.5 setup)
+ * refuses to run unless it contains "FREE": "CheckSystem: GetCheckedFree failed: STATUS_CHECKED_FREE_MISMATCH",
+ * exit 1603 (measured 2026-12-06). Windows 98 has that key (Drivers32, Fonts ...) but not this value, and none of its
+ * programs reads it. Written only when missing; removed by /u when it still holds this text. */
+static void nt_curtype(BOOL add)
+{
+    static const char val[] = "Uniprocessor Free";
+    HKEY k; char v[64]; DWORD t = 0, n = sizeof(v);
+    if (RegCreateKeyA(HKEY_LOCAL_MACHINE, "Software\\Microsoft\\Windows NT\\CurrentVersion", &k) != ERROR_SUCCESS) { ERR("cannot open Windows NT\\CurrentVersion\n"); return; }
+    if (RegQueryValueExA(k, "CurrentType", NULL, &t, (BYTE *)v, &n) != ERROR_SUCCESS) t = 0;
+    if (add && !t) {
+        if (RegSetValueExA(k, "CurrentType", 0, REG_SZ, (const BYTE *)val, sizeof(val)) == ERROR_SUCCESS) LOG("  registry: Windows NT\\CurrentVersion CurrentType = %s\n", val);
+        else ERR("cannot write Windows NT\\CurrentVersion\\CurrentType\n");
+    } else if (!add && t == REG_SZ && n == sizeof(val) && !lstrcmpA(v, val) && RegDeleteValueA(k, "CurrentType") == ERROR_SUCCESS)
+        LOG("  registry: Windows NT\\CurrentVersion CurrentType removed\n");
+    RegCloseKey(k);
+}
+
+/* build 152: SYSTEM\PIDGEN.DLL and SYSTEM\HAL.DLL, data-only DLLs of ours that the Windows XP hotfix engine reads
+ * (the edition from PIDGEN's "BINK" resource, the HAL type from HAL's version InternalName; ntdata/dataonly.c).
+ * Each is installed only where SYSTEM has no file of that name; removed by /u only if it is still exactly ours. */
+static void nt_data_dll(BOOL add, const char *name)
+{
+    char src[MAX_PATH], dst[MAX_PATH];
+    srcfile(src, name); join(dst, g_sysdir, name);
+    if (add) {
+        if (GetFileAttributesA(src) == INVALID_FILE_ATTRIBUTES) return;
+        if (GetFileAttributesA(dst) != INVALID_FILE_ATTRIBUTES && !same_content(src, dst)) { LOG("  kept     %s (not ours)\n", dst); return; }
+        install_file(src, dst);
+    } else if (GetFileAttributesA(src) != INVALID_FILE_ATTRIBUTES && same_content(src, dst)) {
+        make_writable(dst);
+        if (DeleteFileA(dst)) LOG("  removed  %s\n", dst);
+    }
 }
 
 /* build 132: SYSTEM\L_INTL.NLS, Windows NT's casing table, which Windows 98 does not have. The .NET 2.0-3.5 runtime maps it
@@ -1246,7 +1287,7 @@ int main(int argc, char **argv)
         join(path, g_kexdir, "KEXNT.DLL");
         install_file(src, path);
         if (g_err) goto done;                 /* don't point core.ini at a DLL that isn't there */
-        known_dll(TRUE); xul_rule(TRUE); wpf_software(TRUE); loader_boot(TRUE); nt_csd(TRUE); nls_casing(TRUE);
+        known_dll(TRUE); xul_rule(TRUE); wpf_software(TRUE); loader_boot(TRUE); nt_csd(TRUE); nt_curtype(TRUE); nls_casing(TRUE); nt_data_dll(TRUE, "PIDGEN.DLL"); nt_data_dll(TRUE, "HAL.DLL");
         read_old_list();
         apisets_install();
         stubs_install();
@@ -1335,7 +1376,7 @@ int main(int argc, char **argv)
         remove_file(path);
         join(path, g_kexdir, "KEXALIAS.VXD");
         if (GetFileAttributesA(path) != 0xFFFFFFFF) remove_file(path);
-        known_dll(FALSE); xul_rule(FALSE); wpf_software(FALSE); root_cert(FALSE); loader_boot(FALSE); nt_csd(FALSE); nls_casing(FALSE);
+        known_dll(FALSE); xul_rule(FALSE); wpf_software(FALSE); root_cert(FALSE); loader_boot(FALSE); nt_csd(FALSE); nt_curtype(FALSE); nls_casing(FALSE); nt_data_dll(FALSE, "PIDGEN.DLL"); nt_data_dll(FALSE, "HAL.DLL");
         audio_register(FALSE, NULL);
         join(path, g_sysdir, "KEXAUDIO.DLL");
         if (GetFileAttributesA(path) != 0xFFFFFFFF) remove_file(path);

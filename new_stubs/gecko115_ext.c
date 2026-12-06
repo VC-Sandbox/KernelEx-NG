@@ -471,6 +471,39 @@ NTSTATUS KEXAPI kex_RtlAnsiStringToUnicodeString(K_USTR *dst, const K_ASTR *src,
     if (dst->MaximumLength > dst->Length) dst->Buffer[n] = 0;
     return 0;
 }
+/* Build 152: Windows 98's own NTDLL exports RtlUnicodeStringToAnsiString, but executes an int 3 when asked to allocate
+ * the result (AllocateDestinationString TRUE) - the XP hotfix engine (update.exe 6.3) stopped there with a second-chance
+ * breakpoint (KEXDBG, 2026-12-06). NT semantics: with alloc the buffer comes from the process heap (RtlFreeAnsiString,
+ * ntupd_ext.c, frees it); without, a too small buffer gets what fits, zero-terminated, and STATUS_BUFFER_OVERFLOW. */
+NTSTATUS KEXAPI kex_RtlUnicodeStringToAnsiString(K_ASTR *dst, const K_USTR *src, BOOLEAN alloc)
+{
+    int n;
+    NTSTATUS st = 0;
+    if (!dst || !src) return ST_INVALID_PARAMETER;
+    n = src->Length ? WideCharToMultiByte(CP_ACP, 0, src->Buffer, src->Length / 2, NULL, 0, NULL, NULL) : 0;
+    if (n + 1 > 0xFFFF) return (NTSTATUS)0xC000000DL;
+    if (alloc) {
+        if (!(dst->Buffer = (PCHAR)HeapAlloc(GetProcessHeap(), 0, (SIZE_T)n + 1))) return (NTSTATUS)0xC0000017L;
+        dst->MaximumLength = (USHORT)(n + 1);
+    } else if ((DWORD)n + 1 > dst->MaximumLength) {
+        if (!dst->MaximumLength || !dst->Buffer) return (NTSTATUS)0x80000005L;
+        st = (NTSTATUS)0x80000005L;                       /* BUFFER_OVERFLOW: convert what fits */
+    }
+    if (n) {
+        int room = alloc ? n : (st ? dst->MaximumLength - 1 : n);
+        if (room < n) {
+            char *t = (char *)HeapAlloc(GetProcessHeap(), 0, (SIZE_T)n);
+            if (!t) return (NTSTATUS)0xC0000017L;
+            WideCharToMultiByte(CP_ACP, 0, src->Buffer, src->Length / 2, t, n, NULL, NULL);
+            memcpy(dst->Buffer, t, room);
+            HeapFree(GetProcessHeap(), 0, t);
+            n = room;
+        } else WideCharToMultiByte(CP_ACP, 0, src->Buffer, src->Length / 2, dst->Buffer, n, NULL, NULL);
+    }
+    dst->Length = (USHORT)n;
+    if (dst->Buffer && dst->MaximumLength > dst->Length) dst->Buffer[n] = 0;
+    return st;
+}
 NTSTATUS KEXAPI kex_RtlCreateUserThread(HANDLE proc, PVOID sd, BOOLEAN suspended, ULONG zerobits, SIZE_T maxstack,
                                         SIZE_T commit, LPTHREAD_START_ROUTINE start, PVOID param, PHANDLE th, K_CID *cid)
 {
