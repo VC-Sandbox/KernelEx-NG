@@ -15,6 +15,15 @@
  *   DeleteFileW failing with 5/32     -> the delete is remembered and done at that last close; TRUE (NT: delete
  *                                       pending).
  * Writes made through the old handle after such a move go to the old file (NT: the renamed one) - noted in the log.
+ *
+ * Build 152: the same for a DLL this process has LOADED. NT lets a loaded DLL's file be renamed or deleted (the loader
+ * opens it with FILE_SHARE_DELETE); Windows 98 locks it. .NET 4.0's ngen worker (mscorsvw.exe, clr.dll 4.0.30319.1)
+ * writes Temp\<id>\mscorlib.dll through a handle with share mode 0, closes it, LoadLibraryExW(that file, 8)s it and
+ * then MoveFileW(Temp\...\mscorlib.dll -> NativeImages_v4.0.30319_32\mscorlib\<hash>\mscorlib.ni.dll) -> error 5;
+ * the worker then died with "internal error in the .NET Runtime" for every queued assembly (121 crash dialogs during
+ * the .NET 4.0 setup; measured with KEXCRASH notes 2026-12-06). Here a MoveFile of such a file copies it to the new
+ * name (the module keeps running from the old file) and the old name is deleted when the module has been freed;
+ * DeleteFile of it is remembered the same way. If the process ends with the module still loaded, the old file stays.
  */
 #include "kexnt_common.h"
 
@@ -79,11 +88,46 @@ static void mark_delete(const char *f)
     ulk();
 }
 
+/* build 152: files of modules this process has loaded, to be deleted once the module is gone */
+#define NMD 16
+static char g_md[NMD][MAX_PATH];
+static BOOL module_loaded(const char *f)
+{
+    char m[MAX_PATH]; HMODULE h = GetModuleHandleA(f);
+    return h && GetModuleFileNameA(h, m, MAX_PATH) && full(m, m) && !lstrcmpiA(m, f);
+}
+static void md_add(const char *f)
+{
+    int i, fr = -1;
+    lk();
+    for (i = 0; i < NMD; i++) { if (g_md[i][0] && !lstrcmpiA(g_md[i], f)) { fr = -2; break; } if (!g_md[i][0] && fr == -1) fr = i; }
+    if (fr >= 0) lstrcpyA(g_md[fr], f);
+    ulk();
+}
+/* FreeLibrary succeeded (ntfacade_ext.c): delete the files of modules that are gone now */
+void kex_sd_module_freed(void)
+{
+    char p[MAX_PATH]; int i;
+    for (i = 0; i < NMD; i++) {
+        lk(); lstrcpyA(p, g_md[i]); ulk();
+        if (!p[0] || module_loaded(p)) continue;
+        lk(); g_md[i][0] = 0; ulk();
+        if (!DeleteFileA(p) && GetLastError() != ERROR_FILE_NOT_FOUND)
+            kex_crashnote("loaded DLL renamed/deleted: delete after FreeLibrary FAILED (error, -, -, -)", GetLastError(), 0, 0, 0);
+    }
+}
+
 /* DeleteFileW failed with 5/32: TRUE if the delete is now pending on our handles */
 BOOL kex_sd_delete(const char *path)
 {
     char f[MAX_PATH];
-    if (!path || !full(path, f) || !find(f)) return FALSE;
+    if (!path || !full(path, f)) return FALSE;
+    if (!find(f)) {
+        if (!module_loaded(f)) return FALSE;
+        md_add(f);
+        kex_crashnote("loaded DLL: DeleteFile of its file - deleted when the module has been freed, as NT allows (-, -, -, -)", 0, 0, 0, 0);
+        return TRUE;
+    }
     mark_delete(f);
     kex_crashnote("FILE_SHARE_DELETE: DeleteFile of an open file - deleted at its last close, as NT does (-, -, -, -)", 0, 0, 0, 0);
     return TRUE;
@@ -94,9 +138,35 @@ BOOL kex_sd_move(const char *from, const char *to, DWORD flags)
 {
     char f[MAX_PATH], t[MAX_PATH]; HANDLE h, d; static BYTE buf[65536]; DWORD got, put, olo; LONG ohi = 0, zhi = 0;
     BOOL ok = TRUE;
-    if (!from || !to || !full(from, f) || !full(to, t) || !(h = find(f))) return FALSE;
+    if (!from || !to || !full(from, f) || !full(to, t)) return FALSE;
+    if (!(h = find(f))) {
+        HANDLE src;
+        if (!module_loaded(f)) return FALSE;              /* neither our FILE_SHARE_DELETE handle nor our module */
+        src = CreateFileA(f, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+        if (src == INVALID_HANDLE_VALUE) {
+            kex_crashnote("loaded DLL: MoveFile - its file cannot be read (error, -, -, -)", GetLastError(), 0, 0, 0);
+            return FALSE;
+        }
+        d = CreateFileA(t, GENERIC_WRITE, 0, NULL, (flags & MOVEFILE_REPLACE_EXISTING) ? CREATE_ALWAYS : CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (d == INVALID_HANDLE_VALUE) { DWORD e = GetLastError(); CloseHandle(src); SetLastError(e); return FALSE; }
+        while (ok) {
+            if (!ReadFile(src, buf, sizeof(buf), &got, NULL)) { ok = FALSE; break; }
+            if (!got) break;
+            if (!WriteFile(d, buf, got, &put, NULL) || put != got) { ok = FALSE; break; }
+        }
+        { FILETIME c, a, w; if (GetFileTime(src, &c, &a, &w)) SetFileTime(d, &c, &a, &w); }
+        CloseHandle(src); CloseHandle(d);
+        if (!ok) { DWORD e = GetLastError(); DeleteFileA(t); SetLastError(e ? e : ERROR_ACCESS_DENIED); return FALSE; }
+        md_add(f);
+        kex_crashnote("loaded DLL: MoveFile of its file - copied, old name deleted when the module has been freed, as NT allows (flags, -, -, -)", flags, 0, 0, 0);
+        SetLastError(0);
+        return TRUE;
+    }
     d = CreateFileA(t, GENERIC_WRITE, 0, NULL, (flags & MOVEFILE_REPLACE_EXISTING) ? CREATE_ALWAYS : CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
-    if (d == INVALID_HANDLE_VALUE) return FALSE;                  /* its error stands (e.g. the target exists) */
+    if (d == INVALID_HANDLE_VALUE) {                              /* its error stands (e.g. the target exists) */
+        kex_crashnote("FILE_SHARE_DELETE: MoveFile of an open file - the new name cannot be created (error, flags, -, -)", GetLastError(), flags, 0, 0);
+        return FALSE;
+    }
     kex_fpos_lock(h);
     olo = SetFilePointer(h, 0, &ohi, FILE_CURRENT);
     if (SetFilePointer(h, 0, &zhi, FILE_BEGIN) == INVALID_SET_FILE_POINTER && GetLastError() != NO_ERROR) ok = FALSE;
@@ -109,7 +179,11 @@ BOOL kex_sd_move(const char *from, const char *to, DWORD flags)
     kex_fpos_unlock(h);
     { FILETIME c, a, w; if (GetFileTime(h, &c, &a, &w)) SetFileTime(d, &c, &a, &w); }
     CloseHandle(d);
-    if (!ok) { DWORD e = GetLastError(); DeleteFileA(t); SetLastError(e ? e : ERROR_ACCESS_DENIED); return FALSE; }
+    if (!ok) {
+        DWORD e = GetLastError();
+        kex_crashnote("FILE_SHARE_DELETE: MoveFile of an open file - copy through its handle FAILED (error, -, -, -)", e, 0, 0, 0);
+        DeleteFileA(t); SetLastError(e ? e : ERROR_ACCESS_DENIED); return FALSE;
+    }
     mark_delete(f);
     kex_crashnote("FILE_SHARE_DELETE: MoveFile of an open file - copied through its handle, old name deleted at last close (flags, -, -, -)", flags, 0, 0, 0);
     SetLastError(0);
