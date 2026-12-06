@@ -20,7 +20,7 @@ out (the program then reports it missing, as before)."""
 import sys, os, re, struct, subprocess
 
 LLVM = os.environ.get('LLVM', '/home/claude/tc/llvm-mingw-20250114-msvcrt-ubuntu-20.04-x86_64')
-DLLS = ['KERNEL32', 'USER32', 'GDI32', 'ADVAPI32', 'SHELL32', 'COMCTL32', 'COMDLG32', 'IMM32', 'RASAPI32']
+DLLS = ['KERNEL32', 'USER32', 'GDI32', 'ADVAPI32', 'SHELL32', 'COMCTL32', 'COMDLG32', 'IMM32', 'RASAPI32', 'SHLWAPI']
 
 def pe_exports(path):
     d = open(path, 'rb').read(); o = struct.unpack_from('<I', d, 60)[0]; opt = o + 24
@@ -57,8 +57,11 @@ def k95api_names(folder):
     out = {}
     for f in sorted(os.listdir(folder)):
         if f.endswith('.c') and f != 'k95_apilist.c':
-            for m in re.finditer(r'K95API\("(\w+)",\s*\w+,\s*(\w+),\s*(\d+),', open(os.path.join(folder, f)).read()):
+            txt = open(os.path.join(folder, f)).read()
+            for m in re.finditer(r'K95API\("(\w+)",\s*[\w*]+,\s*(\w+),\s*(\d+),', txt):
                 out[m.group(2)] = (m.group(1).upper(), int(m.group(3)))
+            for m in re.finditer(r'K95CDECL\("(\w+)",\s*(\w+)\)', txt):     # cdecl: symbol _k95_<name>
+                out[m.group(2)] = (m.group(1).upper(), None)
     return out
 
 def stdcall_sizes(dll):
@@ -94,12 +97,23 @@ def main():
         e98 = pe_exports(find_dll(dir98, dll + '.DLL')); e95 = pe_exports(find_dll(dir95, dll + '.DLL'))
         sizes = stdcall_sizes(dll); entries = []
         own = {nm for nm, (d, n) in api.items() if d == dll}
+        # an export whose name is decorated ("_SHGetInstanceExplorer@4") is implemented under the bare name
+        undec = {nm: re.sub(r'@\d+$', '', nm) for nm in set(e98) - set(e95) if re.search(r'@\d+$', nm)}
+        for nm, bare in undec.items():
+            if bare in own:
+                own.discard(bare)
+                own.add(nm)
+                api[nm] = api[bare]
         for nm in sorted((set(e98) - set(e95)) | own):
             if nm in kex.get(dll, ()):
                 continue
             if nm in own:
-                lines.append('extern "C" void k95sym_%s(void) __asm__("_k95_%s@%d");' % (nm, nm, api[nm][1]))
-                entries.append((nm, 'k95sym_%s' % nm)); report.append('%s.%s: k95/*.c' % (dll, nm)); continue
+                ident = re.sub(r'@\d+$', '', nm)
+                if api[nm][1] is None:
+                    lines.append('extern "C" void k95sym_%s(void) __asm__("_k95_%s");' % (ident, ident))
+                else:
+                    lines.append('extern "C" void k95sym_%s(void) __asm__("_k95_%s@%d");' % (ident, ident, api[nm][1]))
+                entries.append((nm, 'k95sym_%s' % ident)); report.append('%s.%s: k95/*.c' % (dll, nm)); continue
             va, code, fwd = e98[nm]
             if nm in imp and imp[nm][0] == dll:
                 lines.append('extern "C" void k95sym_%s(void) __asm__("_%s@%d");' % (nm, nm, imp[nm][1]))

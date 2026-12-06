@@ -37,6 +37,7 @@ typedef struct
 	void* edf_proc;                                                           /* EnumDateFormatsExA */
 	DWORD edf_cal;
 	struct { BYTE* base; DWORD size; } ww[64];                                /* MEM_WRITE_WATCH regions */
+	DWORD thread_ref_tls;                                                     /* SHGet/SetThreadRef: TLS index + 1 */
 } k95_proc;
 
 k95_proc* k95_get_proc(void);   /* NULL only when out of memory */

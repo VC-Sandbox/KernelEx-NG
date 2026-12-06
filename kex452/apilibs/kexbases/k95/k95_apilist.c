@@ -502,6 +502,285 @@ static const apilib_named_api k95_rasapi32_named_apis[] =
 	DECL_API("RasConnectionNotificationW", k95sym_RasConnectionNotificationW),
 };
 
+extern "C" void k95sym_AssocCreate(void) __asm__("_k95_AssocCreate@24");
+extern "C" void k95sym_AssocQueryKeyA(void) __asm__("_k95_AssocQueryKeyA@20");
+extern "C" void k95sym_AssocQueryKeyW(void) __asm__("_k95_AssocQueryKeyW@20");
+extern "C" void k95sym_AssocQueryStringA(void) __asm__("_k95_AssocQueryStringA@24");
+extern "C" void k95sym_AssocQueryStringByKeyA(void) __asm__("_k95_AssocQueryStringByKeyA@24");
+extern "C" void k95sym_AssocQueryStringByKeyW(void) __asm__("_k95_AssocQueryStringByKeyW@24");
+extern "C" void k95sym_AssocQueryStringW(void) __asm__("_k95_AssocQueryStringW@24");
+extern "C" void k95sym_ChrCmpIA(void) __asm__("_k95_ChrCmpIA@8");
+extern "C" void k95sym_ChrCmpIW(void) __asm__("_k95_ChrCmpIW@8");
+extern "C" void k95sym_ColorAdjustLuma(void) __asm__("_k95_ColorAdjustLuma@12");
+extern "C" void k95sym_ColorHLSToRGB(void) __asm__("_k95_ColorHLSToRGB@12");
+extern "C" void k95sym_ColorRGBToHLS(void) __asm__("_k95_ColorRGBToHLS@16");
+extern "C" void k95sym_GetMenuPosFromID(void) __asm__("_k95_GetMenuPosFromID@8");
+extern "C" void k95sym_HashData(void) __asm__("_k95_HashData@16");
+extern "C" void k95sym_PathCreateFromUrlA(void) __asm__("_k95_PathCreateFromUrlA@16");
+extern "C" void k95sym_PathCreateFromUrlW(void) __asm__("_k95_PathCreateFromUrlW@16");
+extern "C" void k95sym_PathFindSuffixArrayA(void) __asm__("_k95_PathFindSuffixArrayA@12");
+extern "C" void k95sym_PathFindSuffixArrayW(void) __asm__("_k95_PathFindSuffixArrayW@12");
+extern "C" void k95sym_PathGetCharTypeA(void) __asm__("_k95_PathGetCharTypeA@4");
+extern "C" void k95sym_PathGetCharTypeW(void) __asm__("_k95_PathGetCharTypeW@4");
+extern "C" void k95sym_PathIsContentTypeA(void) __asm__("_k95_PathIsContentTypeA@8");
+extern "C" void k95sym_PathIsContentTypeW(void) __asm__("_k95_PathIsContentTypeW@8");
+extern "C" void k95sym_PathIsDirectoryEmptyA(void) __asm__("_k95_PathIsDirectoryEmptyA@4");
+extern "C" void k95sym_PathIsDirectoryEmptyW(void) __asm__("_k95_PathIsDirectoryEmptyW@4");
+extern "C" void k95sym_PathIsLFNFileSpecA(void) __asm__("_k95_PathIsLFNFileSpecA@4");
+extern "C" void k95sym_PathIsLFNFileSpecW(void) __asm__("_k95_PathIsLFNFileSpecW@4");
+extern "C" void k95sym_PathIsNetworkPathA(void) __asm__("_k95_PathIsNetworkPathA@4");
+extern "C" void k95sym_PathIsNetworkPathW(void) __asm__("_k95_PathIsNetworkPathW@4");
+extern "C" void k95sym_PathIsSystemFolderA(void) __asm__("_k95_PathIsSystemFolderA@8");
+extern "C" void k95sym_PathIsSystemFolderW(void) __asm__("_k95_PathIsSystemFolderW@8");
+extern "C" void k95sym_PathIsUNCServerA(void) __asm__("_k95_PathIsUNCServerA@4");
+extern "C" void k95sym_PathIsUNCServerShareA(void) __asm__("_k95_PathIsUNCServerShareA@4");
+extern "C" void k95sym_PathIsUNCServerShareW(void) __asm__("_k95_PathIsUNCServerShareW@4");
+extern "C" void k95sym_PathIsUNCServerW(void) __asm__("_k95_PathIsUNCServerW@4");
+extern "C" void k95sym_PathMakeSystemFolderA(void) __asm__("_k95_PathMakeSystemFolderA@4");
+extern "C" void k95sym_PathMakeSystemFolderW(void) __asm__("_k95_PathMakeSystemFolderW@4");
+extern "C" void k95sym_PathUndecorateA(void) __asm__("_k95_PathUndecorateA@4");
+extern "C" void k95sym_PathUndecorateW(void) __asm__("_k95_PathUndecorateW@4");
+extern "C" void k95sym_PathUnmakeSystemFolderA(void) __asm__("_k95_PathUnmakeSystemFolderA@4");
+extern "C" void k95sym_PathUnmakeSystemFolderW(void) __asm__("_k95_PathUnmakeSystemFolderW@4");
+extern "C" void k95sym_SHAutoComplete(void) __asm__("_k95_SHAutoComplete@8");
+extern "C" void k95sym_SHCopyKeyA(void) __asm__("_k95_SHCopyKeyA@16");
+extern "C" void k95sym_SHCopyKeyW(void) __asm__("_k95_SHCopyKeyW@16");
+extern "C" void k95sym_SHCreateShellPalette(void) __asm__("_k95_SHCreateShellPalette@4");
+extern "C" void k95sym_SHCreateStreamOnFileA(void) __asm__("_k95_SHCreateStreamOnFileA@12");
+extern "C" void k95sym_SHCreateStreamOnFileAOld(void) __asm__("_k95_SHCreateStreamOnFileAOld@12");
+extern "C" void k95sym_SHCreateStreamOnFileW(void) __asm__("_k95_SHCreateStreamOnFileW@12");
+extern "C" void k95sym_SHCreateStreamOnFileWOld(void) __asm__("_k95_SHCreateStreamOnFileWOld@12");
+extern "C" void k95sym_SHCreateStreamWrapper(void) __asm__("_k95_SHCreateStreamWrapper@16");
+extern "C" void k95sym_SHCreateThread(void) __asm__("_k95_SHCreateThread@16");
+extern "C" void k95sym_SHEnumKeyExA(void) __asm__("_k95_SHEnumKeyExA@16");
+extern "C" void k95sym_SHEnumKeyExW(void) __asm__("_k95_SHEnumKeyExW@16");
+extern "C" void k95sym_SHEnumValueA(void) __asm__("_k95_SHEnumValueA@28");
+extern "C" void k95sym_SHEnumValueW(void) __asm__("_k95_SHEnumValueW@28");
+extern "C" void k95sym_SHGetInverseCMAP(void) __asm__("_k95_SHGetInverseCMAP@8");
+extern "C" void k95sym_SHGetThreadRef(void) __asm__("_k95_SHGetThreadRef@4");
+extern "C" void k95sym_SHIsLowMemoryMachine(void) __asm__("_k95_SHIsLowMemoryMachine@4");
+extern "C" void k95sym_SHOpenRegStream2A(void) __asm__("_k95_SHOpenRegStream2A@16");
+extern "C" void k95sym_SHOpenRegStream2W(void) __asm__("_k95_SHOpenRegStream2W@16");
+extern "C" void k95sym_SHOpenRegStreamA(void) __asm__("_k95_SHOpenRegStreamA@16");
+extern "C" void k95sym_SHOpenRegStreamW(void) __asm__("_k95_SHOpenRegStreamW@16");
+extern "C" void k95sym_SHQueryInfoKeyA(void) __asm__("_k95_SHQueryInfoKeyA@20");
+extern "C" void k95sym_SHQueryInfoKeyW(void) __asm__("_k95_SHQueryInfoKeyW@20");
+extern "C" void k95sym_SHRegCloseUSKey(void) __asm__("_k95_SHRegCloseUSKey@4");
+extern "C" void k95sym_SHRegCreateUSKeyA(void) __asm__("_k95_SHRegCreateUSKeyA@20");
+extern "C" void k95sym_SHRegCreateUSKeyW(void) __asm__("_k95_SHRegCreateUSKeyW@20");
+extern "C" void k95sym_SHRegDeleteEmptyUSKeyA(void) __asm__("_k95_SHRegDeleteEmptyUSKeyA@12");
+extern "C" void k95sym_SHRegDeleteEmptyUSKeyW(void) __asm__("_k95_SHRegDeleteEmptyUSKeyW@12");
+extern "C" void k95sym_SHRegDeleteUSValueA(void) __asm__("_k95_SHRegDeleteUSValueA@12");
+extern "C" void k95sym_SHRegDeleteUSValueW(void) __asm__("_k95_SHRegDeleteUSValueW@12");
+extern "C" void k95sym_SHRegDuplicateHKey(void) __asm__("_k95_SHRegDuplicateHKey@4");
+extern "C" void k95sym_SHRegEnumUSKeyA(void) __asm__("_k95_SHRegEnumUSKeyA@20");
+extern "C" void k95sym_SHRegEnumUSKeyW(void) __asm__("_k95_SHRegEnumUSKeyW@20");
+extern "C" void k95sym_SHRegEnumUSValueA(void) __asm__("_k95_SHRegEnumUSValueA@32");
+extern "C" void k95sym_SHRegEnumUSValueW(void) __asm__("_k95_SHRegEnumUSValueW@32");
+extern "C" void k95sym_SHRegGetBoolUSValueA(void) __asm__("_k95_SHRegGetBoolUSValueA@16");
+extern "C" void k95sym_SHRegGetBoolUSValueW(void) __asm__("_k95_SHRegGetBoolUSValueW@16");
+extern "C" void k95sym_SHRegGetUSValueA(void) __asm__("_k95_SHRegGetUSValueA@32");
+extern "C" void k95sym_SHRegGetUSValueW(void) __asm__("_k95_SHRegGetUSValueW@32");
+extern "C" void k95sym_SHRegOpenUSKeyA(void) __asm__("_k95_SHRegOpenUSKeyA@20");
+extern "C" void k95sym_SHRegOpenUSKeyW(void) __asm__("_k95_SHRegOpenUSKeyW@20");
+extern "C" void k95sym_SHRegQueryInfoUSKeyA(void) __asm__("_k95_SHRegQueryInfoUSKeyA@24");
+extern "C" void k95sym_SHRegQueryInfoUSKeyW(void) __asm__("_k95_SHRegQueryInfoUSKeyW@24");
+extern "C" void k95sym_SHRegQueryUSValueA(void) __asm__("_k95_SHRegQueryUSValueA@32");
+extern "C" void k95sym_SHRegQueryUSValueW(void) __asm__("_k95_SHRegQueryUSValueW@32");
+extern "C" void k95sym_SHRegSetUSValueA(void) __asm__("_k95_SHRegSetUSValueA@24");
+extern "C" void k95sym_SHRegSetUSValueW(void) __asm__("_k95_SHRegSetUSValueW@24");
+extern "C" void k95sym_SHRegWriteUSValueA(void) __asm__("_k95_SHRegWriteUSValueA@24");
+extern "C" void k95sym_SHRegWriteUSValueW(void) __asm__("_k95_SHRegWriteUSValueW@24");
+extern "C" void k95sym_SHSetThreadRef(void) __asm__("_k95_SHSetThreadRef@4");
+extern "C" void k95sym_SHSkipJunction(void) __asm__("_k95_SHSkipJunction@8");
+extern "C" void k95sym_SHStrDupA(void) __asm__("_k95_SHStrDupA@8");
+extern "C" void k95sym_SHStrDupW(void) __asm__("_k95_SHStrDupW@8");
+extern "C" void k95sym_StrCatBuffA(void) __asm__("_k95_StrCatBuffA@12");
+extern "C" void k95sym_StrCatBuffW(void) __asm__("_k95_StrCatBuffW@12");
+extern "C" void k95sym_StrFormatByteSize64A(void) __asm__("_k95_StrFormatByteSize64A@16");
+extern "C" void k95sym_StrFormatKBSizeA(void) __asm__("_k95_StrFormatKBSizeA@16");
+extern "C" void k95sym_StrFormatKBSizeW(void) __asm__("_k95_StrFormatKBSizeW@16");
+extern "C" void k95sym_StrNCatA(void) __asm__("_k95_StrNCatA@12");
+extern "C" void k95sym_StrNCatW(void) __asm__("_k95_StrNCatW@12");
+extern "C" void k95sym_StrRetToBufA(void) __asm__("_k95_StrRetToBufA@16");
+extern "C" void k95sym_StrRetToBufW(void) __asm__("_k95_StrRetToBufW@16");
+extern "C" void k95sym_StrRetToStrA(void) __asm__("_k95_StrRetToStrA@12");
+extern "C" void k95sym_StrRetToStrW(void) __asm__("_k95_StrRetToStrW@12");
+extern "C" void k95sym_StrTrimA(void) __asm__("_k95_StrTrimA@8");
+extern "C" void k95sym_StrTrimW(void) __asm__("_k95_StrTrimW@8");
+extern "C" void k95sym_UrlApplySchemeA(void) __asm__("_k95_UrlApplySchemeA@16");
+extern "C" void k95sym_UrlApplySchemeW(void) __asm__("_k95_UrlApplySchemeW@16");
+extern "C" void k95sym_UrlCanonicalizeA(void) __asm__("_k95_UrlCanonicalizeA@16");
+extern "C" void k95sym_UrlCanonicalizeW(void) __asm__("_k95_UrlCanonicalizeW@16");
+extern "C" void k95sym_UrlCombineA(void) __asm__("_k95_UrlCombineA@20");
+extern "C" void k95sym_UrlCombineW(void) __asm__("_k95_UrlCombineW@20");
+extern "C" void k95sym_UrlCompareA(void) __asm__("_k95_UrlCompareA@12");
+extern "C" void k95sym_UrlCompareW(void) __asm__("_k95_UrlCompareW@12");
+extern "C" void k95sym_UrlCreateFromPathA(void) __asm__("_k95_UrlCreateFromPathA@16");
+extern "C" void k95sym_UrlCreateFromPathW(void) __asm__("_k95_UrlCreateFromPathW@16");
+extern "C" void k95sym_UrlEscapeA(void) __asm__("_k95_UrlEscapeA@16");
+extern "C" void k95sym_UrlEscapeW(void) __asm__("_k95_UrlEscapeW@16");
+extern "C" void k95sym_UrlGetLocationA(void) __asm__("_k95_UrlGetLocationA@4");
+extern "C" void k95sym_UrlGetLocationW(void) __asm__("_k95_UrlGetLocationW@4");
+extern "C" void k95sym_UrlGetPartA(void) __asm__("_k95_UrlGetPartA@20");
+extern "C" void k95sym_UrlGetPartW(void) __asm__("_k95_UrlGetPartW@20");
+extern "C" void k95sym_UrlHashA(void) __asm__("_k95_UrlHashA@12");
+extern "C" void k95sym_UrlHashW(void) __asm__("_k95_UrlHashW@12");
+extern "C" void k95sym_UrlIsA(void) __asm__("_k95_UrlIsA@8");
+extern "C" void k95sym_UrlIsNoHistoryA(void) __asm__("_k95_UrlIsNoHistoryA@4");
+extern "C" void k95sym_UrlIsNoHistoryW(void) __asm__("_k95_UrlIsNoHistoryW@4");
+extern "C" void k95sym_UrlIsOpaqueA(void) __asm__("_k95_UrlIsOpaqueA@4");
+extern "C" void k95sym_UrlIsOpaqueW(void) __asm__("_k95_UrlIsOpaqueW@4");
+extern "C" void k95sym_UrlIsW(void) __asm__("_k95_UrlIsW@8");
+extern "C" void k95sym_UrlUnescapeA(void) __asm__("_k95_UrlUnescapeA@16");
+extern "C" void k95sym_UrlUnescapeW(void) __asm__("_k95_UrlUnescapeW@16");
+extern "C" void k95sym__SHGetInstanceExplorer(void) __asm__("_k95__SHGetInstanceExplorer@4");
+extern "C" void k95sym_wnsprintfA(void) __asm__("_k95_wnsprintfA");
+extern "C" void k95sym_wnsprintfW(void) __asm__("_k95_wnsprintfW");
+extern "C" void k95sym_wvnsprintfA(void) __asm__("_k95_wvnsprintfA@16");
+extern "C" void k95sym_wvnsprintfW(void) __asm__("_k95_wvnsprintfW@16");
+
+static const apilib_named_api k95_shlwapi_named_apis[] =
+{
+	DECL_API("AssocCreate", k95sym_AssocCreate),
+	DECL_API("AssocQueryKeyA", k95sym_AssocQueryKeyA),
+	DECL_API("AssocQueryKeyW", k95sym_AssocQueryKeyW),
+	DECL_API("AssocQueryStringA", k95sym_AssocQueryStringA),
+	DECL_API("AssocQueryStringByKeyA", k95sym_AssocQueryStringByKeyA),
+	DECL_API("AssocQueryStringByKeyW", k95sym_AssocQueryStringByKeyW),
+	DECL_API("AssocQueryStringW", k95sym_AssocQueryStringW),
+	DECL_API("ChrCmpIA", k95sym_ChrCmpIA),
+	DECL_API("ChrCmpIW", k95sym_ChrCmpIW),
+	DECL_API("ColorAdjustLuma", k95sym_ColorAdjustLuma),
+	DECL_API("ColorHLSToRGB", k95sym_ColorHLSToRGB),
+	DECL_API("ColorRGBToHLS", k95sym_ColorRGBToHLS),
+	DECL_API("GetMenuPosFromID", k95sym_GetMenuPosFromID),
+	DECL_API("HashData", k95sym_HashData),
+	DECL_API("PathCreateFromUrlA", k95sym_PathCreateFromUrlA),
+	DECL_API("PathCreateFromUrlW", k95sym_PathCreateFromUrlW),
+	DECL_API("PathFindSuffixArrayA", k95sym_PathFindSuffixArrayA),
+	DECL_API("PathFindSuffixArrayW", k95sym_PathFindSuffixArrayW),
+	DECL_API("PathGetCharTypeA", k95sym_PathGetCharTypeA),
+	DECL_API("PathGetCharTypeW", k95sym_PathGetCharTypeW),
+	DECL_API("PathIsContentTypeA", k95sym_PathIsContentTypeA),
+	DECL_API("PathIsContentTypeW", k95sym_PathIsContentTypeW),
+	DECL_API("PathIsDirectoryEmptyA", k95sym_PathIsDirectoryEmptyA),
+	DECL_API("PathIsDirectoryEmptyW", k95sym_PathIsDirectoryEmptyW),
+	DECL_API("PathIsLFNFileSpecA", k95sym_PathIsLFNFileSpecA),
+	DECL_API("PathIsLFNFileSpecW", k95sym_PathIsLFNFileSpecW),
+	DECL_API("PathIsNetworkPathA", k95sym_PathIsNetworkPathA),
+	DECL_API("PathIsNetworkPathW", k95sym_PathIsNetworkPathW),
+	DECL_API("PathIsSystemFolderA", k95sym_PathIsSystemFolderA),
+	DECL_API("PathIsSystemFolderW", k95sym_PathIsSystemFolderW),
+	DECL_API("PathIsUNCServerA", k95sym_PathIsUNCServerA),
+	DECL_API("PathIsUNCServerShareA", k95sym_PathIsUNCServerShareA),
+	DECL_API("PathIsUNCServerShareW", k95sym_PathIsUNCServerShareW),
+	DECL_API("PathIsUNCServerW", k95sym_PathIsUNCServerW),
+	DECL_API("PathMakeSystemFolderA", k95sym_PathMakeSystemFolderA),
+	DECL_API("PathMakeSystemFolderW", k95sym_PathMakeSystemFolderW),
+	DECL_API("PathUndecorateA", k95sym_PathUndecorateA),
+	DECL_API("PathUndecorateW", k95sym_PathUndecorateW),
+	DECL_API("PathUnmakeSystemFolderA", k95sym_PathUnmakeSystemFolderA),
+	DECL_API("PathUnmakeSystemFolderW", k95sym_PathUnmakeSystemFolderW),
+	DECL_API("SHAutoComplete", k95sym_SHAutoComplete),
+	DECL_API("SHCopyKeyA", k95sym_SHCopyKeyA),
+	DECL_API("SHCopyKeyW", k95sym_SHCopyKeyW),
+	DECL_API("SHCreateShellPalette", k95sym_SHCreateShellPalette),
+	DECL_API("SHCreateStreamOnFileA", k95sym_SHCreateStreamOnFileA),
+	DECL_API("SHCreateStreamOnFileAOld", k95sym_SHCreateStreamOnFileAOld),
+	DECL_API("SHCreateStreamOnFileW", k95sym_SHCreateStreamOnFileW),
+	DECL_API("SHCreateStreamOnFileWOld", k95sym_SHCreateStreamOnFileWOld),
+	DECL_API("SHCreateStreamWrapper", k95sym_SHCreateStreamWrapper),
+	DECL_API("SHCreateThread", k95sym_SHCreateThread),
+	DECL_API("SHEnumKeyExA", k95sym_SHEnumKeyExA),
+	DECL_API("SHEnumKeyExW", k95sym_SHEnumKeyExW),
+	DECL_API("SHEnumValueA", k95sym_SHEnumValueA),
+	DECL_API("SHEnumValueW", k95sym_SHEnumValueW),
+	DECL_API("SHGetInverseCMAP", k95sym_SHGetInverseCMAP),
+	DECL_API("SHGetThreadRef", k95sym_SHGetThreadRef),
+	DECL_API("SHIsLowMemoryMachine", k95sym_SHIsLowMemoryMachine),
+	DECL_API("SHOpenRegStream2A", k95sym_SHOpenRegStream2A),
+	DECL_API("SHOpenRegStream2W", k95sym_SHOpenRegStream2W),
+	DECL_API("SHOpenRegStreamA", k95sym_SHOpenRegStreamA),
+	DECL_API("SHOpenRegStreamW", k95sym_SHOpenRegStreamW),
+	DECL_API("SHQueryInfoKeyA", k95sym_SHQueryInfoKeyA),
+	DECL_API("SHQueryInfoKeyW", k95sym_SHQueryInfoKeyW),
+	DECL_API("SHRegCloseUSKey", k95sym_SHRegCloseUSKey),
+	DECL_API("SHRegCreateUSKeyA", k95sym_SHRegCreateUSKeyA),
+	DECL_API("SHRegCreateUSKeyW", k95sym_SHRegCreateUSKeyW),
+	DECL_API("SHRegDeleteEmptyUSKeyA", k95sym_SHRegDeleteEmptyUSKeyA),
+	DECL_API("SHRegDeleteEmptyUSKeyW", k95sym_SHRegDeleteEmptyUSKeyW),
+	DECL_API("SHRegDeleteUSValueA", k95sym_SHRegDeleteUSValueA),
+	DECL_API("SHRegDeleteUSValueW", k95sym_SHRegDeleteUSValueW),
+	DECL_API("SHRegDuplicateHKey", k95sym_SHRegDuplicateHKey),
+	DECL_API("SHRegEnumUSKeyA", k95sym_SHRegEnumUSKeyA),
+	DECL_API("SHRegEnumUSKeyW", k95sym_SHRegEnumUSKeyW),
+	DECL_API("SHRegEnumUSValueA", k95sym_SHRegEnumUSValueA),
+	DECL_API("SHRegEnumUSValueW", k95sym_SHRegEnumUSValueW),
+	DECL_API("SHRegGetBoolUSValueA", k95sym_SHRegGetBoolUSValueA),
+	DECL_API("SHRegGetBoolUSValueW", k95sym_SHRegGetBoolUSValueW),
+	DECL_API("SHRegGetUSValueA", k95sym_SHRegGetUSValueA),
+	DECL_API("SHRegGetUSValueW", k95sym_SHRegGetUSValueW),
+	DECL_API("SHRegOpenUSKeyA", k95sym_SHRegOpenUSKeyA),
+	DECL_API("SHRegOpenUSKeyW", k95sym_SHRegOpenUSKeyW),
+	DECL_API("SHRegQueryInfoUSKeyA", k95sym_SHRegQueryInfoUSKeyA),
+	DECL_API("SHRegQueryInfoUSKeyW", k95sym_SHRegQueryInfoUSKeyW),
+	DECL_API("SHRegQueryUSValueA", k95sym_SHRegQueryUSValueA),
+	DECL_API("SHRegQueryUSValueW", k95sym_SHRegQueryUSValueW),
+	DECL_API("SHRegSetUSValueA", k95sym_SHRegSetUSValueA),
+	DECL_API("SHRegSetUSValueW", k95sym_SHRegSetUSValueW),
+	DECL_API("SHRegWriteUSValueA", k95sym_SHRegWriteUSValueA),
+	DECL_API("SHRegWriteUSValueW", k95sym_SHRegWriteUSValueW),
+	DECL_API("SHSetThreadRef", k95sym_SHSetThreadRef),
+	DECL_API("SHSkipJunction", k95sym_SHSkipJunction),
+	DECL_API("SHStrDupA", k95sym_SHStrDupA),
+	DECL_API("SHStrDupW", k95sym_SHStrDupW),
+	DECL_API("StrCatBuffA", k95sym_StrCatBuffA),
+	DECL_API("StrCatBuffW", k95sym_StrCatBuffW),
+	DECL_API("StrFormatByteSize64A", k95sym_StrFormatByteSize64A),
+	DECL_API("StrFormatKBSizeA", k95sym_StrFormatKBSizeA),
+	DECL_API("StrFormatKBSizeW", k95sym_StrFormatKBSizeW),
+	DECL_API("StrNCatA", k95sym_StrNCatA),
+	DECL_API("StrNCatW", k95sym_StrNCatW),
+	DECL_API("StrRetToBufA", k95sym_StrRetToBufA),
+	DECL_API("StrRetToBufW", k95sym_StrRetToBufW),
+	DECL_API("StrRetToStrA", k95sym_StrRetToStrA),
+	DECL_API("StrRetToStrW", k95sym_StrRetToStrW),
+	DECL_API("StrTrimA", k95sym_StrTrimA),
+	DECL_API("StrTrimW", k95sym_StrTrimW),
+	DECL_API("UrlApplySchemeA", k95sym_UrlApplySchemeA),
+	DECL_API("UrlApplySchemeW", k95sym_UrlApplySchemeW),
+	DECL_API("UrlCanonicalizeA", k95sym_UrlCanonicalizeA),
+	DECL_API("UrlCanonicalizeW", k95sym_UrlCanonicalizeW),
+	DECL_API("UrlCombineA", k95sym_UrlCombineA),
+	DECL_API("UrlCombineW", k95sym_UrlCombineW),
+	DECL_API("UrlCompareA", k95sym_UrlCompareA),
+	DECL_API("UrlCompareW", k95sym_UrlCompareW),
+	DECL_API("UrlCreateFromPathA", k95sym_UrlCreateFromPathA),
+	DECL_API("UrlCreateFromPathW", k95sym_UrlCreateFromPathW),
+	DECL_API("UrlEscapeA", k95sym_UrlEscapeA),
+	DECL_API("UrlEscapeW", k95sym_UrlEscapeW),
+	DECL_API("UrlGetLocationA", k95sym_UrlGetLocationA),
+	DECL_API("UrlGetLocationW", k95sym_UrlGetLocationW),
+	DECL_API("UrlGetPartA", k95sym_UrlGetPartA),
+	DECL_API("UrlGetPartW", k95sym_UrlGetPartW),
+	DECL_API("UrlHashA", k95sym_UrlHashA),
+	DECL_API("UrlHashW", k95sym_UrlHashW),
+	DECL_API("UrlIsA", k95sym_UrlIsA),
+	DECL_API("UrlIsNoHistoryA", k95sym_UrlIsNoHistoryA),
+	DECL_API("UrlIsNoHistoryW", k95sym_UrlIsNoHistoryW),
+	DECL_API("UrlIsOpaqueA", k95sym_UrlIsOpaqueA),
+	DECL_API("UrlIsOpaqueW", k95sym_UrlIsOpaqueW),
+	DECL_API("UrlIsW", k95sym_UrlIsW),
+	DECL_API("UrlUnescapeA", k95sym_UrlUnescapeA),
+	DECL_API("UrlUnescapeW", k95sym_UrlUnescapeW),
+	DECL_API("_SHGetInstanceExplorer@4", k95sym__SHGetInstanceExplorer),
+	DECL_API("wnsprintfA", k95sym_wnsprintfA),
+	DECL_API("wnsprintfW", k95sym_wnsprintfW),
+	DECL_API("wvnsprintfA", k95sym_wvnsprintfA),
+	DECL_API("wvnsprintfW", k95sym_wvnsprintfW),
+};
+
 static const apilib_unnamed_api k95_no_ordinal_apis[] = { { 0, 0 } };
 
 /* the tables, terminated by an empty entry; fill_apitable() appends them on Windows 95 */
@@ -516,6 +795,7 @@ extern "C" const apilib_api_table k95_api_tables[] =
 	{ "COMDLG32.DLL", k95_comdlg32_named_apis, sizeof(k95_comdlg32_named_apis) / sizeof(apilib_named_api), k95_no_ordinal_apis, 0 },
 	{ "IMM32.DLL", k95_imm32_named_apis, sizeof(k95_imm32_named_apis) / sizeof(apilib_named_api), k95_no_ordinal_apis, 0 },
 	{ "RASAPI32.DLL", k95_rasapi32_named_apis, sizeof(k95_rasapi32_named_apis) / sizeof(apilib_named_api), k95_no_ordinal_apis, 0 },
+	{ "SHLWAPI.DLL", k95_shlwapi_named_apis, sizeof(k95_shlwapi_named_apis) / sizeof(apilib_named_api), k95_no_ordinal_apis, 0 },
 	{ NULL, NULL, 0, NULL, 0 }
 };
 
@@ -670,4 +950,141 @@ extern "C" const apilib_api_table k95_api_tables[] =
  *   RASAPI32.RnaConfigureServer: left out (no argument count)
  *   RASAPI32.RnaStartServer: left out (no argument count)
  *   RASAPI32.RnaStopServer: left out (no argument count)
+ *   SHLWAPI.AssocCreate: k95/*.c
+ *   SHLWAPI.AssocQueryKeyA: k95/*.c
+ *   SHLWAPI.AssocQueryKeyW: k95/*.c
+ *   SHLWAPI.AssocQueryStringA: k95/*.c
+ *   SHLWAPI.AssocQueryStringByKeyA: k95/*.c
+ *   SHLWAPI.AssocQueryStringByKeyW: k95/*.c
+ *   SHLWAPI.AssocQueryStringW: k95/*.c
+ *   SHLWAPI.ChrCmpIA: k95/*.c
+ *   SHLWAPI.ChrCmpIW: k95/*.c
+ *   SHLWAPI.ColorAdjustLuma: k95/*.c
+ *   SHLWAPI.ColorHLSToRGB: k95/*.c
+ *   SHLWAPI.ColorRGBToHLS: k95/*.c
+ *   SHLWAPI.GetMenuPosFromID: k95/*.c
+ *   SHLWAPI.HashData: k95/*.c
+ *   SHLWAPI.PathCreateFromUrlA: k95/*.c
+ *   SHLWAPI.PathCreateFromUrlW: k95/*.c
+ *   SHLWAPI.PathFindSuffixArrayA: k95/*.c
+ *   SHLWAPI.PathFindSuffixArrayW: k95/*.c
+ *   SHLWAPI.PathGetCharTypeA: k95/*.c
+ *   SHLWAPI.PathGetCharTypeW: k95/*.c
+ *   SHLWAPI.PathIsContentTypeA: k95/*.c
+ *   SHLWAPI.PathIsContentTypeW: k95/*.c
+ *   SHLWAPI.PathIsDirectoryEmptyA: k95/*.c
+ *   SHLWAPI.PathIsDirectoryEmptyW: k95/*.c
+ *   SHLWAPI.PathIsLFNFileSpecA: k95/*.c
+ *   SHLWAPI.PathIsLFNFileSpecW: k95/*.c
+ *   SHLWAPI.PathIsNetworkPathA: k95/*.c
+ *   SHLWAPI.PathIsNetworkPathW: k95/*.c
+ *   SHLWAPI.PathIsSystemFolderA: k95/*.c
+ *   SHLWAPI.PathIsSystemFolderW: k95/*.c
+ *   SHLWAPI.PathIsUNCServerA: k95/*.c
+ *   SHLWAPI.PathIsUNCServerShareA: k95/*.c
+ *   SHLWAPI.PathIsUNCServerShareW: k95/*.c
+ *   SHLWAPI.PathIsUNCServerW: k95/*.c
+ *   SHLWAPI.PathMakeSystemFolderA: k95/*.c
+ *   SHLWAPI.PathMakeSystemFolderW: k95/*.c
+ *   SHLWAPI.PathUndecorateA: k95/*.c
+ *   SHLWAPI.PathUndecorateW: k95/*.c
+ *   SHLWAPI.PathUnmakeSystemFolderA: k95/*.c
+ *   SHLWAPI.PathUnmakeSystemFolderW: k95/*.c
+ *   SHLWAPI.SHAutoComplete: k95/*.c
+ *   SHLWAPI.SHCopyKeyA: k95/*.c
+ *   SHLWAPI.SHCopyKeyW: k95/*.c
+ *   SHLWAPI.SHCreateShellPalette: k95/*.c
+ *   SHLWAPI.SHCreateStreamOnFileA: k95/*.c
+ *   SHLWAPI.SHCreateStreamOnFileAOld: k95/*.c
+ *   SHLWAPI.SHCreateStreamOnFileW: k95/*.c
+ *   SHLWAPI.SHCreateStreamOnFileWOld: k95/*.c
+ *   SHLWAPI.SHCreateStreamWrapper: k95/*.c
+ *   SHLWAPI.SHCreateThread: k95/*.c
+ *   SHLWAPI.SHEnumKeyExA: k95/*.c
+ *   SHLWAPI.SHEnumKeyExW: k95/*.c
+ *   SHLWAPI.SHEnumValueA: k95/*.c
+ *   SHLWAPI.SHEnumValueW: k95/*.c
+ *   SHLWAPI.SHGetInverseCMAP: k95/*.c
+ *   SHLWAPI.SHGetThreadRef: k95/*.c
+ *   SHLWAPI.SHIsLowMemoryMachine: k95/*.c
+ *   SHLWAPI.SHOpenRegStream2A: k95/*.c
+ *   SHLWAPI.SHOpenRegStream2W: k95/*.c
+ *   SHLWAPI.SHOpenRegStreamA: k95/*.c
+ *   SHLWAPI.SHOpenRegStreamW: k95/*.c
+ *   SHLWAPI.SHQueryInfoKeyA: k95/*.c
+ *   SHLWAPI.SHQueryInfoKeyW: k95/*.c
+ *   SHLWAPI.SHRegCloseUSKey: k95/*.c
+ *   SHLWAPI.SHRegCreateUSKeyA: k95/*.c
+ *   SHLWAPI.SHRegCreateUSKeyW: k95/*.c
+ *   SHLWAPI.SHRegDeleteEmptyUSKeyA: k95/*.c
+ *   SHLWAPI.SHRegDeleteEmptyUSKeyW: k95/*.c
+ *   SHLWAPI.SHRegDeleteUSValueA: k95/*.c
+ *   SHLWAPI.SHRegDeleteUSValueW: k95/*.c
+ *   SHLWAPI.SHRegDuplicateHKey: k95/*.c
+ *   SHLWAPI.SHRegEnumUSKeyA: k95/*.c
+ *   SHLWAPI.SHRegEnumUSKeyW: k95/*.c
+ *   SHLWAPI.SHRegEnumUSValueA: k95/*.c
+ *   SHLWAPI.SHRegEnumUSValueW: k95/*.c
+ *   SHLWAPI.SHRegGetBoolUSValueA: k95/*.c
+ *   SHLWAPI.SHRegGetBoolUSValueW: k95/*.c
+ *   SHLWAPI.SHRegGetUSValueA: k95/*.c
+ *   SHLWAPI.SHRegGetUSValueW: k95/*.c
+ *   SHLWAPI.SHRegOpenUSKeyA: k95/*.c
+ *   SHLWAPI.SHRegOpenUSKeyW: k95/*.c
+ *   SHLWAPI.SHRegQueryInfoUSKeyA: k95/*.c
+ *   SHLWAPI.SHRegQueryInfoUSKeyW: k95/*.c
+ *   SHLWAPI.SHRegQueryUSValueA: k95/*.c
+ *   SHLWAPI.SHRegQueryUSValueW: k95/*.c
+ *   SHLWAPI.SHRegSetUSValueA: k95/*.c
+ *   SHLWAPI.SHRegSetUSValueW: k95/*.c
+ *   SHLWAPI.SHRegWriteUSValueA: k95/*.c
+ *   SHLWAPI.SHRegWriteUSValueW: k95/*.c
+ *   SHLWAPI.SHSetThreadRef: k95/*.c
+ *   SHLWAPI.SHSkipJunction: k95/*.c
+ *   SHLWAPI.SHStrDupA: k95/*.c
+ *   SHLWAPI.SHStrDupW: k95/*.c
+ *   SHLWAPI.StrCatBuffA: k95/*.c
+ *   SHLWAPI.StrCatBuffW: k95/*.c
+ *   SHLWAPI.StrFormatByteSize64A: k95/*.c
+ *   SHLWAPI.StrFormatKBSizeA: k95/*.c
+ *   SHLWAPI.StrFormatKBSizeW: k95/*.c
+ *   SHLWAPI.StrNCatA: k95/*.c
+ *   SHLWAPI.StrNCatW: k95/*.c
+ *   SHLWAPI.StrRetToBufA: k95/*.c
+ *   SHLWAPI.StrRetToBufW: k95/*.c
+ *   SHLWAPI.StrRetToStrA: k95/*.c
+ *   SHLWAPI.StrRetToStrW: k95/*.c
+ *   SHLWAPI.StrTrimA: k95/*.c
+ *   SHLWAPI.StrTrimW: k95/*.c
+ *   SHLWAPI.UrlApplySchemeA: k95/*.c
+ *   SHLWAPI.UrlApplySchemeW: k95/*.c
+ *   SHLWAPI.UrlCanonicalizeA: k95/*.c
+ *   SHLWAPI.UrlCanonicalizeW: k95/*.c
+ *   SHLWAPI.UrlCombineA: k95/*.c
+ *   SHLWAPI.UrlCombineW: k95/*.c
+ *   SHLWAPI.UrlCompareA: k95/*.c
+ *   SHLWAPI.UrlCompareW: k95/*.c
+ *   SHLWAPI.UrlCreateFromPathA: k95/*.c
+ *   SHLWAPI.UrlCreateFromPathW: k95/*.c
+ *   SHLWAPI.UrlEscapeA: k95/*.c
+ *   SHLWAPI.UrlEscapeW: k95/*.c
+ *   SHLWAPI.UrlGetLocationA: k95/*.c
+ *   SHLWAPI.UrlGetLocationW: k95/*.c
+ *   SHLWAPI.UrlGetPartA: k95/*.c
+ *   SHLWAPI.UrlGetPartW: k95/*.c
+ *   SHLWAPI.UrlHashA: k95/*.c
+ *   SHLWAPI.UrlHashW: k95/*.c
+ *   SHLWAPI.UrlIsA: k95/*.c
+ *   SHLWAPI.UrlIsNoHistoryA: k95/*.c
+ *   SHLWAPI.UrlIsNoHistoryW: k95/*.c
+ *   SHLWAPI.UrlIsOpaqueA: k95/*.c
+ *   SHLWAPI.UrlIsOpaqueW: k95/*.c
+ *   SHLWAPI.UrlIsW: k95/*.c
+ *   SHLWAPI.UrlUnescapeA: k95/*.c
+ *   SHLWAPI.UrlUnescapeW: k95/*.c
+ *   SHLWAPI._SHGetInstanceExplorer@4: k95/*.c
+ *   SHLWAPI.wnsprintfA: k95/*.c
+ *   SHLWAPI.wnsprintfW: k95/*.c
+ *   SHLWAPI.wvnsprintfA: k95/*.c
+ *   SHLWAPI.wvnsprintfW: k95/*.c
  */
