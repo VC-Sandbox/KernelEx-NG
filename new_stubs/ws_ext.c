@@ -488,8 +488,8 @@ int KEXAPI kex_ws1_select(int nfds, fd_set *rd, fd_set *wr, fd_set *ex, const st
     if (!r) r = (T_SEL)(void *)w1(18);
     if (!r) return SOCKET_ERROR;
     if (!kex_prof_enabled()) return r(nfds, rd, wr, ex, tv);
-    t0 = __rdtsc(); x = r(nfds, rd, wr, ex, tv);
-    { DWORD le = GetLastError(); kex_prof_net(2, 0, __rdtsc() - t0); SetLastError(le); }
+    t0 = kex_rdtsc(); x = r(nfds, rd, wr, ex, tv);
+    { DWORD le = GetLastError(); kex_prof_net(2, 0, kex_rdtsc() - t0); SetLastError(le); }
     return x;
 }
 

@@ -560,9 +560,9 @@ static DWORD guarded_at(const char *dll, const char *name, FARPROC *cache, int n
         }
     }
     if (kex_prof_enabled()) {
-        unsigned __int64 t0 = __rdtsc();
+        unsigned __int64 t0 = kex_rdtsc();
         r = guard_call((void *)fn, nargs, args, &s);
-        kex_prof_call(name, __rdtsc() - t0);
+        kex_prof_call(name, kex_rdtsc() - t0);
     } else r = guard_call((void *)fn, nargs, args, &s);
     if (g_txt_on == 1 && args && name[0] == 'G' && name[1] == 'e' && name[3] == 'T') { DWORD le = GetLastError(); txt_after(name, args, nargs, r); SetLastError(le); }
     if (s.seh2 != s.seh) {

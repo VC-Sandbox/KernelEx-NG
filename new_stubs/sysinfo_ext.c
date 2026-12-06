@@ -20,19 +20,8 @@ typedef struct { BYTE level, assoc; WORD line; DWORD size; PROCESSOR_CACHE_TYPE 
 static kex_cache g_cache[8];
 static int       g_ncache = -1;
 
-static BOOL have_cpuid(void)
-{
-    DWORD a, b;
-    __asm__ __volatile__("pushfl; pushfl; popl %0; movl %0,%1; xorl $0x200000,%0;"
-                         "pushl %0; popfl; pushfl; popl %0; popfl"
-                         : "=&r"(a), "=&r"(b) :: "cc");
-    return ((a ^ b) & 0x200000) != 0;
-}
-
-static void cpuid(DWORD leaf, DWORD sub, DWORD r[4])
-{
-    __asm__ __volatile__("cpuid" : "=a"(r[0]), "=b"(r[1]), "=c"(r[2]), "=d"(r[3]) : "a"(leaf), "c"(sub));
-}
+#define have_cpuid kex_cpu_has_cpuid                  /* cpu_ext.c (build 153) */
+#define cpuid(l, s, r) ((void)kex_cpuid((l), (s), (r)))
 
 static void add_cache(int level, int assoc, int line, DWORD size, PROCESSOR_CACHE_TYPE t)
 {

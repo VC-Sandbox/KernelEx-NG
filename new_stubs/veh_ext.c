@@ -374,7 +374,7 @@ static LONG veh_activate(void)
             memcpy(&oldv, disp, 8); memcpy(&newv, nb, 8);
             k32_writable(disp, 8, TRUE);
             if (IsBadWritePtr(disp, 8)) { why = -11; stub = NULL; goto unlock; }
-            if (!__sync_bool_compare_and_swap((volatile ULONGLONG *)disp, oldv, newv)) { stub = NULL; why = -7; }
+            if (!kex_patch8(disp, oldv, newv)) { stub = NULL; why = -7; }
             k32_writable(disp, 8, FALSE);
         }
     }
@@ -466,7 +466,7 @@ static int teb_tls_fix(PCONTEXT ctx, PEXCEPTION_RECORD rec)
         nb[0] = 0xE8; *(LONG *)(nb + 1) = (LONG)(t - (p + 5));
         for (i = 5; i < len; i++) nb[i] = 0x90;
         memcpy(&ov, p, 8); memcpy(&nv, nb, 8);
-        if (!__sync_bool_compare_and_swap((volatile ULONGLONG *)p, ov, nv)) return 0;
+        if (!kex_patch8(p, ov, nv)) return 0;
     }
     VirtualProtect(p, (DWORD)len, old, &old);
     FlushInstructionCache(GetCurrentProcess(), p, (DWORD)len);
@@ -861,7 +861,7 @@ static LONG hook_activate(BYTE *fn, DWORD magic, EMIT_FN emit, void *entry, big_
             memcpy(&oldv, fn, 8); memcpy(&newv, nb, 8);
             k32_writable(fn, 8, TRUE);
             if (IsBadWritePtr(fn, 8)) { why = -11; stub = NULL; goto unlock; }
-            if (!__sync_bool_compare_and_swap((volatile ULONGLONG *)fn, oldv, newv)) { stub = NULL; why = -7; }
+            if (!kex_patch8(fn, oldv, newv)) { stub = NULL; why = -7; }
             k32_writable(fn, 8, FALSE);
         }
     }
@@ -1418,7 +1418,7 @@ static LONG rlc_install(void)
         memcpy(&oldv, site, 8); memcpy(&newv, nb, 8);
         k32_writable(site, 8, TRUE);
         if (IsBadWritePtr(site, 8)) { why = -11; goto out; }
-        if (!__sync_bool_compare_and_swap((volatile ULONGLONG *)site, oldv, newv)) why = -7;
+        if (!kex_patch8(site, oldv, newv)) why = -7;
         k32_writable(site, 8, FALSE);
     }
 out:
@@ -1577,11 +1577,11 @@ static LONG fwd_install(void)
                 memcpy(&oldv, h, 8); memcpy(&newv, nb, 8);
                 k32_writable(h, 8, TRUE);
                 if (IsBadWritePtr(h, 8)) { why = -11; goto out; }
-                if (!__sync_bool_compare_and_swap((volatile ULONGLONG *)h, oldv, newv)) { k32_writable(h, 8, FALSE); why = -7; goto out; }
+                if (!kex_patch8(h, oldv, newv)) { k32_writable(h, 8, FALSE); why = -7; goto out; }
                 memcpy(nb, site2, 8);
                 nb[0] = 0xE8; *(LONG *)(nb + 1) = (LONG)(glue - (site2 + 5)); nb[5] = 0x90;
                 memcpy(&oldv, site2, 8); memcpy(&newv, nb, 8);
-                if (!__sync_bool_compare_and_swap((volatile ULONGLONG *)site2, oldv, newv)) why = -27;
+                if (!kex_patch8(site2, oldv, newv)) why = -27;
                 k32_writable(h, 8, FALSE);
             }
         }

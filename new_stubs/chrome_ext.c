@@ -111,7 +111,7 @@ DWORD kex_process_id(HANDLE process) { return process_id(process); }   /* build 
 
 /* ------------------------------------------------------------------------------------------------
  * Interlocked singly linked lists (x86 SLIST_HEADER: Next, Depth, Sequence in one 8-byte word,
- * updated with cmpxchg8b like NT does).
+ * updated with cmpxchg8b like NT does; kex_cas64 falls back to a lock on CPUs without it).
  * --------------------------------------------------------------------------------------------- */
 typedef struct KSLE { struct KSLE *Next; } KSLE;
 #define SL_NEXT(v)  ((KSLE *)(ULONG_PTR)(DWORD)(v))
@@ -119,7 +119,7 @@ typedef struct KSLE { struct KSLE *Next; } KSLE;
 #define SL_SEQ(v)   ((USHORT)((v) >> 48))
 #define SL_MAKE(n, d, s) ((ULONGLONG)(DWORD)(ULONG_PTR)(n) | ((ULONGLONG)(USHORT)(d) << 32) | ((ULONGLONG)(USHORT)(s) << 48))
 
-static __inline ULONGLONG sl_read(volatile ULONGLONG *h) { return __sync_val_compare_and_swap(h, 0, 0); }
+static __inline ULONGLONG sl_read(volatile ULONGLONG *h) { return kex_read64(h); }   /* cmpxchg8b, or 486 fallback */
 
 VOID KEXAPI kex_InitializeSListHead(volatile ULONGLONG *h) { *h = 0; }
 
@@ -127,7 +127,7 @@ KSLE *KEXAPI kex_InterlockedPushEntrySList(volatile ULONGLONG *h, KSLE *e)
 {
     ULONGLONG o, n;
     do { o = sl_read(h); e->Next = SL_NEXT(o); n = SL_MAKE(e, SL_DEPTH(o) + 1, SL_SEQ(o) + 1); }
-    while (!__sync_bool_compare_and_swap(h, o, n));
+    while (!kex_cas64_bool(h, o, n));
     return SL_NEXT(o);
 }
 
@@ -138,7 +138,7 @@ KSLE *KEXAPI kex_InterlockedPopEntrySList(volatile ULONGLONG *h)
         o = sl_read(h);
         if (!SL_NEXT(o)) return NULL;
         n = SL_MAKE(SL_NEXT(o)->Next, SL_DEPTH(o) - 1, SL_SEQ(o) + 1);
-    } while (!__sync_bool_compare_and_swap(h, o, n));
+    } while (!kex_cas64_bool(h, o, n));
     return SL_NEXT(o);
 }
 
@@ -146,7 +146,7 @@ KSLE *KEXAPI kex_InterlockedFlushSList(volatile ULONGLONG *h)
 {
     ULONGLONG o;
     do { o = sl_read(h); if (!SL_NEXT(o)) return NULL; }
-    while (!__sync_bool_compare_and_swap(h, o, SL_MAKE(0, 0, SL_SEQ(o) + 1)));
+    while (!kex_cas64_bool(h, o, SL_MAKE(0, 0, SL_SEQ(o) + 1)));
     return SL_NEXT(o);
 }
 
@@ -157,7 +157,7 @@ KSLE *KEXAPI kex_InterlockedPushListSListEx(volatile ULONGLONG *h, KSLE *first, 
 {
     ULONGLONG o, n;
     do { o = sl_read(h); last->Next = SL_NEXT(o); n = SL_MAKE(first, SL_DEPTH(o) + count, SL_SEQ(o) + 1); }
-    while (!__sync_bool_compare_and_swap(h, o, n));
+    while (!kex_cas64_bool(h, o, n));
     return SL_NEXT(o);
 }
 

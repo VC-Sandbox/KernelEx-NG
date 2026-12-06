@@ -25,6 +25,18 @@ typedef LONG NTSTATUS;
 #define KEXAPI WINAPI
 #define KEX_EXPORT __declspec(dllexport)
 
+/* cpu_ext.c (build 153): 486-safe use of CPUID / RDTSC / CMPXCHG8B (Windows 98 SE runs on a 486DX). */
+#define KEX_CPU_TSC  (1UL << 4)
+#define KEX_CPU_CX8  (1UL << 8)
+int kex_cpu_has_cpuid(void);                          /* EFLAGS ID bit */
+DWORD kex_cpu_features(void);                         /* CPUID.1:EDX, 0 without CPUID */
+int kex_cpuid(DWORD leaf, DWORD sub, DWORD r[4]);     /* 0 (and r zeroed) without CPUID */
+unsigned long long kex_rdtsc(void);                   /* TSC, or the QueryPerformanceCounter count without one */
+LONGLONG kex_cas64(volatile LONGLONG *p, LONGLONG xchg, LONGLONG cmp);   /* returns the old value */
+int kex_patch8(void *site, ULONGLONG oldv, ULONGLONG newv);            /* 8-byte code patch; 0 = bytes changed */
+#define kex_cas64_bool(p, o, n) (kex_cas64((volatile LONGLONG *)(p), (LONGLONG)(n), (LONGLONG)(o)) == (LONGLONG)(o))
+#define kex_read64(p) ((ULONGLONG)kex_cas64((volatile LONGLONG *)(p), 0, 0))     /* atomic 64-bit read */
+
 /* Running on the Win9x kernel? NOT GetVersion(): KernelEx version profiles (kexver) make it report NT,
  * which silently disabled every 9x code path in Windows-10-profile processes (GetThreadId returned 0).
  * Win9x maps KERNEL32 in the shared arena (0xBFF70000 on 98 SE); NT never loads it at or above 2 GB. */

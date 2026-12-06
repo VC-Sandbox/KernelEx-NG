@@ -7,7 +7,7 @@
  *                             (AddAccessDeniedAceEx the same, build 149: Java 7's nio.dll)
  *   IsTokenRestricted         FALSE: Windows 98 has no restricted tokens
  *   GetNLSVersionEx           the sorting version of the one sorting table Windows 98 has (fixed values, no custom GUID)
- *   InterlockedCompareExchange64  CMPXCHG8B (every Pentium has it; no SSE)
+ *   InterlockedCompareExchange64  CMPXCHG8B when the CPU has it (every Pentium), else a lock (cpu_ext.c)
  *   WerSetFlags               S_OK: there is no Windows Error Reporting to configure
  * (QueryActCtxW: actctx_ext.c; GetAddrInfoW, FreeAddrInfoW, GetNameInfoW, WSAPoll: ws_ext.c.)
  */
@@ -56,7 +56,7 @@ BOOL KEXAPI kex_GetNLSVersionEx(DWORD function, LPCWSTR locale, K_NLSVERSIONINFO
 
 LONGLONG KEXAPI kex_InterlockedCompareExchange64(volatile LONGLONG *dest, LONGLONG exch, LONGLONG comp)
 {
-    return __sync_val_compare_and_swap(dest, comp, exch);
+    return kex_cas64(dest, exch, comp);              /* cmpxchg8b; process-wide lock on CPUs without it */
 }
 
 HRESULT KEXAPI kex_WerSetFlags(DWORD flags) { (void)flags; return S_OK; }

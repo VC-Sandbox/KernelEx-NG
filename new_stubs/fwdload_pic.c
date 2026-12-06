@@ -107,6 +107,41 @@ FARPROC WINAPI PIC kxpic_fwd_gpa(fwd_ctx *c, HMODULE h, LPCSTR name)
 }
 
 /* stdcall(ctx, thunk) -> the function; called by the resolver glue with all registers saved */
+/* Build 153: 8-byte thunk patch without a bare CPUID/CMPXCHG8B (Windows 98 runs on a 486). Same method as cpu_ext.c
+ * kex_patch8, position independent (CPUID is asked each time: once per thunk, on its first call). */
+static PIC DWORD kxpic_cpu486_guarded_cpuid_edx(DWORD leaf)      /* only after the EFLAGS ID bit test */
+{
+    DWORD a, b, c, d;
+    __asm__ __volatile__("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "a"(leaf), "c"(0));
+    return leaf ? d : a;
+}
+
+static PIC int kxpic_cpu486_guarded_cas8(volatile ULONGLONG *p, ULONGLONG oldv, ULONGLONG newv)   /* only with CX8 */
+{
+    ULONGLONG cmp = oldv;
+    __asm__ __volatile__("lock; cmpxchg8b %1" : "+A"(cmp), "+m"(*p)
+                         : "b"((DWORD)newv), "c"(((DWORD *)&newv)[1]) : "cc", "memory");
+    return cmp == oldv;
+}
+
+static PIC int kxpic_patch8(BYTE *site, ULONGLONG oldv, ULONGLONG newv)
+{
+    volatile BYTE *p = site; const BYTE *o = (const BYTE *)&oldv, *n = (const BYTE *)&newv;
+    DWORD a, b, i;
+    __asm__ __volatile__("pushfl; pushfl; popl %0; movl %0,%1; xorl $0x200000,%0;"
+                         "pushl %0; popfl; pushfl; popl %0; popfl"
+                         : "=&r"(a), "=&r"(b) :: "cc");
+    if (((a ^ b) & 0x200000) && kxpic_cpu486_guarded_cpuid_edx(0) >= 1 && (kxpic_cpu486_guarded_cpuid_edx(1) & 0x100))
+        return kxpic_cpu486_guarded_cas8((volatile ULONGLONG *)site, oldv, newv);
+    if (!__sync_bool_compare_and_swap((volatile WORD *)site, *(const WORD *)o, (WORD)0xFEEB)) return 0;   /* jmp $ */
+    for (i = 2; i < 8; i++)
+        if (p[i] != o[i]) { __sync_lock_test_and_set((volatile WORD *)site, *(const WORD *)o); return 0; }
+    for (i = 2; i < 8; i++) p[i] = n[i];
+    __asm__ __volatile__("" ::: "memory");
+    __sync_lock_test_and_set((volatile WORD *)site, *(const WORD *)n);   /* one xchg: the jump appears whole */
+    return 1;
+}
+
 FARPROC WINAPI PIC kxpic_fwd_resolve(fwd_ctx *c, fwd_thunk *t)
 {
     HMODULE (WINAPI *gmh)(LPCSTR) = *(HMODULE (WINAPI **)(LPCSTR))(ULONG_PTR)c->gmh_iat;
@@ -120,7 +155,7 @@ FARPROC WINAPI PIC kxpic_fwd_resolve(fwd_ctx *c, fwd_thunk *t)
         for (i = 0; i < 8; i++) nb[i] = ((BYTE *)&oldv)[i];
         nb[0] = 0xE9; *(LONG *)(nb + 1) = (LONG)((BYTE *)f - (t->code + 5)); nb[5] = nb[6] = nb[7] = 0x90;
         for (i = 0; i < 8; i++) ((BYTE *)&newv)[i] = nb[i];
-        __sync_bool_compare_and_swap((volatile ULONGLONG *)t->code, oldv, newv);
+        kxpic_patch8(t->code, oldv, newv);
     }
     c->resolved++;
     return f;

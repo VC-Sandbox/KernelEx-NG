@@ -11,14 +11,14 @@ static volatile LONGLONG g_tick_state;   /* high 32 = wrap count, low 32 = last 
 ULONGLONG KEXAPI kex_GetTickCount64(void)
 {
     for (;;) {
-        LONGLONG old = g_tick_state;                 /* 8-byte read via cmpxchg8b below */
-        old = __sync_val_compare_and_swap(&g_tick_state, old, old);
+        LONGLONG old = g_tick_state;                 /* 8-byte read via kex_cas64 below */
+        old = kex_cas64(&g_tick_state, old, old);
         DWORD last = (DWORD)old, wraps = (DWORD)((ULONGLONG)old >> 32);
         DWORD now = GetTickCount();
         if (now < last && (last - now) > 0x80000000UL)   /* genuine wrap, not a race */
             wraps++;
         LONGLONG nv = ((LONGLONG)wraps << 32) | now;
-        if (nv == old || __sync_bool_compare_and_swap(&g_tick_state, old, nv))
+        if (nv == old || kex_cas64_bool(&g_tick_state, old, nv))
             return ((ULONGLONG)wraps << 32) | now;
     }
 }

@@ -91,19 +91,24 @@ static DWORD tgt_mono(DWORD v)
 DWORD KEXAPI kex_timeGetTime(void)
 {
     static T_TGT real;
-    unsigned long long t = __rdtsc(), t2;
+    unsigned long long t, t2;
     long long c, nc; DWORD v, tpm = g_tgt_tpm;
     InterlockedIncrement(&g_tgt_calls);
+    if (!(kex_cpu_features() & KEX_CPU_TSC)) {  /* build 153: 486 has no TSC - no cache, always Windows' timeGetTime */
+        if (!real && !(real = (T_TGT)(void *)kex_sysproc("WINMM.DLL", "timeGetTime"))) return GetTickCount();
+        return tgt_mono(real());
+    }
+    t = kex_rdtsc();
     if (tpm) {
         DWORD d;
-        c = __sync_val_compare_and_swap(&g_tgt_cache, 0, 0);            /* atomic 64-bit read */
+        c = kex_read64(&g_tgt_cache);                                   /* atomic 64-bit read */
         d = (DWORD)t - (DWORD)c;
         if (d < tpm * 10u) return tgt_mono((DWORD)((unsigned long long)c >> 32) + d / tpm);
     }
     if (!real && !(real = (T_TGT)(void *)kex_sysproc("WINMM.DLL", "timeGetTime"))) return GetTickCount();
     InterlockedIncrement(&g_tgt_real);
     v = real();
-    t2 = __rdtsc();
+    t2 = kex_rdtsc();
     InterlockedExchangeAdd(&g_tgt_kcyc, (LONG)((t2 - t) >> 10));
     if (!tpm) {
         if (!g_tgt_t0) { g_tgt_tsc0 = t; g_tgt_v0 = v; g_tgt_t0 = 1; }
@@ -111,7 +116,7 @@ DWORD KEXAPI kex_timeGetTime(void)
             unsigned long long per_ms = (t - g_tgt_tsc0) / (v - g_tgt_v0);
             if (per_ms >= 2000 && per_ms < 8000000) {                  /* 2 MHz .. 8 GHz; tpm*500 fits 32 bits */
                 nc = (long long)(((unsigned long long)v << 32) | (DWORD)t);
-                __sync_lock_test_and_set(&g_tgt_cache, nc);
+                { long long o; do o = (long long)kex_read64(&g_tgt_cache); while (!kex_cas64_bool(&g_tgt_cache, o, nc)); }
                 g_tgt_tpm = (DWORD)per_ms;
             }
         }
@@ -119,9 +124,9 @@ DWORD KEXAPI kex_timeGetTime(void)
     }
     nc = (long long)(((unsigned long long)v << 32) | (DWORD)t);
     for (;;) {                                  /* newest real call wins (by TSC) */
-        c = __sync_val_compare_and_swap(&g_tgt_cache, 0, 0);
+        c = kex_read64(&g_tgt_cache);
         if ((LONG)((DWORD)t - (DWORD)c) < 0) break;
-        if (__sync_bool_compare_and_swap(&g_tgt_cache, c, nc)) break;
+        if (kex_cas64_bool(&g_tgt_cache, c, nc)) break;
     }
     if (v - g_tgt_note_ms >= 30000 && g_tgt_notes < 20) {
         void kex_crashnote(const char *what, DWORD a, DWORD b, DWORD c, DWORD d);

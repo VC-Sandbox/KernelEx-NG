@@ -24,13 +24,10 @@ static FILETIME g_start_ft;
 static unsigned __int64 g_start_tsc;
 static LARGE_INTEGER g_start_qpc, g_qpf;
 
-static unsigned __int64 rdtsc(void) { unsigned int lo, hi; __asm__ volatile ("rdtsc" : "=a"(lo), "=d"(hi)); return ((unsigned __int64)hi << 32) | lo; }
-static int has_tsc(void)
-{
-    unsigned int a, b, c, d;
-    __asm__ volatile ("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "a"(1));
-    return (d >> 4) & 1;
-}
+unsigned long long kex_rdtsc(void);                    /* cpu_ext.c: 486-safe (CPUID via the EFLAGS ID bit) */
+DWORD kex_cpu_features(void);
+#define rdtsc kex_rdtsc
+static int has_tsc(void) { return (kex_cpu_features() >> 4) & 1; }   /* build 153: no bare CPUID (486: crashed at attach) */
 static int g_tsc_ok;
 
 void kex_proctime_init(void)

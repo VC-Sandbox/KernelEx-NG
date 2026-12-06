@@ -335,9 +335,9 @@ static DWORD WINAPI sampler(LPVOID p)
     find_vxdcall();
     perfstat("PerfStats\\StartStat", NULL);
     ps_walk("PerfStats\\StartStat", 0);
-    g_tsc0 = __rdtsc();
+    g_tsc0 = kex_rdtsc();
     while (g_prof_on) {
-        unsigned __int64 c0 = __rdtsc();
+        unsigned __int64 c0 = kex_rdtsc();
         if ((round++ % 40) == 0) {
             refresh_threads(ot); cpu_tick(); ps_walk("PerfStats\\StatData", 1);
             {   DWORD pi = 0, cpu = g_cpu_n ? g_cpu_last : 0, me2 = 0; int q;           /* build 127: timeline line */
@@ -395,7 +395,7 @@ static DWORD WINAPI sampler(LPVOID p)
             }
             t->last_eip = c.Eip; t->last_esp = c.Esp;
         }
-        g_self_cyc += __rdtsc() - c0;
+        g_self_cyc += kex_rdtsc() - c0;
         if ((round % 1200) == 0 && g_prof_on) write_report("still running - rewritten every 30 s");
         Sleep(25);
     }
@@ -636,7 +636,7 @@ static void write_report(const char *why)
         for (i = 0; i < 11; i++) { w(" "); wd(i * 10, 1); w(i == 10 ? "%: " : "s: "); wd(g_cpu_h[i], 1); }
         w("\r\n");
     } else w("  CPU load counter not available\r\n");
-    {   unsigned __int64 all = __rdtsc() - g_tsc0;
+    {   unsigned __int64 all = kex_rdtsc() - g_tsc0;
         w("  the profiler's own work (suspend/look/resume, counters): "); wpct((DWORD)(g_self_cyc >> 10), (DWORD)(all >> 10) ? (DWORD)(all >> 10) : 1);
         w(" of the time (an upper bound: includes waiting for a thread to stop)\r\n"); }
     w("\r\n");

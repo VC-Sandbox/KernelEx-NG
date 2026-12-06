@@ -88,7 +88,7 @@ static void rng_seed(void)
     seed[0] ^= q.LowPart; seed[1] ^= q.HighPart; seed[2] ^= GetTickCount(); seed[3] ^= GetCurrentProcessId();
     seed[4] ^= GetCurrentThreadId(); seed[5] ^= (DWORD)(ULONG_PTR)&q;
     kex_trace("rng seed: CryptoAPI done", (DWORD)prov, 0, 0, 0);
-    { DWORD lo, hi; __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi)); seed[6] ^= lo; seed[7] ^= hi; }
+    { unsigned long long t = kex_rdtsc(); seed[6] ^= (DWORD)t; seed[7] ^= (DWORD)(t >> 32); }   /* TSC, QPC on a 486 */
     { MEMORYSTATUS ms; ms.dwLength = sizeof(ms); GlobalMemoryStatus(&ms); seed[8] ^= (DWORD)ms.dwAvailPhys; seed[9] ^= (DWORD)ms.dwAvailPageFile; }
     { FILETIME ft; GetSystemTimeAsFileTime(&ft); seed[10] ^= ft.dwLowDateTime; seed[11] ^= ft.dwHighDateTime; }
     g_rng[0] = 0x61707865; g_rng[1] = 0x3320646e; g_rng[2] = 0x79622d32; g_rng[3] = 0x6b206574;

@@ -67,7 +67,7 @@ static BOOL value_equals(volatile void *addr, const void *cmp, SIZE_T size)
     case 1: return *(volatile BYTE  *)addr == *(const BYTE  *)cmp;
     case 2: return *(volatile WORD  *)addr == *(const WORD  *)cmp;
     case 4: return *(volatile DWORD *)addr == *(const DWORD *)cmp;
-    case 8: return (ULONGLONG)__sync_val_compare_and_swap((volatile LONGLONG *)addr, 0, 0)
+    case 8: return kex_read64(addr)
                    == *(const ULONGLONG *)cmp;
     }
     return FALSE;
