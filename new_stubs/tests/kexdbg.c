@@ -32,6 +32,7 @@
 #include <stdarg.h>
 #include <tlhelp32.h>
 #include <intrin.h>
+#include "cpu486.h"
 
 typedef struct { DWORD base, size; char name[64]; } MOD;
 static MOD   g_mod[512];
@@ -335,10 +336,12 @@ int main(int argc, char **argv)
     }
     if (!(g_log = fopen(logname, "a"))) { printf("cannot create %s\n", logname); return 1; }
     {
-        SYSTEMTIME t; OSVERSIONINFOA ov; int r[4]; char vend[13];
+        SYSTEMTIME t; OSVERSIONINFOA ov; unsigned r[4]; char vend[13];
         GetLocalTime(&t); ov.dwOSVersionInfoSize = sizeof(ov); GetVersionExA(&ov);
-        __cpuid(r, 0); memcpy(vend, &r[1], 4); memcpy(vend + 4, &r[3], 4); memcpy(vend + 8, &r[2], 4); vend[12] = 0;
-        __cpuid(r, 1);
+        memset(r, 0, sizeof(r)); cpu486_cpuid(0, 0, r);
+        memcpy(vend, &r[1], 4); memcpy(vend + 4, &r[3], 4); memcpy(vend + 8, &r[2], 4); vend[12] = 0;
+        if (!vend[0]) lstrcpyA(vend, "no CPUID");                              /* build 153: 486 */
+        cpu486_cpuid(1, 0, r);
         L("\n##### kexdbg %04d-%02d-%02d %02d:%02d:%02d  Windows %lu.%lu.%lu  CPU %s family/model/stepping %08x\n",
           t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond, ov.dwMajorVersion, ov.dwMinorVersion, ov.dwBuildNumber & 0xFFFF, vend, r[0]);
     }

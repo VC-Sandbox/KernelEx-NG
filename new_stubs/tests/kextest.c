@@ -1,4 +1,5 @@
 #include "../kexng_build.h"
+#include "cpu486.h"
 /*
  * kextest.c - self-test for kexnt.dll. Loads kexnt.dll with LoadLibrary and calls the
  * exports through GetProcAddress, so it exercises OUR implementations even on a system
@@ -4104,9 +4105,9 @@ static void who_owns(DWORD total_phys)
     DWORD ver = 0, got = 0, i; int b;
     LOG("[who holds the memory]\n");
     {   unsigned int r[4] = { 0 }; char vend[13] = { 0 };
-        __asm__ volatile ("cpuid" : "=a"(r[0]), "=b"(r[1]), "=c"(r[2]), "=d"(r[3]) : "a"(1), "c"(0));
+        cpu486_cpuid(1, 0, r);                                 /* zeros on a 486 without CPUID */
         if (r[2] & 0x80000000u) {
-            __asm__ volatile ("cpuid" : "=a"(r[0]), "=b"(r[1]), "=c"(r[2]), "=d"(r[3]) : "a"(0x40000000), "c"(0));
+            cpu486_cpuid(0x40000000, 0, r);
             memcpy(vend, &r[1], 4); memcpy(vend + 4, &r[2], 4); memcpy(vend + 8, &r[3], 4);
             LOG("    hypervisor (CPUID 40000000h): \"%s\"\n", vend);
         } else LOG("    CPUID says: no hypervisor bit\n");
@@ -5012,7 +5013,7 @@ static void test_jobs(void)
  * with a Sleep inside, and with another thread stopping it as kexnt's profiler (CONTEXT_CONTROL) and hang logger
  * (CONTEXT_FULL) do. */
 typedef struct { int id; volatile LONG stop, rounds, bad_xmm, bad_csr, bad_x87; void *sleepfn; DWORD spins; } SIMDT;
-static int simd_round(SIMDT *t)
+static int simd_round_cpu486_guarded(SIMDT *t)
 {
     /* one block, addressed through ESI only: pat 0..143, out 144..287, spins 288, sleep 292, mxcsr in 296, out 300 */
     DWORD blk[76] __attribute__((aligned(16))); DWORD *pat = blk, *out = blk + 36, want = 0x1F80 | ((t->id & 3) << 13), csr = 0x1F80;
@@ -5043,14 +5044,12 @@ static int simd_round(SIMDT *t)
     if (out[32] != pat[34] || out[33] != pat[35] || out[34] != pat[32] || out[35] != pat[33]) InterlockedIncrement(&t->bad_x87);
     return bad;
 }
-static DWORD WINAPI simd_worker(LPVOID p) { SIMDT *t = p; while (!t->stop) { simd_round(t); InterlockedIncrement(&t->rounds); } return 0; }
+static DWORD WINAPI simd_worker(LPVOID p) { SIMDT *t = p; while (!t->stop) { simd_round_cpu486_guarded(t); InterlockedIncrement(&t->rounds); } return 0; }
 static int cpu_has_sse(void)
 {
-    DWORD a, b, c, d, f1, f2;
-    __asm__ volatile("pushfl\n\tpopl %0\n\tmovl %0,%1\n\txorl $0x200000,%0\n\tpushl %0\n\tpopfl\n\tpushfl\n\tpopl %0\n\tpushl %1\n\tpopfl" : "=&r"(f1), "=&r"(f2));
-    if (!((f1 ^ f2) & 0x200000)) return 0;
-    __asm__ volatile("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "a"(1));
-    return (d >> 25) & 1;
+    unsigned r[4];
+    if (!cpu486_cpuid(1, 0, r)) return 0;
+    return (r[3] >> 25) & 1;
 }
 /* build 130: the illegal instruction in a Discord call (build 129, crash3 x2) was VZEROUPPER at CHROME.DLL+10db8f9 =
  * Opus' celt/x86/pitch_avx.c. Opus picks its AVX2 code from CPUID alone (opus_select_arch, chrome.dll 192dfc20:
@@ -5059,13 +5058,12 @@ static int cpu_has_sse(void)
  * (VMware .vmx: cpuid.1.ecx = "--00:----:----:----:---0:----:----:----"). This check says which case this PC is. */
 static void test_cpu_avx(void)
 {
-    DWORD a, b, c1, d, c7 = 0, b7 = 0, maxl, f1, f2; int avx, fma, osx, avx2, usable = 0;
+    DWORD c1, c7 = 0, b7 = 0, maxl; unsigned r[4]; int avx, fma, osx, avx2, usable = 0;
     LOG("[CPU: AVX advertised vs. usable under Windows 98]\n");
-    __asm__ volatile("pushfl\n\tpopl %0\n\tmovl %0,%1\n\txorl $0x200000,%0\n\tpushl %0\n\tpopfl\n\tpushfl\n\tpopl %0\n\tpushl %1\n\tpopfl" : "=&r"(f1), "=&r"(f2));
-    if (!((f1 ^ f2) & 0x200000)) { LOG("    no CPUID - skipped\n"); return; }
-    __asm__ volatile("cpuid" : "=a"(maxl), "=b"(b), "=c"(c1), "=d"(d) : "a"(0), "c"(0));
-    __asm__ volatile("cpuid" : "=a"(a), "=b"(b), "=c"(c1), "=d"(d) : "a"(1), "c"(0));
-    if (maxl >= 7) __asm__ volatile("cpuid" : "=a"(a), "=b"(b7), "=c"(c7), "=d"(d) : "a"(7), "c"(0));
+    if (!cpu486_cpuid(0, 0, r)) { LOG("    no CPUID - skipped\n"); CHECK(1, ""); return; }
+    maxl = r[0];
+    cpu486_cpuid(1, 0, r); c1 = r[2];
+    if (maxl >= 7) { cpu486_cpuid(7, 0, r); b7 = r[1]; c7 = r[2]; }
     avx = (c1 >> 28) & 1; { int f16c = (c1 >> 29) & 1; if (f16c && !avx) LOG("    F16C advertised without AVX\n"); avx |= f16c; } fma = (c1 >> 12) & 1; osx = (c1 >> 27) & 1; avx2 = (b7 >> 5) & 1;
     if (osx) { DWORD lo, hi; __asm__ volatile(".byte 0x0f,0x01,0xd0" : "=a"(lo), "=d"(hi) : "c"(0)); usable = (lo & 6) == 6; }
     LOG("    CPUID leaf 1 ECX %08lx: AVX %d FMA %d OSXSAVE %d; leaf 7 EBX %08lx: AVX2 %d; AVX switched on by Windows: %s\n",
@@ -5083,7 +5081,7 @@ static void test_simd_state(void)
     void *slp = (void *)GetProcAddress(GetModuleHandleA("KERNEL32.DLL"), "Sleep");
     LOG("[SSE/x87 registers kept across thread switches]\n");
     if (!cpu_has_sse()) { LOG("    CPU has no SSE - skipped\n"); return; }
-    t0 = GetTickCount(); { SIMDT c; memset(&c, 0, sizeof(c)); c.spins = spins; simd_round(&c); }
+    t0 = GetTickCount(); { SIMDT c; memset(&c, 0, sizeof(c)); c.spins = spins; simd_round_cpu486_guarded(&c); }
     t0 = GetTickCount() - t0; if (t0 < 5) spins *= 4;
     for (m = 0; m < 4; m++) {
         LONG rounds = 0, bx = 0, bc = 0, b8 = 0, samples = 0;

@@ -31,7 +31,7 @@ Licence
 
 Build
   make -C new_stubs d3dcompiler    ->  new_stubs/build/vkd3d/d3dcompiler_47.dll
-  Compiled with -march=i686 -mno-sse and checked with check_nosse.py. The DLL imports only Windows 98
+  Compiled with -march=i486 (CPUFLAGS) and checked with check_cpu486.py. The DLL imports only Windows 98
   KERNEL32/MSVCRT functions (checked against Windows 98 SE's own DLLs), so it also loads without KernelEx.
 
 Regenerating the parsers (after updating vkd3d)
