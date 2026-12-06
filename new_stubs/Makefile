@@ -269,20 +269,30 @@ check: all
 # ISO for attaching to the Win98 VM as a CD (VMware or QEMU). xorriso if present, else tools/mkiso.py.
 iso: all stubs
 	python3 check_nosse.py $(CROSS)objdump $(B)/*.dll $(B)/*.exe   # must run on CPUs without SSE (86Box)
-	rm -rf $(B)/iso && mkdir -p $(B)/iso && cp $(B)/*.dll $(B)/*.exe $(STUB_DLLS) $(SB)/stub_dlls.txt $(B)/iso/
-	[ -z "$(WIN10_DLLS)" ] || cp $(WIN10_DLLS)/ucrtbase.dll $(B)/iso/   # your own Win10 SysWOW64 copy - private test CD only
-	[ -z "$(WIN10_DLLS)" ] || for f in DWrite TextShaping ucrtbase; do [ ! -f $(WIN10_DLLS)/$$f.dll ] || cp $(WIN10_DLLS)/$$f.dll $(B)/iso/$$f.w10; done   # Windows 10 DLLs supplied by the builder (KEXSETUP installs them) - private test CD only
-	printf '@echo off\r\nkextest stress\r\n' > $(B)/iso/STRESS.BAT
-	for n in 1 2 3 4 5 6 7 8 9 10 11 12 13 14; do printf '@echo off\r\nC:\\KEXTEST\\CHRVAR.EXE %s\r\n' $$n > $(B)/iso/CHRVAR$$n.BAT; done
-	printf '@echo off\r\nC:\\KEXTEST\\KEXDBG.EXE -attach EXPLORER.EXE -log C:\\EXPLDBG.LOG\r\n' > $(B)/iso/EXPLDBG.BAT
-	cp tests/chrome159_shm.bp $(B)/iso/KEXDBG.BP
-	sed 's/$$/\r/' tests/MYPAL_USER.JS > $(B)/iso/USER.JS
-	cp vxd_alias/kexalias.vxd $(B)/iso/KEXALIAS.VXD
-	cp tests/TRACEON.REG tests/TRACEOFF.REG tests/PROFON.REG tests/PROFOFF.REG tests/BOOSTON.REG tests/BOOSTOFF.REG tests/CHRBLOFF.REG tests/GLKEEPOFF.REG tests/GLKEEPON.REG tests/GATEOFF.REG tests/GATEON.REG $(B)/iso/
+	# build 150: one folder per kind of file; KEXSETUP.EXE and README.TXT stay in the root
+	rm -rf $(B)/iso && mkdir -p $(B)/iso/SYSTEM $(B)/iso/APISETS $(B)/iso/STUBS $(B)/iso/TOOLS $(B)/iso/TESTS
+	cp $(B)/kexsetup.exe $(B)/iso/KEXSETUP.EXE
+	cp $(B)/kexnt.dll $(B)/kexver.dll $(B)/kexaudio.dll $(B)/sheet.dll $(B)/psapi.dll $(B)/uxtheme.dll $(B)/wtsapi32.dll $(B)/userenv.dll $(B)/iso/SYSTEM/
+	cp vxd_alias/kexalias.vxd $(B)/iso/SYSTEM/KEXALIAS.VXD
+	python3 -I gen_l_intl.py $(B)/iso/SYSTEM/L_INTL.NLS   # NT casing table from Unicode data (.NET 2.0-3.5 runtime)
+	cp $(APISET_DLLS) $(B)/iso/APISETS/
+	cp $(STUB_DLLS) $(SB)/stub_dlls.txt $(B)/iso/STUBS/
+	cp $(B)/kexcfg.exe $(B)/kexdbg.exe $(B)/kexdump.exe $(B)/keximp.exe $(B)/kexroute.exe $(B)/chrvar.exe $(B)/iso/TOOLS/
+	cp tests/TRACEON.REG tests/TRACEOFF.REG tests/PROFON.REG tests/PROFOFF.REG tests/BOOSTON.REG tests/BOOSTOFF.REG tests/CHRBLOFF.REG tests/GLKEEPOFF.REG tests/GLKEEPON.REG tests/GATEOFF.REG tests/GATEON.REG $(B)/iso/TOOLS/
+	for n in 1 2 3 4 5 6 7 8 9 10 11 12 13 14; do printf '@echo off\r\nC:\\KEXTEST\\TOOLS\\CHRVAR.EXE %s\r\n' $$n > $(B)/iso/TOOLS/CHRVAR$$n.BAT; done
+	printf '@echo off\r\nC:\\KEXTEST\\TOOLS\\KEXDBG.EXE -attach EXPLORER.EXE -log C:\\EXPLDBG.LOG\r\n' > $(B)/iso/TOOLS/EXPLDBG.BAT
+	cp tests/chrome159_shm.bp $(B)/iso/TOOLS/KEXDBG.BP
+	sed 's/$$/\r/' tests/MYPAL_USER.JS > $(B)/iso/TOOLS/USER.JS
+	# kextest finds kexnt.dll (and kexnt its KEXALIAS.VXD), kexver.dll, kextls/kexnotls.dll, KXLEGACY.EXE and stub_dlls.txt next to itself
+	cp $(B)/kextest.exe $(B)/vertest.exe $(B)/thunktst.exe $(B)/sqltest.exe $(B)/ucrtload.exe $(B)/kxlegacy.exe $(B)/kextls.dll $(B)/kexnotls.dll $(B)/kexnt.dll $(B)/kexver.dll $(SB)/stub_dlls.txt $(B)/iso/TESTS/
+	cp vxd_alias/kexalias.vxd $(B)/iso/TESTS/KEXALIAS.VXD
+	[ ! -f $(B)/ucrttest.exe ] || cp $(B)/ucrttest.exe $(B)/iso/TESTS/
+	printf '@echo off\r\nkextest stress\r\n' > $(B)/iso/TESTS/STRESS.BAT
+	[ -z "$(WIN10_DLLS)" ] || { mkdir -p $(B)/iso/WIN10 && for f in DWrite TextShaping ucrtbase; do [ ! -f $(WIN10_DLLS)/$$f.dll ] || cp $(WIN10_DLLS)/$$f.dll $(B)/iso/WIN10/; done; cp $(WIN10_DLLS)/ucrtbase.dll $(B)/iso/TESTS/; }   # Windows 10 DLLs supplied by the builder (KEXSETUP installs them) - private test CD only
 	sed 's/$$/\r/' README_ISO.TXT > $(B)/iso/README.TXT
-	python3 -I gen_l_intl.py $(B)/iso/L_INTL.NLS   # NT casing table from Unicode data (.NET 2.0-3.5 runtime)
 	[ -z "$(ISO_NOTES)" ] || sed 's/$$/\r/' $(ISO_NOTES) >> $(B)/iso/README.TXT   # optional extra test notes for a test CD
 	if command -v xorriso >/dev/null; then xorriso -as mkisofs -J -r -V KEXNG -o $(B)/kexng.iso $(B)/iso; \
+	elif command -v genisoimage >/dev/null; then genisoimage -quiet -J -r -V KEXNG -o $(B)/kexng.iso $(B)/iso; \
 	else python3 ../tools/mkiso.py -V KEXNG -o $(B)/kexng.iso $(B)/iso; fi
 
 clean:

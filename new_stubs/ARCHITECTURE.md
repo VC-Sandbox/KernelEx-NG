@@ -467,6 +467,21 @@ fmap.cs, d3dnet.cs + d3dp.c (Direct3D 9 from .NET vs a Windows 98 program).
 Results: WPFSTEP 13/14, WPF 4/5 (window with animation/binding, XAML, layout, fonts), XPS 3/4, CORE20 25/25, WCF 6/6.
 Open: WindowsCodecs (WIC) for RenderTargetBitmap/encoders; LocalPrintServer "parameter is incorrect"; WF.
 
+## Build 150 - usable stack size; CD folders; XP SP3 list position
+
+- **Thread stacks (mem_ext.c).** probes/stackp.c: on Windows 98 the last usable ESP of every thread (main and
+  CreateThread) is AllocationBase + 0x12000; NT can use nearly the whole region. Mozilla's GetWindowsStackSize
+  (StackBase - VirtualQuery(stack).AllocationBase - 40 KB) put its JS limit 32 KB past the real end: Pale Moon 35
+  "stack fault in module MOZJS.DLL" (user: EBP 006d2000 = 0x6C0000 + 0x12000). VirtualQuery of the calling thread's own
+  stack region (same AllocationBase as the caller's ESP, checked with a second query - the EXE image below the stack
+  must not shift) and GetCurrentThreadStackLimits report the region from the usable start.
+- **CD layout.** SYSTEM, APISETS, STUBS, WIN10, TOOLS, TESTS; root = KEXSETUP.EXE + README.TXT. KEXSETUP srcfile()
+  looks in the folders first, then next to itself (flat CDs still work; stale loose files lose). TESTS carries copies
+  of kexnt.dll, kexver.dll, KEXALIAS.VXD (kexnt opens the VxD beside itself) for kextest. ISO writer: genisoimage when
+  xorriso is missing (tools/mkiso.py is flat-only and now refuses folders).
+- **KEXSETUP:** [ApiConfigurations] puts WINXPSP3 right before KernelEx's WINXP (XP SP2); "default=" follows its entry.
+- Results: kextest 849/0 from TESTS; KEXSETUP from a folder holding only the new layout installs everything.
+
 ## Build 149 - Java 7 / 8 / latest 8; junctions and symbolic links; critical-section speed
 
 Java (probes/java/JTest.java, 12 checks: files, NIO, threads, zip, time, charsets, sockets, HTTP, processes, memory,

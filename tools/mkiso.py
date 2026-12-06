@@ -70,6 +70,9 @@ def short_names(names):
 def build(src, out, volid):
     t = time.localtime()
     files = sorted(f for f in os.listdir(src) if os.path.isfile(os.path.join(src, f)))
+    dirs = [f for f in os.listdir(src) if os.path.isdir(os.path.join(src, f))]
+    if dirs:   # one flat directory only: never drop folders silently (use xorriso or genisoimage)
+        raise SystemExit('mkiso.py writes one flat directory; %s has folders (%s) - install xorriso or genisoimage' % (src, ', '.join(sorted(dirs))))
     for f in files:
         if len(f) > 64:
             raise SystemExit('name too long for Joliet: ' + f)

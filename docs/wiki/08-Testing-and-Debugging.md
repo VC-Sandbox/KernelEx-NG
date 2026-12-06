@@ -6,7 +6,8 @@ automated VM.
 
 ## kextest: the self-test
 
-`KEXTEST.EXE` (`tests/kextest.c`) is a normal NT program that exercises kexnt through the real KernelEx routing.
+`KEXTEST.EXE` (`tests/kextest.c`, on the CD in `TESTS\` with the helpers it loads from its own folder: kexnt.dll,
+kexver.dll, KEXALIAS.VXD, kextls/kexnotls.dll, KXLEGACY.EXE, stub_dlls.txt) is a normal NT program that exercises kexnt through the real KernelEx routing.
 It has about 770 checks in about 60 sections, for example:
 - SRW/CV/WaitOnAddress;
 - FLS and VEH (it deliberately causes an access violation, an int3 and `RaiseException`, and catches them);
@@ -38,8 +39,8 @@ All of these appear only for modern (NT) programs.
 |---|---|---|
 | `KEXCRASH_<prog>.LOG` | always | every exception: module+offset, registers, EBP chain, stack values pointing into modules, text found on the stack (Chromium copies its `CHECK` message there); plus one-line notes from kexnt ("refused class 4", "lent block", ...) |
 | `KEXHANG_<prog>.LOG` | 30 s / 75 s after start if nothing was drawn, or on request | every thread's EIP, EBP frames and stack values, collected without taking KERNEL32's locks |
-| `KEXTRACE_<prog>.LOG` | `TRACEON.REG` | API-level trace lines (DNS lookups, guard events, ...) |
-| `KEXPROF_<prog>.LOG` | `PROFON.REG` | sampling profile: time per module and thread, the hottest addresses, guarded GDI/USER call counts and cycles |
+| `KEXTRACE_<prog>.LOG` | `TOOLS\TRACEON.REG` | API-level trace lines (DNS lookups, guard events, ...) |
+| `KEXPROF_<prog>.LOG` | `TOOLS\PROFON.REG` | sampling profile: time per module and thread, the hottest addresses, guarded GDI/USER call counts and cycles |
 
 The hang dump turned out to be the most useful of these. To read it:
 1. Find the thread that is waiting.

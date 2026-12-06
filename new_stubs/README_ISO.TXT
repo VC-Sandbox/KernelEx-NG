@@ -9,11 +9,14 @@ Install (and after every new CD)
   1. From an MS-DOS prompt:
        DELTREE /Y C:\KEXTEST
        MKDIR C:\KEXTEST
-       COPY D:\*.* C:\KEXTEST      (or copy everything in Explorer)
+       XCOPY D:\*.* C:\KEXTEST\ /S /E      (or copy everything, with its folders, in Explorer)
+     The CD's folders: SYSTEM (kexnt.dll and the other KernelEx-NG system files), APISETS (api-ms-win-*.dll),
+     STUBS (stub DLLs), TOOLS (diagnostic programs, .REG switches, batch files), TESTS (self-tests),
+     WIN10 (only on a test CD with Windows 10 DLLs). KEXSETUP.EXE finds everything in them.
   2. C:\KEXTEST\KEXSETUP.EXE
        - installs kexnt.dll and the version profiles into KernelEx (original kept as
          C:\WINDOWS\KERNELEX\KERNELEX.KNG);
-       - copies the stub DLLs listed in STUB_DLLS.TXT to C:\WINDOWS\SYSTEM, only where Windows has no DLL
+       - copies the stub DLLs listed in STUBS\STUB_DLLS.TXT to C:\WINDOWS\SYSTEM, only where Windows has no DLL
          of that name and never over a genuine Microsoft DLL.
      KEXSETUP /u removes everything again.
   3. Restart Windows.
@@ -29,31 +32,36 @@ Windows Imaging Component (optional, for WPF images)
   wcu\dotNetFramework\dotNetFX30 - open it with 7-Zip) and is also Microsoft's separate WIC download.
 
 Self-tests
-  C:\KEXTEST\KEXTEST.EXE     kexnt.dll self-test (ends with "N passed, 0 failed"); C:\KEXTEST\STRESS.BAT repeats it.
-  C:\KEXTEST\KEXROUTE.EXE    checks that KernelEx routes the extended functions.
-  C:\KEXTEST\VERTEST.EXE     shows the Windows version a program sees. Right-click it > Properties > KernelEx tab >
+  C:\KEXTEST\TESTS\KEXTEST.EXE   kexnt.dll self-test (ends with "N passed, 0 failed"); TESTS\STRESS.BAT repeats it.
+  C:\KEXTEST\TOOLS\KEXROUTE.EXE  checks that KernelEx routes the extended functions.
+  C:\KEXTEST\TESTS\VERTEST.EXE   shows the Windows version a program sees. Right-click it > Properties > KernelEx tab >
                              "Use specific compatibility mode" > e.g. "Windows 11 24H2" and run it again.
-  C:\KEXTEST\UCRTLOAD.EXE, UCRTTEST.EXE   the Universal C runtime (needs ucrtbase.dll, see above).
+  C:\KEXTEST\TESTS\UCRTLOAD.EXE, UCRTTEST.EXE   the Universal C runtime (needs ucrtbase.dll, see above).
 
 Check a program before running it (KEXIMP)
   KEXIMP reads a program's import list and reports every Windows function that is missing on this machine, all at
   once (Windows 98 only ever shows the first one).
-  a) Right-click C:\KEXTEST\KEXIMP.EXE > Properties > KernelEx tab: same mode as the program (e.g. Windows XP).
-  b) Command prompt:  C:\KEXTEST\KEXIMP.EXE "C:\Program Files\Some Program\program.exe"
+  a) Right-click C:\KEXTEST\TOOLS\KEXIMP.EXE > Properties > KernelEx tab: same mode as the program (e.g. Windows XP).
+  b) Command prompt:  C:\KEXTEST\TOOLS\KEXIMP.EXE "C:\Program Files\Some Program\program.exe"
      The report is KEXIMP.LOG in the current folder.
 
 Logs
-  KEXCRASH_<program>.LOG (crashes, hangs, notes) and KEXTRACE_<program>.LOG (only with TRACEON.REG) are written next
+  KEXCRASH_<program>.LOG (crashes, hangs, notes) and KEXTRACE_<program>.LOG (only with TOOLS\TRACEON.REG) are written next
   to the program. TRACEOFF.REG, PROFOFF.REG and BOOSTOFF.REG switch the diagnostic options off for everyday use.
 
 Explorer crash diagnosis (EXPLDBG) - independent of KernelEx-NG
   Attaches a debugger to the running Explorer and writes C:\EXPLDBG.LOG with the full state of every crash.
-  a) Copy KEXDBG.EXE and EXPLDBG.BAT to C:\KEXTEST.
+  a) KEXDBG.EXE and EXPLDBG.BAT are in C:\KEXTEST\TOOLS (copied with the CD).
   b) Double-click EXPLDBG.BAT. A DOS window says "attached to EXPLORER.EXE". Minimise it - do not close it
      (Windows 98 cannot detach a debugger; closing the window ends Explorer).
   c) The log is appended after each crash. Run EXPLDBG.BAT again after each Windows start.
 
 Build history (most recent first)
+  Build 150 (2026-12-05): the CD keeps its files in folders (SYSTEM, APISETS, STUBS, TOOLS, TESTS; copy it with
+    XCOPY /S /E). Pale Moon / Mozilla "stack fault in MOZJS.DLL" fixed: Windows 98 ends a thread's stack 72 KB above
+    its start, NT almost at it; programs now get told only the usable part. "Windows XP SP3" is listed right above
+    "Windows XP SP2" on the KernelEx tab.
+
   Build 149 (2026-12-05): Java 7, Java 8u181 and the latest Java 8 (8u513) install and run (Java test 12/12 each).
     Every program built for newer Windows is much faster again: since build 132 each lock/unlock of a critical
     section searched KernelEx's function tables by name (Mypal: a page with 3000 text rows 3 s -> 0.08 s).

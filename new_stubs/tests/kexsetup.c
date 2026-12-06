@@ -36,6 +36,20 @@ static void join(char *out, const char *dir, const char *file)
     size_t n = strlen(dir);
     snprintf(out, MAX_PATH, "%s%s%s", dir, (n && dir[n - 1] == '\\') ? "" : "\\", file);
 }
+/* build 150: the CD keeps its files in folders (SYSTEM, APISETS, STUBS, WIN10, TOOLS, TESTS). A file is looked for
+ * in those folders first, then next to kexsetup.exe (an older flat CD; also old files left in C:\KEXTEST when the new
+ * CD was copied over it without DELTREE must not win). out = the found path, else next to kexsetup. */
+static const char *const g_subdirs[] = { "SYSTEM", "APISETS", "STUBS", "WIN10", "TOOLS", "TESTS", NULL };
+static BOOL srcfile(char *out, const char *name)
+{
+    char dir[MAX_PATH]; int i;
+    for (i = 0; g_subdirs[i]; i++) {
+        join(dir, g_srcdir, g_subdirs[i]); join(out, dir, name);
+        if (GetFileAttributesA(out) != 0xFFFFFFFF) return TRUE;
+    }
+    join(out, g_srcdir, name);
+    return GetFileAttributesA(out) != 0xFFFFFFFF;
+}
 
 /* Add "key=value" right after [rename] in WININIT.INI (processed by Windows on next boot, before
  * any DLL is loaded). WININIT runs in real mode: both paths must be short 8.3 paths. */
@@ -582,7 +596,7 @@ static void nt_csd(BOOL add)
 static void nls_casing(BOOL add)
 {
     char src[MAX_PATH], dst[MAX_PATH];
-    join(src, g_srcdir, "L_INTL.NLS"); join(dst, g_sysdir, "L_INTL.NLS");
+    srcfile(src, "L_INTL.NLS"); join(dst, g_sysdir, "L_INTL.NLS");
     if (add) {
         if (GetFileAttributesA(src) == INVALID_FILE_ATTRIBUTES) return;
         if (GetFileAttributesA(dst) != INVALID_FILE_ATTRIBUTES && !same_content(src, dst)) { LOG("  kept     %s (not ours)\n", dst); return; }
@@ -847,13 +861,16 @@ static void apisets_install(void)
     int n = 0, total = 0, p;
     join(lst, g_kexdir, "KEXNG.LST");
     l = fopen(lst, "w");
+    {   char from[MAX_PATH];   /* build 150: the APISETS folder when there is one, else next to kexsetup.exe */
+    join(from, g_srcdir, "APISETS");
+    if (GetFileAttributesA(from) == 0xFFFFFFFF) strcpy(from, g_srcdir);
     for (p = 0; p < 2; p++) {
-        join(pat, g_srcdir, pats[p]);
+        join(pat, from, pats[p]);
         if ((h = FindFirstFileA(pat, &fd)) != INVALID_HANDLE_VALUE) {
             do {
                 int before = g_err;
                 total++;
-                join(src, g_srcdir, fd.cFileName);
+                join(src, from, fd.cFileName);
                 join(dst, g_sysdir, fd.cFileName);
                 install_file(src, dst);
                 if (g_err == before) { n++; if (l) fprintf(l, "%s\n", fd.cFileName); apiset_known(fd.cFileName, FALSE); }
@@ -861,10 +878,11 @@ static void apisets_install(void)
             FindClose(h);
         }
     }
+    }
     if (l) fclose(l);
     LOG("  %d/%d api-ms-win-*.dll / ext-ms-win-*.dll installed to %s\n", n, total, g_sysdir);
     LOG("  registry: KnownDLLs - no API-set redirection: a program that ships its own api-ms-win-*.dll uses it\n");
-    if (!total) ERR("no api-ms-win-*.dll found next to kexsetup.exe\n");
+    if (!total) ERR("no api-ms-win-*.dll found next to kexsetup.exe or in its APISETS folder\n");
 }
 
 /* Stub DLLs for Windows DLLs that Win98 does not have (winhttp, dbghelp, dwrite, ...), listed in
@@ -913,8 +931,8 @@ static void stubs_install(void)
     char lstp[MAX_PATH], list[MAX_PATH], line[MAX_PATH], src[MAX_PATH], dst[MAX_PATH];
     FILE *in, *l;
     int n = 0, kept = 0;
-    join(list, g_srcdir, "stub_dlls.txt");
-    if (!(in = fopen(list, "r"))) { ERR("stub_dlls.txt not found next to kexsetup.exe\n"); return; }
+    srcfile(list, "stub_dlls.txt");
+    if (!(in = fopen(list, "r"))) { ERR("stub_dlls.txt not found next to kexsetup.exe or in its STUBS folder\n"); return; }
     join(lstp, g_kexdir, "KEXNG.LST");
     l = fopen(lstp, "a");
     while (fgets(line, sizeof(line), in)) {
@@ -927,7 +945,7 @@ static void stubs_install(void)
         {   char w[MAX_PATH], *d; join(w, g_srcdir, line); if ((d = strrchr(w, '.'))) strcpy(d, ".w10");
             if (GetFileAttributesA(dst) != 0xFFFFFFFF || GetFileAttributesA(w) != 0xFFFFFFFF) {
                 LOG("  skipped  stub %s (your Windows 10 copy is next to kexsetup.exe)\n", line); continue; } }
-        join(src, g_srcdir, line);
+        srcfile(src, line);
         join(dst, g_sysdir, line);
         /* build 132: decided by the file's content - a real DLL that replaced our stub (Microsoft's GDI+ redistributable
          * over the gdiplus.dll stub, so WinForms works) is kept although KEXNG.LST still lists the name as our stub */
@@ -1192,7 +1210,7 @@ int main(int argc, char **argv)
 
     if (!uninstall) {
         char src[MAX_PATH];
-        join(src, g_srcdir, "kexnt.dll");
+        srcfile(src, "kexnt.dll");
         if (GetFileAttributesA(src) == 0xFFFFFFFF) { ERR("kexnt.dll not found next to kexsetup.exe\n"); goto done; }
         join(path, g_kexdir, "KEXNT.DLL");
         install_file(src, path);
@@ -1204,21 +1222,21 @@ int main(int argc, char **argv)
         win10_install();
         wic_install();
         edit_core_ini(TRUE);
-        join(src, g_srcdir, "kexver.dll");
+        srcfile(src, "kexver.dll");
         join(path, g_kexdir, "KEXVER.DLL");
         if (GetFileAttributesA(src) == 0xFFFFFFFF) ERR("kexver.dll not found next to kexsetup.exe\n");
         else { install_file(src, path); profiles(TRUE); }
-        join(src, g_srcdir, "kexalias.vxd");            /* second views of shared memory (shm_ext.c) */
+        srcfile(src, "kexalias.vxd");            /* second views of shared memory (shm_ext.c) */
         join(path, g_kexdir, "KEXALIAS.VXD");
         if (GetFileAttributesA(src) == 0xFFFFFFFF) LOG("  kexalias.vxd not next to kexsetup.exe - skipped\n");
         else install_file(src, path);
-        join(src, g_srcdir, "kexaudio.dll");               /* Core Audio over waveOut (build 39) */
+        srcfile(src, "kexaudio.dll");               /* Core Audio over waveOut (build 39) */
         join(path, g_sysdir, "KEXAUDIO.DLL");
         if (GetFileAttributesA(src) == 0xFFFFFFFF) LOG("  kexaudio.dll not next to kexsetup.exe - skipped\n");
         else { install_file(src, path); audio_register(TRUE, path); }
         /* build 58: KernelEx tab (sheet.dll) with "Report real OS version to websites" for browsers. The
          * KernelEx 4.5.2 original is kept as SHEET.ORG (put back by /u). Explorer holds sheet.dll -> WININIT. */
-        join(src, g_srcdir, "sheet.dll");
+        srcfile(src, "sheet.dll");
         if (GetFileAttributesA(src) == 0xFFFFFFFF) LOG("  sheet.dll not next to kexsetup.exe - KernelEx tab left as it is\n");
         else {
             char org[MAX_PATH];
@@ -1230,7 +1248,7 @@ int main(int argc, char **argv)
         }
         /* build 131: KernelEx's psapi.dll + GetModuleInformation / GetMappedFileName (Supermium's XP wrappers import
          * them statically; KernelEx's resolver never extends a DLL outside SYSTEM). Original kept as PSAPI.ORG. */
-        join(src, g_srcdir, "psapi.dll");
+        srcfile(src, "psapi.dll");
         if (GetFileAttributesA(src) == 0xFFFFFFFF) LOG("  psapi.dll not next to kexsetup.exe - KernelEx's psapi.dll left as it is\n");
         else {
             char org[MAX_PATH];
@@ -1242,7 +1260,7 @@ int main(int argc, char **argv)
         }
         /* build 140: KernelEx's uxtheme.dll rebuilt: it refused to load dynamically whenever GetVersionEx said 4.x, also in
          * programs KernelEx runs as NT (WPF). Original kept as UXTHEME.ORG. */
-        join(src, g_srcdir, "uxtheme.dll");
+        srcfile(src, "uxtheme.dll");
         if (GetFileAttributesA(src) == 0xFFFFFFFF) LOG("  uxtheme.dll not next to kexsetup.exe - KernelEx's uxtheme.dll left as it is\n");
         else {
             char org[MAX_PATH];
@@ -1254,7 +1272,7 @@ int main(int argc, char **argv)
         }
         /* build 144: the same for KernelEx's wtsapi32.dll (.NET 4 WPF calls WTSRegisterSessionNotification).
          * Original kept as WTSAPI32.ORG. */
-        join(src, g_srcdir, "wtsapi32.dll");
+        srcfile(src, "wtsapi32.dll");
         if (GetFileAttributesA(src) == 0xFFFFFFFF) LOG("  wtsapi32.dll not next to kexsetup.exe - KernelEx's wtsapi32.dll left as it is\n");
         else {
             char org[MAX_PATH];
@@ -1266,7 +1284,7 @@ int main(int argc, char **argv)
         }
         /* build 131: the same for KernelEx's userenv.dll + EnterCriticalPolicySection/LeaveCriticalPolicySection
          * (Google Chrome's standalone setup imports them statically). Original kept as USERENV.ORG. */
-        join(src, g_srcdir, "userenv.dll");
+        srcfile(src, "userenv.dll");
         if (GetFileAttributesA(src) == 0xFFFFFFFF) LOG("  userenv.dll not next to kexsetup.exe - KernelEx's userenv.dll left as it is\n");
         else {
             char org[MAX_PATH];

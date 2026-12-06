@@ -145,7 +145,10 @@ The build refuses some mistakes by itself:
 
 1. **Back up / snapshot the VM.** (See the warning above.)
 2. Install **KernelEx 4.5.2** and restart.
-3. Copy everything from the CD (or `new_stubs/build/iso/`) to `C:\KEXTEST`.
+3. Copy everything from the CD (or `new_stubs/build/iso/`), with its folders, to `C:\KEXTEST`
+   (`XCOPY D:\*.* C:\KEXTEST\ /S /E`). The CD keeps its files in folders: `SYSTEM` (kexnt.dll and the other system
+   files), `APISETS`, `STUBS`, `TOOLS` (diagnostics, `.REG` switches), `TESTS` (self-tests); only `KEXSETUP.EXE` and
+   `README.TXT` are in the root.
 4. Optional: add the Windows 10 DLLs described in the next section.
 5. Run `C:\KEXTEST\KEXSETUP.EXE`, then **restart Windows**. KEXSETUP does the following:
    - copies `kexnt.dll` into the KernelEx folder and adds it to every configuration in `core.ini` (a backup is kept
@@ -153,13 +156,14 @@ The build refuses some mistakes by itself:
    - copies the API-set DLLs, and the stub DLLs where Windows has no DLL of that name, to `C:\WINDOWS\SYSTEM`;
    - adds the version profiles to the KernelEx tab;
    - writes its log to `kexsetup.log`.
-6. Check it worked: run `KEXCFG.EXE` and `KEXTEST.EXE` (it writes `kextest.log`).
+6. Check it worked: run `TOOLS\KEXCFG.EXE` and `TESTS\KEXTEST.EXE` (it writes `kextest.log`).
 
 To pick a Windows version for a program: right-click it → **Properties** → **KernelEx** tab → "Use specific
 compatibility mode" → for example *Windows 10 21H2*.
 
 **Updating:** after every new build, copy the new files and run KEXSETUP again, then restart. KernelEx always loads
-the installed copy of `kexnt.dll`, not the one next to the test tools.
+the installed copy of `kexnt.dll`, not the one next to the test tools. (KEXSETUP prefers the files in the folders,
+so old loose files left in `C:\KEXTEST` by an earlier build are ignored.)
 
 **Uninstalling:** `KEXSETUP.EXE /u`, then restart.
 
