@@ -3763,6 +3763,95 @@ static void gl_info(T_GLGS gs, const char *what)
     const char *v = (const char *)gs(0x1F00), *r = (const char *)gs(0x1F01), *ver = (const char *)gs(0x1F02);
     LOG("    %s: vendor \"%s\", renderer \"%s\", version \"%s\"\n", what, v ? v : "?", r ? r : "?", ver ? ver : "?");
 }
+/* Direct3D 10/11 through WineD3D (Wine's Direct3D on OpenGL): which feature level it would offer on this OpenGL.
+ * Mirrors the rules of Wine's dlls/wined3d (shader_glsl_get_shader_model, feature_level_from_caps): an extension
+ * counts when the driver lists it or when the GL version includes it in core. Run on the current context.
+ * Information only (nothing ships WineD3D yet); decides whether a WineD3D port is worth it on this machine. */
+typedef void (WINAPI *T_GLGI)(unsigned int, int *);
+typedef const unsigned char *(WINAPI *T_GLGSI)(unsigned int, unsigned int);
+static const struct { const char *name, *alt; int core; } wd3d_ext[] = {   /* core: GL version * 10 that includes it */
+    { "GL_ARB_vertex_shader", NULL, 20 },             /* 0 */
+    { "GL_ARB_shader_texture_lod", NULL, 999 },       /* 1 */
+    { "GL_EXT_gpu_shader4", NULL, 999 },              /* 2 */
+    { "GL_ARB_occlusion_query", NULL, 15 },           /* 3 */
+    { "GL_ARB_texture_mirror_clamp_to_edge", "GL_EXT_texture_mirror_clamp", 44 }, /* 4 */
+    { "GL_EXT_blend_equation_separate", NULL, 20 },   /* 5 */
+    { "GL_EXT_blend_func_separate", NULL, 14 },       /* 6 */
+    { "GL_ARB_shader_bit_encoding", NULL, 33 },       /* 7  SM4 */
+    { "GL_ARB_texture_swizzle", "GL_EXT_texture_swizzle", 33 },
+    { "GL_EXT_shader_integer_mix", NULL, 45 },
+    { "GL_ARB_polygon_offset_clamp", "GL_EXT_polygon_offset_clamp", 46 }, /* 10 FL10 gate */
+    { "GL_ARB_sampler_objects", NULL, 33 },           /* 11 FL10 gate */
+    { "GL_ARB_texture_cube_map_array", NULL, 40 },    /* 12 FL10_1 */
+    { "GL_ARB_draw_buffers_blend", NULL, 40 },        /* 13 FL10_1 */
+    { "GL_ARB_compute_shader", NULL, 43 },            /* 14 SM5 ... */
+    { "GL_ARB_cull_distance", NULL, 45 },
+    { "GL_ARB_derivative_control", NULL, 45 },
+    { "GL_ARB_gpu_shader5", NULL, 40 },
+    { "GL_ARB_shader_atomic_counters", NULL, 42 },
+    { "GL_ARB_shader_image_load_store", NULL, 42 },
+    { "GL_ARB_shader_image_size", NULL, 43 },
+    { "GL_ARB_shading_language_packing", NULL, 42 },
+    { "GL_ARB_tessellation_shader", NULL, 40 },
+    { "GL_ARB_texture_gather", NULL, 40 },
+    { "GL_ARB_transform_feedback3", NULL, 40 },       /* 24 ... SM5 */
+    { "GL_ARB_draw_indirect", NULL, 40 },             /* 25 FL11 */
+    { "GL_ARB_texture_compression_bptc", NULL, 42 },  /* 26 FL11 */
+};
+#define WD3D_N (sizeof(wd3d_ext) / sizeof(wd3d_ext[0]))
+static int wd3d_listed(const char *all, const char *name)
+{
+    size_t n = strlen(name); const char *p = all;
+    while (all && (p = strstr(p, name)) != NULL) {
+        if ((p == all || p[-1] == ' ') && (p[n] == ' ' || p[n] == 0)) return 1;
+        p += n;
+    }
+    return 0;
+}
+static void test_wined3d_level(HMODULE gl, T_WGPA wgpa, T_GLGS gs, const char *ctx)
+{
+    T_GLGI gi = (T_GLGI)(void *)GetProcAddress(gl, "glGetIntegerv");
+    T_GLGSI gsi = (T_GLGSI)(void *)wgpa("glGetStringi");
+    const char *ver = (const char *)gs(0x1F02), *sl = (const char *)gs(0x8B8C), *ex = (const char *)gs(0x1F03);
+    char *all = NULL; int has[WD3D_N], glv = 0, slv = 0, maj = 0, mnr = 0, tex = 0, bufs = 1, sm, i, n = 0;
+    const char *lvl; char miss[600]; size_t ml = 0;
+    if (!gi || !ver) { LOG("    WineD3D prediction: no glGetIntegerv/version - skipped\n"); return; }
+    if (sscanf(ver, "%d.%d", &maj, &mnr) == 2) glv = maj * 10 + mnr;
+    if (sl && sscanf(sl, "%d.%d", &maj, &mnr) == 2) slv = maj * 100 + mnr;
+    if (glv < 30 && slv > 130) slv = 130;
+    if (ex) all = (char *)ex;
+    else if (gsi) {   /* core profile: no GL_EXTENSIONS string, list them one by one */
+        size_t len = 1, pos = 0; gi(0x821D, &n);
+        for (i = 0; i < n; i++) { const char *e = (const char *)gsi(0x1F03, i); if (e) len += strlen(e) + 1; }
+        all = (char *)HeapAlloc(GetProcessHeap(), 0, len);
+        for (i = 0; all && i < n; i++) { const char *e = (const char *)gsi(0x1F03, i); if (e) { memcpy(all + pos, e, strlen(e)); pos += strlen(e); all[pos++] = ' '; } }
+        if (all) all[pos] = 0;
+    }
+    for (i = 0; i < (int)WD3D_N; i++)
+        has[i] = glv >= wd3d_ext[i].core || wd3d_listed(all, wd3d_ext[i].name) || (wd3d_ext[i].alt && wd3d_listed(all, wd3d_ext[i].alt));
+    gi(0x0D33, &tex);                                   /* GL_MAX_TEXTURE_SIZE */
+    if (glv >= 20 || wd3d_listed(all, "GL_ARB_draw_buffers")) gi(0x8824, &bufs);   /* GL_MAX_DRAW_BUFFERS */
+    if (slv >= 150 && has[7] && has[8] && has[9]) {
+        sm = 4;
+        for (i = 14; i <= 24 && has[i]; i++) ;
+        if (i > 24) sm = 5;
+    } else sm = (slv >= 130 || has[2] || has[1]) ? 3 : 2;
+    if (!has[0]) sm = 0;
+    if (glv >= 32 && has[10] && has[11] && sm >= 5 && has[25] && has[26]) lvl = "11_1";
+    else if (glv >= 32 && has[10] && has[11] && sm >= 4) lvl = (has[12] && has[13]) ? "10_1" : "10_0";
+    else if (sm >= 3 && tex >= 4096 && bufs >= 4) lvl = "9_3";
+    else if (sm >= 2) lvl = (has[3] && has[4] && has[5] && has[6]) ? "9_2" : "9_1";
+    else lvl = "below 9_1";
+    miss[0] = 0;
+    for (i = 7; i < (int)WD3D_N; i++) if (!has[i] && ml + strlen(wd3d_ext[i].name) + 2 < sizeof(miss)) {
+        ml += wsprintfA(miss + ml, " %s", wd3d_ext[i].name + 3);
+    }
+    LOG("    WineD3D prediction (%s): GL %d.%d, GLSL %d.%02d, shader model %d, max texture %d, draw buffers %d -> Direct3D feature level %s\n",
+        ctx, glv / 10, glv % 10, slv / 100, slv % 100, sm, tex, bufs, lvl);
+    LOG("    WineD3D: missing for 10_0..11_1:%s\n", miss[0] ? miss : " nothing");
+    if (all && all != ex) HeapFree(GetProcessHeap(), 0, all);
+}
+
 static void test_opengl(void)
 {
     HMODULE gl = LoadLibraryA("OPENGL32.DLL");
@@ -3808,9 +3897,10 @@ static void test_opengl(void)
             const char *how = "3.3 core";
             rc3 = cca(dc, NULL, core33);
             if (!rc3) { how = "3.2 compatibility"; rc3 = cca(dc, NULL, compat32); }
-            if (rc3 && wmc(dc, rc3)) gl_info(gs, how);
+            if (rc3 && wmc(dc, rc3)) { gl_info(gs, how); test_wined3d_level(gl, wgpa, gs, how); }
             else LOG("    no 3.x context (error %lu)\n", GetLastError());
         }
+        if (!rc3) test_wined3d_level(gl, wgpa, gs, "legacy context");
     }
     {   /* 120 frames of clear + SwapBuffers on a 256x256 window */
         T_GLCC cc = (T_GLCC)(void *)GetProcAddress(gl, "glClearColor"); T_GLC clr = (T_GLC)(void *)GetProcAddress(gl, "glClear");
