@@ -1,0 +1,30 @@
+/* Version resource of KernelEx-NG's D3DCompiler_47 (vkd3d-shader). A file version also keeps the .NET 4.8 setup
+ * treating KB4019990 as present (see stubs/d3dcompiler_47.rc). */
+#include <winver.h>
+VS_VERSION_INFO VERSIONINFO
+FILEVERSION 1,0,152,0
+PRODUCTVERSION 1,0,152,0
+FILEFLAGSMASK 0x3F
+FILEFLAGS 0
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_DLL
+FILESUBTYPE 0
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "CompanyName", "KernelEx-NG"
+            VALUE "FileDescription", "KernelEx-NG D3DCompiler_47 (HLSL compiler from vkd3d-shader, LGPL)"
+            VALUE "FileVersion", "1.0.152.0"
+            VALUE "InternalName", "d3dcompiler_47"
+            VALUE "OriginalFilename", "d3dcompiler_47.dll"
+            VALUE "ProductName", "KernelEx-NG"
+            VALUE "ProductVersion", "1.0.152.0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END

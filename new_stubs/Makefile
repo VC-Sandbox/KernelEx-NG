@@ -263,6 +263,33 @@ $(SB)/%: $(SB)/stub_dlls.txt stubs/stub_main.c $(wildcard stubs/*.rc) $(B)/kexnt
 stubs: $(STUB_DLLS)
 .PHONY: stubs
 
+# D3DCompiler_47.dll with a real HLSL compiler: vkd3d-shader/vkd3d-utils (LGPL, third_party/vkd3d, see its
+# README.KernelEx-NG.txt). Not part of 'all' or the CD yet: the stub (stubs.txt) stays until this one is tested on 98.
+VK      := third_party/vkd3d
+VKB     := $(B)/vkd3d
+VK_SRCS := $(wildcard $(VK)/libs/vkd3d-common/*.c $(VK)/libs/vkd3d-shader/*.c $(VK)/libs/vkd3d-utils/*.c) \
+           $(VK)/kx/generated/hlsl.tab.c $(VK)/kx/generated/hlsl.yy.c $(VK)/kx/generated/preproc.tab.c $(VK)/kx/generated/preproc.yy.c
+VK_OBJS := $(addprefix $(VKB)/,$(notdir $(VK_SRCS:.c=.o)))
+VK_CFLAGS := -O2 -march=i686 -mno-sse -D__USE_MINGW_ANSI_STDIO=0 -std=gnu11 -w -DWINE_NO_NAMELESS_EXTENSION \
+           -DLIBVKD3D_SHADER_SOURCE -DLIBVKD3D_UTILS_SOURCE -I$(VK)/kx -I$(VK)/kx/generated -I$(VK)/include \
+           -I$(VK)/include/private -I$(VK)/libs/vkd3d-shader -ffunction-sections -fdata-sections -fno-asynchronous-unwind-tables
+vpath %.c $(VK)/libs/vkd3d-common $(VK)/libs/vkd3d-shader $(VK)/libs/vkd3d-utils $(VK)/kx/generated
+$(VKB):
+	mkdir -p $@
+$(VKB)/reflection.o: VK_EXTRA := -include $(VK)/kx/kx_compat.h
+$(VKB)/hlsl.yy.o: VK_EXTRA := -DNONAMELESSUNION
+$(VKB)/debug.o: VK_EXTRA := -DInitOnceExecuteOnce=kx_InitOnceExecuteOnce
+$(VKB)/%.o: %.c | $(VKB)
+	$(CC) $(VK_CFLAGS) $(VK_EXTRA) -c $< -o $@
+$(VKB)/d3dcompiler_47.dll: $(VK_OBJS) $(VK)/d3dcompiler_47/d3dcompiler_47.c $(VK)/d3dcompiler_47/d3dcompiler_47.def $(VK)/d3dcompiler_47/d3dcompiler_47.rc
+	$(CROSS)windres -O coff $(VK)/d3dcompiler_47/d3dcompiler_47.rc -o $(VKB)/d3dcompiler_47.res.o
+	$(CC) -O2 -march=i686 -mno-sse -Wall -D_WIN32_WINNT=0x0600 -c $(VK)/d3dcompiler_47/d3dcompiler_47.c -o $(VKB)/d3dcompiler_47_glue.o
+	$(CC) $(LDFLAGS) -Wl,--gc-sections -Wl,--image-base,0x6E000000 -o $@ $(VKB)/d3dcompiler_47_glue.o $(VK_OBJS) \
+	  $(VKB)/d3dcompiler_47.res.o $(VK)/d3dcompiler_47/d3dcompiler_47.def -luuid
+	python3 check_nosse.py $(CROSS)objdump $@
+d3dcompiler: $(VKB)/d3dcompiler_47.dll
+.PHONY: d3dcompiler
+
 check: all
 	@for f in $(B)/*.dll; do echo "== $$f"; $(OBJDUMP) -p $$f | sed -n '/\[Ordinal\/Name Pointer\] Table/,/^$$/p'; done
 
