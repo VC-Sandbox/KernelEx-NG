@@ -340,6 +340,12 @@ static const char *g_gecko_exes[] = { "*\\MYPAL.EXE", "*\\PALEMOON.EXE", "*\\BAS
                                       "*\\CHROMESTANDALONESETUP*.EXE", "*\\CHROMESETUP*.EXE",
                                       /* build 132: .NET Framework 4.0 (its SFX; Setup.exe itself is covered by SETUPENGINE.DLL) */
                                       "*\\DOTNETFX40*.EXE",
+                                      /* build 152: .NET Framework 3.5 SP1 full package (dotnetfx35.exe). Its extractor is a
+                                       * subsystem 4.0 EXE but creates its folder with an NT ACL (OpenProcessToken,
+                                       * AllocateAndInitializeSid, InitializeAcl): in Default mode those are Windows 98's stubs
+                                       * -> "Unable to find a volume for file extraction" on every drive. Its setup.exe and
+                                       * DLLs follow the program that started them. (The VM had this rule only by hand.) */
+                                      "*\\DOTNETFX35*.EXE",
                                       /* build 132: the .NET Framework's own native DLLs (clr.dll, clrjit.dll, mscoreei.dll, ...)
                                        * and its loader shim SYSTEM\mscoree.dll import XP API (clr.dll: VerifyVersionInfoW,
                                        * hidden by KernelEx's Default mode) - KernelEx picks the configuration per module, and
@@ -407,7 +413,7 @@ static const char *default_profile(const char *exe)
     if (!strcmp(exe, "*\\VC_REDIST.X86.EXE") || !strncmp(exe, "*\\FIREFOX?", 10) || !strncmp(exe, "*\\K-LITE", 9) || !strncmp(exe, "*\\CHROME", 8)) return "WIN10_21H2";
     if (!strcmp(exe, "*\\PALEMOON-*.EXE") || !strcmp(exe, "*\\BASILISK-*.EXE")) return "WIN7";
     if (!strcmp(exe, "*\\NDP48*.EXE")) return "WIN7";   /* build 144: 6.1.7601 Service Pack 1 */
-    if (!strcmp(exe, "*\\DOTNETFX40*.EXE") ||
+    if (!strcmp(exe, "*\\DOTNETFX40*.EXE") || !strcmp(exe, "*\\DOTNETFX35*.EXE") ||
         !strcmp(exe, "*\\MICROSOFT.NET\\FRAMEWORK\\*") || !strcmp(exe, "*\\MSCOREE.DLL") ||
         !strcmp(exe, "*\\MICROSOFT.NET\\ASSEMBLY\\*")) return "WINXPSP3";   /* build 132, 144 */
     /* build 149: Java Quick Starter's jqs.exe -register refuses anything but XP-Win7 ("does not support your version of
