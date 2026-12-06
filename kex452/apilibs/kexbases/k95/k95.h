@@ -38,6 +38,9 @@ typedef struct
 	DWORD edf_cal;
 	struct { BYTE* base; DWORD size; } ww[64];                                /* MEM_WRITE_WATCH regions */
 	DWORD thread_ref_tls;                                                     /* SHGet/SetThreadRef: TLS index + 1 */
+	HANDLE block_thread;                                                      /* BlockInput: the hook thread */
+	DWORD block_tid, block_caller, block_next;
+	struct { DWORD tid; HHOOK get, call; HMENU menu; UINT id; } nbp[8];            /* MNS_NOTIFYBYPOS hooks */
 } k95_proc;
 
 k95_proc* k95_get_proc(void);   /* NULL only when out of memory */

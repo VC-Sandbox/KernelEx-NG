@@ -5,11 +5,13 @@
  *  Windows 95 USER32 can tell: window and client rectangles, styles, system metrics, scroll and menu queries.
  *
  *  GetMenuInfo/SetMenuInfo: 95 menus have no MENUINFO; the help id goes to 95's own Get/SetMenuContextHelpId,
- *  the other fields are remembered per menu (so a program reads back what it set), but 95 does not draw the
- *  background brush, limit the height or send WM_MENUCOMMAND (MNS_NOTIFYBYPOS) - see WIN95.md.
+ *  the other fields are remembered per menu (so a program reads back what it set). MNS_NOTIFYBYPOS works: the
+ *  thread's menu commands of such menus arrive as WM_MENUCOMMAND. 95 does not draw the background brush or limit
+ *  the height (that would mean drawing the menus) - see WIN95.md.
  */
 
 #include "k95.h"
+#include "kexcoresdk.h"
 #include <dbt.h>
 #include <string.h>
 
@@ -408,14 +410,137 @@ static BOOL set_menu_info(HMENU h, LPCMENUINFO mi, int depth)
 	return TRUE;
 }
 
+/* MNS_NOTIFYBYPOS: a menu choice comes as WM_MENUCOMMAND (wParam = item position, lParam = menu) instead of
+ * WM_COMMAND. Windows 95's menu loop posts WM_COMMAND with the item id only, so for a thread that set the style two
+ * thread hooks do it: the last item highlighted (WM_MENUSELECT, sent during the menu loop) gives menu and
+ * position, and the menu's WM_COMMAND for that id is rewritten as it is taken from the queue. */
+#ifndef MNS_NOTIFYBYPOS
+#define MNS_NOTIFYBYPOS 0x08000000
+#endif
+#ifndef WM_MENUCOMMAND
+#define WM_MENUCOMMAND 0x0126
+#endif
+
+static int nbp_find(k95_proc* p, DWORD tid)
+{
+	int i;
+	for (i = 0 ; i < 8 ; i++)
+		if (p->nbp[i].tid == tid)
+			return i;
+	return -1;
+}
+
+static BOOL menu_notifies_by_pos(HMENU m)
+{
+	struct menuinfo_slot* s;
+	BOOL r;
+	mlock();
+	s = menu_slot(m, FALSE);
+	r = s && (s->style & MNS_NOTIFYBYPOS);
+	munlock();
+	return r;
+}
+
+static LRESULT CALLBACK nbp_call(int code, WPARAM wp, LPARAM lp)
+{
+	k95_proc* p = k95_get_proc();
+	int i = p ? nbp_find(p, GetCurrentThreadId()) : -1;
+	if (code == HC_ACTION && i >= 0)
+	{
+		CWPSTRUCT* c = (CWPSTRUCT*) lp;
+		if (c->message == WM_MENUSELECT && c->lParam && HIWORD(c->wParam) != 0xFFFF && !(HIWORD(c->wParam) & MF_POPUP))
+		{
+			p->nbp[i].menu = (HMENU) c->lParam;
+			p->nbp[i].id = LOWORD(c->wParam);
+		}
+	}
+	return CallNextHookEx(i >= 0 ? p->nbp[i].call : NULL, code, wp, lp);
+}
+
+static LRESULT CALLBACK nbp_get(int code, WPARAM wp, LPARAM lp)
+{
+	k95_proc* p = k95_get_proc();
+	int i = p ? nbp_find(p, GetCurrentThreadId()) : -1;
+	if (code == HC_ACTION && i >= 0)
+	{
+		MSG* m = (MSG*) lp;
+		/* a menu's command: HIWORD(wParam) 0 and no control window */
+		if (m->message == WM_COMMAND && HIWORD(m->wParam) == 0 && !m->lParam && p->nbp[i].menu &&
+				LOWORD(m->wParam) == p->nbp[i].id && IsMenu(p->nbp[i].menu) && menu_notifies_by_pos(p->nbp[i].menu))
+		{
+			int n = GetMenuItemCount(p->nbp[i].menu), k;
+			for (k = 0 ; k < n ; k++)
+				if (GetMenuItemID(p->nbp[i].menu, k) == p->nbp[i].id)
+				{
+					/* Windows 98/ME layout (measured, and in Microsoft's documentation): position in the high
+					 * word, item id in the low word; lParam the menu (98 itself passes an unusable value there) */
+					m->message = WM_MENUCOMMAND;
+					m->wParam = MAKELONG(p->nbp[i].id, k);
+					m->lParam = (LPARAM) p->nbp[i].menu;
+					break;
+				}
+			if (wp == PM_REMOVE)
+				p->nbp[i].menu = NULL;
+		}
+	}
+	return CallNextHookEx(i >= 0 ? p->nbp[i].get : NULL, code, wp, lp);
+}
+
+/* the hooks for the calling thread, once */
+static void nbp_install(void)
+{
+	k95_proc* p = k95_get_proc();
+	DWORD tid = GetCurrentThreadId();
+	int i;
+	if (!p)
+		return;
+	EnterCriticalSection(&p->cs);
+	if (nbp_find(p, tid) < 0 && (i = nbp_find(p, 0)) >= 0)
+	{
+		p->nbp[i].tid = tid;
+		p->nbp[i].menu = NULL;
+		p->nbp[i].call = SetWindowsHookExA(WH_CALLWNDPROC, nbp_call, NULL, tid);
+		p->nbp[i].get = SetWindowsHookExA(WH_GETMESSAGE, nbp_get, NULL, tid);
+	}
+	LeaveCriticalSection(&p->cs);
+}
+
+/* a thread's hooks end with the thread (kexbases' thread detach would be better; the slot is reused when the
+ * thread id is free again - checked here) */
+static void nbp_cleanup(void)
+{
+	k95_proc* p = k95_get_proc();
+	int i;
+	if (!p)
+		return;
+	EnterCriticalSection(&p->cs);
+	for (i = 0 ; i < 8 ; i++)
+		if (p->nbp[i].tid && p->nbp[i].tid != GetCurrentThreadId())
+		{
+			HANDLE t = kexOpenThread(SYNCHRONIZE, FALSE, p->nbp[i].tid);   /* KernelEx core: 95 has no OpenThread */
+			if (t)
+				CloseHandle(t);
+			else
+				memset(&p->nbp[i], 0, sizeof(p->nbp[i]));      /* that thread is gone (and its hooks with it) */
+		}
+	LeaveCriticalSection(&p->cs);
+}
+
 K95API("USER32", BOOL, SetMenuInfo, 8, (HMENU hmenu, LPCMENUINFO lpcmi))
 {
+	BOOL r;
 	if (!lpcmi || lpcmi->cbSize != sizeof(MENUINFO) || !IsMenu(hmenu))
 	{
 		SetLastError(ERROR_INVALID_PARAMETER);
 		return FALSE;
 	}
-	return set_menu_info(hmenu, lpcmi, 0);
+	r = set_menu_info(hmenu, lpcmi, 0);
+	if (r && (lpcmi->fMask & MIM_STYLE) && (lpcmi->dwStyle & MNS_NOTIFYBYPOS))
+	{
+		nbp_cleanup();
+		nbp_install();
+	}
+	return r;
 }
 
 K95API("USER32", BOOL, GetMenuInfo, 8, (HMENU hmenu, LPMENUINFO lpmi))
@@ -527,6 +652,117 @@ K95API("USER32", BOOL, GetMenuBarInfo, 16, (HWND hwnd, LONG idObject, LONG idIte
 	}
 	pmbi->hMenu = menu;
 	return TRUE;
+}
+
+/******************************** clipboard ********************************/
+
+/* the change count KernelEx's clipboard viewer in MPREXE keeps (core/main.cpp); 0 if it is not running */
+K95API("USER32", DWORD, GetClipboardSequenceNumber, 0, (void))
+{
+	return kexK95ClipboardSequence();
+}
+
+/******************************** BlockInput ********************************/
+
+/* Windows 95 has no BlockInput. While a journal playback hook is installed, Windows ignores the keyboard and the
+ * mouse (documented journal behaviour); Ctrl+Esc and Ctrl+Alt+Del cancel the hook (WM_CANCELJOURNAL), and it goes
+ * away with the process - so input can never stay locked. A thread of the calling process holds the hook; it
+ * plays back only a mouse move to where the cursor already is, once a second, and ends when BlockInput(FALSE)
+ * is called or the thread that blocked input ends (as on Windows 98/NT). */
+static LRESULT CALLBACK block_proc(int code, WPARAM wp, LPARAM lp)
+{
+	k95_proc* p = k95_get_proc();          /* the hook runs in this process's hook thread */
+	if (!p)
+		return 0;
+	if (code == HC_GETNEXT)
+	{
+		EVENTMSG* e = (EVENTMSG*) lp;
+		POINT pt;
+		DWORD now = GetTickCount();
+		GetCursorPos(&pt);
+		e->message = WM_MOUSEMOVE;
+		e->paramL = pt.x;
+		e->paramH = pt.y;
+		e->time = now;
+		e->hwnd = NULL;
+		if (!p->block_next)
+			p->block_next = now + 1000;
+		return (LONG) (p->block_next - now) > 0 ? (LRESULT) (p->block_next - now) : 0;
+	}
+	if (code == HC_SKIP)
+		p->block_next = 0;
+	return 0;
+}
+
+static DWORD WINAPI block_thread_proc(LPVOID param)
+{
+	HANDLE caller = (HANDLE) param;
+	HHOOK hook;
+	MSG m;
+	HMODULE self;
+	m.message = 0;
+	self = GetModuleHandleA("KEXBASES.DLL");
+	PeekMessageA(&m, NULL, 0, 0, PM_NOREMOVE);         /* a message queue for the quit message */
+	hook = SetWindowsHookExA(WH_JOURNALPLAYBACK, block_proc, self, 0);
+	if (hook)
+	{
+		for (;;)
+		{
+			DWORD r = MsgWaitForMultipleObjects(caller ? 1 : 0, &caller, FALSE, INFINITE, QS_ALLINPUT);
+			if (caller && r == WAIT_OBJECT_0)
+				break;                                     /* the thread that blocked input ended */
+			while (PeekMessageA(&m, NULL, 0, 0, PM_REMOVE))
+			{
+				if (m.message == WM_QUIT || m.message == WM_CANCELJOURNAL)
+					goto done;
+				DispatchMessageA(&m);
+			}
+		}
+done:
+		if (m.message != WM_CANCELJOURNAL)
+			UnhookWindowsHookEx(hook);
+	}
+	if (caller)
+		CloseHandle(caller);
+	return 0;
+}
+
+K95API("USER32", BOOL, BlockInput, 4, (BOOL fBlockIt))
+{
+	k95_proc* p = k95_get_proc();
+	DWORD code = STILL_ACTIVE;
+	if (!p)
+		return FALSE;
+	EnterCriticalSection(&p->cs);
+	/* a hook thread that ended (journal cancelled, caller gone) no longer blocks */
+	if (p->block_thread && GetExitCodeThread(p->block_thread, &code) && code != STILL_ACTIVE)
+	{
+		CloseHandle(p->block_thread);
+		p->block_thread = NULL;
+	}
+	if (fBlockIt)
+	{
+		HANDLE caller = NULL;
+		if (p->block_thread)
+		{
+			LeaveCriticalSection(&p->cs);
+			return p->block_caller == GetCurrentThreadId();   /* already blocked */
+		}
+		DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &caller, SYNCHRONIZE, FALSE, 0);
+		p->block_thread = CreateThread(NULL, 0, block_thread_proc, caller, 0, &p->block_tid);
+		p->block_caller = GetCurrentThreadId();
+		if (!p->block_thread && caller)
+			CloseHandle(caller);
+	}
+	else if (p->block_thread)
+	{
+		PostThreadMessageA(p->block_tid, WM_QUIT, 0, 0);
+		WaitForSingleObject(p->block_thread, 5000);
+		CloseHandle(p->block_thread);
+		p->block_thread = NULL;
+	}
+	LeaveCriticalSection(&p->cs);
+	return fBlockIt ? p->block_thread != NULL : TRUE;
 }
 
 /******************************** devices ********************************/

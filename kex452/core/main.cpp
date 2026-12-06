@@ -25,6 +25,7 @@
 #include "debug.h"
 #include "apiconfmgr.h"
 #include "internals.h"
+#include "k9xlayout.h"
 
 extern int internals_init();
 extern void internals_uninit();
@@ -95,9 +96,88 @@ int kexUninit()
    MPRServices EntryPoint); mingw strips one leading underscore from the symbol when exporting */
 extern "C" _KEXCOREIMP DWORD WINAPI MprStart(LPVOID) __asm__("__MprStart@4");
 #endif
+/* win95 port: Windows 95 has no clipboard sequence number (GetClipboardSequenceNumber, Windows 98). MPREXE loads
+ * KernelEx.dll at boot and lives for the whole session, and KernelEx.dll's data is shared by all processes: on 95
+ * a thread here keeps a hidden window in the clipboard viewer chain and counts the changes. kexbases' 95
+ * GetClipboardSequenceNumber reads the count (kexK95ClipboardSequence). The window forwards every notification
+ * along the chain and leaves it cleanly at the end of the session, like any clipboard viewer. */
+static volatile LONG clip_seq;
+static HWND clip_next;
+static HWND clip_wnd;
+static BOOL clip_joined;            /* the notification SetClipboardViewer itself sends is not a change */
+
+DWORD k95_clipboard_sequence()
+{
+	return (DWORD) clip_seq;
+}
+
+static LRESULT CALLBACK clip_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+{
+	switch (msg)
+	{
+	case WM_DRAWCLIPBOARD:
+		if (clip_joined)
+			InterlockedIncrement((LONG*) &clip_seq);
+		if (clip_next)
+			SendMessage(clip_next, msg, wp, lp);
+		return 0;
+	case WM_CHANGECBCHAIN:
+		if ((HWND) wp == clip_next)
+			clip_next = (HWND) lp;
+		else if (clip_next)
+			SendMessage(clip_next, msg, wp, lp);
+		return 0;
+	case WM_ENDSESSION:
+		if (!wp)
+			return 0;
+		/* fall through: the session ends */
+	case WM_DESTROY:
+		if (clip_wnd)
+		{
+			ChangeClipboardChain(hwnd, clip_next);
+			clip_wnd = NULL;
+		}
+		return 0;
+	}
+	return DefWindowProc(hwnd, msg, wp, lp);
+}
+
+static DWORD WINAPI clip_thread(LPVOID)
+{
+	WNDCLASS wc;
+	MSG m;
+	HWND w;
+	memset(&wc, 0, sizeof(wc));
+	wc.lpfnWndProc = clip_proc;
+	wc.hInstance = GetModuleHandle("KERNELEX.DLL");
+	wc.lpszClassName = "KernelEx95Clipboard";
+	if (!RegisterClass(&wc))
+		return 0;
+	w = CreateWindow(wc.lpszClassName, "", WS_POPUP, 0, 0, 0, 0, NULL, NULL, wc.hInstance, NULL);
+	if (!w)
+		return 0;
+	clip_seq = 0;                       /* as Windows 98: 0 until the clipboard changes */
+	clip_wnd = w;
+	clip_next = SetClipboardViewer(w);
+	clip_joined = TRUE;
+	while (GetMessage(&m, NULL, 0, 0) > 0)
+	{
+		TranslateMessage(&m);
+		DispatchMessage(&m);
+	}
+	return 0;
+}
+
 extern "C" _KEXCOREIMP
 DWORD WINAPI MprStart(LPVOID)
 {
+	if (is_win95 && !clip_wnd)
+	{
+		DWORD tid;
+		HANDLE t = CreateThread(NULL, 0, clip_thread, NULL, 0, &tid);
+		if (t)
+			CloseHandle(t);
+	}
 	return 0;
 }
 

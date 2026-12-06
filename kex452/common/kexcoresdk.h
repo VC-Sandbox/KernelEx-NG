@@ -146,6 +146,12 @@ _KEXCOREIMP void kexDebugPrint(const char* format, ...);
 _KEXCOREIMP DWORD kexGetVersion();
 
 
+/** kexK95ClipboardSequence - Windows 95 only: the clipboard change count kept by KernelEx's clipboard
+ * viewer in MPREXE (GetClipboardSequenceNumber for Windows 95); 0 when the viewer is not running.
+ */
+_KEXCOREIMP DWORD kexK95ClipboardSequence();
+
+
 /** kexGetProcAddress - obtain original address of DLL library function.
  *
  * Refer to GetProcAddress API documentation for parameters and output.

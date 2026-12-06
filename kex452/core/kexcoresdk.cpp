@@ -62,6 +62,13 @@ DWORD kexGetVersion()
 	return GetVersion();
 }
 
+extern DWORD k95_clipboard_sequence();
+
+DWORD kexK95ClipboardSequence()
+{
+	return k95_clipboard_sequence();
+}
+
 PROC kexGetProcAddress(HMODULE hModule, PCSTR lpProcName)
 {
 	return iGetProcAddress(hModule, lpProcName);

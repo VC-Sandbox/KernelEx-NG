@@ -96,7 +96,7 @@ static const apilib_named_api k95_kernel32_named_apis[] =
 
 UNIMPL_FUNC(USER32_AlignRects, 4); /* real on Windows 98 - not implemented on 95 */
 extern "C" void k95sym_AnimateWindow(void) __asm__("_AnimateWindow@12");
-UNIMPL_FUNC(USER32_BlockInput, 1); /* real on Windows 98 - not implemented on 95 */
+extern "C" void k95sym_BlockInput(void) __asm__("_k95_BlockInput@4");
 extern "C" void k95sym_BroadcastSystemMessageA(void) __asm__("_BroadcastSystemMessageA@20");
 extern "C" void k95sym_ChangeDisplaySettingsExA(void) __asm__("_ChangeDisplaySettingsExA@20");
 UNIMPL_FUNC(USER32_DrawMenuBarTemp, 5); /* real on Windows 98 - not implemented on 95 */
@@ -106,7 +106,7 @@ extern "C" void k95sym_EnumDisplayMonitors(void) __asm__("_EnumDisplayMonitors@1
 extern "C" void k95sym_EnumDisplaySettingsExA(void) __asm__("_EnumDisplaySettingsExA@16");
 extern "C" void k95sym_FlashWindowEx(void) __asm__("_FlashWindowEx@4");
 extern "C" void k95sym_GetAltTabInfo(void) __asm__("_GetAltTabInfo@20");
-UNIMPL_FUNC(USER32_GetClipboardSequenceNumber, 0); /* real on Windows 98 - not implemented on 95 */
+extern "C" void k95sym_GetClipboardSequenceNumber(void) __asm__("_k95_GetClipboardSequenceNumber@0");
 extern "C" void k95sym_GetComboBoxInfo(void) __asm__("_k95_GetComboBoxInfo@8");
 extern "C" void k95sym_GetCursorInfo(void) __asm__("_GetCursorInfo@4");
 extern "C" void k95sym_GetGUIThreadInfo(void) __asm__("_GetGUIThreadInfo@8");
@@ -154,7 +154,7 @@ static const apilib_named_api k95_user32_named_apis[] =
 {
 	DECL_API("AlignRects", USER32_AlignRects_stub),
 	DECL_API("AnimateWindow", k95sym_AnimateWindow),
-	DECL_API("BlockInput", USER32_BlockInput_stub),
+	DECL_API("BlockInput", k95sym_BlockInput),
 	DECL_API("BroadcastSystemMessageA", k95sym_BroadcastSystemMessageA),
 	DECL_API("ChangeDisplaySettingsExA", k95sym_ChangeDisplaySettingsExA),
 	DECL_API("DrawMenuBarTemp", USER32_DrawMenuBarTemp_stub),
@@ -164,7 +164,7 @@ static const apilib_named_api k95_user32_named_apis[] =
 	DECL_API("EnumDisplaySettingsExA", k95sym_EnumDisplaySettingsExA),
 	DECL_API("FlashWindowEx", k95sym_FlashWindowEx),
 	DECL_API("GetAltTabInfo", k95sym_GetAltTabInfo),
-	DECL_API("GetClipboardSequenceNumber", USER32_GetClipboardSequenceNumber_stub),
+	DECL_API("GetClipboardSequenceNumber", k95sym_GetClipboardSequenceNumber),
 	DECL_API("GetComboBoxInfo", k95sym_GetComboBoxInfo),
 	DECL_API("GetCursorInfo", k95sym_GetCursorInfo),
 	DECL_API("GetGUIThreadInfo", k95sym_GetGUIThreadInfo),
@@ -855,7 +855,7 @@ extern "C" const apilib_api_table k95_api_tables[] =
  *   KERNEL32.VirtualFree: k95/*.c
  *   USER32.AlignRects: not implemented on 95
  *   USER32.AnimateWindow: k95imp.c
- *   USER32.BlockInput: not implemented on 95
+ *   USER32.BlockInput: k95/*.c
  *   USER32.BroadcastSystemMessageA: k95imp.c
  *   USER32.ChangeDisplaySettingsExA: k95imp.c
  *   USER32.DrawMenuBarTemp: not implemented on 95
@@ -865,7 +865,7 @@ extern "C" const apilib_api_table k95_api_tables[] =
  *   USER32.EnumDisplaySettingsExA: k95imp.c
  *   USER32.FlashWindowEx: k95imp.c
  *   USER32.GetAltTabInfo: k95imp.c
- *   USER32.GetClipboardSequenceNumber: not implemented on 95
+ *   USER32.GetClipboardSequenceNumber: k95/*.c
  *   USER32.GetComboBoxInfo: k95/*.c
  *   USER32.GetCursorInfo: k95imp.c
  *   USER32.GetGUIThreadInfo: k95imp.c
