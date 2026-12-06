@@ -118,6 +118,18 @@ GetAncestor, the monitor API, SHGetFolderPath) through static imports:
 
 The two failures are Unicode window text with characters the ANSI code page cannot hold - a Windows 9x limit.
 
+The Windows 98 API level is measured with four more programs, each run on stock Windows 98 SE and on Windows 95
+with this build:
+
+| Test | Windows 98 SE (Microsoft's code) | Windows 95 + this build |
+|---|---|---|
+| `verify/k98api.c` (98 functions of the system DLLs) | 52 ok, 1 failed | 52 ok, 1 failed - the same check (98's GetCalendarInfoA) |
+| `verify/k98shlw.c` (SHLWAPI 5.0, ~800 results) | reference | the same lines except each machine's file associations |
+| `verify/k98aux.c` (the DLLs 95 lacks) | all load | all load (KernelEx's aux95 DLLs) |
+| `verify/k98iph.c` (IPHLPAPI) | reference | the same tables and parameters; interface numbers are each stack's own |
+
+Windows 98 SE with this build gives exactly the stock 98 results in all of them, and kextest 566/44 as stock.
+
 ## Installing on Windows 95
 
 The stock installer refuses Windows 95. Until there is a 95 installer, the files are copied by hand into

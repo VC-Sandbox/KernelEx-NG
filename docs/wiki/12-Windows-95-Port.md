@@ -17,6 +17,13 @@ proven, and what is still missing - is [kex452/WIN95.md](../../kex452/WIN95.md).
 4. **API libraries.** kexbases/kexbasen call functions that only exist on 98; on 95 they are bound at run time
    with 95 fallbacks (`common/k95imp.c`). On 95, kexbases also exports the 98-only functions to programs: Windows
    98's own "not implemented" stubs are reproduced exactly, the rest are implemented for 95 where possible.
+5. **Windows 98 API level.** On Windows 95 only, KernelEx adds what Windows 98 SE has and 95 lacks: the 98
+   functions of KERNEL32, USER32, ADVAPI32, SHELL32 4.72, COMCTL32, IMM32, RASAPI32 and NTDLL, all of SHLWAPI 5.0
+   (Internet Explorer 5's version), and the DLLs 95 does not have at all (SHFOLDER, IPHLPAPI, SENSAPI, POWRPROF,
+   HID, OLEACC, CFGMGR32, SETUPAPI - `kex452/aux95`). Test programs in `kex452/verify` run on stock 98 and on 95
+   and their results are compared line by line; where 98 itself fails or behaves oddly, 95 does the same.
+   Microsoft's own updates for 95 (Internet Explorer 5.x, DirectX, Windows Installer, the runtimes) are installed
+   from Microsoft's packages; KernelEx ships none of them.
 
 What cannot work on 95: fibers - Windows 95 keeps a per-thread selector list at `fs:[10h]`, exactly where programs
 expect the current fiber.
