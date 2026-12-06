@@ -67,6 +67,43 @@ Other Windows 95 differences in the API libraries:
   `SHGetFolderPath` in SHELL32/SHFOLDER (the special-folder list, the Shell Folders key or the Windows
   directory are used instead).
 
+## Windows 98 API level on Windows 95
+
+The goal is that a program written for Windows 98 finds on Windows 95 what Windows 98 SE gives it - the same
+functions, and as far as measured the same answers. Everything is measured against a stock Windows 98 SE in the
+VM: the test programs below run on 98 (Microsoft's code) and on 95 (KernelEx's), and their logs are compared line
+by line. Where Windows 98 itself fails, has a stub or behaves oddly, the 95 code does the same, so programs see
+one behaviour.
+
+**Functions of system DLLs** (`apilibs/kexbases/k95/*.c`, `K95API`; tables only added on Windows 95):
+
+| DLL | What Windows 95 gets |
+|---|---|
+| KERNEL32 | calendars (GetCalendarInfoA answers only the two-digit-year limit, as 98), EnumCalendarInfoExA, EnumDateFormatsExA, write watching (VirtualAlloc `MEM_WRITE_WATCH`; GetWriteWatch reports the committed pages of a watched region - a superset), RequestDeviceWakeup (FALSE as 98), plus the `common/k95imp.c` functions |
+| USER32 | GetTitleBarInfo, GetScrollBarInfo, GetMenuBarInfo, Get/SetMenuInfo (stored; 95 does not draw MNS_ styles), EndMenu, GetComboBoxInfo, GetListBoxInfo, GetWindowModuleFileNameW, Register/UnregisterDeviceNotification |
+| ADVAPI32 | CryptEnumProviders, CryptEnumProviderTypes, CryptGet/SetDefaultProvider, CryptContextAddRef (CryptReleaseContext replaced on 95) |
+| SHELL32 4.72 | the `*_RunDLLA/W` entries, SHExitWindowsEx, SHGetPathFromIDListW, SHGetNewLinkInfo (95's ordinal 179), DllGetVersion (95's real 4.00), SHQueryRecycleBin, SHEmptyRecycleBin (4.00's own command 141; without confirmation the bin is emptied directly), SHGetSettings; SHGetDataFromIDListW is E_NOTIMPL as on 98 |
+| COMCTL32 | FlatSB_* on the standard scroll bars, Init/GetMUILanguage, ImageList_Duplicate, ImageList_DrawIndirect |
+| SHLWAPI 5.0 | all 137 functions IE 5 added to 95's SHLWAPI 4.70: strings, wnsprintf (own wide formatter), paths, colours, SHReg*US*, key helpers, registry and file streams, the Url* family, HashData/UrlHash (98's permutation table, measured), AssocQueryString/Key |
+| IMM32, RASAPI32 | ImmAssociateContextEx & co. (FALSE without an IME, as 98), RasConnectionNotification (a watcher thread) |
+
+Not possible on 95: **fibers** - Windows 95 keeps the per-thread list of free LDT selectors for 16-bit thunks at
+TIB+10h, where programs read the current fiber (seen in 95's KERNEL32 thunk code); GetClipboardSequenceNumber,
+BlockInput and a few internal USER/GDI functions stay failing stubs. The generated `k95_apilist.c` lists every
+function and what it is.
+
+**DLLs Windows 95 does not have** (`aux95/`, built by `Makefile.clang`): SHFOLDER (SHGetFolderPath), SENSAPI,
+POWRPROF (APM standby, no schemes), IPHLPAPI (the TCP/IP tables from 95's MSTCP through WsControl, as 98's
+IPHLPAPI asks for them), HID, OLEACC, CFGMGR32, SETUPAPI. Exports keep Windows 98's names and ordinals; what is
+not implemented fails cleanly (`tools/k95dll.py` generates those stubs). Core loads them from the KernelEx folder
+for names listed under `HKLM\Software\KernelEx\KnownDLLs95` (`aux95/knowndlls95.reg`) - on 95 only, and only
+while the system has no DLL of that name, so a real one installed later (e.g. by Internet Explorer 5) wins.
+Components Microsoft shipped as updates for Windows 95 (Internet Explorer 5.x, DirectX, Windows Installer, MDAC,
+the Visual C++/VB runtimes, TAPI 2.1) are installed from Microsoft's own packages - KernelEx ships none.
+
+Fixes these needed in core: API tables for a DLL Windows 95 relocates per process (IMM32) keep offsets, not one
+process's addresses (`core/apilib.cpp`); KnownDLLs95 (`core/resolver.cpp`).
+
 ## Results
 
 `verify/k452test.c` checks what KernelEx 4.5.2 adds (Unicode files/registry/windows, extended TLS,

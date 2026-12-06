@@ -41,6 +41,42 @@ static PLONG jtab;
 LONG old_jtab[JTAB_SIZE];
 static HKEY known_dlls_key;
 
+/* win95 port: KnownDLLs95 - DLLs Windows 98 has and Windows 95 lacks, served from the KernelEx folder on 95 only,
+ * and only while the system has no DLL of that name (so a real one the user installs later, e.g. Internet
+ * Explorer 5's SHFOLDER.DLL, wins). Decided once at start-up: no file system access inside the loader. */
+#define MAX_KNOWN95 64
+static struct { char name[16]; char file[16]; } known95[MAX_KNOWN95];
+static int known95_count;
+
+static void init_known95()
+{
+	HKEY k;
+	char name[16], file[16], path[MAX_PATH];
+	DWORD i, nn, fn, type;
+	known95_count = 0;
+	if (!is_win95 || RegOpenKey(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\KnownDLLs95", &k) != ERROR_SUCCESS)
+		return;
+	for (i = 0 ; known95_count < MAX_KNOWN95 ; i++)
+	{
+		nn = sizeof(name);
+		fn = sizeof(file);
+		if (RegEnumValue(k, i, name, &nn, NULL, &type, (BYTE*) file, &fn) != ERROR_SUCCESS)
+			break;
+		if (type != REG_SZ || system_path_len + nn + 6 >= MAX_PATH)
+			continue;
+		memcpy(path, system_path, system_path_len);
+		path[system_path_len] = '\\';
+		strcpy(path + system_path_len + 1, name);
+		strcat(path, ".DLL");
+		if (GetFileAttributes(path) != 0xFFFFFFFF)
+			continue;                     /* the system has its own */
+		strcpy(known95[known95_count].name, name);
+		strcpy(known95[known95_count].file, file);
+		known95_count++;
+	}
+	RegCloseKey(k);
+}
+
 FLoadTreeNotify_t FLoadTreeNotify;
 
 
@@ -700,7 +736,19 @@ static BOOL WINAPI IsKnownKexDLL(char* name, const char* ext)
 		}
 
 		if (!len || (len == system_path_len && !strncmp(name, system_path, len)))
+		{
 			res = RegQueryValueEx(known_dlls_key, file, NULL, &type, (BYTE*) new_path, &size);
+			if (res != ERROR_SUCCESS)
+				for (int i = 0 ; i < known95_count ; i++)
+					if (!lstrcmpi(file, known95[i].name))
+					{
+						size = strlen(known95[i].file) + 1;
+						memcpy(new_path, known95[i].file, size);
+						type = REG_SZ;
+						res = ERROR_SUCCESS;
+						break;
+					}
+		}
 		else
 			res = ERROR_INVALID_FUNCTION;
 	}
@@ -886,6 +934,7 @@ int resolver_init()
 
 	system_path_len = GetSystemDirectory(system_path, sizeof(system_path));
 	RegOpenKey(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\KnownDLLs", &known_dlls_key);
+	init_known95();
 
 	return 1;
 }
