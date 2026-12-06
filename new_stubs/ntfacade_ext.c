@@ -118,45 +118,22 @@ static BOOL ntdll_name_w(LPCWSTR n)
     return !n[k] && ntdll_name(a);
 }
 
-/* build 152: the facade not for Windows 98's and KernelEx's own components. Microsoft's Layer for Unicode (unicows.dll,
- * subsystem 4.0 - KernelEx's kexbasen uses it for W calls) decides "NT" when GetProcAddress(GetModuleHandle("ntdll.dll"),
+/* build 152: the facade not for Microsoft's Layer for Unicode. MSLU (unicows.dll, subsystem 4.0 - KernelEx's kexbasen
+ * uses it for W calls; programs ship it too) decides "NT" when GetProcAddress(GetModuleHandle("ntdll.dll"),
  * "LdrUnloadDll") succeeds and then passes every W call straight to the "real" W function. Once the facade exported
- * LdrUnloadDll (for XP's update.exe), MSLU's CreateProcessW called kexnt's CreateProcessW, whose previous implementation
- * is MSLU's: endless recursion, every CreateProcess from an NT program ended in a stack overflow (KEXDBG breakpoints:
- * kex_CreateProcessW hit 30+ times from unicows.dll+fcfd). Such callers - modules built for Windows 9x (subsystem < 5)
- * loaded from the SYSTEM folder or the KernelEx folder - get Windows 98's NTDLL exactly as before the facade existed.
- * A program's own 9x-built modules do not: the .NET 2.0 runtime (mscorwks.dll, subsystem 4.0) resolves WPF's NTDLL
- * P/Invokes (RtlFreeSid in MS.Internal.FontCache) and found nothing when every subsystem-4 caller got 98's view
- * (WPF suite 0/5 on 2026-12-06). */
-static BOOL same_dir(const char *path, const char *dir)
+ * LdrUnloadDll (for XP's update.exe), MSLU's CreateProcessW called kexnt's CreateProcessW, whose previous
+ * implementation is MSLU's: endless recursion, every CreateProcess from an NT program ended in a stack overflow
+ * (KEXDBG breakpoints: kex_CreateProcessW hit 30+ times from unicows.dll+fcfd). MSLU exists only to run on Windows
+ * 9x, so it gets Windows 98's NTDLL exactly as before the facade existed. Every other module keeps the facade: a first
+ * version gave Windows 98's NTDLL to every subsystem-4 module in SYSTEM or the KernelEx folder, which also caught
+ * KernelEx-NG's own api-ms/stub DLLs (Windows 98's loader needs subsystem 4.0 there) and broke WPF on .NET 4.0
+ * (CLR fatal error 80131506; WPF suite 5/5 with build 151, crash with that version - measured 2026-12-06). */
+static BOOL is_mslu(BYTE *base)
 {
-    int n = lstrlenA(dir), i;
-    const char *slash = NULL, *p;
-    for (p = path; *p; p++) if (*p == '\\') slash = p;
-    if (!slash || slash - path != n) return FALSE;
-    for (i = 0; i < n; i++) {
-        char a = path[i], b = dir[i];
-        if (a >= 'a' && a <= 'z') a -= 32;
-        if (b >= 'a' && b <= 'z') b -= 32;
-        if (a != b) return FALSE;
-    }
-    return TRUE;
-}
-static BOOL system_component(BYTE *base)
-{
-    static char sys[MAX_PATH], kex[MAX_PATH];
-    char path[MAX_PATH];
-    if (!sys[0]) {
-        MEMORY_BASIC_INFORMATION m; char *sl = NULL, *p;
-        UINT n = GetSystemDirectoryA(sys, MAX_PATH);
-        if (!n || n >= MAX_PATH) sys[0] = 0;
-        if (VirtualQuery((void *)system_component, &m, sizeof(m)) && GetModuleFileNameA((HMODULE)m.AllocationBase, kex, MAX_PATH)) {
-            for (p = kex; *p; p++) if (*p == '\\') sl = p;
-            if (sl) *sl = 0; else kex[0] = 0;
-        }
-    }
+    char path[MAX_PATH], *b, *p;
     if (!GetModuleFileNameA((HMODULE)base, path, MAX_PATH)) return FALSE;
-    return (sys[0] && same_dir(path, sys)) || (kex[0] && same_dir(path, kex));
+    for (b = p = path; *p; p++) if (*p == '\\' || *p == '/') b = p + 1;
+    return !lstrcmpiA(b, "UNICOWS.DLL");
 }
 static int caller_9x(void *ra)
 {
@@ -167,7 +144,7 @@ static int caller_9x(void *ra)
     if (IsBadReadPtr(b, 0x40) || ((IMAGE_DOS_HEADER *)b)->e_magic != IMAGE_DOS_SIGNATURE) return 0;
     nt = (IMAGE_NT_HEADERS *)(b + ((IMAGE_DOS_HEADER *)b)->e_lfanew);
     if (IsBadReadPtr(nt, sizeof(*nt)) || nt->Signature != IMAGE_NT_SIGNATURE) return 0;
-    r = nt->OptionalHeader.MajorSubsystemVersion < 5 && b < (BYTE *)0x80000000UL && system_component(b) ? 1 : 0;
+    r = nt->OptionalHeader.MajorSubsystemVersion < 5 && b < (BYTE *)0x80000000UL && is_mslu(b) ? 1 : 0;
     last_r = r; last = b;
     return r;
 }
@@ -180,6 +157,17 @@ FARPROC WINAPI kex_ntdll9x_gpa(HMODULE h, LPCSTR name, void *ra)
 {
     BYTE *b; IMAGE_NT_HEADERS32 *nt; IMAGE_EXPORT_DIRECTORY *e; DWORD rva, i, *nm, *fn; WORD *ord;
     HMODULE real = g_real ? g_real : GetModuleHandleA("NTDLL.DLL");
+    /* build 152: NtSetSystemInformation is published for programs that IMPORT it (the XP hotfix engine update.exe), but
+     * a GetProcAddress for it answers "not found", as Windows 98's NTDLL does. The .NET 4.0 runtime (clr.dll
+     * 4.0.30319.1) uses that lookup as its sign of an XP-class NTDLL: when it succeeds, its loader-lock test reads the
+     * PEB through the TEB's +0x30 field as plain memory (fs:[18h] -> TEB, [TEB+30h] -> PEB, PEB+0A0h -> LoaderLock).
+     * On Windows 98 that field holds the process database, not a PEB (kexnt can only emulate fs:-relative reads), so
+     * the runtime took itself for being under the loader lock and stopped (fatal error 80131506; WPF on .NET 4.0 died
+     * in its first layout pass). Measured 2026-12-06: bisected to this one export, the probe at clr+0x165B26. */
+    if (h && h == real && (ULONG_PTR)name >= 0x10000 &&
+        (!lstrcmpA(name, "NtSetSystemInformation") || !lstrcmpA(name, "ZwSetSystemInformation"))) {
+        SetLastError(ERROR_PROC_NOT_FOUND); return NULL;
+    }
     if (!h || h != real || !caller_9x(ra)) return (FARPROC)(LONG_PTR)-1;
     b = (BYTE *)real; nt = (IMAGE_NT_HEADERS32 *)(b + ((IMAGE_DOS_HEADER *)b)->e_lfanew);
     if (!(rva = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT].VirtualAddress)) { SetLastError(ERROR_PROC_NOT_FOUND); return NULL; }
@@ -321,5 +309,7 @@ BOOL KEXAPI kex_FreeLibrary(HMODULE h)
     if (kex_climg_free(h)) return TRUE;                   /* climg_ext.c: an assembly mapped without its entry point */
     if (!p) return FALSE;
     fwd_pin_target(h);
-    return p(h);
+    {   BOOL r = p(h); DWORD e = GetLastError(); void kex_sd_module_freed(void);
+        if (r) kex_sd_module_freed();                      /* sharedel_ext.c: renamed/deleted files of loaded DLLs (build 152) */
+        SetLastError(e); return r; }
 }
