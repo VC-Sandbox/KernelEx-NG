@@ -36,6 +36,22 @@ LONGLONG kex_cas64(volatile LONGLONG *p, LONGLONG xchg, LONGLONG cmp);   /* retu
 int kex_patch8(void *site, ULONGLONG oldv, ULONGLONG newv);            /* 8-byte code patch; 0 = bytes changed */
 #define kex_cas64_bool(p, o, n) (kex_cas64((volatile LONGLONG *)(p), (LONGLONG)(n), (LONGLONG)(o)) == (LONGLONG)(o))
 #define kex_read64(p) ((ULONGLONG)kex_cas64((volatile LONGLONG *)(p), 0, 0))     /* atomic 64-bit read */
+/* Hot paths keep build 152's i686 code on CPUs that have CMOV + CMPXCHG8B + RDTSC (every P6 and later): the body is an
+ * always-inline function taking a constant 'p6'; KEX_P6_CLONE compiles it once with target("arch=i686") (name contains
+ * cpu486_guarded - check_cpu486.py allows it) and once for the 486; g_kex_cpu_p6 (set from CPUID in kex_cpu_features,
+ * called at DLL attach) picks one. The 486 clone is always correct (it initialises g_kex_cpu_p6 on first use). */
+extern volatile LONG g_kex_cpu_p6;
+#define KEX_BODY static __inline __attribute__((always_inline))
+#define KEX_CAS64_F(p6, p, x, c) ((p6) ? (LONGLONG)__sync_val_compare_and_swap((volatile LONGLONG *)(p), (LONGLONG)(c), (LONGLONG)(x)) \
+                                       : kex_cas64((volatile LONGLONG *)(p), (LONGLONG)(x), (LONGLONG)(c)))
+#define KEX_CAS64B_F(p6, p, o, n) (KEX_CAS64_F(p6, p, n, o) == (LONGLONG)(o))
+#define KEX_RDTSC_F(p6) ((p6) ? __builtin_ia32_rdtsc() : kex_rdtsc())
+/* KEX_P6_CLONE(ret, name, (params), , arg1, arg2...): ret name##_cpu486_guarded_p6(params) + ret name##_i486(params),
+ * both calling name##_body(p6, arg1, arg2...) */
+#define KEX_P6_CLONE(ret, name, params, ...) \
+    static __attribute__((noinline, target("arch=i686"))) ret name##_cpu486_guarded_p6 params { return name##_body(1 __VA_ARGS__); } \
+    static __attribute__((noinline)) ret name##_i486 params { return name##_body(0 __VA_ARGS__); }
+#define KEX_P6_CALL(name, args) (g_kex_cpu_p6 > 0 ? name##_cpu486_guarded_p6 args : name##_i486 args)
 
 /* Running on the Win9x kernel? NOT GetVersion(): KernelEx version profiles (kexver) make it report NT,
  * which silently disabled every 9x code path in Windows-10-profile processes (GetThreadId returned 0).

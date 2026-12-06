@@ -62,6 +62,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
     (void)inst;
     switch (reason) {
     case DLL_PROCESS_ATTACH:
+        (void)kex_cpu_features();   /* build 153: CPUID once (486-safe) - picks the i686 or 486 code of the hot paths */
         { void kex_manifest_comctl(void); kex_manifest_comctl(); }   /* build 131: manifest_ext.c, every program with a comctl32 6 manifest */
         if (kex_gate_decide() != 2) return TRUE;   /* build 89: a Windows 9x program - kexnt stays out of it */
         { void kex_loaderfix_ensure(void); kex_loaderfix_ensure(); }   /* build 132: NT 5+ DLLs without relocations movable (veh_ext.c) */

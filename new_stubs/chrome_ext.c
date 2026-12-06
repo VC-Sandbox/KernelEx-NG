@@ -119,46 +119,59 @@ typedef struct KSLE { struct KSLE *Next; } KSLE;
 #define SL_SEQ(v)   ((USHORT)((v) >> 48))
 #define SL_MAKE(n, d, s) ((ULONGLONG)(DWORD)(ULONG_PTR)(n) | ((ULONGLONG)(USHORT)(d) << 32) | ((ULONGLONG)(USHORT)(s) << 48))
 
-static __inline ULONGLONG sl_read(volatile ULONGLONG *h) { return kex_read64(h); }   /* cmpxchg8b, or 486 fallback */
+#define sl_read(p6, h) ((ULONGLONG)KEX_CAS64_F(p6, h, 0, 0))   /* cmpxchg8b, or the 486 fallback */
+#define sl_cas(p6, h, o, n) KEX_CAS64B_F(p6, h, o, n)
 
 VOID KEXAPI kex_InitializeSListHead(volatile ULONGLONG *h) { *h = 0; }
 
-KSLE *KEXAPI kex_InterlockedPushEntrySList(volatile ULONGLONG *h, KSLE *e)
+/* build 153 (cpu486): every function below runs build 152's i686 code on P6+ CPUs (KEX_P6_CLONE) */
+KEX_BODY KSLE *slpush_body(int p6, volatile ULONGLONG *h, KSLE *e)
 {
     ULONGLONG o, n;
-    do { o = sl_read(h); e->Next = SL_NEXT(o); n = SL_MAKE(e, SL_DEPTH(o) + 1, SL_SEQ(o) + 1); }
-    while (!kex_cas64_bool(h, o, n));
+    do { o = sl_read(p6, h); e->Next = SL_NEXT(o); n = SL_MAKE(e, SL_DEPTH(o) + 1, SL_SEQ(o) + 1); }
+    while (!sl_cas(p6, h, o, n));
     return SL_NEXT(o);
 }
+KEX_P6_CLONE(KSLE *, slpush, (volatile ULONGLONG *h, KSLE *e), , h, e)
+KSLE *KEXAPI kex_InterlockedPushEntrySList(volatile ULONGLONG *h, KSLE *e) { return KEX_P6_CALL(slpush, (h, e)); }
 
-KSLE *KEXAPI kex_InterlockedPopEntrySList(volatile ULONGLONG *h)
+KEX_BODY KSLE *slpop_body(int p6, volatile ULONGLONG *h)
 {
     ULONGLONG o, n;
     do {
-        o = sl_read(h);
+        o = sl_read(p6, h);
         if (!SL_NEXT(o)) return NULL;
         n = SL_MAKE(SL_NEXT(o)->Next, SL_DEPTH(o) - 1, SL_SEQ(o) + 1);
-    } while (!kex_cas64_bool(h, o, n));
+    } while (!sl_cas(p6, h, o, n));
     return SL_NEXT(o);
 }
+KEX_P6_CLONE(KSLE *, slpop, (volatile ULONGLONG *h), , h)
+KSLE *KEXAPI kex_InterlockedPopEntrySList(volatile ULONGLONG *h) { return KEX_P6_CALL(slpop, (h)); }
 
-KSLE *KEXAPI kex_InterlockedFlushSList(volatile ULONGLONG *h)
+KEX_BODY KSLE *slflush_body(int p6, volatile ULONGLONG *h)
 {
     ULONGLONG o;
-    do { o = sl_read(h); if (!SL_NEXT(o)) return NULL; }
-    while (!kex_cas64_bool(h, o, SL_MAKE(0, 0, SL_SEQ(o) + 1)));
+    do { o = sl_read(p6, h); if (!SL_NEXT(o)) return NULL; }
+    while (!sl_cas(p6, h, o, SL_MAKE(0, 0, SL_SEQ(o) + 1)));
     return SL_NEXT(o);
 }
+KEX_P6_CLONE(KSLE *, slflush, (volatile ULONGLONG *h), , h)
+KSLE *KEXAPI kex_InterlockedFlushSList(volatile ULONGLONG *h) { return KEX_P6_CALL(slflush, (h)); }
 
-USHORT KEXAPI kex_QueryDepthSList(volatile ULONGLONG *h) { return SL_DEPTH(sl_read(h)); }
+USHORT KEXAPI kex_QueryDepthSList(volatile ULONGLONG *h) { return SL_DEPTH(kex_read64(h)); }
 
 /* Vista+: push an already linked list first..last (count entries) in one step. */
-KSLE *KEXAPI kex_InterlockedPushListSListEx(volatile ULONGLONG *h, KSLE *first, KSLE *last, ULONG count)
+KEX_BODY KSLE *slpushl_body(int p6, volatile ULONGLONG *h, KSLE *first, KSLE *last, ULONG count)
 {
     ULONGLONG o, n;
-    do { o = sl_read(h); last->Next = SL_NEXT(o); n = SL_MAKE(first, SL_DEPTH(o) + count, SL_SEQ(o) + 1); }
-    while (!kex_cas64_bool(h, o, n));
+    do { o = sl_read(p6, h); last->Next = SL_NEXT(o); n = SL_MAKE(first, SL_DEPTH(o) + count, SL_SEQ(o) + 1); }
+    while (!sl_cas(p6, h, o, n));
     return SL_NEXT(o);
+}
+KEX_P6_CLONE(KSLE *, slpushl, (volatile ULONGLONG *h, KSLE *first, KSLE *last, ULONG count), , h, first, last, count)
+KSLE *KEXAPI kex_InterlockedPushListSListEx(volatile ULONGLONG *h, KSLE *first, KSLE *last, ULONG count)
+{
+    return KEX_P6_CALL(slpushl, (h, first, last, count));
 }
 
 /* ------------------------------------------------------------------------------------------------

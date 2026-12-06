@@ -54,9 +54,14 @@ BOOL KEXAPI kex_GetNLSVersionEx(DWORD function, LPCWSTR locale, K_NLSVERSIONINFO
     return TRUE;
 }
 
+KEX_BODY LONGLONG ice64_body(int p6, volatile LONGLONG *dest, LONGLONG exch, LONGLONG comp)
+{
+    return KEX_CAS64_F(p6, dest, exch, comp);         /* cmpxchg8b; process-wide lock on CPUs without it */
+}
+KEX_P6_CLONE(LONGLONG, ice64, (volatile LONGLONG *dest, LONGLONG exch, LONGLONG comp), , dest, exch, comp)
 LONGLONG KEXAPI kex_InterlockedCompareExchange64(volatile LONGLONG *dest, LONGLONG exch, LONGLONG comp)
 {
-    return kex_cas64(dest, exch, comp);              /* cmpxchg8b; process-wide lock on CPUs without it */
+    return KEX_P6_CALL(ice64, (dest, exch, comp));
 }
 
 HRESULT KEXAPI kex_WerSetFlags(DWORD flags) { (void)flags; return S_OK; }

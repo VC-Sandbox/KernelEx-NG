@@ -10,8 +10,8 @@ NM      := $(CROSS)nm
 DLLTOOL := $(CROSS)dlltool
 # Build 153: i486 baseline - Windows 98 SE runs on a 486DX, so no CMOV/FCOMI/long NOP (P6), no CPUID/RDTSC/CMPXCHG8B
 # (P5) outside cpu_ext.c's guarded helpers, no MMX/SSE; check_cpu486.py checks every shipped binary.
-# -mtune=generic: tuning only (no new instructions), keeps the code fast on the CPUs most people use.
-CPUFLAGS := -march=i486 -mtune=generic -mno-mmx -mno-sse
+# -mtune=i686: the same instruction scheduling as build 152 (tuning only, no new instructions).
+CPUFLAGS := -march=i486 -mtune=i686 -mno-mmx -mno-sse
 # -fno-stack-protector/-nostdlib-like options keep msvcrt-only imports that exist on Win98.
 CFLAGS  := -O2 $(CPUFLAGS) -D__USE_MINGW_ANSI_STDIO=0 -Wall -Wextra -Wno-unused-parameter -std=gnu99 \
            -fno-strict-aliasing -fno-stack-protector -fno-asynchronous-unwind-tables -D_WIN32_IE=0x0500

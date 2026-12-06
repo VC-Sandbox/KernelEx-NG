@@ -53,7 +53,8 @@ __attribute__((noinline)) LONGLONG kex_cpu486_guarded_cmpxchg8b(volatile LONGLON
     return cmp;
 }
 
-static volatile DWORD g_cpu_feat;        /* CPUID.1:EDX | KEX_CPU_KNOWN */
+static volatile DWORD g_cpu_feat;
+volatile LONG g_kex_cpu_p6;              /* 1: CMOV + CX8 + TSC (P6 and later), -1: older CPU, 0: not asked yet */        /* CPUID.1:EDX | KEX_CPU_KNOWN */
 #define KEX_CPU_KNOWN 0x80000000UL       /* bit 31 of CPUID.1:EDX is PBE (P4+); we never test it */
 
 DWORD kex_cpu_features(void)
@@ -66,7 +67,8 @@ DWORD kex_cpu_features(void)
             if (r[0] >= 1) kex_cpu486_guarded_cpuid(1, 0, r); else r[3] = 0;
         }
         f = (r[3] & ~KEX_CPU_KNOWN) | KEX_CPU_KNOWN;
-        g_cpu_feat = f;                  /* same result in every thread: no lock needed */
+        g_cpu_feat = f;
+        g_kex_cpu_p6 = (f & (KEX_CPU_TSC | KEX_CPU_CX8 | (1UL << 15))) == (KEX_CPU_TSC | KEX_CPU_CX8 | (1UL << 15)) ? 1 : -1;                  /* same result in every thread: no lock needed */
     }
     return f & ~KEX_CPU_KNOWN;
 }
