@@ -459,7 +459,16 @@ bool ApiLibraryManager::parse_system_dll(const char* dll_name, apilib_api_table*
 	{
 		//check if we deal with shared library but it is not loaded yet
 		if (IS_SHARED(PEh->OptionalHeader.ImageBase))
-			offset = (unsigned long) LoadLibrary(dll_name);
+		{
+			/* win95 port: a DLL whose preferred base is in the shared arena is not always loaded there - Windows 95
+			 * relocates IMM32.DLL (base BFE60000) into each process's private arena, at a different address in
+			 * every process (measured: MPREXE 00410000, others 00470000, 00D70000). Then it is a non-shared
+			 * library: keep RVAs, decode_address() adds the base of the process's own copy. Taking the address
+			 * where it landed in this process made every other process jump to a wrong address. */
+			unsigned long base = (unsigned long) LoadLibrary(dll_name);
+			if (IS_SHARED(base))
+				offset = base;
+		}
 	}
 	else
 	{
