@@ -16,14 +16,17 @@
  *                                       pending).
  * Writes made through the old handle after such a move go to the old file (NT: the renamed one) - noted in the log.
  *
- * Build 152: the same for a DLL this process has LOADED. NT lets a loaded DLL's file be renamed or deleted (the loader
- * opens it with FILE_SHARE_DELETE); Windows 98 locks it. .NET 4.0's ngen worker (mscorsvw.exe, clr.dll 4.0.30319.1)
- * writes Temp\<id>\mscorlib.dll through a handle with share mode 0, closes it, LoadLibraryExW(that file, 8)s it and
- * then MoveFileW(Temp\...\mscorlib.dll -> NativeImages_v4.0.30319_32\mscorlib\<hash>\mscorlib.ni.dll) -> error 5;
- * the worker then died with "internal error in the .NET Runtime" for every queued assembly (121 crash dialogs during
- * the .NET 4.0 setup; measured with KEXCRASH notes 2026-12-06). Here a MoveFile of such a file copies it to the new
- * name (the module keeps running from the old file) and the old name is deleted when the module has been freed;
- * DeleteFile of it is remembered the same way. If the process ends with the module still loaded, the old file stays.
+ * Build 152: renaming the file of a DLL this process has LOADED - NT allows renaming a mapped image (not deleting it);
+ * Windows 98 locks the file. .NET 4.0's ngen worker (mscorsvw.exe, clr.dll 4.0.30319.1) writes Temp\<id>\mscorlib.dll
+ * through a handle with share mode 0, closes it, LoadLibraryExW(that file, 8)s it and then MoveFileW(Temp\...\mscorlib.dll
+ * -> NativeImages_v4.0.30319_32\mscorlib\<hash>\mscorlib.ni.dll) -> error 5; the worker then died for every queued
+ * assembly (121 crash dialogs during the .NET 4.0 setup; KEXCRASH notes 2026-12-06). Here such a MoveFile copies the file
+ * to the new name (the module keeps running from the old file); the old name is deleted once the module has been freed,
+ * and a DeleteFile of that old name meanwhile reports success (on NT the name is already gone).
+ * ONLY for files this process itself created for writing: a first version also took installed system DLLs - the .NET
+ * 4.8 setup "renamed" the in-use SYSTEM\mscoree.dll to replace it, the emulation copied it and later deleted the name,
+ * which by then held the new file: no mscoree.dll, no .NET program started (error 1157). Other loaded files keep
+ * Windows 98's error, so installers use their replace-at-restart path as before.
  */
 #include "kexnt_common.h"
 
@@ -88,6 +91,28 @@ static void mark_delete(const char *f)
     ulk();
 }
 
+/* build 152: files this process created for writing (CreateFileW CREATE_NEW / CREATE_ALWAYS with write access) */
+#define NCR 32
+static char g_cr[NCR][MAX_PATH];
+static LONG g_crn;
+void kex_sd_created(const char *path, DWORD access, DWORD disp)
+{
+    char f[MAX_PATH]; LONG i;
+    if (!(access & (GENERIC_WRITE | GENERIC_ALL)) || (disp != CREATE_NEW && disp != CREATE_ALWAYS) || !path || !full(path, f)) return;
+    lk();
+    for (i = 0; i < NCR; i++) if (g_cr[i][0] && !lstrcmpiA(g_cr[i], f)) break;
+    if (i == NCR) { i = g_crn++ % NCR; lstrcpyA(g_cr[i], f); }
+    ulk();
+}
+static BOOL created_here(const char *f)
+{
+    int i; BOOL r = FALSE;
+    lk();
+    for (i = 0; i < NCR && !r; i++) r = g_cr[i][0] && !lstrcmpiA(g_cr[i], f);
+    ulk();
+    return r;
+}
+
 /* build 152: files of modules this process has loaded, to be deleted once the module is gone */
 #define NMD 16
 static char g_md[NMD][MAX_PATH];
@@ -103,6 +128,14 @@ static void md_add(const char *f)
     for (i = 0; i < NMD; i++) { if (g_md[i][0] && !lstrcmpiA(g_md[i], f)) { fr = -2; break; } if (!g_md[i][0] && fr == -1) fr = i; }
     if (fr >= 0) lstrcpyA(g_md[fr], f);
     ulk();
+}
+static BOOL md_pending(const char *f)
+{
+    int i; BOOL r = FALSE;
+    lk();
+    for (i = 0; i < NMD && !r; i++) r = g_md[i][0] && !lstrcmpiA(g_md[i], f);
+    ulk();
+    return r;
 }
 /* FreeLibrary succeeded (ntfacade_ext.c): delete the files of modules that are gone now */
 void kex_sd_module_freed(void)
@@ -123,9 +156,8 @@ BOOL kex_sd_delete(const char *path)
     char f[MAX_PATH];
     if (!path || !full(path, f)) return FALSE;
     if (!find(f)) {
-        if (!module_loaded(f)) return FALSE;
-        md_add(f);
-        kex_crashnote("loaded DLL: DeleteFile of its file - deleted when the module has been freed, as NT allows (-, -, -, -)", 0, 0, 0, 0);
+        if (!md_pending(f)) return FALSE;                 /* NT: the name was moved away already - nothing to delete */
+        kex_crashnote("loaded DLL: DeleteFile of a name moved away before - already pending (-, -, -, -)", 0, 0, 0, 0);
         return TRUE;
     }
     mark_delete(f);
@@ -141,7 +173,7 @@ BOOL kex_sd_move(const char *from, const char *to, DWORD flags)
     if (!from || !to || !full(from, f) || !full(to, t)) return FALSE;
     if (!(h = find(f))) {
         HANDLE src;
-        if (!module_loaded(f)) return FALSE;              /* neither our FILE_SHARE_DELETE handle nor our module */
+        if (!module_loaded(f) || !created_here(f)) return FALSE;   /* only a loaded file this process wrote itself */
         src = CreateFileA(f, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
         if (src == INVALID_HANDLE_VALUE) {
             kex_crashnote("loaded DLL: MoveFile - its file cannot be read (error, -, -, -)", GetLastError(), 0, 0, 0);

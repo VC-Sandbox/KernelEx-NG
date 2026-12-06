@@ -1059,6 +1059,7 @@ HANDLE KEXAPI kex_CreateFileW(LPCWSTR name, DWORD access, DWORD share, LPSECURIT
     { void kex_filefail(const char *api, const char *path, DWORD err, DWORD a, DWORD b); kex_filefail("CreateFileW (access, share | disposition << 24)", a, le, access, share | (disp << 24)); }
     { void kex_fpath_note(HANDLE h, LPCSTR name); BOOL kex_dir_is(HANDLE h); if (h != INVALID_HANDLE_VALUE && !kex_dir_is(h)) kex_fpath_note(h, a); }
     { void kex_sd_opened(HANDLE h, const char *path, DWORD share, DWORD flags); if (h != INVALID_HANDLE_VALUE) kex_sd_opened(h, a, share, flags); }   /* build 147 */
+    { void kex_sd_created(const char *path, DWORD access, DWORD disp); if (h != INVALID_HANDLE_VALUE) kex_sd_created(a, access, disp); }   /* build 152 */
     { void kex_dl_note(const char *api, const char *path, BOOL ok, DWORD err, DWORD x); kex_dl_note("CreateFileW", a, h != INVALID_HANDLE_VALUE, le, disp); }
     kex_fview_file_opened(h, access);                      /* fview_ext.c */
     if (a != stack) HeapFree(GetProcessHeap(), 0, a);
