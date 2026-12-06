@@ -630,6 +630,46 @@ static void ip_string(DWORD a, char* s)
 	wsprintfA(s, "%u.%u.%u.%u", b[0], b[1], b[2], b[3]);
 }
 
+/* Windows 95's DHCP client keeps each lease under Services\VxD\DHCP\DhcpInfoNN (measured): DhcpIPAddress,
+ * DhcpServer, LeaseObtainedTime/LeaseTerminatesTime (time_t), HardwareAddress, OptionInfo (the raw DHCP options) */
+typedef struct { BOOL found; DWORD ip, server, obtained, expires, dns[4]; int ndns; } k95_lease;
+
+static BOOL dhcp_lease(const BYTE* mac, DWORD maclen, k95_lease* l)
+{
+	HKEY dk, k;
+	char name[32];
+	DWORD i;
+	memset(l, 0, sizeof(*l));
+	if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "System\\CurrentControlSet\\Services\\VxD\\DHCP", 0, KEY_READ, &dk))
+		return FALSE;
+	for (i = 0 ; !l->found && RegEnumKeyA(dk, i, name, sizeof(name)) == ERROR_SUCCESS ; i++)
+	{
+		BYTE hw[16], opt[512];
+		DWORD sz = sizeof(hw), osz = sizeof(opt), j;
+		if (RegOpenKeyExA(dk, name, 0, KEY_READ, &k))
+			continue;
+		if (!RegQueryValueExA(k, "HardwareAddress", NULL, NULL, hw, &sz) && (!mac || (sz == maclen && !memcmp(hw, mac, sz))))
+		{
+			l->found = TRUE;
+			sz = 4; RegQueryValueExA(k, "DhcpIPAddress", NULL, NULL, (BYTE*) &l->ip, &sz);
+			sz = 4; RegQueryValueExA(k, "DhcpServer", NULL, NULL, (BYTE*) &l->server, &sz);
+			sz = 4; RegQueryValueExA(k, "LeaseObtainedTime", NULL, NULL, (BYTE*) &l->obtained, &sz);
+			sz = 4; RegQueryValueExA(k, "LeaseTerminatesTime", NULL, NULL, (BYTE*) &l->expires, &sz);
+			if (!RegQueryValueExA(k, "OptionInfo", NULL, NULL, opt, &osz))
+				for (j = 0 ; j + 1 < osz && opt[j] != 0xff ; j += 2 + opt[j + 1])
+					if (opt[j] == 6)            /* domain name servers */
+					{
+						DWORD m;
+						for (m = 0 ; m + 4 <= opt[j + 1] && l->ndns < 4 && j + 2 + m + 4 <= osz ; m += 4)
+							memcpy(&l->dns[l->ndns++], opt + j + 2 + m, 4);
+					}
+		}
+		RegCloseKey(k);
+	}
+	RegCloseKey(dk);
+	return l->found;
+}
+
 X95 DWORD WINAPI x95_GetNetworkParams(PFIXED_INFO pFixedInfo, PULONG pOutBufLen)
 {
 	char host[MAX_HOSTNAME_LEN + 4], dom[MAX_DOMAIN_NAME_LEN + 4], ns[256], *p;
@@ -641,6 +681,26 @@ X95 DWORD WINAPI x95_GetNetworkParams(PFIXED_INFO pFixedInfo, PULONG pOutBufLen)
 	reg_str(mstcp_key, "HostName", host, sizeof(host));
 	reg_str(mstcp_key, "Domain", dom, sizeof(dom));
 	reg_str(mstcp_key, "NameServer", ns, sizeof(ns));
+	if (!host[0])
+	{
+		/* no DNS host name set: the computer name (as Windows 98 reports it) */
+		DWORD hn = sizeof(host);
+		if (!GetComputerNameA(host, &hn))
+			host[0] = 0;
+	}
+	if (!ns[0])
+	{
+		/* the DNS servers the DHCP server gave */
+		k95_lease l;
+		int d;
+		if (dhcp_lease(NULL, 0, &l))
+			for (d = 0 ; d < l.ndns ; d++)
+			{
+				if (d)
+					lstrcatA(ns, ",");
+				ip_string(l.dns[d], ns + lstrlenA(ns));
+			}
+	}
 	for (p = ns ; *p ; )
 	{
 		while (*p == ',' || *p == ' ')
@@ -661,7 +721,7 @@ X95 DWORD WINAPI x95_GetNetworkParams(PFIXED_INFO pFixedInfo, PULONG pOutBufLen)
 	memset(pFixedInfo, 0, need);
 	lstrcpynA(pFixedInfo->HostName, host, sizeof(pFixedInfo->HostName));
 	lstrcpynA(pFixedInfo->DomainName, dom, sizeof(pFixedInfo->DomainName));
-	pFixedInfo->NodeType = HYBRID_NODETYPE;
+	pFixedInfo->NodeType = BROADCAST_NODETYPE;      /* no WINS: broadcast, as Windows 98 reports */
 	last = NULL;
 	for (p = ns, count = 0 ; *p ; )
 	{
@@ -721,7 +781,7 @@ X95 DWORD WINAPI x95_GetAdaptersInfo(PIP_ADAPTER_INFO pAdapterInfo, PULONG pOutB
 		a->Next = i + 1 < k ? a + 1 : NULL;
 		a->ComboIndex = ifr[i].dwIndex;
 		a->Index = ifr[i].dwIndex;
-		wsprintfA(a->AdapterName, "%u", (unsigned) ifr[i].dwIndex);
+		a->AdapterName[0] = 0;                     /* Windows 98 gives no adapter name either */
 		lstrcpynA(a->Description, (const char*) ifr[i].bDescr, min(ifr[i].dwDescrLen + 1, sizeof(a->Description)));
 		a->AddressLength = min(ifr[i].dwPhysAddrLen, sizeof(a->Address));
 		memcpy(a->Address, ifr[i].bPhysAddr, a->AddressLength);
@@ -739,8 +799,6 @@ X95 DWORD WINAPI x95_GetAdaptersInfo(PIP_ADAPTER_INFO pAdapterInfo, PULONG pOutB
 			lstrcpyA(a->IpAddressList.IpAddress.String, "0.0.0.0");
 			lstrcpyA(a->IpAddressList.IpMask.String, "0.0.0.0");
 		}
-		lstrcpyA(a->GatewayList.IpAddress.String, "0.0.0.0");
-		lstrcpyA(a->GatewayList.IpMask.String, "0.0.0.0");
 		for (j = 0 ; j < nroute ; j++)
 			if (routes[j].dwForwardDest == 0 && routes[j].dwForwardMask == 0 && routes[j].dwForwardIfIndex == ifr[i].dwIndex)
 			{
@@ -748,7 +806,19 @@ X95 DWORD WINAPI x95_GetAdaptersInfo(PIP_ADAPTER_INFO pAdapterInfo, PULONG pOutB
 				lstrcpyA(a->GatewayList.IpMask.String, "255.255.255.255");
 				break;
 			}
-		lstrcpyA(a->DhcpServer.IpAddress.String, "0.0.0.0");
+		{
+			k95_lease l;
+			if (dhcp_lease(a->Address, a->AddressLength, &l))
+			{
+				a->DhcpEnabled = TRUE;
+				ip_string(l.server, a->DhcpServer.IpAddress.String);
+				lstrcpyA(a->DhcpServer.IpMask.String, "255.255.255.255");
+				a->LeaseObtained = l.obtained;
+				a->LeaseExpires = l.expires;
+			}
+			else
+				lstrcpyA(a->DhcpServer.IpAddress.String, "0.0.0.0");
+		}
 		lstrcpyA(a->PrimaryWinsServer.IpAddress.String, "0.0.0.0");
 		lstrcpyA(a->SecondaryWinsServer.IpAddress.String, "0.0.0.0");
 	}

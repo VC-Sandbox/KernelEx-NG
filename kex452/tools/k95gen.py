@@ -20,7 +20,7 @@ out (the program then reports it missing, as before)."""
 import sys, os, re, struct, subprocess
 
 LLVM = os.environ.get('LLVM', '/home/claude/tc/llvm-mingw-20250114-msvcrt-ubuntu-20.04-x86_64')
-DLLS = ['KERNEL32', 'USER32', 'GDI32', 'ADVAPI32', 'SHELL32', 'COMCTL32', 'COMDLG32', 'IMM32', 'RASAPI32', 'SHLWAPI']
+DLLS = ['KERNEL32', 'USER32', 'GDI32', 'ADVAPI32', 'SHELL32', 'COMCTL32', 'COMDLG32', 'IMM32', 'RASAPI32', 'SHLWAPI', 'NTDLL']
 
 def pe_exports(path):
     d = open(path, 'rb').read(); o = struct.unpack_from('<I', d, 60)[0]; opt = o + 24

@@ -781,6 +781,23 @@ static const apilib_named_api k95_shlwapi_named_apis[] =
 	DECL_API("wvnsprintfW", k95sym_wvnsprintfW),
 };
 
+extern "C" void k95sym_NtCreateFile(void) __asm__("_k95_NtCreateFile@44");
+extern "C" void k95sym_NtInitiatePowerAction(void) __asm__("_k95_NtInitiatePowerAction@16");
+extern "C" void k95sym_NtPowerInformation(void) __asm__("_k95_NtPowerInformation@20");
+extern "C" void k95sym_NtRequestWakeupLatency(void) __asm__("_k95_NtRequestWakeupLatency@4");
+extern "C" void k95sym_NtSetSystemPowerState(void) __asm__("_k95_NtSetSystemPowerState@12");
+extern "C" void k95sym_RtlNtStatusToDosError(void) __asm__("_k95_RtlNtStatusToDosError@4");
+
+static const apilib_named_api k95_ntdll_named_apis[] =
+{
+	DECL_API("NtCreateFile", k95sym_NtCreateFile),
+	DECL_API("NtInitiatePowerAction", k95sym_NtInitiatePowerAction),
+	DECL_API("NtPowerInformation", k95sym_NtPowerInformation),
+	DECL_API("NtRequestWakeupLatency", k95sym_NtRequestWakeupLatency),
+	DECL_API("NtSetSystemPowerState", k95sym_NtSetSystemPowerState),
+	DECL_API("RtlNtStatusToDosError", k95sym_RtlNtStatusToDosError),
+};
+
 static const apilib_unnamed_api k95_no_ordinal_apis[] = { { 0, 0 } };
 
 /* the tables, terminated by an empty entry; fill_apitable() appends them on Windows 95 */
@@ -796,6 +813,7 @@ extern "C" const apilib_api_table k95_api_tables[] =
 	{ "IMM32.DLL", k95_imm32_named_apis, sizeof(k95_imm32_named_apis) / sizeof(apilib_named_api), k95_no_ordinal_apis, 0 },
 	{ "RASAPI32.DLL", k95_rasapi32_named_apis, sizeof(k95_rasapi32_named_apis) / sizeof(apilib_named_api), k95_no_ordinal_apis, 0 },
 	{ "SHLWAPI.DLL", k95_shlwapi_named_apis, sizeof(k95_shlwapi_named_apis) / sizeof(apilib_named_api), k95_no_ordinal_apis, 0 },
+	{ "NTDLL.DLL", k95_ntdll_named_apis, sizeof(k95_ntdll_named_apis) / sizeof(apilib_named_api), k95_no_ordinal_apis, 0 },
 	{ NULL, NULL, 0, NULL, 0 }
 };
 
@@ -1087,4 +1105,12 @@ extern "C" const apilib_api_table k95_api_tables[] =
  *   SHLWAPI.wnsprintfW: k95/*.c
  *   SHLWAPI.wvnsprintfA: k95/*.c
  *   SHLWAPI.wvnsprintfW: k95/*.c
+ *   NTDLL.IoUnregisterDeviceInterface: left out (no argument count)
+ *   NTDLL.NtCreateFile: k95/*.c
+ *   NTDLL.NtGetDevnodeFromFileHandle: left out (no argument count)
+ *   NTDLL.NtInitiatePowerAction: k95/*.c
+ *   NTDLL.NtPowerInformation: k95/*.c
+ *   NTDLL.NtRequestWakeupLatency: k95/*.c
+ *   NTDLL.NtSetSystemPowerState: k95/*.c
+ *   NTDLL.RtlNtStatusToDosError: k95/*.c
  */
