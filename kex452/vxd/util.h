@@ -53,6 +53,21 @@ EXTERNC struct VxD_Desc_Block name##_DDB = \
 
 
 
+#ifdef __WATCOMC__
+/* watcom port: same service call; Watcom has no "return value left in EAX" functions, so this is naked */
+static bool __declspec(naked) __cdecl Hook_Device_Service(ULONG service, ULONG hookproc)
+{
+	_asm push esi
+	_asm mov  eax, [esp+8]
+	_asm mov  esi, [esp+12]
+	VMMCall(Hook_Device_Service)
+	_asm setnc al
+	_asm movzx eax, al
+	_asm pop esi
+	_asm ret
+}
+#else
+
 #pragma warning (disable:4035)		// turn off no return code warning
 
 static inline
@@ -68,5 +83,7 @@ bool Hook_Device_Service(ULONG service, ULONG hookproc)
 }
 
 #pragma warning (default:4035)		// turn on no return code warning
+
+#endif /* __WATCOMC__ */
 
 #endif

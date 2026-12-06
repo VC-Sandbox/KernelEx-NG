@@ -36,6 +36,12 @@ extern "C" {
 #include "patch_kernel32.h"
 #include "patch_ifsmgr.h"
 #include "interface.h"
+#ifdef __WATCOMC__
+#include "kexseh_w.h" /* watcom port: SEH frames for __try/__except */
+#define KEX_SEH_VOLATILE volatile /* written inside __try, read after a fault */
+#else
+#define KEX_SEH_VOLATILE
+#endif
 
 #define V_MAJOR		1
 #define V_MINOR		0
@@ -149,8 +155,8 @@ BOOL _stdcall VKernelEx_Begin_PM_App(HVM hVM)
 {
 	WORD version;
 	void* k32ptr;
-	void* backup = NULL;
-	bool allOK = false;
+	void* KEX_SEH_VOLATILE backup = NULL;
+	KEX_SEH_VOLATILE bool allOK = false;
 
 	if (!Test_Sys_VM_Handle(hVM))
 		return TRUE;
@@ -164,7 +170,7 @@ BOOL _stdcall VKernelEx_Begin_PM_App(HVM hVM)
 
 	__try
 	{
-		WORD sign = 0;
+		KEX_SEH_VOLATILE WORD sign = 0;
 
 		__try
 		{

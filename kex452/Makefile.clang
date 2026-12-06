@@ -166,7 +166,7 @@ seh-check:
 	  if [ -n "$$bad" ]; then echo "seh-check: __try without kexseh.h in: $$bad"; exit 1; fi; echo "seh-check: OK"
 
 DLLS = $(OUT)/KernelEx.dll $(OUT)/kexbases.dll $(OUT)/kexbasen.dll
-all: $(DLLS) sse-check seh-check
+all: $(DLLS) $(OUT)/VKrnlEx.vxd sse-check seh-check
 clean:
 	rm -rf $(OUT)
 .PHONY: all clean sse-check asm-import-check seh-check
@@ -174,3 +174,29 @@ clean:
 
 # header dependencies
 -include $(shell find $(OUT)/obj -name "*.d" 2>/dev/null)
+
+# ---------------------------------------------------------------- VKrnlEx.vxd (Open Watcom)
+# The VC6 build used the Windows 98 DDK. Here: Open Watcom C++ with own stand-ins for the DDK headers in
+# vxd/watcom (on the MIT-licensed vmm.h), wlink for the LE format, and fixlink (MIT, ../new_stubs/vxd_alias) to
+# correct wlink's VxD paging/flags - the same toolchain as KEXALIAS.VXD.
+WATCOM  ?= /home/claude/ow
+WPP     = PATH=$(WATCOM)/binl64:$$PATH WATCOM=$(WATCOM) INCLUDE=$(WATCOM)/h:$(WATCOM)/h/nt $(WATCOM)/binl64/wpp386
+WCC     = PATH=$(WATCOM)/binl64:$$PATH WATCOM=$(WATCOM) INCLUDE=$(WATCOM)/h:$(WATCOM)/h/nt $(WATCOM)/binl64/wcc386
+WFLAGS  = -q -zq -s -zls -mf -5s -oeatxhn -DNDEBUG -i=watcom -i=.
+VXD_CPP = vxdmain patch patch_kernel32 patch_ifsmgr pemanip
+VXD_OBJ = $(addprefix $(OUT)/vxd/,$(addsuffix .obj,$(VXD_CPP)) vxdrt.obj)
+FIXLINK = $(OUT)/fixlink.bin
+
+$(OUT)/vxd/%.obj: vxd/%.cpp
+	@mkdir -p $(dir $@); cd vxd && $(WPP) $(WFLAGS) -fo=$(abspath $@) $(notdir $<)
+$(OUT)/vxd/vxdrt.obj: vxd/watcom/vxdrt.c
+	@mkdir -p $(dir $@); cd vxd && $(WCC) $(WFLAGS) -fo=$(abspath $@) watcom/vxdrt.c
+$(FIXLINK): ../new_stubs/vxd_alias/fixlink.c
+	@mkdir -p $(OUT); gcc -O2 $< -o $@
+
+$(OUT)/VKrnlEx.vxd: $(VXD_OBJ) vxd/watcom/vkrnlex.lnk $(FIXLINK)
+	cd $(OUT)/vxd && PATH=$(WATCOM)/binl64:$$PATH WATCOM=$(WATCOM) $(WATCOM)/binl64/wlink op quiet @$(abspath vxd/watcom/vkrnlex.lnk)
+	$(FIXLINK) -vxd32 $(OUT)/vxd/VKrnlEx.vxd && cp $(OUT)/vxd/VKrnlEx.vxd $@
+
+vxd: $(OUT)/VKrnlEx.vxd
+.PHONY: vxd

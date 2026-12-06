@@ -1,0 +1,18 @@
+# wlink script for VKrnlEx.vxd (Open Watcom port; run from the object folder - see Makefile.clang, target vxd)
+system win_vxd dynamic
+option map=VKrnlEx.map
+option nodefaultlibs
+name VKrnlEx.vxd
+file vxdmain.obj
+file patch.obj
+file patch_kernel32.obj
+file patch_ifsmgr.obj
+file pemanip.obj
+file vxdrt.obj
+# like the VC6 .def: every segment locked in memory
+segment '_TEXT'  PRELOAD NONDISCARDABLE
+segment '_DATA'  PRELOAD NONDISCARDABLE
+segment 'CONST'  PRELOAD NONDISCARDABLE
+segment 'CONST2' PRELOAD NONDISCARDABLE
+segment '_BSS'   PRELOAD NONDISCARDABLE
+export VKRNLEX_DDB.1
