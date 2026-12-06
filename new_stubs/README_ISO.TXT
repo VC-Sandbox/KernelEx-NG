@@ -62,7 +62,8 @@ Build history (most recent first)
     .NET 4.0. Upgrading 4.0 to 4.8 used to delete it (no .NET program started any more); KEXSETUP now registers it as
     a shared system file, so it stays. Order on a clean Windows 98 SE: MSXML 3 (Internet Explorer 6 SP1), .NET 3.5 SP1
     (brings WIC) or WIC_x86_enu.exe, then .NET 4.0, then .NET 4.8. RSA keys of 1024 bits and more need Microsoft's
-    128-bit crypto providers (Internet Explorer 6).
+    128-bit crypto providers (Internet Explorer 6). WinForms on .NET 4.x now uses Microsoft's GDI+ that the .NET 3.5 SP1
+    setup installs (in its .NET 2.0 folder) instead of KernelEx-NG's small one - install .NET 3.5 SP1 first.
 
   Build 152 (2026-12-06): .NET Framework 3.5 SP1 installs completely on a clean Windows 98 SE, including the
     Windows Imaging Component, which its setup installs with Windows XP's hotfix installer (WPF can now save and render

@@ -164,10 +164,47 @@ static void note_runtime_load(const char *name, DWORD flags)
     kex_crashlog_arm(); kex_veh_ensure();
     kex_crashnote("CLR: runtime loaded by a native host - handled as a .NET process from now on (flags, -, -, -)", flags, 0, 0, 0);
 }
+/* build 153: Microsoft's GDI+ when one is installed. KEXSETUP puts a small GDI+ of ours (stubs/gdiplus.c: PNG/BMP for
+ * WiX Burn's setup UI) into SYSTEM where Windows 98 has none. The .NET 2.0 part of the .NET 3.5 SP1 setup installs
+ * Microsoft's own GDI+ only into its Framework folder (v2.0.50727\gdiplus.dll) and .NET 2.0 loads it from there, but
+ * .NET 4.x's System.Drawing loads "gdiplus.dll" from the system path - our small one: WinForms on 4.0/4.8 failed
+ * (measured 2026-12-06: WINFORMS 2/2 fail on 4.x, 2/2 pass on 3.5 with the same machine's files). A load of
+ * gdiplus.dll by name (or from SYSTEM) by a modern program now gets that Microsoft GDI+ when SYSTEM\gdiplus.dll is
+ * our stub. Static imports keep our stub (the 98 loader resolves them), as does every program without such a file. */
+static BOOL file_has_marker(const char *path, const char *mark)
+{
+    char buf[4096]; DWORD got = 0, i, n = lstrlenA(mark);
+    HANDLE f = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    if (f == INVALID_HANDLE_VALUE) return FALSE;
+    ReadFile(f, buf, sizeof(buf), &got, NULL); CloseHandle(f);
+    for (i = 0; i + n <= got; i++) { DWORD k; for (k = 0; k < n && buf[i + k] == mark[k]; k++) ; if (k == n) return TRUE; }
+    return FALSE;
+}
+static LPCSTR gdiplus_pick(LPCSTR name, char *out)
+{
+    char sys[MAX_PATH], stub[MAX_PATH], dir[MAX_PATH]; const char *b = name, *p; int n;
+    if (!name) return name;
+    for (p = name; *p; p++) if (*p == '\\' || *p == '/') b = p + 1;
+    if (lstrcmpiA(b, "gdiplus.dll") && lstrcmpiA(b, "gdiplus")) return name;
+    n = (int)GetSystemDirectoryA(sys, MAX_PATH);
+    if (n <= 0 || n >= MAX_PATH - 16) return name;
+    if (b != name && (b - name - 1 != n || CompareStringA(0x409, NORM_IGNORECASE, name, n, sys, n) != CSTR_EQUAL)) return name;   /* another folder: the program's own */
+    lstrcpyA(stub, sys); lstrcatA(stub, "\\gdiplus.dll");
+    if (!file_has_marker(stub, ".buildid")) return name;          /* not our stub (Microsoft's GDI+ or none) */
+    n = (int)GetWindowsDirectoryA(dir, MAX_PATH);
+    if (n <= 0 || n >= MAX_PATH - 48) return name;
+    lstrcpyA(out, dir); lstrcatA(out, "\\Microsoft.NET\\Framework\\v2.0.50727\\gdiplus.dll");
+    if (GetFileAttributesA(out) == INVALID_FILE_ATTRIBUTES || file_has_marker(out, ".buildid")) return name;
+    {   static LONG once; void kex_crashnote(const char *what, DWORD a, DWORD b, DWORD c, DWORD d);
+        if (!InterlockedExchange(&once, 1)) kex_crashnote("gdiplus.dll: Microsoft's GDI+ from the .NET 2.0 folder instead of KernelEx-NG's small one (-, -, -, -)", 0, 0, 0, 0); }
+    return out;
+}
+
 HMODULE KEXAPI kex_LoadLibraryExA(LPCSTR name, HANDLE file, DWORD flags)
 {
-    HMODULE h; char lk[MAX_PATH];
+    HMODULE h; char lk[MAX_PATH], gp[MAX_PATH];
     {   LPCSTR kex_link_path_if_dir(LPCSTR in, char *buf); name = kex_link_path_if_dir(name, lk); }   /* build 149: link_ext.c */
+    name = gdiplus_pick(name, gp);                                /* build 153 */
     kex_trace(name ? name : "LoadLibraryExA(null)", flags, 0, 0, 0);
     if ((h = kex_climg_load(name, flags))) return h;          /* .NET assembly, DONT_RESOLVE_DLL_REFERENCES: no entry point */
     note_runtime_load(name, flags);
@@ -183,7 +220,8 @@ HMODULE KEXAPI kex_LoadLibraryExA(LPCSTR name, HANDLE file, DWORD flags)
 
 HMODULE KEXAPI kex_LoadLibraryA(LPCSTR name)
 {
-    HMODULE h;
+    HMODULE h; char gp[MAX_PATH];
+    name = gdiplus_pick(name, gp);                                /* build 153 */
     kex_trace(name ? name : "LoadLibraryA(null)", 0, 0, 0, 0);
     note_runtime_load(name, 0);
     kex_tls_before_load();

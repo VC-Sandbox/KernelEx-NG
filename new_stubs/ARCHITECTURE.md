@@ -479,6 +479,13 @@ upgrade keeps mscoree.dll; 4.8 suite CORE20 24/1 (RSA), NET35 10, NET40 13, WF 3
 Microsoft's gdiplus.dll). .NET 4.8 needs .NET 4.0 installed first (it brings the shim Windows 7 has built in).
 RSA 1024: Windows 98 SE's export-restricted Base provider refuses exchange keys above 512 bits (NTE_BAD_FLAGS); the
 128-bit providers come with Internet Explorer 6 - a Microsoft prerequisite, not emulated.
+GDI+ for .NET 4.x WinForms (loader_ext.c gdiplus_pick): .NET 2.0 (part of the 3.5 SP1 setup) installs Microsoft's GDI+
+only into Framework\v2.0.50727 and loads it from there; .NET 4.x's System.Drawing loads "gdiplus.dll" from the system
+path, where KEXSETUP put our small GDI+ (stubs/gdiplus.c, for WiX Burn). A modern program's LoadLibrary(Ex) of
+gdiplus.dll by name or from SYSTEM now gets that Microsoft GDI+ when SYSTEM\gdiplus.dll is our stub (".buildid"); static
+imports keep the stub. WINFORMS on 4.8: 0/2 -> 2/2; on 3.5 unchanged 2/2.
+Clean-machine order 3.5 SP1 -> MSXML 3 -> 4.0 -> 4.8 (+WIC by the 3.5 setup): every suite passes on 4.0 and 4.8 except
+CORE20's RSA case; mscoree.dll count 2 after the upgrade (.NET 2.0 holds one). kextest 849/0.
 
 ## Build 152 - .NET Framework 3.5 SP1 complete on a clean Windows 98 SE (WIC, XPS, the XP hotfix engine)
 
