@@ -477,7 +477,16 @@ DWORD kex_stack_usable_base(DWORD alloc)
     if (here < alloc || here >= (DWORD)(ULONG_PTR)tib->StackBase || (DWORD)(ULONG_PTR)tib->StackBase - alloc <= KEX_STACK_DEAD * 2) return alloc;
     /* the region must BE this thread's stack (the EXE image below the stack also passes the range test) */
     if (!VirtualQuery(&me, &me, sizeof(me)) || (DWORD)(ULONG_PTR)me.AllocationBase != alloc) return alloc;
-    return alloc + KEX_STACK_DEAD;
+    /* build 154: never less than 1 MB when the region holds 1 MB. Mozilla's GetWindowsStackSize also checks
+     * MOZ_RELEASE_ASSERT(stackSize >= 1 MB) - NT's smallest default stack. Mypal 29 reserves exactly 1 MB; Windows 98
+     * makes that region 0x110000, and the usable start left 0xFE000: Mypal stopped at start ("Couldn't load XPCOM",
+     * then "exception 03H in module XUL.DLL" - the assert at XUL+4bdff3, the text MOZ_RELEASE_ASSERT(stackSize >= ...)
+     * at ECX; measured 2026-12-06, builds 150-153). Reported from StackBase - 1 MB, Mozilla's JS limit (base + 40 KB)
+     * still ends 0x8000 above the last usable byte; a larger stack (Pale Moon 35) keeps the full correction. */
+    {   DWORD top = (DWORD)(ULONG_PTR)tib->StackBase, ub = alloc + KEX_STACK_DEAD;
+        if (top - ub < 0x100000UL && top - alloc >= 0x100000UL) ub = top - 0x100000UL;
+        return ub;
+    }
 }
 static void stack_usable(LPCVOID a, PMEMORY_BASIC_INFORMATION m)
 {
