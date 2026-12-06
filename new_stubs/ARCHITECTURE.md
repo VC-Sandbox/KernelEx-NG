@@ -467,6 +467,83 @@ fmap.cs, d3dnet.cs + d3dp.c (Direct3D 9 from .NET vs a Windows 98 program).
 Results: WPFSTEP 13/14, WPF 4/5 (window with animation/binding, XAML, layout, fonts), XPS 3/4, CORE20 25/25, WCF 6/6.
 Open: WindowsCodecs (WIC) for RenderTargetBitmap/encoders; LocalPrintServer "parameter is incorrect"; WF.
 
+## Build 152 - .NET Framework 3.5 SP1 complete on a clean Windows 98 SE (WIC, XPS, the XP hotfix engine)
+
+The .NET 3.5 SP1 offline setup now runs to the end on a machine with nothing but Windows 98 SE + KernelEx-NG, and its
+Windows XP hotfix packages (Windows Imaging Component, XPS Essentials Pack: update.exe 6.3) install. Each cause below was
+found with update.exe /log, KEXDBG and probes, in the order the setup hit them.
+
+- **Setup start / 3.0 SP2 / ServiceModelReg.** `*\DOTNETFX35*.EXE` = WINXPSP3 (extraction "Unable to find a volume");
+  merged MSI3 patch packages (`_kx98p.msi`) get the same XP launch/component/service-config fixes as the base package
+  (msicompat_ext.c); psapi pid_of uses kex_process_id (Windows 98 has no GetProcessId: "the handle is invalid").
+- **NTDLL for the hotfix engine (ntupd_ext.c).** RtlFreeAnsiString, RtlCharToInteger, RtlTimeToTimeFields,
+  RtlDosPathNameToNtPathName_U, RtlRaiseStatus, LdrUnloadDll, LdrFindResource_U, LdrAccessResource, NtWriteVirtualMemory,
+  NtYieldExecution, NtOpenSection, NtSetSystemInformation, the security-descriptor/ACL/ACE helpers, Zw* aliases,
+  IMAGEHLP EnumerateLoadedModules64; RtlUnicodeStringToAnsiString with AllocateDestinationString (Windows 98's NTDLL
+  executes an int 3 there); SystemTimeOfDayInformation accepts XP's 32-byte form (NT copies what the caller asks for).
+  userenv: CreateLinkFileA / DeleteLinkFileA / CreateLinkFileExA (ordinals 119/121/138).
+- **NTDLL facade vs. MSLU.** With LdrUnloadDll exported, unicows.dll (used by KernelEx's kexbasen) took Windows 98 for NT
+  and recursed through kexnt's CreateProcessW (stack overflow on every CreateProcess from an NT program). Windows 98's
+  and KernelEx's own components (subsystem < 5, loaded from SYSTEM or the KernelEx folder) now get Windows 98's NTDLL
+  from GetModuleHandle/GetProcAddress, exactly as before the facade; program modules - also 9x-built ones such as the
+  .NET 2.0 runtime, which resolves WPF's NTDLL P/Invokes - get the facade (ntfacade_ext.c caller_9x, knowndll_ext.c).
+- **SETUPAPI private functions of XP (setupapi_ext.c).** update.exe takes pSetupStringTable* (Unicode string table with
+  extra data), pSetupGet/SetGlobalFlags, pSetupGetRealSystemTime, pSetupGetFileTitle, pSetupVerifyCatalogFile,
+  pSetupInstallCatalog and SetupVerifyInfFileW by GetProcAddress; without the string table: "InitializeCustomStringTable:
+  Failed" (error 8). pSetupInstallCatalog adds the catalog to Windows 98's own catalog database through
+  CryptCATAdminAddCatalog (driver subsystem), as NT does.
+- **WINTRUST catalog API (wintrust_ext.c).** NT exports CryptCAT* from wintrust.dll; Windows 98 has them in MSCAT32.DLL.
+  The WINTRUST names call 98's MSCAT32 (replacing the earlier always-failing stubs); CryptCATAdminRemoveCatalog (absent
+  on 98) deletes the catalog file. update.exe then verifies update.inf against the package catalog with 98's
+  WinVerifyTrust ("ValidateSingleFileSignature Failed" before).
+- **What update.exe reads about the system.** HKLM\...\Windows NT\CurrentVersion "CurrentType" = "Uniprocessor Free"
+  (checked/free check), and two data-only DLLs of ours in SYSTEM (ntdata/): PIDGEN.DLL with a "BINK" resource (edition:
+  standard), HAL.DLL with only a version resource (InternalName hal.dll). KEXSETUP adds each only where missing and
+  removes it with /u only if unchanged. No code, no Microsoft data; Windows 98 references neither file.
+- **VerQueryValueA on a raw UTF-16 version resource (filever_ext.c).** update.exe maps hal.dll, FindResourceA(view|1),
+  copies the block to 1.5x its size and calls VerQueryValueA; NT reads such blocks and puts ANSI strings in the upper
+  part, Windows 98 does not. Windows 98's function runs first; only if it fails on a UTF-16 block is the value read
+  here (probes/halver.c).
+- **Which packages the .NET 3.5 setup runs.** It skips WIC when [winsys]windowscodecs.dll is at least 6.0.5840.16388
+  and the XPS Essentials Pack when prntvpt.dll is at least 6.1.2600.5635 (baseline.dat DetectFile). Our WIC stub (for
+  Firefox's import and the .NET 4.0 check, which wants 16387) said 16388, so the real WIC was never installed; it now
+  says 16387 and the WIC package replaces it. The prntvpt stub keeps its version on purpose: the XPS Essentials Pack
+  updates Windows XP's print spooler and installs a print driver, which must not touch Windows 98's printing.
+- **The kexnt gate follows inherited profiles (gate_ext.c).** KernelEx gives a program without a rule its parent's
+  configuration (core/resolver.cpp); the gate looked only at the program's own rule, so the WIC package started by the
+  .NET setup ran update.exe with XP version answers but without kexnt ("InitializeCustomStringTable: Failed", and once a
+  stack overflow through MSLU). The gate now walks the ancestors to the first one with a rule (LDR_NO_INHERIT respected).
+  Windows 98's own programs (Windows and SYSTEM folders: regsvr32, rundll32, msiexec ...) stay 9x programs.
+- **NTDLL view for MSLU only; NtSetSystemInformation hidden from GetProcAddress (ntfacade_ext.c).** Windows 98's NTDLL
+  is given only to unicows.dll (a wider first rule also caught KernelEx-NG's own subsystem-4 api-ms/stub DLLs in SYSTEM).
+  NtSetSystemInformation stays importable (update.exe) but GetProcAddress answers "not found" as on Windows 98:
+  clr.dll 4.0 takes the lookup as its sign of an XP-class NTDLL and then tests the loader lock through [TEB+30h] as plain
+  memory - on Windows 98 the process database - and stopped with fatal error 80131506 (WPF on .NET 4.0, every ngen
+  worker). Found by bisecting the new exports (WPF 4.0 suite 5/5 with build 151, crash after, 5/5 with the fix).
+- **Renaming a loaded DLL's file (sharedel_ext.c).** NT allows renaming a mapped image (not deleting it); Windows 98
+  locks the file. .NET 4.0's ngen worker loads the native image it wrote and then moves it into the cache (error 5 ->
+  the image was never stored). MoveFile of such a file copies it and deletes the old name once the module is freed -
+  ONLY for files the process itself created for writing: a first version also took the in-use SYSTEM\mscoree.dll that the
+  .NET 4.8 setup "renames" to replace it, and its later delete removed the NEW mscoree.dll (no .NET program started,
+  1157). Every other loaded file keeps Windows 98's error and installers use replace-at-restart as before.
+  Open: the stored 4.0 mscorlib.ni.dll then fails to load (1157), the runtime falls back to IL code (speed only).
+- **.NET 4.0 prerequisites, as on Windows XP:** MSXML 3 (the 4.0 Setup.exe creates DOMDocument30 and quits after its
+  splash screen without it; IE 6 SP1 or MSXML 3.0 SP7) and a real WIC (the 4.0 MSI's AppSearch needs windowscodecs.dll
+  above 6.0.5840.16387, exclusive - our stub cannot satisfy both this and the 3.5 setup's 16388 test, see above).
+- **Test harness note (not KernelEx):** the long "random" VM freezes were the guest turning the monitor off after 15
+  idle minutes; QEMU's VGA BIOS faults on the VESA DPMS call (fatal exception 06 at C000:8008, blue screen invisible).
+- **KEXSETUP:** `*\WIC_X86*.EXE` = WINXPSP3 (the standalone WIC package for .NET 4.x users); KEXDBG: KEXDBG_CHILD=1
+  also debugs child processes (a wrapper that runs the real installer).
+Results (clean Windows 98 SE + this CD, .NET 3.5 SP1 offline setup /q, no hand-made rules): setup exit 0 with WIC
+installed by the setup itself; CORE20 24/1 (RSA needs the Enhanced CSP), NET35 10/0, WF 3/0, WCF 6/0, WPF 5/0 (with
+RenderTargetBitmap -> PNG), XPS 4/0, WinForms 2/0.
+.NET 4.0 on a clean machine (+ MSXML 3 + WIC): setup exit 0, no error dialogs; CORE20 24/1, NET35 10, NET40 13, WF 3,
+WCF 6, WPF 5, XPS 4, WinForms 0/2 (needs Microsoft's gdiplus.dll). kextest 849/0.
+OPEN: upgrading 4.0 -> 4.8 in place: the 4.8 setup exits 0 (Release 528049), but SYSTEM\mscoree.dll is in use during
+the upgrade ("Info 1603 ... being held in use"), the replacement scheduled for the restart never happens and the old
+file is gone - no .NET program starts (1157). Not yet known whether earlier builds behave the same (4.8 was only ever
+tested as a direct install).
+
 ## Build 151 - XP SP3 profile independent of its list position
 
 KernelEx builds configurations in [ApiConfigurations] order and an "inherit" must name one built earlier

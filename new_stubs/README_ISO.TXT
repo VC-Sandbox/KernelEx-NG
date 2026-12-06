@@ -57,6 +57,21 @@ Explorer crash diagnosis (EXPLDBG) - independent of KernelEx-NG
   c) The log is appended after each crash. Run EXPLDBG.BAT again after each Windows start.
 
 Build history (most recent first)
+  Build 152 (2026-12-06): .NET Framework 3.5 SP1 installs completely on a clean Windows 98 SE, including the
+    Windows Imaging Component, which its setup installs with Windows XP's hotfix installer (WPF can now save and render
+    images). For that installer KernelEx-NG adds Windows XP's catalog, string-table and version functions, publishes
+    Windows 98's own catalog functions under their NT names, and KEXSETUP adds two small data-only files to SYSTEM
+    (PIDGEN.DLL, HAL.DLL: no code, only the edition / version data the installer reads) and the registry value
+    Windows NT\CurrentVersion\CurrentType. The XPS Essentials Pack (an update of Windows XP's print spooler) is still
+    skipped on purpose. Also fixed: .NET 3.0 SP2 service registration ("the handle is invalid"), the .NET 3.5 package
+    extraction, process start from programs that use Microsoft's Layer for Unicode, WPF on .NET 4.0, and the .NET 4.0
+    native image generator (it crashed over and over during the 4.0 setup).
+    .NET Framework 4.0 needs, as on Windows XP, MSXML 3 (Internet Explorer 6 SP1 or Microsoft's MSXML 3.0 SP7;
+    without it the 4.0 setup closes right after its splash screen) and the Windows Imaging Component (comes with the
+    .NET 3.5 SP1 setup, or run Microsoft's WIC_x86_enu.exe, which now installs on Windows 98).
+    Known problem: installing .NET 4.8 OVER an installed .NET 4.0 leaves Windows\System without mscoree.dll (no .NET
+    program starts). Install .NET 4.8 on its own instead of upgrading 4.0 until this is fixed.
+
   Build 151 (2026-12-05): fixes build 150's "Windows XP SP3" profile. Build 150 listed it above "Windows XP SP2",
     but KernelEx builds its profiles in list order and XP SP3 was based on XP SP2, so the XP SP3 profile failed to
     load (the .NET 4.0 setup could not start its Setup.exe). XP SP3 now carries XP SP2's settings itself.
