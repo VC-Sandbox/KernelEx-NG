@@ -64,10 +64,58 @@ static void do_cpuid(unsigned int _eax, unsigned int *p)
 #endif
 }
 
+/* CPUID exists when the EFLAGS ID bit (21) can be changed - not on 386s and most 486s */
+static int has_cpuid(void)
+{
+	unsigned int before, after;
+#if defined(__GNUC__) && !defined(__clang__)
+	__asm__("pushfl\n\tpopl %%eax\n\tmovl %%eax, %%ecx\n\txorl $0x200000, %%eax\n\tpushl %%eax\n\tpopfl\n\t"
+			"pushfl\n\tpopl %%eax\n\tpushl %%ecx\n\tpopfl"
+			: "=a" (after), "=c" (before));
+#else
+	__asm {
+		pushfd
+		pop eax
+		mov ecx, eax
+		xor eax, 0x200000
+		push eax
+		popfd
+		pushfd
+		pop eax
+		push ecx
+		popfd
+		mov after, eax
+		mov before, ecx
+	}
+#endif
+	return ((before ^ after) & 0x200000) != 0;
+}
+
+/* the machine status word's EM bit: no FPU, Windows emulates it (SMSW is allowed in ring 3) */
+static int fpu_emulated(void)
+{
+	unsigned short msw;
+#if defined(__GNUC__) && !defined(__clang__)
+	__asm__("smsw %0" : "=r" (msw));
+#else
+	__asm {
+		smsw ax
+		mov msw, ax
+	}
+#endif
+	return (msw & 4) != 0;
+}
+
 void get_cpuinfo()
 {
 	unsigned int regs[4], regs2[4];
 
+	if (!has_cpuid())
+	{
+		/* a CPU without CPUID has none of the other features */
+		PF[PF_FLOATING_POINT_EMULATED] = fpu_emulated();
+		return;
+	}
 	do_cpuid(0x00000000, regs);  /* get standard cpuid level and vendor name */
 	if (regs[0]>=0x00000001)   /* Check for supported cpuid version */
 	{

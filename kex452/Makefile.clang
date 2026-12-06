@@ -156,9 +156,19 @@ $(OUT)/kexbasen.dll: $(KEXBASEN_OBJ) $(OUT)/obj/apilibs/kexbasen/kexbasen.res.o 
 	  -lcomdlg32 -ladvapi32 -lshlwapi $(OUT)/libshell32ord.a -lshell32 -lrpcrt4 -lwinmm -lws2_32 -lkernel32 $(MINGWEX) $(LIBGCC)
 
 # ---------------------------------------------------------------- checks
-sse-check: $(DLLS)
-	@for f in $(OUT)/*.dll; do n=$$($(OBJDUMP) -d $$f | grep -cE '%xmm|mxcsr'); echo "$$f: $$n SSE instructions"; \
-	  [ $$n = 0 ] || exit 1; done
+sse-check: $(DLLS) aux95
+	@for f in $(OUT)/*.dll $(OUT)/aux95/*.dll; do n=$$($(OBJDUMP) -d $$f | grep -cE '%xmm|mxcsr'); \
+	  echo "$$f: $$n SSE instructions"; [ $$n = 0 ] || exit 1; done
+
+# KernelEx runs on every CPU Windows 9x runs on: nothing a 486 lacks (Pentium Pro CMOV/FCOMI/FUCOMI, Pentium
+# CMPXCHG8B/RDTSC, SYSENTER) may be in any binary - library code linked in from the toolchain included
+# (kexbasen's getaddrinfo once came from an import library built for i686)
+CPU_CHECK_RE = [[:space:]](cmov[a-z]+|fcomip?|fucomip?|cmpxchg8b|rdtsc|rdpmc|sysenter|sysexit)[[:space:]]
+cpu-check: $(DLLS) $(OUT)/VKrnlEx.vxd aux95
+	@for f in $(OUT)/*.dll $(OUT)/aux95/*.dll $(OUT)/VKrnlEx.vxd; do \
+	  n=$$($(OBJDUMP) -d $$f | grep -cE '$(CPU_CHECK_RE)'); echo "$$f: $$n non-486 instructions"; \
+	  [ $$n = 0 ] || { $(OBJDUMP) -d $$f | grep -E '$(CPU_CHECK_RE)' | head -5; exit 1; }; done
+.PHONY: cpu-check
 
 # clang port check: no __asm block may reach an imported function through a register (see common/asmimp.h)
 ASM_SRC = $(CORE_SRC) $(KEXBASES_SRC) $(KEXBASEN_SRC)   # all of them: asm also comes from macros in headers
@@ -201,7 +211,7 @@ $(OUT)/aux95/oleacc.dll: $(OUT)/obj/aux95/oleacc/oleacc.res.o
 aux95: $(AUX95_DLLS)
 .PHONY: aux95
 
-all: $(DLLS) $(OUT)/VKrnlEx.vxd aux95 sse-check seh-check vxd-check pe-check
+all: $(DLLS) $(OUT)/VKrnlEx.vxd aux95 sse-check cpu-check seh-check vxd-check pe-check
 clean:
 	rm -rf $(OUT)
 .PHONY: all clean sse-check asm-import-check seh-check

@@ -167,3 +167,12 @@ in SYSTEM as on 98.
 `make -f Makefile.clang OUT=out_e9 E9DEBUG=1 vxd` builds a VxD whose debug messages go to I/O port 0E9h
 (QEMU: `-chardev file,id=dbg,path=x.txt -device isa-debugcon,chardev=dbg,iobase=0xe9`). This is how the FS = 0
 boot failure was found.
+
+## CPUs
+
+KernelEx runs on every CPU Windows 9x runs on, 486 included. `make -f Makefile.clang` ends with `sse-check` and
+`cpu-check`: no binary may contain SSE or any instruction a 486 lacks (CMOV, FCOMI, CMPXCHG8B, RDTSC, SYSENTER),
+including library code the toolchain links in - kexbasen's getaddrinfo/getnameinfo fallback is KernelEx's own
+code for that reason (`verify/kaddr.c`: the same answers as the 4.5.2 release on Windows 98). kexbases checks the
+EFLAGS ID bit before using CPUID; a CPU without CPUID reports no optional features to IsProcessorFeaturePresent,
+only a missing FPU (from the EM bit).
