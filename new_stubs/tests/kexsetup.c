@@ -618,6 +618,35 @@ static void nt_curtype(BOOL add)
     RegCloseKey(k);
 }
 
+/* build 153: SYSTEM\MSCOREE.DLL counted as a shared system file. On Windows 7 and later the .NET 4 shim mscoree.dll belongs
+ * to Windows and no .NET package installs or removes it; on Windows 98 it comes from the .NET 4.0 package (its XP code
+ * path). Upgrading 4.0 to 4.8 (whose setup runs with a Windows 7 profile) removes the 4.0 packages and with them
+ * SYSTEM\mscoree.dll, and 4.8 brings none: no .NET program started any more (error 1157; measured 2026-12-06, 4.8 MSI log:
+ * "mscoree.dll is being held in use", file gone after the restart). Windows Installer counts a file in
+ * HKLM\...\CurrentVersion\SharedDLLs when it already has an entry there, so with a count of 1 for the system a .NET
+ * removal lowers the count instead of deleting the file - the shim stays, as on NT. Written only when there is no entry;
+ * /u removes it only if it is still exactly that 1 (noted as KexNG "SharedMscoree"). */
+static void shared_mscoree(BOOL add)
+{
+    HKEY k, ng; char path[MAX_PATH]; DWORD v = 0, t = 0, n = sizeof(v), mine = 0, mt, mn = sizeof(mine);
+    join(path, g_sysdir, "MSCOREE.DLL");
+    if (RegCreateKeyA(HKEY_LOCAL_MACHINE, "Software\\Microsoft\\Windows\\CurrentVersion\\SharedDLLs", &k) != ERROR_SUCCESS) { ERR("cannot open SharedDLLs\n"); return; }
+    if (RegCreateKeyA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\KexNG", &ng) != ERROR_SUCCESS) { RegCloseKey(k); return; }
+    if (RegQueryValueExA(k, path, NULL, &t, (BYTE *)&v, &n) != ERROR_SUCCESS) t = 0;
+    if (RegQueryValueExA(ng, "SharedMscoree", NULL, &mt, (BYTE *)&mine, &mn) != ERROR_SUCCESS) mine = 0;
+    if (add && !t) {
+        v = 1;
+        if (RegSetValueExA(k, path, 0, REG_DWORD, (const BYTE *)&v, sizeof(v)) == ERROR_SUCCESS) {
+            mine = 1; RegSetValueExA(ng, "SharedMscoree", 0, REG_DWORD, (const BYTE *)&mine, sizeof(mine));
+            LOG("  registry: SharedDLLs %s = 1 (a system file, as on NT)\n", path);
+        } else ERR("cannot write SharedDLLs\n");
+    } else if (!add && mine) {
+        if (t == REG_DWORD && v == 1 && RegDeleteValueA(k, path) == ERROR_SUCCESS) LOG("  registry: SharedDLLs %s removed\n", path);
+        RegDeleteValueA(ng, "SharedMscoree");
+    }
+    RegCloseKey(ng); RegCloseKey(k);
+}
+
 /* build 152: SYSTEM\PIDGEN.DLL and SYSTEM\HAL.DLL, data-only DLLs of ours that the Windows XP hotfix engine reads
  * (the edition from PIDGEN's "BINK" resource, the HAL type from HAL's version InternalName; ntdata/dataonly.c).
  * Each is installed only where SYSTEM has no file of that name; removed by /u only if it is still exactly ours. */
@@ -1287,7 +1316,7 @@ int main(int argc, char **argv)
         join(path, g_kexdir, "KEXNT.DLL");
         install_file(src, path);
         if (g_err) goto done;                 /* don't point core.ini at a DLL that isn't there */
-        known_dll(TRUE); xul_rule(TRUE); wpf_software(TRUE); loader_boot(TRUE); nt_csd(TRUE); nt_curtype(TRUE); nls_casing(TRUE); nt_data_dll(TRUE, "PIDGEN.DLL"); nt_data_dll(TRUE, "HAL.DLL");
+        known_dll(TRUE); xul_rule(TRUE); wpf_software(TRUE); loader_boot(TRUE); nt_csd(TRUE); nt_curtype(TRUE); nls_casing(TRUE); nt_data_dll(TRUE, "PIDGEN.DLL"); nt_data_dll(TRUE, "HAL.DLL"); shared_mscoree(TRUE);
         read_old_list();
         apisets_install();
         stubs_install();
@@ -1376,7 +1405,7 @@ int main(int argc, char **argv)
         remove_file(path);
         join(path, g_kexdir, "KEXALIAS.VXD");
         if (GetFileAttributesA(path) != 0xFFFFFFFF) remove_file(path);
-        known_dll(FALSE); xul_rule(FALSE); wpf_software(FALSE); root_cert(FALSE); loader_boot(FALSE); nt_csd(FALSE); nt_curtype(FALSE); nls_casing(FALSE); nt_data_dll(FALSE, "PIDGEN.DLL"); nt_data_dll(FALSE, "HAL.DLL");
+        known_dll(FALSE); xul_rule(FALSE); wpf_software(FALSE); root_cert(FALSE); loader_boot(FALSE); nt_csd(FALSE); nt_curtype(FALSE); nls_casing(FALSE); nt_data_dll(FALSE, "PIDGEN.DLL"); nt_data_dll(FALSE, "HAL.DLL"); shared_mscoree(FALSE);
         audio_register(FALSE, NULL);
         join(path, g_sysdir, "KEXAUDIO.DLL");
         if (GetFileAttributesA(path) != 0xFFFFFFFF) remove_file(path);

@@ -57,6 +57,13 @@ Explorer crash diagnosis (EXPLDBG) - independent of KernelEx-NG
   c) The log is appended after each crash. Run EXPLDBG.BAT again after each Windows start.
 
 Build history (most recent first)
+  Build 153 (2026-12-06): .NET Framework 4.8 works on Windows 98 when .NET 4.0 is installed first. Windows 7 and later
+    have the .NET 4 start-up file mscoree.dll built in, so the 4.8 setup never installs it; on Windows 98 it comes with
+    .NET 4.0. Upgrading 4.0 to 4.8 used to delete it (no .NET program started any more); KEXSETUP now registers it as
+    a shared system file, so it stays. Order on a clean Windows 98 SE: MSXML 3 (Internet Explorer 6 SP1), .NET 3.5 SP1
+    (brings WIC) or WIC_x86_enu.exe, then .NET 4.0, then .NET 4.8. RSA keys of 1024 bits and more need Microsoft's
+    128-bit crypto providers (Internet Explorer 6).
+
   Build 152 (2026-12-06): .NET Framework 3.5 SP1 installs completely on a clean Windows 98 SE, including the
     Windows Imaging Component, which its setup installs with Windows XP's hotfix installer (WPF can now save and render
     images). For that installer KernelEx-NG adds Windows XP's catalog, string-table and version functions, publishes
@@ -69,8 +76,6 @@ Build history (most recent first)
     .NET Framework 4.0 needs, as on Windows XP, MSXML 3 (Internet Explorer 6 SP1 or Microsoft's MSXML 3.0 SP7;
     without it the 4.0 setup closes right after its splash screen) and the Windows Imaging Component (comes with the
     .NET 3.5 SP1 setup, or run Microsoft's WIC_x86_enu.exe, which now installs on Windows 98).
-    Known problem: installing .NET 4.8 OVER an installed .NET 4.0 leaves Windows\System without mscoree.dll (no .NET
-    program starts). Install .NET 4.8 on its own instead of upgrading 4.0 until this is fixed.
 
   Build 151 (2026-12-05): fixes build 150's "Windows XP SP3" profile. Build 150 listed it above "Windows XP SP2",
     but KernelEx builds its profiles in list order and XP SP3 was based on XP SP2, so the XP SP3 profile failed to

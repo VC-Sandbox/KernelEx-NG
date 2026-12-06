@@ -467,6 +467,19 @@ fmap.cs, d3dnet.cs + d3dp.c (Direct3D 9 from .NET vs a Windows 98 program).
 Results: WPFSTEP 13/14, WPF 4/5 (window with animation/binding, XAML, layout, fonts), XPS 3/4, CORE20 25/25, WCF 6/6.
 Open: WindowsCodecs (WIC) for RenderTargetBitmap/encoders; LocalPrintServer "parameter is incorrect"; WF.
 
+## Build 153 - .NET 4.8 keeps its mscoree.dll
+
+On Windows 7+ the .NET 4 shim SYSTEM32\mscoree.dll is part of Windows; the 4.8 setup (run with the Windows 7 profile)
+therefore never installs it. Measured on clean Windows 98 machines: 4.8 installed directly -> no mscoree.dll at all (csc
+and every .NET program: error 1157); 4.0 then 4.8 -> the 4.8 setup removes the 4.0 packages and with them mscoree.dll
+("Info 1603 ... mscoree.dll is being held in use"), nothing replaces it. KEXSETUP now gives SYSTEM\MSCOREE.DLL a
+SharedDLLs count of 1 (a system file, as on NT) when it has none; Windows Installer counts files that already have an
+entry, so 4.0's install raised it to 2 and the 4.0 removal lowered it back to 1 and kept the file. Result: 4.0 -> 4.8
+upgrade keeps mscoree.dll; 4.8 suite CORE20 24/1 (RSA), NET35 10, NET40 13, WF 3, WCF 6, WPF 5, XPS 4 (WinForms needs
+Microsoft's gdiplus.dll). .NET 4.8 needs .NET 4.0 installed first (it brings the shim Windows 7 has built in).
+RSA 1024: Windows 98 SE's export-restricted Base provider refuses exchange keys above 512 bits (NTE_BAD_FLAGS); the
+128-bit providers come with Internet Explorer 6 - a Microsoft prerequisite, not emulated.
+
 ## Build 152 - .NET Framework 3.5 SP1 complete on a clean Windows 98 SE (WIC, XPS, the XP hotfix engine)
 
 The .NET 3.5 SP1 offline setup now runs to the end on a machine with nothing but Windows 98 SE + KernelEx-NG, and its
