@@ -26,6 +26,10 @@ proven, and what is still missing - is [kex452/WIN95.md](../../kex452/WIN95.md).
    Microsoft's own updates for 95 (Internet Explorer 5.x, DirectX, Windows Installer, the runtimes) are installed
    from Microsoft's packages; KernelEx ships none of them.
 
+SSE on Windows 95: the optional SSE95.VXD (`kex452/sse95`) turns SSE on and gives every thread its own XMM
+registers, as Windows 98 SE does - tested against 98 SE with multi-threaded register checks, compiler-generated
+SSE2 code, DOS boxes running at the same time, and a deliberately broken build that the tests catch.
+
 What cannot work on 95: fibers - Windows 95 keeps a per-thread selector list at `fs:[10h]`, exactly where programs
 expect the current fiber, and its smaller TIB has no free slot to move it to; exact write watching (it would need a
 page-fault hook); hardware features without drivers (HID devices, ACPI power states).

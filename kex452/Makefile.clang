@@ -156,18 +156,32 @@ $(OUT)/kexbasen.dll: $(KEXBASEN_OBJ) $(OUT)/obj/apilibs/kexbasen/kexbasen.res.o 
 	  -lcomdlg32 -ladvapi32 -lshlwapi $(OUT)/libshell32ord.a -lshell32 -lrpcrt4 -lwinmm -lws2_32 -lkernel32 $(MINGWEX) $(LIBGCC)
 
 # ---------------------------------------------------------------- checks
+# (one exception: kexbases' IsProcessorFeaturePresent probe "orps %xmm0, %xmm0" under __try, run only when CPUID
+# reports SSE - it tells whether the system has enabled SSE)
 sse-check: $(DLLS) aux95
-	@for f in $(OUT)/*.dll $(OUT)/aux95/*.dll; do n=$$($(OBJDUMP) -d $$f | grep -cE '%xmm|mxcsr'); \
-	  echo "$$f: $$n SSE instructions"; [ $$n = 0 ] || exit 1; done
+	@for f in $(OUT)/*.dll $(OUT)/aux95/*.dll; do d=$$($(OBJDUMP) -d $$f) || exit 1; \
+	  n=$$(echo "$$d" | grep -E '%xmm|mxcsr' | grep -cvE 'orps[[:space:]]+%xmm0, %xmm0'); \
+	  p=$$(echo "$$d" | grep -cE 'orps[[:space:]]+%xmm0, %xmm0'); \
+	  echo "$$f: $$n SSE instructions"; [ $$n = 0 ] || exit 1; \
+	  case $$f in */kexbases.dll) [ $$p = 1 ] || { echo "$$f: $$p SSE probes, expected 1"; exit 1; } ;; \
+	  *) [ $$p = 0 ] || { echo "$$f: unexpected SSE probe"; exit 1; } ;; esac; done
 
 # KernelEx runs on every CPU Windows 9x runs on: nothing a 486 lacks (Pentium Pro CMOV/FCOMI/FUCOMI, Pentium
 # CMPXCHG8B/RDTSC, SYSENTER) may be in any binary - library code linked in from the toolchain included
 # (kexbasen's getaddrinfo once came from an import library built for i686)
 CPU_CHECK_RE = [[:space:]](cmov[a-z]+|fcomip?|fucomip?|cmpxchg8b|rdtsc|rdpmc|sysenter|sysexit)[[:space:]]
-cpu-check: $(DLLS) $(OUT)/VKrnlEx.vxd aux95
-	@for f in $(OUT)/*.dll $(OUT)/aux95/*.dll $(OUT)/VKrnlEx.vxd; do \
-	  n=$$($(OBJDUMP) -d $$f | grep -cE '$(CPU_CHECK_RE)'); echo "$$f: $$n non-486 instructions"; \
-	  [ $$n = 0 ] || { $(OBJDUMP) -d $$f | grep -E '$(CPU_CHECK_RE)' | head -5; exit 1; }; done
+# (the VxDs are LE files llvm-objdump cannot read: their Watcom objects are disassembled with wdis instead - they
+# are linked with no libraries, so the objects are all their code; SSE95's SSE instructions are intended)
+WDIS = PATH=$(WATCOM)/binl64:$$PATH WATCOM=$(WATCOM) $(WATCOM)/binl64/wdis
+cpu-check: $(DLLS) $(OUT)/VKrnlEx.vxd $(OUT)/SSE95.vxd aux95
+	@for f in $(OUT)/*.dll $(OUT)/aux95/*.dll; do \
+	  d=$$($(OBJDUMP) -d $$f) || { echo "$$f: cannot disassemble"; exit 1; }; \
+	  n=$$(echo "$$d" | grep -cE '$(CPU_CHECK_RE)'); echo "$$f: $$n non-486 instructions"; \
+	  [ $$n = 0 ] || { echo "$$d" | grep -E '$(CPU_CHECK_RE)' | head -5; exit 1; }; done
+	@for f in $(VXD_OBJ) $(OUT)/sse95/sse95.obj; do \
+	  d=$$($(WDIS) $$f) || { echo "$$f: cannot disassemble"; exit 1; }; \
+	  n=$$(echo "$$d" | grep -ciE '$(CPU_CHECK_RE)'); echo "$$f: $$n non-486 instructions"; \
+	  [ $$n = 0 ] || { echo "$$d" | grep -iE '$(CPU_CHECK_RE)' | head -5; exit 1; }; done
 .PHONY: cpu-check
 
 # clang port check: no __asm block may reach an imported function through a register (see common/asmimp.h)
@@ -211,7 +225,7 @@ $(OUT)/aux95/oleacc.dll: $(OUT)/obj/aux95/oleacc/oleacc.res.o
 aux95: $(AUX95_DLLS)
 .PHONY: aux95
 
-all: $(DLLS) $(OUT)/VKrnlEx.vxd aux95 sse-check cpu-check seh-check vxd-check pe-check
+all: $(DLLS) $(OUT)/VKrnlEx.vxd $(OUT)/SSE95.vxd aux95 sse-check cpu-check seh-check vxd-check pe-check
 clean:
 	rm -rf $(OUT)
 .PHONY: all clean sse-check asm-import-check seh-check
@@ -260,6 +274,18 @@ $(OUT)/VKrnlEx.vxd: $(VXD_OBJ) vxd/watcom/vkrnlex.lnk $(FIXLINK)
 
 vxd: $(OUT)/VKrnlEx.vxd
 .PHONY: vxd
+
+# SSE95.VXD (Windows 95 only, optional): SSE for programs - CR4.OSFXSR and each thread's XMM registers (sse95/).
+# -6s: Watcom's inline assembler takes SSE instructions only with the P6 setting; cpu-check verifies that the C
+# code still has nothing a 486/Pentium lacks.
+$(OUT)/sse95/sse95.obj: sse95/sse95.c ../new_stubs/vxd_alias/vmm.h
+	@mkdir -p $(dir $@); cd sse95 && $(WCC) -q -zq -s -zls -mf -6s -oatxhn -DNDEBUG -i=../../new_stubs/vxd_alias \
+	  -fo=$(abspath $@) sse95.c
+$(OUT)/SSE95.vxd: $(OUT)/sse95/sse95.obj sse95/sse95.lnk $(FIXLINK)
+	cd $(OUT)/sse95 && PATH=$(WATCOM)/binl64:$$PATH WATCOM=$(WATCOM) $(WATCOM)/binl64/wlink op quiet @$(abspath sse95/sse95.lnk)
+	$(FIXLINK) -vxd32 $(OUT)/sse95/SSE95.vxd && cp $(OUT)/sse95/SSE95.vxd $@
+sse95: $(OUT)/SSE95.vxd
+.PHONY: sse95
 
 vxd-check: $(VXD_OBJ)
 	@! grep -nE 'static[^;]*__declspec\(naked\)|__declspec\(naked\)[^;]*static' vxd/*.h vxd/watcom/*.h || { echo 'vxd-check: static naked function in a header (would be inlined)'; exit 1; }

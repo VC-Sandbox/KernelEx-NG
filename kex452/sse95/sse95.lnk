@@ -1,0 +1,13 @@
+# wlink script for SSE95.VXD (run from the object folder - see Makefile.clang, target sse95)
+system win_vxd dynamic
+option map=sse95.map
+option nodefaultlibs
+name SSE95.vxd
+file sse95.obj
+# every segment locked in memory: the thread-switch callback runs with interrupts disabled
+segment '_TEXT'  PRELOAD NONDISCARDABLE
+segment '_DATA'  PRELOAD NONDISCARDABLE
+segment 'CONST'  PRELOAD NONDISCARDABLE
+segment 'CONST2' PRELOAD NONDISCARDABLE
+segment '_BSS'   PRELOAD NONDISCARDABLE
+export VXD_DDB.1

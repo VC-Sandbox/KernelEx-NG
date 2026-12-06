@@ -19,6 +19,7 @@
  */
 
 #include <windows.h>
+#include "kexseh.h"
 
 /* Processor feature flags.  */
 #define PF_FLOATING_POINT_PRECISION_ERRATA      0
@@ -91,6 +92,21 @@ static int has_cpuid(void)
 	return ((before ^ after) & 0x200000) != 0;
 }
 
+/* CPUID only says the processor has SSE; the system must also have enabled it (CR4.OSFXSR - Windows 98 SE does,
+   Windows 95 only with KernelEx's SSE95.VXD). Without it every SSE instruction is an invalid opcode, so try one. */
+static int sse_enabled(void)
+{
+	__try
+	{
+		__asm__ __volatile__("orps %%xmm0, %%xmm0" ::: "memory");   /* the one SSE instruction (sse-check) */
+		return 1;
+	}
+	__except (EXCEPTION_EXECUTE_HANDLER)
+	{
+		return 0;
+	}
+}
+
 /* the machine status word's EM bit: no FPU, Windows emulates it (SMSW is allowed in ring 3) */
 static int fpu_emulated(void)
 {
@@ -127,6 +143,9 @@ void get_cpuinfo()
 		PF[PF_XMMI_INSTRUCTIONS_AVAILABLE] = (regs2[3] & (1 << 25)) >> 25;
 		PF[PF_XMMI64_INSTRUCTIONS_AVAILABLE] = (regs2[3] & (1 << 26)) >> 26;
 		PF[PF_SSE3_INSTRUCTIONS_AVAILABLE] = (regs2[2] & 1);
+		if (PF[PF_XMMI_INSTRUCTIONS_AVAILABLE] && !sse_enabled())
+			PF[PF_XMMI_INSTRUCTIONS_AVAILABLE] = PF[PF_XMMI64_INSTRUCTIONS_AVAILABLE] =
+					PF[PF_SSE3_INSTRUCTIONS_AVAILABLE] = 0;
 
 		if (regs[1] == AUTH &&
 			regs[3] == ENTI &&

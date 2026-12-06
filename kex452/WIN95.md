@@ -154,6 +154,35 @@ with this build:
 
 Windows 98 SE with this build gives exactly the stock 98 results in all of them, and kextest 566/44 as stock.
 
+## SSE on Windows 95 (optional)
+
+Windows 95 predates SSE: it never sets CR4.OSFXSR, so every SSE instruction is an invalid opcode, and its VMM saves
+a thread's floating-point state with FNSAVE, which leaves out the XMM registers. Almost every modern program and
+runtime needs SSE2. `sse95/sse95.c` builds **SSE95.VXD**, an optional static VxD that does on Windows 95 what
+Windows 98 SE does (measured there: CR4 = 200h, OSFXSR only; an unmasked SSE exception is an invalid opcode):
+
+- It acts only on Windows 95 (VMM 4.00), only on a CPU with CPUID, FXSR and SSE, and only while CR4.OSFXSR is
+  clear; anywhere else it stays inactive (checked: Windows 98 SE, Pentium II, Pentium).
+- It sets CR4.OSFXSR and, through VMM 4.0's documented thread-switch callback, stores the old thread's XMM0-7 and
+  MXCSR and loads the new thread's at every switch. MOVUPS/STMXCSR/LDMXCSR only: the x87 registers, which the VMM
+  switches lazily with CR0.TS and FNSAVE/FRSTOR, are not touched, and CR0.TS is left as it was.
+- Each thread has a save area from its creation (Create_Thread; a VM's initial thread at VM_Init) to its end; a
+  new thread starts with zero XMM registers and MXCSR 1F80h, as on 98 SE.
+- kexbases' IsProcessorFeaturePresent now reports SSE/SSE2/SSE3 only when the system really runs SSE instructions
+  (it tries one), so programs on a Windows 95 without the VxD no longer take SSE paths that crash.
+
+Tested with `verify/ksse.c` (6 SSE, 3 x87 and 2 mixed threads checking their registers after every yield, the
+exception behaviour, new threads, 2000 threads created and ended, the VxD's counters) and `verify/ksse2gen.c` (SSE2
+code as gcc makes it, 8 threads, results bit-identical to a single-threaded run), on Windows 95 with the VxD and on
+Windows 98 SE: the same results. With a DOS box doing x87 work and a second test process at the same time: no
+wrong value; 10 minutes: 7.5 million SSE and 2.6 million x87 checks, 11 million in the DOS box, all correct. A
+test build of the VxD that enables SSE without switching the registers makes ksse fail (230 976 of 271 230 checks
+wrong) - the test sees what the VxD prevents. Not tested: APM suspend/resume (if a BIOS clears CR4.OSFXSR, the VxD
+sets it again at the next thread switch).
+
+Install: copy SSE95.VXD to `C:\WINDOWS\KERNELEX` and import `sse95/sse95.reg` (StaticVxD key), then restart;
+deleting the key turns it off.
+
 ## Installing on Windows 95
 
 The stock installer refuses Windows 95. Until there is a 95 installer, the files are copied by hand into
@@ -171,7 +200,9 @@ boot failure was found.
 ## CPUs
 
 KernelEx runs on every CPU Windows 9x runs on, 486 included. `make -f Makefile.clang` ends with `sse-check` and
-`cpu-check`: no binary may contain SSE or any instruction a 486 lacks (CMOV, FCOMI, CMPXCHG8B, RDTSC, SYSENTER),
+`cpu-check`: no binary may contain SSE (except SSE95.VXD's switching code and kexbases' one probe, run only when
+CPUID reports SSE) or any instruction a 486 lacks (CMOV, FCOMI, CMPXCHG8B, RDTSC, SYSENTER) - the VxDs are checked
+through their Watcom objects with wdis, since llvm-objdump cannot read LE files -
 including library code the toolchain links in - kexbasen's getaddrinfo/getnameinfo fallback is KernelEx's own
 code for that reason (`verify/kaddr.c`: the same answers as the 4.5.2 release on Windows 98). kexbases checks the
 EFLAGS ID bit before using CPUID; a CPU without CPUID reports no optional features to IsProcessorFeaturePresent,

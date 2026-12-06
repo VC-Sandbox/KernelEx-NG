@@ -201,7 +201,8 @@ The `kex452/` folder holds the KernelEx 4.5.2 source, rebuilt with clang/lld (DL
 Windows 98 it behaves like the stock release. On this branch the same build also runs on **Windows 95** (OSR 2.5
 tested): the VxD patches the 95 KERNEL32, core handles the 95 process/module structures, and on 95 KernelEx adds
 the Windows 98 SE API level - the functions 98 added to the system DLLs, SHLWAPI 5.0, and the DLLs 95 lacks
-(`kex452/aux95`: SHFOLDER, IPHLPAPI, CFGMGR32, SETUPAPI, CABINET, OLEACC and smaller ones), each measured against stock 98 with the programs in `kex452/verify`. Details, proofs and the
+(`kex452/aux95`: SHFOLDER, IPHLPAPI, CFGMGR32, SETUPAPI, CABINET, OLEACC and smaller ones), and an optional VxD
+that gives Windows 95 SSE as 98 SE has it (`kex452/sse95`), each measured against stock 98 with the programs in `kex452/verify`. Details, proofs and the
 list of what is still missing: [kex452/WIN95.md](kex452/WIN95.md) and the wiki page
 [Windows 95 port](docs/wiki/12-Windows-95-Port.md). KernelEx-NG (`kexnt.dll`) on Windows 95 comes after this.
 
