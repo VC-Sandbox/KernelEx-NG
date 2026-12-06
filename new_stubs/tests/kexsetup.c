@@ -647,6 +647,23 @@ static void shared_mscoree(BOOL add)
     RegCloseKey(ng); RegCloseKey(k);
 }
 
+/* build 155: a note in the log when Microsoft's MSXML 3 (class DOMDocument30) is not registered. The .NET Framework 4.0
+ * setup needs it and, without it, ends after its splash screen with no message (Setup_*.html: "CoCreateInstance(
+ * __uuidof(DOMDocument30)) failed ... Class not registered"). Windows 98 SE has no MSXML 3; IE6 SP1 or Microsoft's
+ * MSXML 3.0 SP7 install it. MSXML 6 (from the .NET 3.5 SP1 setup) cannot replace it: the setup's queries rely on
+ * MSXML 3's XSLPattern language (ARCHITECTURE.md, build 155). Only a note - nothing is installed or changed. */
+static void msxml3_note(void)
+{
+    HKEY k; char path[MAX_PATH]; LONG n = sizeof(path);
+    if (RegOpenKeyA(HKEY_CLASSES_ROOT, "CLSID\\{F5078F32-C551-11D3-89B9-0000F81FE221}\\InProcServer32", &k) == ERROR_SUCCESS) {
+        BOOL ok = RegQueryValueA(k, NULL, path, &n) == ERROR_SUCCESS && path[0] && GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES;
+        RegCloseKey(k);
+        if (ok) return;
+    }
+    LOG("  note: Microsoft's MSXML 3 is not installed. The .NET Framework 4.0 setup needs it (without it the setup\n"
+        "        ends after its splash screen). Install Internet Explorer 6 SP1 or MSXML 3.0 SP7 before .NET 4.0.\n");
+}
+
 /* build 152: SYSTEM\PIDGEN.DLL and SYSTEM\HAL.DLL, data-only DLLs of ours that the Windows XP hotfix engine reads
  * (the edition from PIDGEN's "BINK" resource, the HAL type from HAL's version InternalName; ntdata/dataonly.c).
  * Each is installed only where SYSTEM has no file of that name; removed by /u only if it is still exactly ours. */
@@ -701,7 +718,9 @@ static const struct { const char *name, *desc; } g_profiles[] = {   /* index = k
     { "WIN11",      "Windows 11 24H2" },
     { "WIN2K25",    "Windows Server 2025" },
     { "WINXPSP3",   "Windows XP SP3" },          /* build 132: .NET Framework 4.0 setup (see kexver.c) */
-    { "WIN98VER",   "Windows 98 SE + version API" }, /* build 149: Default mode + VerifyVersionInfo (Java deploy modules) */
+    { "WIN98VER",   "Default mode + version API" }, /* build 149: Default mode + VerifyVersionInfo (Java deploy modules);
+                                                     * build 154: named for what it is - it reports the real system
+                                                     * (98, 98 SE, ME or 95), "Windows 98 SE" was misleading */
 };
 #define NPROFILES (sizeof(g_profiles) / sizeof(g_profiles[0]))
 static const char *g_ver_funcs[] = {
@@ -724,14 +743,18 @@ static int is_ours(const char *name)
     return 0;
 }
 
-/* Rewrite [ApiConfigurations] as: KernelEx entries before NOHEAP (Windows XP SP3 placed just above KernelEx's
- * Windows XP SP2), our profiles (if add), NOHEAP and whatever followed it. Keys stay contiguous (KernelEx stops at the first gap); "default=" is untouched
- * because every entry before NOHEAP keeps its index. Per-program choices are stored by name, not index. */
+/* Rewrite [ApiConfigurations] as: KernelEx entries before NOHEAP (Windows XP SP3 placed just below KernelEx's
+ * Windows XP SP2), our profiles (if add), NOHEAP and whatever followed it. Keys stay contiguous (KernelEx stops at the first gap); "default=" keeps naming the
+ * same configuration (build 155: found again by name). Per-program choices are stored by name, not index. */
 static void rebuild_list(const char *ini, BOOL add)
 {
     static char names[256][64];
-    char key[8];
+    char key[8], defname[64];
     int n = 0, total, i, j, tail = -1, out = 0;
+    /* build 155: "default=" is an index; remember the configuration it names and find that name again at the end.
+     * Shifting the index while rewriting counted WINXPSP3 twice on a reinstall (it is already in the old list). */
+    sprintf(key, "%d", GetPrivateProfileIntA("ApiConfigurations", "default", 0, ini));
+    if (!GetPrivateProfileStringA("ApiConfigurations", key, "", defname, sizeof(defname), ini)) defname[0] = 0;
     for (i = 0; i < 256; i++) {
         sprintf(key, "%d", i);
         if (!GetPrivateProfileStringA("ApiConfigurations", key, "", names[n], 64, ini)) break;
@@ -742,13 +765,13 @@ static void rebuild_list(const char *ini, BOOL add)
     total = i;
     if (tail < 0) tail = n;                                       /* no NOHEAP: append at the end */
     for (i = 0; i < tail; i++) {
-        /* build 149: "Windows XP SP3" right above KernelEx's "Windows XP SP2" (WINXP) in the KernelEx tab's list */
+        sprintf(key, "%d", out++); WritePrivateProfileStringA("ApiConfigurations", key, names[i], ini);
+        /* build 154: "Windows XP SP3" right below KernelEx's "Windows XP SP2" (WINXP) in the KernelEx tab's list (builds
+         * 149-153 put it above SP2). Its section copies WINXP's entries and inherits WINXP's own parent (build 151), so
+         * it does not depend on being listed before or after WINXP. */
         if (add && !stricmp(names[i], "WINXP")) {
-            int d = GetPrivateProfileIntA("ApiConfigurations", "default", 0, ini);
-            if (d >= out) { char dv[12]; sprintf(dv, "%d", d + 1); WritePrivateProfileStringA("ApiConfigurations", "default", dv, ini); }
             sprintf(key, "%d", out++); WritePrivateProfileStringA("ApiConfigurations", key, "WINXPSP3", ini);
         }
-        sprintf(key, "%d", out++); WritePrivateProfileStringA("ApiConfigurations", key, names[i], ini);
     }
     if (add && g_probe)
         for (j = 1; j <= NPROBES; j++) {
@@ -764,6 +787,13 @@ static void rebuild_list(const char *ini, BOOL add)
         }
     for (i = tail; i < n; i++) { sprintf(key, "%d", out++); WritePrivateProfileStringA("ApiConfigurations", key, names[i], ini); }
     for (i = out; i < total + (int)NPROFILES + NPROBES; i++) { sprintf(key, "%d", i); WritePrivateProfileStringA("ApiConfigurations", key, NULL, ini); }
+    {   char nm[64], dv[12]; int d = 0;                           /* build 155: the default by name (0 if it is gone) */
+        for (i = 0; i < out && defname[0]; i++) {
+            sprintf(key, "%d", i);
+            if (GetPrivateProfileStringA("ApiConfigurations", key, "", nm, sizeof(nm), ini) && !stricmp(nm, defname)) { d = i; break; }
+        }
+        sprintf(dv, "%d", d); WritePrivateProfileStringA("ApiConfigurations", "default", dv, ini);
+    }
 }
 
 static void profiles(BOOL add)
@@ -786,8 +816,8 @@ static void profiles(BOOL add)
         /* build 132: Windows XP SP3 = KernelEx's own Windows XP configuration (the XP API set) + version profile; the
          * others build on its newest NT profile.
          * build 150: KernelEx builds configurations in list order and an "inherit" must name one built earlier
-         * (apiconfmgr.cpp: "Cannot inherit" -> the configuration is lost). XP SP3 is now listed BEFORE WINXP, so it
-         * inherits WINXP's own parent (NT2K) and takes WINXP's entries itself (below) - the same content. */
+         * (apiconfmgr.cpp: "Cannot inherit" -> the configuration is lost). XP SP3 inherits WINXP's own parent (NT2K)
+         * and takes WINXP's entries itself (below) - the same content, wherever it is listed (build 154: after WINXP). */
         xp = !strcmp(g_profiles[i].name, "WINXPSP3") && GetPrivateProfileStringA("WINXP", "desc", "", sect, sizeof(sect), ini);
         if (xp) {
             char par[64], cont[128];
@@ -1316,7 +1346,7 @@ int main(int argc, char **argv)
         join(path, g_kexdir, "KEXNT.DLL");
         install_file(src, path);
         if (g_err) goto done;                 /* don't point core.ini at a DLL that isn't there */
-        known_dll(TRUE); xul_rule(TRUE); wpf_software(TRUE); loader_boot(TRUE); nt_csd(TRUE); nt_curtype(TRUE); nls_casing(TRUE); nt_data_dll(TRUE, "PIDGEN.DLL"); nt_data_dll(TRUE, "HAL.DLL"); shared_mscoree(TRUE);
+        known_dll(TRUE); xul_rule(TRUE); wpf_software(TRUE); loader_boot(TRUE); nt_csd(TRUE); nt_curtype(TRUE); nls_casing(TRUE); nt_data_dll(TRUE, "PIDGEN.DLL"); nt_data_dll(TRUE, "HAL.DLL"); shared_mscoree(TRUE); msxml3_note();
         read_old_list();
         apisets_install();
         stubs_install();

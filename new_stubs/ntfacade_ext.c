@@ -137,15 +137,18 @@ static BOOL is_mslu(BYTE *base)
 }
 static int caller_9x(void *ra)
 {
-    static void *last; static int last_r;
-    MEMORY_BASIC_INFORMATION m; BYTE *b; IMAGE_NT_HEADERS *nt; int r;
+    /* build 155: one word for the cache (module base | result in bit 0; bases are 64 KB aligned). Two words could be
+     * read half-updated by another thread - since build 154 every thread of a Windows 9x program can come here. */
+    static volatile LONG cache;
+    MEMORY_BASIC_INFORMATION m; BYTE *b; IMAGE_NT_HEADERS *nt; int r; LONG c;
     if (!VirtualQuery(ra, &m, sizeof(m)) || !(b = (BYTE *)m.AllocationBase)) return 0;
-    if (b == last) return last_r;
+    c = cache;
+    if ((BYTE *)(ULONG_PTR)(c & ~1L) == b) return (int)(c & 1);
     if (IsBadReadPtr(b, 0x40) || ((IMAGE_DOS_HEADER *)b)->e_magic != IMAGE_DOS_SIGNATURE) return 0;
     nt = (IMAGE_NT_HEADERS *)(b + ((IMAGE_DOS_HEADER *)b)->e_lfanew);
     if (IsBadReadPtr(nt, sizeof(*nt)) || nt->Signature != IMAGE_NT_SIGNATURE) return 0;
     r = nt->OptionalHeader.MajorSubsystemVersion < 5 && b < (BYTE *)0x80000000UL && is_mslu(b) ? 1 : 0;
-    last_r = r; last = b;
+    InterlockedExchange(&cache, (LONG)(ULONG_PTR)b | r);
     return r;
 }
 #define FACADE_FOR_CALLER (!caller_9x(__builtin_return_address(0)))
