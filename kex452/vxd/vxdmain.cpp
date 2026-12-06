@@ -158,10 +158,12 @@ BOOL _stdcall VKernelEx_Begin_PM_App(HVM hVM)
 	void* KEX_SEH_VOLATILE backup = NULL;
 	KEX_SEH_VOLATILE bool allOK = false;
 
+	DBGPRINTF(("Begin_PM_App %08x", hVM));
 	if (!Test_Sys_VM_Handle(hVM))
 		return TRUE;
 
 	version = Get_VMM_Version();
+	DBGPRINTF(("VMM version %08x", (DWORD) version));
 	kex_vmm_version = version; /* win95 port: selects the KERNEL32 patterns */
 
 	if (version >= 0x045A)

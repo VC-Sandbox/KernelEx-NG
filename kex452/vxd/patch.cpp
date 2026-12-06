@@ -66,12 +66,19 @@ void Patch::ShowError(MessageID id, ...)
 		}
 	}
 
+#ifdef KEX_E9DEBUG /* watcom port: diagnostic build, see watcom/e9debug.cpp */
+	extern void e9_vprintf(const char* fmt, va_list ap);
+	debug_printf("ShowError:");
+	e9_vprintf(format ? format : "(unknown message)", vargs);
+	va_end(vargs);
+#else
 	assert(format != NULL);
 
 	_Vsprintf(out, const_cast<char*>(format), vargs);
 	va_end(vargs);
 	strcat(out, "\n");
 	debug_printf(out);
+#endif
 #endif
 	abort();
 }
