@@ -20,6 +20,7 @@
  */
 
 #include <windows.h>
+#include "../k95/k95.h"
 
 #ifndef VA_SHARED
 #define VA_SHARED	0x8000000
@@ -31,11 +32,17 @@ LPVOID WINAPI VirtualAllocEx_new(HANDLE hProcess, LPVOID lpAddress, DWORD dwSize
 	if (hProcess != GetCurrentProcess())
 	//if (GetProcessID(hProcess) != GetCurrentProcessId())
 		flAllocationType |= VA_SHARED;
+	/* win95 port: MEM_WRITE_WATCH needs the Windows 95 VirtualAlloc of k95/k95_kernel32.c */
+	if ((flAllocationType & 0x00200000) && k95_is_win95())
+		return k95_VirtualAlloc(lpAddress, dwSize, flAllocationType, flProtect);
 	return VirtualAlloc(lpAddress, dwSize, flAllocationType, flProtect);
 }
 
 /* MAKE_EXPORT VirtualFreeEx_new=VirtualFreeEx */
 BOOL WINAPI VirtualFreeEx_new(HANDLE hProcess, LPVOID lpAddress, DWORD dwSize, DWORD dwFreeType)
 {
+	/* win95 port: forget a write-watched region (k95/k95_kernel32.c) */
+	if (k95_is_win95())
+		return k95_VirtualFree(lpAddress, dwSize, dwFreeType);
 	return VirtualFree(lpAddress, dwSize, dwFreeType);
 }

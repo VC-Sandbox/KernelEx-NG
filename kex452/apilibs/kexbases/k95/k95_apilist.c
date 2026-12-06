@@ -3,126 +3,130 @@
 #include "common.h"
 #include "kexcoresdk.h"
 
-UNIMPL_FUNC(CancelDeviceWakeupRequest, 1); /* real on Windows 98 - not implemented on 95 */
+extern "C" void k95sym_CancelDeviceWakeupRequest(void) __asm__("_k95_CancelDeviceWakeupRequest@4");
 extern "C" void k95sym_CancelIo(void) __asm__("_CancelIo@4");
 extern "C" void k95sym_CancelWaitableTimer(void) __asm__("_CancelWaitableTimer@4");
-UNIMPL_FUNC(ConvertThreadToFiber, 1); /* real on Windows 98 - not implemented on 95 */
+UNIMPL_FUNC(KERNEL32_ConvertThreadToFiber, 1); /* real on Windows 98 - not implemented on 95 */
 extern "C" void k95sym_CreateFiber(void) __asm__("_CreateFiber@12");
 extern "C" void k95sym_CreateWaitableTimerA(void) __asm__("_CreateWaitableTimerA@12");
-UNIMPL_FUNC(DeleteFiber, 1); /* real on Windows 98 - not implemented on 95 */
-UNIMPL_FUNC(EnumCalendarInfoExA, 4); /* real on Windows 98 - not implemented on 95 */
-UNIMPL_FUNC(EnumDateFormatsExA, 3); /* real on Windows 98 - not implemented on 95 */
+UNIMPL_FUNC(KERNEL32_DeleteFiber, 1); /* real on Windows 98 - not implemented on 95 */
+extern "C" void k95sym_EnumCalendarInfoExA(void) __asm__("_k95_EnumCalendarInfoExA@16");
+extern "C" void k95sym_EnumDateFormatsExA(void) __asm__("_k95_EnumDateFormatsExA@12");
 extern "C" void k95sym_GetCPInfoExA(void) __asm__("_GetCPInfoExA@12");
-UNIMPL_FUNC(GetCalendarInfoA, 6); /* real on Windows 98 - not implemented on 95 */
+extern "C" void k95sym_GetCalendarInfoA(void) __asm__("_k95_GetCalendarInfoA@24");
 extern "C" void k95sym_GetDevicePowerState(void) __asm__("_GetDevicePowerState@8");
 extern "C" void k95sym_GetFileAttributesExA(void) __asm__("_GetFileAttributesExA@12");
 extern "C" void k95sym_GetLongPathNameA(void) __asm__("_GetLongPathNameA@12");
-UNIMPL_FUNC(GetProcessPriorityBoost, 0x02); /* as on Windows 98 */
-UNIMPL_FUNC(GetThreadPriorityBoost, 0x02); /* as on Windows 98 */
-UNIMPL_FUNC(GetWriteWatch, 6); /* real on Windows 98 - not implemented on 95 */
+UNIMPL_FUNC(KERNEL32_GetProcessPriorityBoost, 0x02); /* as on Windows 98 */
+UNIMPL_FUNC(KERNEL32_GetThreadPriorityBoost, 0x02); /* as on Windows 98 */
+extern "C" void k95sym_GetWriteWatch(void) __asm__("_k95_GetWriteWatch@24");
 extern "C" void k95sym_InterlockedCompareExchange(void) __asm__("_InterlockedCompareExchange@12");
 extern "C" void k95sym_InterlockedExchangeAdd(void) __asm__("_InterlockedExchangeAdd@8");
 extern "C" void k95sym_IsDebuggerPresent(void) __asm__("_IsDebuggerPresent@0");
 extern "C" void k95sym_IsSystemResumeAutomatic(void) __asm__("_IsSystemResumeAutomatic@0");
 extern "C" void k95sym_K32_RtlNtStatusToDosError(void) __asm__("_K32_RtlNtStatusToDosError@4");
 extern "C" void k95sym_OpenWaitableTimerA(void) __asm__("_OpenWaitableTimerA@12");
-UNIMPL_FUNC(ReadDirectoryChangesW, 0x08); /* as on Windows 98 */
-UNIMPL_FUNC(ReadFileScatter, 0x05); /* as on Windows 98 */
-UNIMPL_FUNC(RequestDeviceWakeup, 1); /* real on Windows 98 - not implemented on 95 */
+UNIMPL_FUNC(KERNEL32_ReadDirectoryChangesW, 0x08); /* as on Windows 98 */
+UNIMPL_FUNC(KERNEL32_ReadFileScatter, 0x05); /* as on Windows 98 */
+extern "C" void k95sym_RequestDeviceWakeup(void) __asm__("_k95_RequestDeviceWakeup@4");
 extern "C" void k95sym_RequestWakeupLatency(void) __asm__("_RequestWakeupLatency@4");
-UNIMPL_FUNC(ResetWriteWatch, 2); /* real on Windows 98 - not implemented on 95 */
-UNIMPL_FUNC(SetCalendarInfoA, 4); /* real on Windows 98 - not implemented on 95 */
-UNIMPL_FUNC(SetCriticalSectionSpinCount, 0x02); /* as on Windows 98 */
-UNIMPL_FUNC(SetMessageWaitingIndicator, 2); /* real on Windows 98 - not implemented on 95 */
-UNIMPL_FUNC(SetProcessAffinityMask, 0x02); /* as on Windows 98 */
-UNIMPL_FUNC(SetProcessPriorityBoost, 0x02); /* as on Windows 98 */
+extern "C" void k95sym_ResetWriteWatch(void) __asm__("_k95_ResetWriteWatch@8");
+extern "C" void k95sym_SetCalendarInfoA(void) __asm__("_k95_SetCalendarInfoA@16");
+UNIMPL_FUNC(KERNEL32_SetCriticalSectionSpinCount, 0x02); /* as on Windows 98 */
+UNIMPL_FUNC(KERNEL32_SetMessageWaitingIndicator, 2); /* real on Windows 98 - not implemented on 95 */
+UNIMPL_FUNC(KERNEL32_SetProcessAffinityMask, 0x02); /* as on Windows 98 */
+UNIMPL_FUNC(KERNEL32_SetProcessPriorityBoost, 0x02); /* as on Windows 98 */
 extern "C" void k95sym_SetThreadExecutionState(void) __asm__("_SetThreadExecutionState@4");
-UNIMPL_FUNC(SetThreadIdealProcessor, 0x02); /* as on Windows 98 */
-UNIMPL_FUNC(SetThreadPriorityBoost, 0x02); /* as on Windows 98 */
+UNIMPL_FUNC(KERNEL32_SetThreadIdealProcessor, 0x02); /* as on Windows 98 */
+UNIMPL_FUNC(KERNEL32_SetThreadPriorityBoost, 0x02); /* as on Windows 98 */
 extern "C" void k95sym_SetWaitableTimer(void) __asm__("_SetWaitableTimer@24");
-UNIMPL_FUNC(SignalObjectAndWait, 0x14); /* as on Windows 98 */
-UNIMPL_FUNC(SwitchToFiber, 1); /* real on Windows 98 - not implemented on 95 */
-UNIMPL_FUNC(SwitchToThread, 0x00); /* as on Windows 98 */
-UNIMPL_FUNC(WriteFileGather, 0x05); /* as on Windows 98 */
+UNIMPL_FUNC(KERNEL32_SignalObjectAndWait, 0x14); /* as on Windows 98 */
+UNIMPL_FUNC(KERNEL32_SwitchToFiber, 1); /* real on Windows 98 - not implemented on 95 */
+UNIMPL_FUNC(KERNEL32_SwitchToThread, 0x00); /* as on Windows 98 */
+extern "C" void k95sym_VirtualAlloc(void) __asm__("_k95_VirtualAlloc@16");
+extern "C" void k95sym_VirtualFree(void) __asm__("_k95_VirtualFree@12");
+UNIMPL_FUNC(KERNEL32_WriteFileGather, 0x05); /* as on Windows 98 */
 
 static const apilib_named_api k95_kernel32_named_apis[] =
 {
-	DECL_API("CancelDeviceWakeupRequest", CancelDeviceWakeupRequest_stub),
+	DECL_API("CancelDeviceWakeupRequest", k95sym_CancelDeviceWakeupRequest),
 	DECL_API("CancelIo", k95sym_CancelIo),
 	DECL_API("CancelWaitableTimer", k95sym_CancelWaitableTimer),
-	DECL_API("ConvertThreadToFiber", ConvertThreadToFiber_stub),
+	DECL_API("ConvertThreadToFiber", KERNEL32_ConvertThreadToFiber_stub),
 	DECL_API("CreateFiber", k95sym_CreateFiber),
 	DECL_API("CreateWaitableTimerA", k95sym_CreateWaitableTimerA),
-	DECL_API("DeleteFiber", DeleteFiber_stub),
-	DECL_API("EnumCalendarInfoExA", EnumCalendarInfoExA_stub),
-	DECL_API("EnumDateFormatsExA", EnumDateFormatsExA_stub),
+	DECL_API("DeleteFiber", KERNEL32_DeleteFiber_stub),
+	DECL_API("EnumCalendarInfoExA", k95sym_EnumCalendarInfoExA),
+	DECL_API("EnumDateFormatsExA", k95sym_EnumDateFormatsExA),
 	DECL_API("GetCPInfoExA", k95sym_GetCPInfoExA),
-	DECL_API("GetCalendarInfoA", GetCalendarInfoA_stub),
+	DECL_API("GetCalendarInfoA", k95sym_GetCalendarInfoA),
 	DECL_API("GetDevicePowerState", k95sym_GetDevicePowerState),
 	DECL_API("GetFileAttributesExA", k95sym_GetFileAttributesExA),
 	DECL_API("GetLongPathNameA", k95sym_GetLongPathNameA),
-	DECL_API("GetProcessPriorityBoost", GetProcessPriorityBoost_stub),
-	DECL_API("GetThreadPriorityBoost", GetThreadPriorityBoost_stub),
-	DECL_API("GetWriteWatch", GetWriteWatch_stub),
+	DECL_API("GetProcessPriorityBoost", KERNEL32_GetProcessPriorityBoost_stub),
+	DECL_API("GetThreadPriorityBoost", KERNEL32_GetThreadPriorityBoost_stub),
+	DECL_API("GetWriteWatch", k95sym_GetWriteWatch),
 	DECL_API("InterlockedCompareExchange", k95sym_InterlockedCompareExchange),
 	DECL_API("InterlockedExchangeAdd", k95sym_InterlockedExchangeAdd),
 	DECL_API("IsDebuggerPresent", k95sym_IsDebuggerPresent),
 	DECL_API("IsSystemResumeAutomatic", k95sym_IsSystemResumeAutomatic),
 	DECL_API("K32_RtlNtStatusToDosError", k95sym_K32_RtlNtStatusToDosError),
 	DECL_API("OpenWaitableTimerA", k95sym_OpenWaitableTimerA),
-	DECL_API("ReadDirectoryChangesW", ReadDirectoryChangesW_stub),
-	DECL_API("ReadFileScatter", ReadFileScatter_stub),
-	DECL_API("RequestDeviceWakeup", RequestDeviceWakeup_stub),
+	DECL_API("ReadDirectoryChangesW", KERNEL32_ReadDirectoryChangesW_stub),
+	DECL_API("ReadFileScatter", KERNEL32_ReadFileScatter_stub),
+	DECL_API("RequestDeviceWakeup", k95sym_RequestDeviceWakeup),
 	DECL_API("RequestWakeupLatency", k95sym_RequestWakeupLatency),
-	DECL_API("ResetWriteWatch", ResetWriteWatch_stub),
-	DECL_API("SetCalendarInfoA", SetCalendarInfoA_stub),
-	DECL_API("SetCriticalSectionSpinCount", SetCriticalSectionSpinCount_stub),
-	DECL_API("SetMessageWaitingIndicator", SetMessageWaitingIndicator_stub),
-	DECL_API("SetProcessAffinityMask", SetProcessAffinityMask_stub),
-	DECL_API("SetProcessPriorityBoost", SetProcessPriorityBoost_stub),
+	DECL_API("ResetWriteWatch", k95sym_ResetWriteWatch),
+	DECL_API("SetCalendarInfoA", k95sym_SetCalendarInfoA),
+	DECL_API("SetCriticalSectionSpinCount", KERNEL32_SetCriticalSectionSpinCount_stub),
+	DECL_API("SetMessageWaitingIndicator", KERNEL32_SetMessageWaitingIndicator_stub),
+	DECL_API("SetProcessAffinityMask", KERNEL32_SetProcessAffinityMask_stub),
+	DECL_API("SetProcessPriorityBoost", KERNEL32_SetProcessPriorityBoost_stub),
 	DECL_API("SetThreadExecutionState", k95sym_SetThreadExecutionState),
-	DECL_API("SetThreadIdealProcessor", SetThreadIdealProcessor_stub),
-	DECL_API("SetThreadPriorityBoost", SetThreadPriorityBoost_stub),
+	DECL_API("SetThreadIdealProcessor", KERNEL32_SetThreadIdealProcessor_stub),
+	DECL_API("SetThreadPriorityBoost", KERNEL32_SetThreadPriorityBoost_stub),
 	DECL_API("SetWaitableTimer", k95sym_SetWaitableTimer),
-	DECL_API("SignalObjectAndWait", SignalObjectAndWait_stub),
-	DECL_API("SwitchToFiber", SwitchToFiber_stub),
-	DECL_API("SwitchToThread", SwitchToThread_stub),
-	DECL_API("WriteFileGather", WriteFileGather_stub),
+	DECL_API("SignalObjectAndWait", KERNEL32_SignalObjectAndWait_stub),
+	DECL_API("SwitchToFiber", KERNEL32_SwitchToFiber_stub),
+	DECL_API("SwitchToThread", KERNEL32_SwitchToThread_stub),
+	DECL_API("VirtualAlloc", k95sym_VirtualAlloc),
+	DECL_API("VirtualFree", k95sym_VirtualFree),
+	DECL_API("WriteFileGather", KERNEL32_WriteFileGather_stub),
 };
 
-UNIMPL_FUNC(AlignRects, 4); /* real on Windows 98 - not implemented on 95 */
+UNIMPL_FUNC(USER32_AlignRects, 4); /* real on Windows 98 - not implemented on 95 */
 extern "C" void k95sym_AnimateWindow(void) __asm__("_AnimateWindow@12");
-UNIMPL_FUNC(BlockInput, 1); /* real on Windows 98 - not implemented on 95 */
+UNIMPL_FUNC(USER32_BlockInput, 1); /* real on Windows 98 - not implemented on 95 */
 extern "C" void k95sym_BroadcastSystemMessageA(void) __asm__("_BroadcastSystemMessageA@20");
 extern "C" void k95sym_ChangeDisplaySettingsExA(void) __asm__("_ChangeDisplaySettingsExA@20");
-UNIMPL_FUNC(DrawMenuBarTemp, 5); /* real on Windows 98 - not implemented on 95 */
-UNIMPL_FUNC(EndMenu, 0); /* real on Windows 98 - not implemented on 95 */
+UNIMPL_FUNC(USER32_DrawMenuBarTemp, 5); /* real on Windows 98 - not implemented on 95 */
+extern "C" void k95sym_EndMenu(void) __asm__("_k95_EndMenu@0");
 extern "C" void k95sym_EnumDisplayDevicesA(void) __asm__("_EnumDisplayDevicesA@16");
 extern "C" void k95sym_EnumDisplayMonitors(void) __asm__("_EnumDisplayMonitors@16");
 extern "C" void k95sym_EnumDisplaySettingsExA(void) __asm__("_EnumDisplaySettingsExA@16");
 extern "C" void k95sym_FlashWindowEx(void) __asm__("_FlashWindowEx@4");
 extern "C" void k95sym_GetAltTabInfo(void) __asm__("_GetAltTabInfo@20");
-UNIMPL_FUNC(GetClipboardSequenceNumber, 0); /* real on Windows 98 - not implemented on 95 */
-UNIMPL_FUNC(GetComboBoxInfo, 2); /* real on Windows 98 - not implemented on 95 */
+UNIMPL_FUNC(USER32_GetClipboardSequenceNumber, 0); /* real on Windows 98 - not implemented on 95 */
+extern "C" void k95sym_GetComboBoxInfo(void) __asm__("_k95_GetComboBoxInfo@8");
 extern "C" void k95sym_GetCursorInfo(void) __asm__("_GetCursorInfo@4");
 extern "C" void k95sym_GetGUIThreadInfo(void) __asm__("_GetGUIThreadInfo@8");
-UNIMPL_FUNC(GetGuiResources, 0x02); /* as on Windows 98 */
-UNIMPL_FUNC(GetListBoxInfo, 1); /* real on Windows 98 - not implemented on 95 */
-UNIMPL_FUNC(GetMenuBarInfo, 4); /* real on Windows 98 - not implemented on 95 */
-UNIMPL_FUNC(GetMenuInfo, 2); /* real on Windows 98 - not implemented on 95 */
+UNIMPL_FUNC(USER32_GetGuiResources, 0x02); /* as on Windows 98 */
+extern "C" void k95sym_GetListBoxInfo(void) __asm__("_k95_GetListBoxInfo@4");
+extern "C" void k95sym_GetMenuBarInfo(void) __asm__("_k95_GetMenuBarInfo@16");
+extern "C" void k95sym_GetMenuInfo(void) __asm__("_k95_GetMenuInfo@8");
 extern "C" void k95sym_GetMonitorInfoA(void) __asm__("_GetMonitorInfoA@8");
-UNIMPL_FUNC(GetProcessDefaultLayout, 0x01); /* as on Windows 98 */
-UNIMPL_FUNC(GetScrollBarInfo, 3); /* real on Windows 98 - not implemented on 95 */
-UNIMPL_FUNC(GetTitleBarInfo, 2); /* real on Windows 98 - not implemented on 95 */
+UNIMPL_FUNC(USER32_GetProcessDefaultLayout, 0x01); /* as on Windows 98 */
+extern "C" void k95sym_GetScrollBarInfo(void) __asm__("_k95_GetScrollBarInfo@12");
+extern "C" void k95sym_GetTitleBarInfo(void) __asm__("_k95_GetTitleBarInfo@8");
 extern "C" void k95sym_GetWindowInfo(void) __asm__("_GetWindowInfo@8");
 extern "C" void k95sym_GetWindowModuleFileNameA(void) __asm__("_GetWindowModuleFileNameA@12");
-UNIMPL_FUNC(GetWindowModuleFileNameW, 3); /* real on Windows 98 - not implemented on 95 */
-UNIMPL_FUNC(IMPGetIMEA, 0x02); /* as on Windows 98 */
-UNIMPL_FUNC(IMPGetIMEW, 0x02); /* as on Windows 98 */
-UNIMPL_FUNC(IMPQueryIMEA, 0x01); /* as on Windows 98 */
-UNIMPL_FUNC(IMPQueryIMEW, 0x01); /* as on Windows 98 */
-UNIMPL_FUNC(IMPSetIMEA, 0x02); /* as on Windows 98 */
-UNIMPL_FUNC(IMPSetIMEW, 0x02); /* as on Windows 98 */
+extern "C" void k95sym_GetWindowModuleFileNameW(void) __asm__("_k95_GetWindowModuleFileNameW@12");
+UNIMPL_FUNC(USER32_IMPGetIMEA, 0x02); /* as on Windows 98 */
+UNIMPL_FUNC(USER32_IMPGetIMEW, 0x02); /* as on Windows 98 */
+UNIMPL_FUNC(USER32_IMPQueryIMEA, 0x01); /* as on Windows 98 */
+UNIMPL_FUNC(USER32_IMPQueryIMEW, 0x01); /* as on Windows 98 */
+UNIMPL_FUNC(USER32_IMPSetIMEA, 0x02); /* as on Windows 98 */
+UNIMPL_FUNC(USER32_IMPSetIMEW, 0x02); /* as on Windows 98 */
 extern "C" void k95sym_InSendMessageEx(void) __asm__("_InSendMessageEx@4");
 extern "C" void k95sym_MonitorFromPoint(void) __asm__("_MonitorFromPoint@12");
 extern "C" void k95sym_MonitorFromRect(void) __asm__("_MonitorFromRect@8");
@@ -131,56 +135,56 @@ extern "C" void k95sym_MsgWaitForMultipleObjectsEx(void) __asm__("_MsgWaitForMul
 extern "C" void k95sym_NotifyWinEvent(void) __asm__("_NotifyWinEvent@16");
 extern "C" void k95sym_RealChildWindowFromPoint(void) __asm__("_RealChildWindowFromPoint@12");
 extern "C" void k95sym_RealGetWindowClass(void) __asm__("_RealGetWindowClass@12");
-UNIMPL_FUNC(RegisterDeviceNotificationA, 3); /* real on Windows 98 - not implemented on 95 */
-UNIMPL_FUNC(SendIMEMessageExA, 0x02); /* as on Windows 98 */
-UNIMPL_FUNC(SendIMEMessageExW, 0x02); /* as on Windows 98 */
+extern "C" void k95sym_RegisterDeviceNotificationA(void) __asm__("_k95_RegisterDeviceNotificationA@12");
+UNIMPL_FUNC(USER32_SendIMEMessageExA, 0x02); /* as on Windows 98 */
+UNIMPL_FUNC(USER32_SendIMEMessageExW, 0x02); /* as on Windows 98 */
 extern "C" void k95sym_SendInput(void) __asm__("_SendInput@12");
-UNIMPL_FUNC(SetMenuInfo, 2); /* real on Windows 98 - not implemented on 95 */
-UNIMPL_FUNC(SetProcessDefaultLayout, 0x01); /* as on Windows 98 */
+extern "C" void k95sym_SetMenuInfo(void) __asm__("_k95_SetMenuInfo@8");
+UNIMPL_FUNC(USER32_SetProcessDefaultLayout, 0x01); /* as on Windows 98 */
 extern "C" void k95sym_SetWinEventHook(void) __asm__("_SetWinEventHook@28");
 extern "C" void k95sym_TrackMouseEvent(void) __asm__("_TrackMouseEvent@4");
 extern "C" void k95sym_UnhookWinEvent(void) __asm__("_UnhookWinEvent@4");
-UNIMPL_FUNC(UnregisterDeviceNotification, 1); /* real on Windows 98 - not implemented on 95 */
-UNIMPL_FUNC(WINNLSEnableIME, 0x02); /* as on Windows 98 */
-UNIMPL_FUNC(WINNLSGetEnableStatus, 0x01); /* as on Windows 98 */
-UNIMPL_FUNC(WINNLSGetIMEHotkey, 0x01); /* as on Windows 98 */
-UNIMPL_FUNC(_SetProcessDefaultLayout, 0x01); /* as on Windows 98 */
+extern "C" void k95sym_UnregisterDeviceNotification(void) __asm__("_k95_UnregisterDeviceNotification@4");
+UNIMPL_FUNC(USER32_WINNLSEnableIME, 0x02); /* as on Windows 98 */
+UNIMPL_FUNC(USER32_WINNLSGetEnableStatus, 0x01); /* as on Windows 98 */
+UNIMPL_FUNC(USER32_WINNLSGetIMEHotkey, 0x01); /* as on Windows 98 */
+UNIMPL_FUNC(USER32__SetProcessDefaultLayout, 0x01); /* as on Windows 98 */
 
 static const apilib_named_api k95_user32_named_apis[] =
 {
-	DECL_API("AlignRects", AlignRects_stub),
+	DECL_API("AlignRects", USER32_AlignRects_stub),
 	DECL_API("AnimateWindow", k95sym_AnimateWindow),
-	DECL_API("BlockInput", BlockInput_stub),
+	DECL_API("BlockInput", USER32_BlockInput_stub),
 	DECL_API("BroadcastSystemMessageA", k95sym_BroadcastSystemMessageA),
 	DECL_API("ChangeDisplaySettingsExA", k95sym_ChangeDisplaySettingsExA),
-	DECL_API("DrawMenuBarTemp", DrawMenuBarTemp_stub),
-	DECL_API("EndMenu", EndMenu_stub),
+	DECL_API("DrawMenuBarTemp", USER32_DrawMenuBarTemp_stub),
+	DECL_API("EndMenu", k95sym_EndMenu),
 	DECL_API("EnumDisplayDevicesA", k95sym_EnumDisplayDevicesA),
 	DECL_API("EnumDisplayMonitors", k95sym_EnumDisplayMonitors),
 	DECL_API("EnumDisplaySettingsExA", k95sym_EnumDisplaySettingsExA),
 	DECL_API("FlashWindowEx", k95sym_FlashWindowEx),
 	DECL_API("GetAltTabInfo", k95sym_GetAltTabInfo),
-	DECL_API("GetClipboardSequenceNumber", GetClipboardSequenceNumber_stub),
-	DECL_API("GetComboBoxInfo", GetComboBoxInfo_stub),
+	DECL_API("GetClipboardSequenceNumber", USER32_GetClipboardSequenceNumber_stub),
+	DECL_API("GetComboBoxInfo", k95sym_GetComboBoxInfo),
 	DECL_API("GetCursorInfo", k95sym_GetCursorInfo),
 	DECL_API("GetGUIThreadInfo", k95sym_GetGUIThreadInfo),
-	DECL_API("GetGuiResources", GetGuiResources_stub),
-	DECL_API("GetListBoxInfo", GetListBoxInfo_stub),
-	DECL_API("GetMenuBarInfo", GetMenuBarInfo_stub),
-	DECL_API("GetMenuInfo", GetMenuInfo_stub),
+	DECL_API("GetGuiResources", USER32_GetGuiResources_stub),
+	DECL_API("GetListBoxInfo", k95sym_GetListBoxInfo),
+	DECL_API("GetMenuBarInfo", k95sym_GetMenuBarInfo),
+	DECL_API("GetMenuInfo", k95sym_GetMenuInfo),
 	DECL_API("GetMonitorInfoA", k95sym_GetMonitorInfoA),
-	DECL_API("GetProcessDefaultLayout", GetProcessDefaultLayout_stub),
-	DECL_API("GetScrollBarInfo", GetScrollBarInfo_stub),
-	DECL_API("GetTitleBarInfo", GetTitleBarInfo_stub),
+	DECL_API("GetProcessDefaultLayout", USER32_GetProcessDefaultLayout_stub),
+	DECL_API("GetScrollBarInfo", k95sym_GetScrollBarInfo),
+	DECL_API("GetTitleBarInfo", k95sym_GetTitleBarInfo),
 	DECL_API("GetWindowInfo", k95sym_GetWindowInfo),
 	DECL_API("GetWindowModuleFileNameA", k95sym_GetWindowModuleFileNameA),
-	DECL_API("GetWindowModuleFileNameW", GetWindowModuleFileNameW_stub),
-	DECL_API("IMPGetIMEA", IMPGetIMEA_stub),
-	DECL_API("IMPGetIMEW", IMPGetIMEW_stub),
-	DECL_API("IMPQueryIMEA", IMPQueryIMEA_stub),
-	DECL_API("IMPQueryIMEW", IMPQueryIMEW_stub),
-	DECL_API("IMPSetIMEA", IMPSetIMEA_stub),
-	DECL_API("IMPSetIMEW", IMPSetIMEW_stub),
+	DECL_API("GetWindowModuleFileNameW", k95sym_GetWindowModuleFileNameW),
+	DECL_API("IMPGetIMEA", USER32_IMPGetIMEA_stub),
+	DECL_API("IMPGetIMEW", USER32_IMPGetIMEW_stub),
+	DECL_API("IMPQueryIMEA", USER32_IMPQueryIMEA_stub),
+	DECL_API("IMPQueryIMEW", USER32_IMPQueryIMEW_stub),
+	DECL_API("IMPSetIMEA", USER32_IMPSetIMEA_stub),
+	DECL_API("IMPSetIMEW", USER32_IMPSetIMEW_stub),
 	DECL_API("InSendMessageEx", k95sym_InSendMessageEx),
 	DECL_API("MonitorFromPoint", k95sym_MonitorFromPoint),
 	DECL_API("MonitorFromRect", k95sym_MonitorFromRect),
@@ -189,178 +193,313 @@ static const apilib_named_api k95_user32_named_apis[] =
 	DECL_API("NotifyWinEvent", k95sym_NotifyWinEvent),
 	DECL_API("RealChildWindowFromPoint", k95sym_RealChildWindowFromPoint),
 	DECL_API("RealGetWindowClass", k95sym_RealGetWindowClass),
-	DECL_API("RegisterDeviceNotificationA", RegisterDeviceNotificationA_stub),
-	DECL_API("SendIMEMessageExA", SendIMEMessageExA_stub),
-	DECL_API("SendIMEMessageExW", SendIMEMessageExW_stub),
+	DECL_API("RegisterDeviceNotificationA", k95sym_RegisterDeviceNotificationA),
+	DECL_API("SendIMEMessageExA", USER32_SendIMEMessageExA_stub),
+	DECL_API("SendIMEMessageExW", USER32_SendIMEMessageExW_stub),
 	DECL_API("SendInput", k95sym_SendInput),
-	DECL_API("SetMenuInfo", SetMenuInfo_stub),
-	DECL_API("SetProcessDefaultLayout", SetProcessDefaultLayout_stub),
+	DECL_API("SetMenuInfo", k95sym_SetMenuInfo),
+	DECL_API("SetProcessDefaultLayout", USER32_SetProcessDefaultLayout_stub),
 	DECL_API("SetWinEventHook", k95sym_SetWinEventHook),
 	DECL_API("TrackMouseEvent", k95sym_TrackMouseEvent),
 	DECL_API("UnhookWinEvent", k95sym_UnhookWinEvent),
-	DECL_API("UnregisterDeviceNotification", UnregisterDeviceNotification_stub),
-	DECL_API("WINNLSEnableIME", WINNLSEnableIME_stub),
-	DECL_API("WINNLSGetEnableStatus", WINNLSGetEnableStatus_stub),
-	DECL_API("WINNLSGetIMEHotkey", WINNLSGetIMEHotkey_stub),
-	DECL_API("_SetProcessDefaultLayout", _SetProcessDefaultLayout_stub),
+	DECL_API("UnregisterDeviceNotification", k95sym_UnregisterDeviceNotification),
+	DECL_API("WINNLSEnableIME", USER32_WINNLSEnableIME_stub),
+	DECL_API("WINNLSGetEnableStatus", USER32_WINNLSGetEnableStatus_stub),
+	DECL_API("WINNLSGetIMEHotkey", USER32_WINNLSGetIMEHotkey_stub),
+	DECL_API("_SetProcessDefaultLayout", USER32__SetProcessDefaultLayout_stub),
 };
 
-UNIMPL_FUNC(ColorCorrectPalette, 4); /* real on Windows 98 - not implemented on 95 */
-UNIMPL_FUNC(EnableEUDC, 0x01); /* as on Windows 98 */
-UNIMPL_FUNC(GetLayout, 0x01); /* as on Windows 98 */
-UNIMPL_FUNC(SetLayout, 0x02); /* as on Windows 98 */
-UNIMPL_FUNC(SetMagicColors, 3); /* real on Windows 98 - not implemented on 95 */
+UNIMPL_FUNC(GDI32_ColorCorrectPalette, 4); /* real on Windows 98 - not implemented on 95 */
+UNIMPL_FUNC(GDI32_EnableEUDC, 0x01); /* as on Windows 98 */
+UNIMPL_FUNC(GDI32_GetLayout, 0x01); /* as on Windows 98 */
+UNIMPL_FUNC(GDI32_SetLayout, 0x02); /* as on Windows 98 */
+UNIMPL_FUNC(GDI32_SetMagicColors, 3); /* real on Windows 98 - not implemented on 95 */
 
 static const apilib_named_api k95_gdi32_named_apis[] =
 {
-	DECL_API("ColorCorrectPalette", ColorCorrectPalette_stub),
-	DECL_API("EnableEUDC", EnableEUDC_stub),
-	DECL_API("GetLayout", GetLayout_stub),
-	DECL_API("SetLayout", SetLayout_stub),
-	DECL_API("SetMagicColors", SetMagicColors_stub),
+	DECL_API("ColorCorrectPalette", GDI32_ColorCorrectPalette_stub),
+	DECL_API("EnableEUDC", GDI32_EnableEUDC_stub),
+	DECL_API("GetLayout", GDI32_GetLayout_stub),
+	DECL_API("SetLayout", GDI32_SetLayout_stub),
+	DECL_API("SetMagicColors", GDI32_SetMagicColors_stub),
 };
 
-UNIMPL_FUNC(BuildExplicitAccessWithNameA, 0x05); /* as on Windows 98 */
-UNIMPL_FUNC(BuildExplicitAccessWithNameW, 0x05); /* as on Windows 98 */
-UNIMPL_FUNC(BuildImpersonateExplicitAccessWithNameA, 0x06); /* as on Windows 98 */
-UNIMPL_FUNC(BuildImpersonateExplicitAccessWithNameW, 0x06); /* as on Windows 98 */
-UNIMPL_FUNC(BuildImpersonateTrusteeA, 0x02); /* as on Windows 98 */
-UNIMPL_FUNC(BuildImpersonateTrusteeW, 0x02); /* as on Windows 98 */
-UNIMPL_FUNC(BuildSecurityDescriptorA, 0xe9); /* as on Windows 98 */
-UNIMPL_FUNC(BuildSecurityDescriptorW, 0xe9); /* as on Windows 98 */
-UNIMPL_FUNC(BuildTrusteeWithNameA, 0x02); /* as on Windows 98 */
-UNIMPL_FUNC(BuildTrusteeWithNameW, 0x02); /* as on Windows 98 */
-UNIMPL_FUNC(BuildTrusteeWithSidA, 0x02); /* as on Windows 98 */
-UNIMPL_FUNC(BuildTrusteeWithSidW, 0x02); /* as on Windows 98 */
-UNIMPL_FUNC(CancelOverlappedAccess, 0xe1); /* as on Windows 98 */
-UNIMPL_FUNC(ConvertAccessToSecurityDescriptorA, 0xe5); /* as on Windows 98 */
-UNIMPL_FUNC(ConvertAccessToSecurityDescriptorW, 0xe5); /* as on Windows 98 */
-UNIMPL_FUNC(ConvertSecurityDescriptorToAccessA, 0xe7); /* as on Windows 98 */
-UNIMPL_FUNC(ConvertSecurityDescriptorToAccessNamedA, 0xe7); /* as on Windows 98 */
-UNIMPL_FUNC(ConvertSecurityDescriptorToAccessNamedW, 0xe7); /* as on Windows 98 */
-UNIMPL_FUNC(ConvertSecurityDescriptorToAccessW, 0xe7); /* as on Windows 98 */
-UNIMPL_FUNC(CryptContextAddRef, 3); /* real on Windows 98 - not implemented on 95 */
-UNIMPL_FUNC(CryptDuplicateHash, 4); /* real on Windows 98 - not implemented on 95 */
-UNIMPL_FUNC(CryptDuplicateKey, 4); /* real on Windows 98 - not implemented on 95 */
-UNIMPL_FUNC(CryptEnumProviderTypesA, 6); /* real on Windows 98 - not implemented on 95 */
-UNIMPL_FUNC(CryptEnumProvidersA, 6); /* real on Windows 98 - not implemented on 95 */
-UNIMPL_FUNC(CryptGetDefaultProviderA, 5); /* real on Windows 98 - not implemented on 95 */
-UNIMPL_FUNC(CryptSetProviderExA, 4); /* real on Windows 98 - not implemented on 95 */
-UNIMPL_FUNC(GetAccessPermissionsForObjectA, 0xe9); /* as on Windows 98 */
-UNIMPL_FUNC(GetAccessPermissionsForObjectW, 0xe9); /* as on Windows 98 */
-UNIMPL_FUNC(GetAuditedPermissionsFromAclA, 0xe4); /* as on Windows 98 */
-UNIMPL_FUNC(GetAuditedPermissionsFromAclW, 0xe4); /* as on Windows 98 */
-UNIMPL_FUNC(GetCurrentHwProfileA, 0x01); /* as on Windows 98 */
-UNIMPL_FUNC(GetCurrentHwProfileW, 0x01); /* as on Windows 98 */
-UNIMPL_FUNC(GetEffectiveRightsFromAclA, 0xe3); /* as on Windows 98 */
-UNIMPL_FUNC(GetEffectiveRightsFromAclW, 0xe3); /* as on Windows 98 */
-UNIMPL_FUNC(GetExplicitEntriesFromAclA, 0xe3); /* as on Windows 98 */
-UNIMPL_FUNC(GetExplicitEntriesFromAclW, 0xe3); /* as on Windows 98 */
-UNIMPL_FUNC(GetMultipleTrusteeA, 0x01); /* as on Windows 98 */
-UNIMPL_FUNC(GetMultipleTrusteeOperationA, 0x01); /* as on Windows 98 */
-UNIMPL_FUNC(GetMultipleTrusteeOperationW, 0x01); /* as on Windows 98 */
-UNIMPL_FUNC(GetMultipleTrusteeW, 0x01); /* as on Windows 98 */
-UNIMPL_FUNC(GetNamedSecurityInfoExA, 0xe9); /* as on Windows 98 */
-UNIMPL_FUNC(GetNamedSecurityInfoExW, 0xe9); /* as on Windows 98 */
-UNIMPL_FUNC(GetOverlappedAccessResults, 0xe4); /* as on Windows 98 */
-UNIMPL_FUNC(GetSecurityInfo, 0xe8); /* as on Windows 98 */
-UNIMPL_FUNC(GetSecurityInfoExA, 0xe9); /* as on Windows 98 */
-UNIMPL_FUNC(GetSecurityInfoExW, 0xe9); /* as on Windows 98 */
-UNIMPL_FUNC(GetTrusteeNameA, 0x01); /* as on Windows 98 */
-UNIMPL_FUNC(GetTrusteeNameW, 0x01); /* as on Windows 98 */
-UNIMPL_FUNC(GetTrusteeTypeA, 0x01); /* as on Windows 98 */
-UNIMPL_FUNC(GetTrusteeTypeW, 0x01); /* as on Windows 98 */
-UNIMPL_FUNC(LookupSecurityDescriptorPartsA, 0xe7); /* as on Windows 98 */
-UNIMPL_FUNC(LookupSecurityDescriptorPartsW, 0xe7); /* as on Windows 98 */
-UNIMPL_FUNC(ObjectDeleteAuditAlarmA, 0x03); /* as on Windows 98 */
-UNIMPL_FUNC(ObjectDeleteAuditAlarmW, 0x03); /* as on Windows 98 */
-UNIMPL_FUNC(SetEntriesInAccessListA, 0xe6); /* as on Windows 98 */
-UNIMPL_FUNC(SetEntriesInAccessListW, 0xe6); /* as on Windows 98 */
-UNIMPL_FUNC(SetEntriesInAclA, 0xe4); /* as on Windows 98 */
-UNIMPL_FUNC(SetEntriesInAclW, 0xe4); /* as on Windows 98 */
-UNIMPL_FUNC(SetEntriesInAuditListA, 0xe6); /* as on Windows 98 */
-UNIMPL_FUNC(SetEntriesInAuditListW, 0xe6); /* as on Windows 98 */
-UNIMPL_FUNC(SetNamedSecurityInfoA, 0xe7); /* as on Windows 98 */
-UNIMPL_FUNC(SetNamedSecurityInfoExA, 0xe9); /* as on Windows 98 */
-UNIMPL_FUNC(SetNamedSecurityInfoExW, 0xe9); /* as on Windows 98 */
-UNIMPL_FUNC(SetNamedSecurityInfoW, 0xe7); /* as on Windows 98 */
-UNIMPL_FUNC(SetSecurityInfo, 0xe7); /* as on Windows 98 */
-UNIMPL_FUNC(SetSecurityInfoExA, 0xe9); /* as on Windows 98 */
-UNIMPL_FUNC(SetSecurityInfoExW, 0xe9); /* as on Windows 98 */
-UNIMPL_FUNC(TrusteeAccessToObjectA, 0xe6); /* as on Windows 98 */
-UNIMPL_FUNC(TrusteeAccessToObjectW, 0xe6); /* as on Windows 98 */
+UNIMPL_FUNC(ADVAPI32_BuildExplicitAccessWithNameA, 0x05); /* as on Windows 98 */
+UNIMPL_FUNC(ADVAPI32_BuildExplicitAccessWithNameW, 0x05); /* as on Windows 98 */
+UNIMPL_FUNC(ADVAPI32_BuildImpersonateExplicitAccessWithNameA, 0x06); /* as on Windows 98 */
+UNIMPL_FUNC(ADVAPI32_BuildImpersonateExplicitAccessWithNameW, 0x06); /* as on Windows 98 */
+UNIMPL_FUNC(ADVAPI32_BuildImpersonateTrusteeA, 0x02); /* as on Windows 98 */
+UNIMPL_FUNC(ADVAPI32_BuildImpersonateTrusteeW, 0x02); /* as on Windows 98 */
+UNIMPL_FUNC(ADVAPI32_BuildSecurityDescriptorA, 0xe9); /* as on Windows 98 */
+UNIMPL_FUNC(ADVAPI32_BuildSecurityDescriptorW, 0xe9); /* as on Windows 98 */
+UNIMPL_FUNC(ADVAPI32_BuildTrusteeWithNameA, 0x02); /* as on Windows 98 */
+UNIMPL_FUNC(ADVAPI32_BuildTrusteeWithNameW, 0x02); /* as on Windows 98 */
+UNIMPL_FUNC(ADVAPI32_BuildTrusteeWithSidA, 0x02); /* as on Windows 98 */
+UNIMPL_FUNC(ADVAPI32_BuildTrusteeWithSidW, 0x02); /* as on Windows 98 */
+UNIMPL_FUNC(ADVAPI32_CancelOverlappedAccess, 0xe1); /* as on Windows 98 */
+UNIMPL_FUNC(ADVAPI32_ConvertAccessToSecurityDescriptorA, 0xe5); /* as on Windows 98 */
+UNIMPL_FUNC(ADVAPI32_ConvertAccessToSecurityDescriptorW, 0xe5); /* as on Windows 98 */
+UNIMPL_FUNC(ADVAPI32_ConvertSecurityDescriptorToAccessA, 0xe7); /* as on Windows 98 */
+UNIMPL_FUNC(ADVAPI32_ConvertSecurityDescriptorToAccessNamedA, 0xe7); /* as on Windows 98 */
+UNIMPL_FUNC(ADVAPI32_ConvertSecurityDescriptorToAccessNamedW, 0xe7); /* as on Windows 98 */
+UNIMPL_FUNC(ADVAPI32_ConvertSecurityDescriptorToAccessW, 0xe7); /* as on Windows 98 */
+extern "C" void k95sym_CryptContextAddRef(void) __asm__("_k95_CryptContextAddRef@12");
+extern "C" void k95sym_CryptDuplicateHash(void) __asm__("_k95_CryptDuplicateHash@16");
+extern "C" void k95sym_CryptDuplicateKey(void) __asm__("_k95_CryptDuplicateKey@16");
+extern "C" void k95sym_CryptEnumProviderTypesA(void) __asm__("_k95_CryptEnumProviderTypesA@24");
+extern "C" void k95sym_CryptEnumProvidersA(void) __asm__("_k95_CryptEnumProvidersA@24");
+extern "C" void k95sym_CryptGetDefaultProviderA(void) __asm__("_k95_CryptGetDefaultProviderA@20");
+extern "C" void k95sym_CryptReleaseContext(void) __asm__("_k95_CryptReleaseContext@8");
+extern "C" void k95sym_CryptSetProviderExA(void) __asm__("_k95_CryptSetProviderExA@16");
+UNIMPL_FUNC(ADVAPI32_GetAccessPermissionsForObjectA, 0xe9); /* as on Windows 98 */
+UNIMPL_FUNC(ADVAPI32_GetAccessPermissionsForObjectW, 0xe9); /* as on Windows 98 */
+UNIMPL_FUNC(ADVAPI32_GetAuditedPermissionsFromAclA, 0xe4); /* as on Windows 98 */
+UNIMPL_FUNC(ADVAPI32_GetAuditedPermissionsFromAclW, 0xe4); /* as on Windows 98 */
+UNIMPL_FUNC(ADVAPI32_GetCurrentHwProfileA, 0x01); /* as on Windows 98 */
+UNIMPL_FUNC(ADVAPI32_GetCurrentHwProfileW, 0x01); /* as on Windows 98 */
+UNIMPL_FUNC(ADVAPI32_GetEffectiveRightsFromAclA, 0xe3); /* as on Windows 98 */
+UNIMPL_FUNC(ADVAPI32_GetEffectiveRightsFromAclW, 0xe3); /* as on Windows 98 */
+UNIMPL_FUNC(ADVAPI32_GetExplicitEntriesFromAclA, 0xe3); /* as on Windows 98 */
+UNIMPL_FUNC(ADVAPI32_GetExplicitEntriesFromAclW, 0xe3); /* as on Windows 98 */
+UNIMPL_FUNC(ADVAPI32_GetMultipleTrusteeA, 0x01); /* as on Windows 98 */
+UNIMPL_FUNC(ADVAPI32_GetMultipleTrusteeOperationA, 0x01); /* as on Windows 98 */
+UNIMPL_FUNC(ADVAPI32_GetMultipleTrusteeOperationW, 0x01); /* as on Windows 98 */
+UNIMPL_FUNC(ADVAPI32_GetMultipleTrusteeW, 0x01); /* as on Windows 98 */
+UNIMPL_FUNC(ADVAPI32_GetNamedSecurityInfoExA, 0xe9); /* as on Windows 98 */
+UNIMPL_FUNC(ADVAPI32_GetNamedSecurityInfoExW, 0xe9); /* as on Windows 98 */
+UNIMPL_FUNC(ADVAPI32_GetOverlappedAccessResults, 0xe4); /* as on Windows 98 */
+UNIMPL_FUNC(ADVAPI32_GetSecurityInfo, 0xe8); /* as on Windows 98 */
+UNIMPL_FUNC(ADVAPI32_GetSecurityInfoExA, 0xe9); /* as on Windows 98 */
+UNIMPL_FUNC(ADVAPI32_GetSecurityInfoExW, 0xe9); /* as on Windows 98 */
+UNIMPL_FUNC(ADVAPI32_GetTrusteeNameA, 0x01); /* as on Windows 98 */
+UNIMPL_FUNC(ADVAPI32_GetTrusteeNameW, 0x01); /* as on Windows 98 */
+UNIMPL_FUNC(ADVAPI32_GetTrusteeTypeA, 0x01); /* as on Windows 98 */
+UNIMPL_FUNC(ADVAPI32_GetTrusteeTypeW, 0x01); /* as on Windows 98 */
+UNIMPL_FUNC(ADVAPI32_LookupSecurityDescriptorPartsA, 0xe7); /* as on Windows 98 */
+UNIMPL_FUNC(ADVAPI32_LookupSecurityDescriptorPartsW, 0xe7); /* as on Windows 98 */
+UNIMPL_FUNC(ADVAPI32_ObjectDeleteAuditAlarmA, 0x03); /* as on Windows 98 */
+UNIMPL_FUNC(ADVAPI32_ObjectDeleteAuditAlarmW, 0x03); /* as on Windows 98 */
+UNIMPL_FUNC(ADVAPI32_SetEntriesInAccessListA, 0xe6); /* as on Windows 98 */
+UNIMPL_FUNC(ADVAPI32_SetEntriesInAccessListW, 0xe6); /* as on Windows 98 */
+UNIMPL_FUNC(ADVAPI32_SetEntriesInAclA, 0xe4); /* as on Windows 98 */
+UNIMPL_FUNC(ADVAPI32_SetEntriesInAclW, 0xe4); /* as on Windows 98 */
+UNIMPL_FUNC(ADVAPI32_SetEntriesInAuditListA, 0xe6); /* as on Windows 98 */
+UNIMPL_FUNC(ADVAPI32_SetEntriesInAuditListW, 0xe6); /* as on Windows 98 */
+UNIMPL_FUNC(ADVAPI32_SetNamedSecurityInfoA, 0xe7); /* as on Windows 98 */
+UNIMPL_FUNC(ADVAPI32_SetNamedSecurityInfoExA, 0xe9); /* as on Windows 98 */
+UNIMPL_FUNC(ADVAPI32_SetNamedSecurityInfoExW, 0xe9); /* as on Windows 98 */
+UNIMPL_FUNC(ADVAPI32_SetNamedSecurityInfoW, 0xe7); /* as on Windows 98 */
+UNIMPL_FUNC(ADVAPI32_SetSecurityInfo, 0xe7); /* as on Windows 98 */
+UNIMPL_FUNC(ADVAPI32_SetSecurityInfoExA, 0xe9); /* as on Windows 98 */
+UNIMPL_FUNC(ADVAPI32_SetSecurityInfoExW, 0xe9); /* as on Windows 98 */
+UNIMPL_FUNC(ADVAPI32_TrusteeAccessToObjectA, 0xe6); /* as on Windows 98 */
+UNIMPL_FUNC(ADVAPI32_TrusteeAccessToObjectW, 0xe6); /* as on Windows 98 */
 
 static const apilib_named_api k95_advapi32_named_apis[] =
 {
-	DECL_API("BuildExplicitAccessWithNameA", BuildExplicitAccessWithNameA_stub),
-	DECL_API("BuildExplicitAccessWithNameW", BuildExplicitAccessWithNameW_stub),
-	DECL_API("BuildImpersonateExplicitAccessWithNameA", BuildImpersonateExplicitAccessWithNameA_stub),
-	DECL_API("BuildImpersonateExplicitAccessWithNameW", BuildImpersonateExplicitAccessWithNameW_stub),
-	DECL_API("BuildImpersonateTrusteeA", BuildImpersonateTrusteeA_stub),
-	DECL_API("BuildImpersonateTrusteeW", BuildImpersonateTrusteeW_stub),
-	DECL_API("BuildSecurityDescriptorA", BuildSecurityDescriptorA_stub),
-	DECL_API("BuildSecurityDescriptorW", BuildSecurityDescriptorW_stub),
-	DECL_API("BuildTrusteeWithNameA", BuildTrusteeWithNameA_stub),
-	DECL_API("BuildTrusteeWithNameW", BuildTrusteeWithNameW_stub),
-	DECL_API("BuildTrusteeWithSidA", BuildTrusteeWithSidA_stub),
-	DECL_API("BuildTrusteeWithSidW", BuildTrusteeWithSidW_stub),
-	DECL_API("CancelOverlappedAccess", CancelOverlappedAccess_stub),
-	DECL_API("ConvertAccessToSecurityDescriptorA", ConvertAccessToSecurityDescriptorA_stub),
-	DECL_API("ConvertAccessToSecurityDescriptorW", ConvertAccessToSecurityDescriptorW_stub),
-	DECL_API("ConvertSecurityDescriptorToAccessA", ConvertSecurityDescriptorToAccessA_stub),
-	DECL_API("ConvertSecurityDescriptorToAccessNamedA", ConvertSecurityDescriptorToAccessNamedA_stub),
-	DECL_API("ConvertSecurityDescriptorToAccessNamedW", ConvertSecurityDescriptorToAccessNamedW_stub),
-	DECL_API("ConvertSecurityDescriptorToAccessW", ConvertSecurityDescriptorToAccessW_stub),
-	DECL_API("CryptContextAddRef", CryptContextAddRef_stub),
-	DECL_API("CryptDuplicateHash", CryptDuplicateHash_stub),
-	DECL_API("CryptDuplicateKey", CryptDuplicateKey_stub),
-	DECL_API("CryptEnumProviderTypesA", CryptEnumProviderTypesA_stub),
-	DECL_API("CryptEnumProvidersA", CryptEnumProvidersA_stub),
-	DECL_API("CryptGetDefaultProviderA", CryptGetDefaultProviderA_stub),
-	DECL_API("CryptSetProviderExA", CryptSetProviderExA_stub),
-	DECL_API("GetAccessPermissionsForObjectA", GetAccessPermissionsForObjectA_stub),
-	DECL_API("GetAccessPermissionsForObjectW", GetAccessPermissionsForObjectW_stub),
-	DECL_API("GetAuditedPermissionsFromAclA", GetAuditedPermissionsFromAclA_stub),
-	DECL_API("GetAuditedPermissionsFromAclW", GetAuditedPermissionsFromAclW_stub),
-	DECL_API("GetCurrentHwProfileA", GetCurrentHwProfileA_stub),
-	DECL_API("GetCurrentHwProfileW", GetCurrentHwProfileW_stub),
-	DECL_API("GetEffectiveRightsFromAclA", GetEffectiveRightsFromAclA_stub),
-	DECL_API("GetEffectiveRightsFromAclW", GetEffectiveRightsFromAclW_stub),
-	DECL_API("GetExplicitEntriesFromAclA", GetExplicitEntriesFromAclA_stub),
-	DECL_API("GetExplicitEntriesFromAclW", GetExplicitEntriesFromAclW_stub),
-	DECL_API("GetMultipleTrusteeA", GetMultipleTrusteeA_stub),
-	DECL_API("GetMultipleTrusteeOperationA", GetMultipleTrusteeOperationA_stub),
-	DECL_API("GetMultipleTrusteeOperationW", GetMultipleTrusteeOperationW_stub),
-	DECL_API("GetMultipleTrusteeW", GetMultipleTrusteeW_stub),
-	DECL_API("GetNamedSecurityInfoExA", GetNamedSecurityInfoExA_stub),
-	DECL_API("GetNamedSecurityInfoExW", GetNamedSecurityInfoExW_stub),
-	DECL_API("GetOverlappedAccessResults", GetOverlappedAccessResults_stub),
-	DECL_API("GetSecurityInfo", GetSecurityInfo_stub),
-	DECL_API("GetSecurityInfoExA", GetSecurityInfoExA_stub),
-	DECL_API("GetSecurityInfoExW", GetSecurityInfoExW_stub),
-	DECL_API("GetTrusteeNameA", GetTrusteeNameA_stub),
-	DECL_API("GetTrusteeNameW", GetTrusteeNameW_stub),
-	DECL_API("GetTrusteeTypeA", GetTrusteeTypeA_stub),
-	DECL_API("GetTrusteeTypeW", GetTrusteeTypeW_stub),
-	DECL_API("LookupSecurityDescriptorPartsA", LookupSecurityDescriptorPartsA_stub),
-	DECL_API("LookupSecurityDescriptorPartsW", LookupSecurityDescriptorPartsW_stub),
-	DECL_API("ObjectDeleteAuditAlarmA", ObjectDeleteAuditAlarmA_stub),
-	DECL_API("ObjectDeleteAuditAlarmW", ObjectDeleteAuditAlarmW_stub),
-	DECL_API("SetEntriesInAccessListA", SetEntriesInAccessListA_stub),
-	DECL_API("SetEntriesInAccessListW", SetEntriesInAccessListW_stub),
-	DECL_API("SetEntriesInAclA", SetEntriesInAclA_stub),
-	DECL_API("SetEntriesInAclW", SetEntriesInAclW_stub),
-	DECL_API("SetEntriesInAuditListA", SetEntriesInAuditListA_stub),
-	DECL_API("SetEntriesInAuditListW", SetEntriesInAuditListW_stub),
-	DECL_API("SetNamedSecurityInfoA", SetNamedSecurityInfoA_stub),
-	DECL_API("SetNamedSecurityInfoExA", SetNamedSecurityInfoExA_stub),
-	DECL_API("SetNamedSecurityInfoExW", SetNamedSecurityInfoExW_stub),
-	DECL_API("SetNamedSecurityInfoW", SetNamedSecurityInfoW_stub),
-	DECL_API("SetSecurityInfo", SetSecurityInfo_stub),
-	DECL_API("SetSecurityInfoExA", SetSecurityInfoExA_stub),
-	DECL_API("SetSecurityInfoExW", SetSecurityInfoExW_stub),
-	DECL_API("TrusteeAccessToObjectA", TrusteeAccessToObjectA_stub),
-	DECL_API("TrusteeAccessToObjectW", TrusteeAccessToObjectW_stub),
+	DECL_API("BuildExplicitAccessWithNameA", ADVAPI32_BuildExplicitAccessWithNameA_stub),
+	DECL_API("BuildExplicitAccessWithNameW", ADVAPI32_BuildExplicitAccessWithNameW_stub),
+	DECL_API("BuildImpersonateExplicitAccessWithNameA", ADVAPI32_BuildImpersonateExplicitAccessWithNameA_stub),
+	DECL_API("BuildImpersonateExplicitAccessWithNameW", ADVAPI32_BuildImpersonateExplicitAccessWithNameW_stub),
+	DECL_API("BuildImpersonateTrusteeA", ADVAPI32_BuildImpersonateTrusteeA_stub),
+	DECL_API("BuildImpersonateTrusteeW", ADVAPI32_BuildImpersonateTrusteeW_stub),
+	DECL_API("BuildSecurityDescriptorA", ADVAPI32_BuildSecurityDescriptorA_stub),
+	DECL_API("BuildSecurityDescriptorW", ADVAPI32_BuildSecurityDescriptorW_stub),
+	DECL_API("BuildTrusteeWithNameA", ADVAPI32_BuildTrusteeWithNameA_stub),
+	DECL_API("BuildTrusteeWithNameW", ADVAPI32_BuildTrusteeWithNameW_stub),
+	DECL_API("BuildTrusteeWithSidA", ADVAPI32_BuildTrusteeWithSidA_stub),
+	DECL_API("BuildTrusteeWithSidW", ADVAPI32_BuildTrusteeWithSidW_stub),
+	DECL_API("CancelOverlappedAccess", ADVAPI32_CancelOverlappedAccess_stub),
+	DECL_API("ConvertAccessToSecurityDescriptorA", ADVAPI32_ConvertAccessToSecurityDescriptorA_stub),
+	DECL_API("ConvertAccessToSecurityDescriptorW", ADVAPI32_ConvertAccessToSecurityDescriptorW_stub),
+	DECL_API("ConvertSecurityDescriptorToAccessA", ADVAPI32_ConvertSecurityDescriptorToAccessA_stub),
+	DECL_API("ConvertSecurityDescriptorToAccessNamedA", ADVAPI32_ConvertSecurityDescriptorToAccessNamedA_stub),
+	DECL_API("ConvertSecurityDescriptorToAccessNamedW", ADVAPI32_ConvertSecurityDescriptorToAccessNamedW_stub),
+	DECL_API("ConvertSecurityDescriptorToAccessW", ADVAPI32_ConvertSecurityDescriptorToAccessW_stub),
+	DECL_API("CryptContextAddRef", k95sym_CryptContextAddRef),
+	DECL_API("CryptDuplicateHash", k95sym_CryptDuplicateHash),
+	DECL_API("CryptDuplicateKey", k95sym_CryptDuplicateKey),
+	DECL_API("CryptEnumProviderTypesA", k95sym_CryptEnumProviderTypesA),
+	DECL_API("CryptEnumProvidersA", k95sym_CryptEnumProvidersA),
+	DECL_API("CryptGetDefaultProviderA", k95sym_CryptGetDefaultProviderA),
+	DECL_API("CryptReleaseContext", k95sym_CryptReleaseContext),
+	DECL_API("CryptSetProviderExA", k95sym_CryptSetProviderExA),
+	DECL_API("GetAccessPermissionsForObjectA", ADVAPI32_GetAccessPermissionsForObjectA_stub),
+	DECL_API("GetAccessPermissionsForObjectW", ADVAPI32_GetAccessPermissionsForObjectW_stub),
+	DECL_API("GetAuditedPermissionsFromAclA", ADVAPI32_GetAuditedPermissionsFromAclA_stub),
+	DECL_API("GetAuditedPermissionsFromAclW", ADVAPI32_GetAuditedPermissionsFromAclW_stub),
+	DECL_API("GetCurrentHwProfileA", ADVAPI32_GetCurrentHwProfileA_stub),
+	DECL_API("GetCurrentHwProfileW", ADVAPI32_GetCurrentHwProfileW_stub),
+	DECL_API("GetEffectiveRightsFromAclA", ADVAPI32_GetEffectiveRightsFromAclA_stub),
+	DECL_API("GetEffectiveRightsFromAclW", ADVAPI32_GetEffectiveRightsFromAclW_stub),
+	DECL_API("GetExplicitEntriesFromAclA", ADVAPI32_GetExplicitEntriesFromAclA_stub),
+	DECL_API("GetExplicitEntriesFromAclW", ADVAPI32_GetExplicitEntriesFromAclW_stub),
+	DECL_API("GetMultipleTrusteeA", ADVAPI32_GetMultipleTrusteeA_stub),
+	DECL_API("GetMultipleTrusteeOperationA", ADVAPI32_GetMultipleTrusteeOperationA_stub),
+	DECL_API("GetMultipleTrusteeOperationW", ADVAPI32_GetMultipleTrusteeOperationW_stub),
+	DECL_API("GetMultipleTrusteeW", ADVAPI32_GetMultipleTrusteeW_stub),
+	DECL_API("GetNamedSecurityInfoExA", ADVAPI32_GetNamedSecurityInfoExA_stub),
+	DECL_API("GetNamedSecurityInfoExW", ADVAPI32_GetNamedSecurityInfoExW_stub),
+	DECL_API("GetOverlappedAccessResults", ADVAPI32_GetOverlappedAccessResults_stub),
+	DECL_API("GetSecurityInfo", ADVAPI32_GetSecurityInfo_stub),
+	DECL_API("GetSecurityInfoExA", ADVAPI32_GetSecurityInfoExA_stub),
+	DECL_API("GetSecurityInfoExW", ADVAPI32_GetSecurityInfoExW_stub),
+	DECL_API("GetTrusteeNameA", ADVAPI32_GetTrusteeNameA_stub),
+	DECL_API("GetTrusteeNameW", ADVAPI32_GetTrusteeNameW_stub),
+	DECL_API("GetTrusteeTypeA", ADVAPI32_GetTrusteeTypeA_stub),
+	DECL_API("GetTrusteeTypeW", ADVAPI32_GetTrusteeTypeW_stub),
+	DECL_API("LookupSecurityDescriptorPartsA", ADVAPI32_LookupSecurityDescriptorPartsA_stub),
+	DECL_API("LookupSecurityDescriptorPartsW", ADVAPI32_LookupSecurityDescriptorPartsW_stub),
+	DECL_API("ObjectDeleteAuditAlarmA", ADVAPI32_ObjectDeleteAuditAlarmA_stub),
+	DECL_API("ObjectDeleteAuditAlarmW", ADVAPI32_ObjectDeleteAuditAlarmW_stub),
+	DECL_API("SetEntriesInAccessListA", ADVAPI32_SetEntriesInAccessListA_stub),
+	DECL_API("SetEntriesInAccessListW", ADVAPI32_SetEntriesInAccessListW_stub),
+	DECL_API("SetEntriesInAclA", ADVAPI32_SetEntriesInAclA_stub),
+	DECL_API("SetEntriesInAclW", ADVAPI32_SetEntriesInAclW_stub),
+	DECL_API("SetEntriesInAuditListA", ADVAPI32_SetEntriesInAuditListA_stub),
+	DECL_API("SetEntriesInAuditListW", ADVAPI32_SetEntriesInAuditListW_stub),
+	DECL_API("SetNamedSecurityInfoA", ADVAPI32_SetNamedSecurityInfoA_stub),
+	DECL_API("SetNamedSecurityInfoExA", ADVAPI32_SetNamedSecurityInfoExA_stub),
+	DECL_API("SetNamedSecurityInfoExW", ADVAPI32_SetNamedSecurityInfoExW_stub),
+	DECL_API("SetNamedSecurityInfoW", ADVAPI32_SetNamedSecurityInfoW_stub),
+	DECL_API("SetSecurityInfo", ADVAPI32_SetSecurityInfo_stub),
+	DECL_API("SetSecurityInfoExA", ADVAPI32_SetSecurityInfoExA_stub),
+	DECL_API("SetSecurityInfoExW", ADVAPI32_SetSecurityInfoExW_stub),
+	DECL_API("TrusteeAccessToObjectA", ADVAPI32_TrusteeAccessToObjectA_stub),
+	DECL_API("TrusteeAccessToObjectW", ADVAPI32_TrusteeAccessToObjectW_stub),
+};
+
+UNIMPL_FUNC(SHELL32_Control_RunDLLA, 4); /* real on Windows 98 - not implemented on 95 */
+UNIMPL_FUNC(SHELL32_Control_RunDLLW, 4); /* real on Windows 98 - not implemented on 95 */
+extern "C" void k95sym_DllCanUnloadNow(void) __asm__("_k95_DllCanUnloadNow@0");
+extern "C" void k95sym_DllGetVersion(void) __asm__("_k95_DllGetVersion@4");
+UNIMPL_FUNC(SHELL32_DllInstall, 2); /* real on Windows 98 - not implemented on 95 */
+UNIMPL_FUNC(SHELL32_OpenAs_RunDLLA, 4); /* real on Windows 98 - not implemented on 95 */
+UNIMPL_FUNC(SHELL32_OpenAs_RunDLLW, 4); /* real on Windows 98 - not implemented on 95 */
+UNIMPL_FUNC(SHELL32_PrintersGetCommand_RunDLLA, 4); /* real on Windows 98 - not implemented on 95 */
+UNIMPL_FUNC(SHELL32_PrintersGetCommand_RunDLLW, 4); /* real on Windows 98 - not implemented on 95 */
+extern "C" void k95sym_SHEmptyRecycleBinA(void) __asm__("_k95_SHEmptyRecycleBinA@12");
+extern "C" void k95sym_SHEmptyRecycleBinW(void) __asm__("_k95_SHEmptyRecycleBinW@12");
+extern "C" void k95sym_SHExitWindowsEx(void) __asm__("_k95_SHExitWindowsEx@16");
+extern "C" void k95sym_SHGetDataFromIDListW(void) __asm__("_k95_SHGetDataFromIDListW@20");
+extern "C" void k95sym_SHGetNewLinkInfo(void) __asm__("_k95_SHGetNewLinkInfo@20");
+extern "C" void k95sym_SHGetPathFromIDListW(void) __asm__("_k95_SHGetPathFromIDListW@8");
+extern "C" void k95sym_SHGetSettings(void) __asm__("_k95_SHGetSettings@8");
+UNIMPL_FUNC(SHELL32_SHHelpShortcuts_RunDLLA, 4); /* real on Windows 98 - not implemented on 95 */
+UNIMPL_FUNC(SHELL32_SHHelpShortcuts_RunDLLW, 4); /* real on Windows 98 - not implemented on 95 */
+UNIMPL_FUNC(SHELL32_SHInvokePrinterCommandA, 5); /* real on Windows 98 - not implemented on 95 */
+UNIMPL_FUNC(SHELL32_SHInvokePrinterCommandW, 5); /* real on Windows 98 - not implemented on 95 */
+extern "C" void k95sym_SHQueryRecycleBinA(void) __asm__("_k95_SHQueryRecycleBinA@8");
+extern "C" void k95sym_SHQueryRecycleBinW(void) __asm__("_k95_SHQueryRecycleBinW@8");
+extern "C" void k95sym_SHUpdateRecycleBinIcon(void) __asm__("_k95_SHUpdateRecycleBinIcon@0");
+UNIMPL_FUNC(SHELL32_ShellHookProc, 3); /* real on Windows 98 - not implemented on 95 */
+
+static const apilib_named_api k95_shell32_named_apis[] =
+{
+	DECL_API("Control_RunDLLA", SHELL32_Control_RunDLLA_stub),
+	DECL_API("Control_RunDLLW", SHELL32_Control_RunDLLW_stub),
+	DECL_API("DllCanUnloadNow", k95sym_DllCanUnloadNow),
+	DECL_API("DllGetVersion", k95sym_DllGetVersion),
+	DECL_API("DllInstall", SHELL32_DllInstall_stub),
+	DECL_API("OpenAs_RunDLLA", SHELL32_OpenAs_RunDLLA_stub),
+	DECL_API("OpenAs_RunDLLW", SHELL32_OpenAs_RunDLLW_stub),
+	DECL_API("PrintersGetCommand_RunDLLA", SHELL32_PrintersGetCommand_RunDLLA_stub),
+	DECL_API("PrintersGetCommand_RunDLLW", SHELL32_PrintersGetCommand_RunDLLW_stub),
+	DECL_API("SHEmptyRecycleBinA", k95sym_SHEmptyRecycleBinA),
+	DECL_API("SHEmptyRecycleBinW", k95sym_SHEmptyRecycleBinW),
+	DECL_API("SHExitWindowsEx", k95sym_SHExitWindowsEx),
+	DECL_API("SHGetDataFromIDListW", k95sym_SHGetDataFromIDListW),
+	DECL_API("SHGetNewLinkInfo", k95sym_SHGetNewLinkInfo),
+	DECL_API("SHGetPathFromIDListW", k95sym_SHGetPathFromIDListW),
+	DECL_API("SHGetSettings", k95sym_SHGetSettings),
+	DECL_API("SHHelpShortcuts_RunDLLA", SHELL32_SHHelpShortcuts_RunDLLA_stub),
+	DECL_API("SHHelpShortcuts_RunDLLW", SHELL32_SHHelpShortcuts_RunDLLW_stub),
+	DECL_API("SHInvokePrinterCommandA", SHELL32_SHInvokePrinterCommandA_stub),
+	DECL_API("SHInvokePrinterCommandW", SHELL32_SHInvokePrinterCommandW_stub),
+	DECL_API("SHQueryRecycleBinA", k95sym_SHQueryRecycleBinA),
+	DECL_API("SHQueryRecycleBinW", k95sym_SHQueryRecycleBinW),
+	DECL_API("SHUpdateRecycleBinIcon", k95sym_SHUpdateRecycleBinIcon),
+	DECL_API("ShellHookProc", SHELL32_ShellHookProc_stub),
+};
+
+UNIMPL_FUNC(COMCTL32_DllInstall, 2); /* real on Windows 98 - not implemented on 95 */
+extern "C" void k95sym_FlatSB_EnableScrollBar(void) __asm__("_k95_FlatSB_EnableScrollBar@12");
+extern "C" void k95sym_FlatSB_GetScrollInfo(void) __asm__("_k95_FlatSB_GetScrollInfo@12");
+extern "C" void k95sym_FlatSB_GetScrollPos(void) __asm__("_k95_FlatSB_GetScrollPos@8");
+extern "C" void k95sym_FlatSB_GetScrollProp(void) __asm__("_k95_FlatSB_GetScrollProp@12");
+extern "C" void k95sym_FlatSB_GetScrollRange(void) __asm__("_k95_FlatSB_GetScrollRange@16");
+extern "C" void k95sym_FlatSB_SetScrollInfo(void) __asm__("_k95_FlatSB_SetScrollInfo@16");
+extern "C" void k95sym_FlatSB_SetScrollPos(void) __asm__("_k95_FlatSB_SetScrollPos@16");
+extern "C" void k95sym_FlatSB_SetScrollProp(void) __asm__("_k95_FlatSB_SetScrollProp@16");
+extern "C" void k95sym_FlatSB_SetScrollRange(void) __asm__("_k95_FlatSB_SetScrollRange@20");
+extern "C" void k95sym_FlatSB_ShowScrollBar(void) __asm__("_k95_FlatSB_ShowScrollBar@12");
+extern "C" void k95sym_GetMUILanguage(void) __asm__("_k95_GetMUILanguage@0");
+extern "C" void k95sym_ImageList_DrawIndirect(void) __asm__("_k95_ImageList_DrawIndirect@4");
+extern "C" void k95sym_ImageList_Duplicate(void) __asm__("_k95_ImageList_Duplicate@4");
+UNIMPL_FUNC(COMCTL32_ImageList_SetFlags, 2); /* real on Windows 98 - not implemented on 95 */
+extern "C" void k95sym_InitMUILanguage(void) __asm__("_k95_InitMUILanguage@4");
+extern "C" void k95sym_InitializeFlatSB(void) __asm__("_k95_InitializeFlatSB@4");
+extern "C" void k95sym_UninitializeFlatSB(void) __asm__("_k95_UninitializeFlatSB@4");
+
+static const apilib_named_api k95_comctl32_named_apis[] =
+{
+	DECL_API("DllInstall", COMCTL32_DllInstall_stub),
+	DECL_API("FlatSB_EnableScrollBar", k95sym_FlatSB_EnableScrollBar),
+	DECL_API("FlatSB_GetScrollInfo", k95sym_FlatSB_GetScrollInfo),
+	DECL_API("FlatSB_GetScrollPos", k95sym_FlatSB_GetScrollPos),
+	DECL_API("FlatSB_GetScrollProp", k95sym_FlatSB_GetScrollProp),
+	DECL_API("FlatSB_GetScrollRange", k95sym_FlatSB_GetScrollRange),
+	DECL_API("FlatSB_SetScrollInfo", k95sym_FlatSB_SetScrollInfo),
+	DECL_API("FlatSB_SetScrollPos", k95sym_FlatSB_SetScrollPos),
+	DECL_API("FlatSB_SetScrollProp", k95sym_FlatSB_SetScrollProp),
+	DECL_API("FlatSB_SetScrollRange", k95sym_FlatSB_SetScrollRange),
+	DECL_API("FlatSB_ShowScrollBar", k95sym_FlatSB_ShowScrollBar),
+	DECL_API("GetMUILanguage", k95sym_GetMUILanguage),
+	DECL_API("ImageList_DrawIndirect", k95sym_ImageList_DrawIndirect),
+	DECL_API("ImageList_Duplicate", k95sym_ImageList_Duplicate),
+	DECL_API("ImageList_SetFlags", COMCTL32_ImageList_SetFlags_stub),
+	DECL_API("InitMUILanguage", k95sym_InitMUILanguage),
+	DECL_API("InitializeFlatSB", k95sym_InitializeFlatSB),
+	DECL_API("UninitializeFlatSB", k95sym_UninitializeFlatSB),
+};
+
+UNIMPL_FUNC(COMDLG32_LoadAlterBitmap, 3); /* real on Windows 98 - not implemented on 95 */
+UNIMPL_FUNC(COMDLG32_WantArrows, 4); /* real on Windows 98 - not implemented on 95 */
+UNIMPL_FUNC(COMDLG32_dwLBSubclass, 4); /* real on Windows 98 - not implemented on 95 */
+UNIMPL_FUNC(COMDLG32_dwOKSubclass, 4); /* real on Windows 98 - not implemented on 95 */
+
+static const apilib_named_api k95_comdlg32_named_apis[] =
+{
+	DECL_API("LoadAlterBitmap", COMDLG32_LoadAlterBitmap_stub),
+	DECL_API("WantArrows", COMDLG32_WantArrows_stub),
+	DECL_API("dwLBSubclass", COMDLG32_dwLBSubclass_stub),
+	DECL_API("dwOKSubclass", COMDLG32_dwOKSubclass_stub),
+};
+
+extern "C" void k95sym_ImmAssociateContextEx(void) __asm__("_k95_ImmAssociateContextEx@12");
+extern "C" void k95sym_ImmDisableIME(void) __asm__("_k95_ImmDisableIME@4");
+extern "C" void k95sym_ImmGetImeMenuItemsA(void) __asm__("_k95_ImmGetImeMenuItemsA@24");
+extern "C" void k95sym_ImmGetImeMenuItemsW(void) __asm__("_k95_ImmGetImeMenuItemsW@24");
+extern "C" void k95sym_ImmRequestMessageA(void) __asm__("_k95_ImmRequestMessageA@12");
+extern "C" void k95sym_ImmRequestMessageW(void) __asm__("_k95_ImmRequestMessageW@12");
+
+static const apilib_named_api k95_imm32_named_apis[] =
+{
+	DECL_API("ImmAssociateContextEx", k95sym_ImmAssociateContextEx),
+	DECL_API("ImmDisableIME", k95sym_ImmDisableIME),
+	DECL_API("ImmGetImeMenuItemsA", k95sym_ImmGetImeMenuItemsA),
+	DECL_API("ImmGetImeMenuItemsW", k95sym_ImmGetImeMenuItemsW),
+	DECL_API("ImmRequestMessageA", k95sym_ImmRequestMessageA),
+	DECL_API("ImmRequestMessageW", k95sym_ImmRequestMessageW),
+};
+
+extern "C" void k95sym_RasConnectionNotificationA(void) __asm__("_k95_RasConnectionNotificationA@12");
+extern "C" void k95sym_RasConnectionNotificationW(void) __asm__("_k95_RasConnectionNotificationW@12");
+
+static const apilib_named_api k95_rasapi32_named_apis[] =
+{
+	DECL_API("RasConnectionNotificationA", k95sym_RasConnectionNotificationA),
+	DECL_API("RasConnectionNotificationW", k95sym_RasConnectionNotificationW),
 };
 
 static const apilib_unnamed_api k95_no_ordinal_apis[] = { { 0, 0 } };
@@ -372,25 +511,30 @@ extern "C" const apilib_api_table k95_api_tables[] =
 	{ "USER32.DLL", k95_user32_named_apis, sizeof(k95_user32_named_apis) / sizeof(apilib_named_api), k95_no_ordinal_apis, 0 },
 	{ "GDI32.DLL", k95_gdi32_named_apis, sizeof(k95_gdi32_named_apis) / sizeof(apilib_named_api), k95_no_ordinal_apis, 0 },
 	{ "ADVAPI32.DLL", k95_advapi32_named_apis, sizeof(k95_advapi32_named_apis) / sizeof(apilib_named_api), k95_no_ordinal_apis, 0 },
+	{ "SHELL32.DLL", k95_shell32_named_apis, sizeof(k95_shell32_named_apis) / sizeof(apilib_named_api), k95_no_ordinal_apis, 0 },
+	{ "COMCTL32.DLL", k95_comctl32_named_apis, sizeof(k95_comctl32_named_apis) / sizeof(apilib_named_api), k95_no_ordinal_apis, 0 },
+	{ "COMDLG32.DLL", k95_comdlg32_named_apis, sizeof(k95_comdlg32_named_apis) / sizeof(apilib_named_api), k95_no_ordinal_apis, 0 },
+	{ "IMM32.DLL", k95_imm32_named_apis, sizeof(k95_imm32_named_apis) / sizeof(apilib_named_api), k95_no_ordinal_apis, 0 },
+	{ "RASAPI32.DLL", k95_rasapi32_named_apis, sizeof(k95_rasapi32_named_apis) / sizeof(apilib_named_api), k95_no_ordinal_apis, 0 },
 	{ NULL, NULL, 0, NULL, 0 }
 };
 
 /* report:
- *   KERNEL32.CancelDeviceWakeupRequest: not implemented on 95
+ *   KERNEL32.CancelDeviceWakeupRequest: k95/*.c
  *   KERNEL32.CancelIo: k95imp.c
  *   KERNEL32.CancelWaitableTimer: k95imp.c
  *   KERNEL32.ConvertThreadToFiber: not implemented on 95
  *   KERNEL32.CreateFiber: k95imp.c
  *   KERNEL32.CreateWaitableTimerA: k95imp.c
  *   KERNEL32.DeleteFiber: not implemented on 95
- *   KERNEL32.EnumCalendarInfoExA: not implemented on 95
- *   KERNEL32.EnumDateFormatsExA: not implemented on 95
+ *   KERNEL32.EnumCalendarInfoExA: k95/*.c
+ *   KERNEL32.EnumDateFormatsExA: k95/*.c
  *   KERNEL32.GetCPInfoExA: k95imp.c
- *   KERNEL32.GetCalendarInfoA: not implemented on 95
+ *   KERNEL32.GetCalendarInfoA: k95/*.c
  *   KERNEL32.GetDevicePowerState: k95imp.c
  *   KERNEL32.GetFileAttributesExA: k95imp.c
  *   KERNEL32.GetLongPathNameA: k95imp.c
- *   KERNEL32.GetWriteWatch: not implemented on 95
+ *   KERNEL32.GetWriteWatch: k95/*.c
  *   KERNEL32.InterlockedCompareExchange: k95imp.c
  *   KERNEL32.InterlockedExchangeAdd: k95imp.c
  *   KERNEL32.IsDebuggerPresent: k95imp.c
@@ -399,42 +543,44 @@ extern "C" const apilib_api_table k95_api_tables[] =
  *   KERNEL32.K32_RtlNtStatusToDosError: k95imp.c
  *   KERNEL32.OpenWaitableTimerA: k95imp.c
  *   KERNEL32.RegisterSysMsgHandler: left out (no argument count)
- *   KERNEL32.RequestDeviceWakeup: not implemented on 95
+ *   KERNEL32.RequestDeviceWakeup: k95/*.c
  *   KERNEL32.RequestWakeupLatency: k95imp.c
  *   KERNEL32.ResetNLSUserInfoCache: left out (no argument count)
- *   KERNEL32.ResetWriteWatch: not implemented on 95
- *   KERNEL32.SetCalendarInfoA: not implemented on 95
+ *   KERNEL32.ResetWriteWatch: k95/*.c
+ *   KERNEL32.SetCalendarInfoA: k95/*.c
  *   KERNEL32.SetMessageWaitingIndicator: not implemented on 95
  *   KERNEL32.SetThreadExecutionState: k95imp.c
  *   KERNEL32.SetWaitableTimer: k95imp.c
  *   KERNEL32.SignalSysMsgHandlers: left out (no argument count)
  *   KERNEL32.SwitchToFiber: not implemented on 95
+ *   KERNEL32.VirtualAlloc: k95/*.c
+ *   KERNEL32.VirtualFree: k95/*.c
  *   USER32.AlignRects: not implemented on 95
  *   USER32.AnimateWindow: k95imp.c
  *   USER32.BlockInput: not implemented on 95
  *   USER32.BroadcastSystemMessageA: k95imp.c
  *   USER32.ChangeDisplaySettingsExA: k95imp.c
  *   USER32.DrawMenuBarTemp: not implemented on 95
- *   USER32.EndMenu: not implemented on 95
+ *   USER32.EndMenu: k95/*.c
  *   USER32.EnumDisplayDevicesA: k95imp.c
  *   USER32.EnumDisplayMonitors: k95imp.c
  *   USER32.EnumDisplaySettingsExA: k95imp.c
  *   USER32.FlashWindowEx: k95imp.c
  *   USER32.GetAltTabInfo: k95imp.c
  *   USER32.GetClipboardSequenceNumber: not implemented on 95
- *   USER32.GetComboBoxInfo: not implemented on 95
+ *   USER32.GetComboBoxInfo: k95/*.c
  *   USER32.GetCursorInfo: k95imp.c
  *   USER32.GetGUIThreadInfo: k95imp.c
- *   USER32.GetListBoxInfo: not implemented on 95
- *   USER32.GetMenuBarInfo: not implemented on 95
- *   USER32.GetMenuInfo: not implemented on 95
+ *   USER32.GetListBoxInfo: k95/*.c
+ *   USER32.GetMenuBarInfo: k95/*.c
+ *   USER32.GetMenuInfo: k95/*.c
  *   USER32.GetMonitorInfoA: k95imp.c
  *   USER32.GetMouseMovePoints: left out (no argument count)
- *   USER32.GetScrollBarInfo: not implemented on 95
- *   USER32.GetTitleBarInfo: not implemented on 95
+ *   USER32.GetScrollBarInfo: k95/*.c
+ *   USER32.GetTitleBarInfo: k95/*.c
  *   USER32.GetWindowInfo: k95imp.c
  *   USER32.GetWindowModuleFileNameA: k95imp.c
- *   USER32.GetWindowModuleFileNameW: not implemented on 95
+ *   USER32.GetWindowModuleFileNameW: k95/*.c
  *   USER32.HasSystemSleepStarted: left out (no argument count)
  *   USER32.InSendMessageEx: k95imp.c
  *   USER32.MonitorFromPoint: k95imp.c
@@ -444,23 +590,84 @@ extern "C" const apilib_api_table k95_api_tables[] =
  *   USER32.NotifyWinEvent: k95imp.c
  *   USER32.RealChildWindowFromPoint: k95imp.c
  *   USER32.RealGetWindowClass: k95imp.c
- *   USER32.RegisterDeviceNotificationA: not implemented on 95
+ *   USER32.RegisterDeviceNotificationA: k95/*.c
  *   USER32.SendInput: k95imp.c
- *   USER32.SetMenuInfo: not implemented on 95
+ *   USER32.SetMenuInfo: k95/*.c
  *   USER32.SetWinEventHook: k95imp.c
  *   USER32.TrackMouseEvent: k95imp.c
  *   USER32.UnhookWinEvent: k95imp.c
- *   USER32.UnregisterDeviceNotification: not implemented on 95
+ *   USER32.UnregisterDeviceNotification: k95/*.c
  *   USER32.UserIsSystemResumeAutomatic: left out (no argument count)
  *   USER32.UserSetDeviceHoldState: left out (no argument count)
  *   USER32.UserTickleTimer: left out (no argument count)
  *   GDI32.ColorCorrectPalette: not implemented on 95
  *   GDI32.SetMagicColors: not implemented on 95
- *   ADVAPI32.CryptContextAddRef: not implemented on 95
- *   ADVAPI32.CryptDuplicateHash: not implemented on 95
- *   ADVAPI32.CryptDuplicateKey: not implemented on 95
- *   ADVAPI32.CryptEnumProviderTypesA: not implemented on 95
- *   ADVAPI32.CryptEnumProvidersA: not implemented on 95
- *   ADVAPI32.CryptGetDefaultProviderA: not implemented on 95
- *   ADVAPI32.CryptSetProviderExA: not implemented on 95
+ *   ADVAPI32.CryptContextAddRef: k95/*.c
+ *   ADVAPI32.CryptDuplicateHash: k95/*.c
+ *   ADVAPI32.CryptDuplicateKey: k95/*.c
+ *   ADVAPI32.CryptEnumProviderTypesA: k95/*.c
+ *   ADVAPI32.CryptEnumProvidersA: k95/*.c
+ *   ADVAPI32.CryptGetDefaultProviderA: k95/*.c
+ *   ADVAPI32.CryptReleaseContext: k95/*.c
+ *   ADVAPI32.CryptSetProviderExA: k95/*.c
+ *   SHELL32.Control_FillCache_RunDLLA: left out (no argument count)
+ *   SHELL32.Control_FillCache_RunDLLW: left out (no argument count)
+ *   SHELL32.Control_RunDLLA: not implemented on 95
+ *   SHELL32.Control_RunDLLW: not implemented on 95
+ *   SHELL32.DllCanUnloadNow: k95/*.c
+ *   SHELL32.DllGetVersion: k95/*.c
+ *   SHELL32.DllInstall: not implemented on 95
+ *   SHELL32.FindExeDlgProc: left out (no argument count)
+ *   SHELL32.OpenAs_RunDLLA: not implemented on 95
+ *   SHELL32.OpenAs_RunDLLW: not implemented on 95
+ *   SHELL32.PrintersGetCommand_RunDLLA: not implemented on 95
+ *   SHELL32.PrintersGetCommand_RunDLLW: not implemented on 95
+ *   SHELL32.SHEmptyRecycleBinA: k95/*.c
+ *   SHELL32.SHEmptyRecycleBinW: k95/*.c
+ *   SHELL32.SHExitWindowsEx: k95/*.c
+ *   SHELL32.SHGetDataFromIDListW: k95/*.c
+ *   SHELL32.SHGetNewLinkInfo: k95/*.c
+ *   SHELL32.SHGetPathFromIDListW: k95/*.c
+ *   SHELL32.SHGetSettings: k95/*.c
+ *   SHELL32.SHHelpShortcuts_RunDLLA: not implemented on 95
+ *   SHELL32.SHHelpShortcuts_RunDLLW: not implemented on 95
+ *   SHELL32.SHInvokePrinterCommandA: not implemented on 95
+ *   SHELL32.SHInvokePrinterCommandW: not implemented on 95
+ *   SHELL32.SHQueryRecycleBinA: k95/*.c
+ *   SHELL32.SHQueryRecycleBinW: k95/*.c
+ *   SHELL32.SHUpdateRecycleBinIcon: k95/*.c
+ *   SHELL32.ShellHookProc: not implemented on 95
+ *   COMCTL32.DllInstall: not implemented on 95
+ *   COMCTL32.FlatSB_EnableScrollBar: k95/*.c
+ *   COMCTL32.FlatSB_GetScrollInfo: k95/*.c
+ *   COMCTL32.FlatSB_GetScrollPos: k95/*.c
+ *   COMCTL32.FlatSB_GetScrollProp: k95/*.c
+ *   COMCTL32.FlatSB_GetScrollRange: k95/*.c
+ *   COMCTL32.FlatSB_SetScrollInfo: k95/*.c
+ *   COMCTL32.FlatSB_SetScrollPos: k95/*.c
+ *   COMCTL32.FlatSB_SetScrollProp: k95/*.c
+ *   COMCTL32.FlatSB_SetScrollRange: k95/*.c
+ *   COMCTL32.FlatSB_ShowScrollBar: k95/*.c
+ *   COMCTL32.GetMUILanguage: k95/*.c
+ *   COMCTL32.ImageList_DrawIndirect: k95/*.c
+ *   COMCTL32.ImageList_Duplicate: k95/*.c
+ *   COMCTL32.ImageList_SetFlags: not implemented on 95
+ *   COMCTL32.InitMUILanguage: k95/*.c
+ *   COMCTL32.InitializeFlatSB: k95/*.c
+ *   COMCTL32.UninitializeFlatSB: k95/*.c
+ *   COMDLG32.LoadAlterBitmap: not implemented on 95
+ *   COMDLG32.WantArrows: not implemented on 95
+ *   COMDLG32.dwLBSubclass: not implemented on 95
+ *   COMDLG32.dwOKSubclass: not implemented on 95
+ *   IMM32.ImmAssociateContextEx: k95/*.c
+ *   IMM32.ImmDisableIME: k95/*.c
+ *   IMM32.ImmGetImeMenuItemsA: k95/*.c
+ *   IMM32.ImmGetImeMenuItemsW: k95/*.c
+ *   IMM32.ImmRequestMessageA: k95/*.c
+ *   IMM32.ImmRequestMessageW: k95/*.c
+ *   RASAPI32.RasConnectionNotificationA: k95/*.c
+ *   RASAPI32.RasConnectionNotificationW: k95/*.c
+ *   RASAPI32.RnaConfigureServer: left out (no argument count)
+ *   RASAPI32.RnaStartServer: left out (no argument count)
+ *   RASAPI32.RnaStopServer: left out (no argument count)
  */
