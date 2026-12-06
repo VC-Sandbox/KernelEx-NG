@@ -118,6 +118,84 @@ static BOOL ntdll_name_w(LPCWSTR n)
     return !n[k] && ntdll_name(a);
 }
 
+/* build 152: the facade not for Windows 98's and KernelEx's own components. Microsoft's Layer for Unicode (unicows.dll,
+ * subsystem 4.0 - KernelEx's kexbasen uses it for W calls) decides "NT" when GetProcAddress(GetModuleHandle("ntdll.dll"),
+ * "LdrUnloadDll") succeeds and then passes every W call straight to the "real" W function. Once the facade exported
+ * LdrUnloadDll (for XP's update.exe), MSLU's CreateProcessW called kexnt's CreateProcessW, whose previous implementation
+ * is MSLU's: endless recursion, every CreateProcess from an NT program ended in a stack overflow (KEXDBG breakpoints:
+ * kex_CreateProcessW hit 30+ times from unicows.dll+fcfd). Such callers - modules built for Windows 9x (subsystem < 5)
+ * loaded from the SYSTEM folder or the KernelEx folder - get Windows 98's NTDLL exactly as before the facade existed.
+ * A program's own 9x-built modules do not: the .NET 2.0 runtime (mscorwks.dll, subsystem 4.0) resolves WPF's NTDLL
+ * P/Invokes (RtlFreeSid in MS.Internal.FontCache) and found nothing when every subsystem-4 caller got 98's view
+ * (WPF suite 0/5 on 2026-12-06). */
+static BOOL same_dir(const char *path, const char *dir)
+{
+    int n = lstrlenA(dir), i;
+    const char *slash = NULL, *p;
+    for (p = path; *p; p++) if (*p == '\\') slash = p;
+    if (!slash || slash - path != n) return FALSE;
+    for (i = 0; i < n; i++) {
+        char a = path[i], b = dir[i];
+        if (a >= 'a' && a <= 'z') a -= 32;
+        if (b >= 'a' && b <= 'z') b -= 32;
+        if (a != b) return FALSE;
+    }
+    return TRUE;
+}
+static BOOL system_component(BYTE *base)
+{
+    static char sys[MAX_PATH], kex[MAX_PATH];
+    char path[MAX_PATH];
+    if (!sys[0]) {
+        MEMORY_BASIC_INFORMATION m; char *sl = NULL, *p;
+        UINT n = GetSystemDirectoryA(sys, MAX_PATH);
+        if (!n || n >= MAX_PATH) sys[0] = 0;
+        if (VirtualQuery((void *)system_component, &m, sizeof(m)) && GetModuleFileNameA((HMODULE)m.AllocationBase, kex, MAX_PATH)) {
+            for (p = kex; *p; p++) if (*p == '\\') sl = p;
+            if (sl) *sl = 0; else kex[0] = 0;
+        }
+    }
+    if (!GetModuleFileNameA((HMODULE)base, path, MAX_PATH)) return FALSE;
+    return (sys[0] && same_dir(path, sys)) || (kex[0] && same_dir(path, kex));
+}
+static int caller_9x(void *ra)
+{
+    static void *last; static int last_r;
+    MEMORY_BASIC_INFORMATION m; BYTE *b; IMAGE_NT_HEADERS *nt; int r;
+    if (!VirtualQuery(ra, &m, sizeof(m)) || !(b = (BYTE *)m.AllocationBase)) return 0;
+    if (b == last) return last_r;
+    if (IsBadReadPtr(b, 0x40) || ((IMAGE_DOS_HEADER *)b)->e_magic != IMAGE_DOS_SIGNATURE) return 0;
+    nt = (IMAGE_NT_HEADERS *)(b + ((IMAGE_DOS_HEADER *)b)->e_lfanew);
+    if (IsBadReadPtr(nt, sizeof(*nt)) || nt->Signature != IMAGE_NT_SIGNATURE) return 0;
+    r = nt->OptionalHeader.MajorSubsystemVersion < 5 && b < (BYTE *)0x80000000UL && system_component(b) ? 1 : 0;
+    last_r = r; last = b;
+    return r;
+}
+#define FACADE_FOR_CALLER (!caller_9x(__builtin_return_address(0)))
+
+/* GetProcAddress (knowndll_ext.c) from a module built for Windows 9x on Windows 98's NTDLL: only what that NTDLL itself
+ * exports. KernelEx's GetProcAddress applies the caller's API configuration, which includes kexnt's NTDLL functions -
+ * MSLU then found LdrUnloadDll and took Windows 98 for NT (see above). Returns (FARPROC)-1 when not such a lookup. */
+FARPROC WINAPI kex_ntdll9x_gpa(HMODULE h, LPCSTR name, void *ra)
+{
+    BYTE *b; IMAGE_NT_HEADERS32 *nt; IMAGE_EXPORT_DIRECTORY *e; DWORD rva, i, *nm, *fn; WORD *ord;
+    HMODULE real = g_real ? g_real : GetModuleHandleA("NTDLL.DLL");
+    if (!h || h != real || !caller_9x(ra)) return (FARPROC)(LONG_PTR)-1;
+    b = (BYTE *)real; nt = (IMAGE_NT_HEADERS32 *)(b + ((IMAGE_DOS_HEADER *)b)->e_lfanew);
+    if (!(rva = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT].VirtualAddress)) { SetLastError(ERROR_PROC_NOT_FOUND); return NULL; }
+    e = (IMAGE_EXPORT_DIRECTORY *)(b + rva);
+    fn = (DWORD *)(b + e->AddressOfFunctions);
+    if ((ULONG_PTR)name < 0x10000) {
+        DWORD o = (DWORD)(ULONG_PTR)name - e->Base;
+        if (o < e->NumberOfFunctions && fn[o]) return (FARPROC)(b + fn[o]);
+    } else {
+        nm = (DWORD *)(b + e->AddressOfNames); ord = (WORD *)(b + e->AddressOfNameOrdinals);
+        for (i = 0; i < e->NumberOfNames; i++) if (!lstrcmpA((const char *)(b + nm[i]), name)) return (FARPROC)(b + fn[ord[i]]);
+    }
+    SetLastError(ERROR_PROC_NOT_FOUND);
+    return NULL;
+}
+
 typedef HMODULE (WINAPI *T_GMHA)(LPCSTR);
 typedef HMODULE (WINAPI *T_GMHW)(LPCWSTR);
 typedef BOOL (WINAPI *T_GMHXA)(DWORD, LPCSTR, HMODULE *);
@@ -130,27 +208,27 @@ typedef BOOL (WINAPI *T_FL)(HMODULE);
 HMODULE KEXAPI kex_GetModuleHandleA(LPCSTR n)
 {
     PREV(T_GMHA, p, "GetModuleHandleA");
-    if (n && kex_peb_active() && ntdll_name(n) && facade()) return (HMODULE)g_fac;
+    if (n && kex_peb_active() && ntdll_name(n) && FACADE_FOR_CALLER && facade()) return (HMODULE)g_fac;
     return p ? p(n) : NULL;
 }
 HMODULE KEXAPI kex_GetModuleHandleW(LPCWSTR n)
 {
     PREV(T_GMHW, p, "GetModuleHandleW");
-    if (n && kex_peb_active() && ntdll_name_w(n) && facade()) return (HMODULE)g_fac;
+    if (n && kex_peb_active() && ntdll_name_w(n) && FACADE_FOR_CALLER && facade()) return (HMODULE)g_fac;
     if (!p) { SetLastError(ERROR_PROC_NOT_FOUND); return NULL; }
     return p(n);
 }
 BOOL KEXAPI kex_GetModuleHandleExA(DWORD f, LPCSTR n, HMODULE *out)
 {
     PREV(T_GMHXA, p, "GetModuleHandleExA");
-    if (out && n && !(f & GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS) && kex_peb_active() && ntdll_name(n) && facade()) { *out = (HMODULE)g_fac; return TRUE; }
+    if (out && n && !(f & GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS) && kex_peb_active() && ntdll_name(n) && FACADE_FOR_CALLER && facade()) { *out = (HMODULE)g_fac; return TRUE; }
     if (!p) { SetLastError(ERROR_PROC_NOT_FOUND); return FALSE; }
     return p(f, n, out);
 }
 BOOL KEXAPI kex_GetModuleHandleExW(DWORD f, LPCWSTR n, HMODULE *out)
 {
     PREV(T_GMHXW, p, "GetModuleHandleExW");
-    if (out && n && !(f & GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS) && kex_peb_active() && ntdll_name_w(n) && facade()) { *out = (HMODULE)g_fac; return TRUE; }
+    if (out && n && !(f & GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS) && kex_peb_active() && ntdll_name_w(n) && FACADE_FOR_CALLER && facade()) { *out = (HMODULE)g_fac; return TRUE; }
     if (!p) { SetLastError(ERROR_PROC_NOT_FOUND); return FALSE; }
     return p(f, n, out);
 }
