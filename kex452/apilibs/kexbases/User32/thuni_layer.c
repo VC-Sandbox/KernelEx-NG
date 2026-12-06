@@ -389,6 +389,76 @@ static void CALLBACK UnicodeEvent( HWINEVENTHOOK hWinEventHook, DWORD event, HWN
 
 /* Window creation functions */
 
+/* win95 port: Windows 95 has no WinEvents (SetWinEventHook fails there, see common/k95imp.c). There a thread CBT
+ * hook records the windows created inside the call (HCBT_CREATEWND) and UnicodeEvent runs for each of them once
+ * the A function has returned - the same marking EVENT_OBJECT_CREATE gives on 98/ME, which keep the WinEvent.
+ * This DLL's data is shared by all processes, hence the table keyed by thread id. */
+#define UNI_SLOTS 32
+#define UNI_MAX_WINDOWS 32
+static struct
+{
+	volatile LONG tid;      /* owner thread, 0 = free */
+	HHOOK hook;
+	int count;
+	HWND hwnd[UNI_MAX_WINDOWS];
+} uni_slot[UNI_SLOTS];
+
+static LRESULT CALLBACK UniCreateCBT(int code, WPARAM wParam, LPARAM lParam)
+{
+	DWORD tid = GetCurrentThreadId();
+	HHOOK next = NULL;
+	for (int i = UNI_SLOTS - 1 ; i >= 0 ; i--) /* the newest slot of this thread (nested creation) */
+	{
+		if ((DWORD) uni_slot[i].tid == tid)
+		{
+			if (code == HCBT_CREATEWND && uni_slot[i].count < UNI_MAX_WINDOWS)
+				uni_slot[i].hwnd[uni_slot[i].count++] = (HWND) wParam;
+			next = uni_slot[i].hook;
+			break;
+		}
+	}
+	return CallNextHookEx(next, code, wParam, lParam);
+}
+
+static HWINEVENTHOOK UniCreateBegin()
+{
+	HWINEVENTHOOK h = SetWinCreateEvent(UnicodeEvent);
+	if (h)
+		return h;
+	for (int i = 0 ; i < UNI_SLOTS ; i++)
+	{
+		if (InterlockedCompareExchange(&uni_slot[i].tid, (LONG) GetCurrentThreadId(), 0) == 0)
+		{
+			uni_slot[i].count = 0;
+			uni_slot[i].hook = SetWindowsHookExA(WH_CBT, UniCreateCBT, NULL, GetCurrentThreadId());
+			if (!uni_slot[i].hook)
+			{
+				uni_slot[i].tid = 0;
+				return NULL;
+			}
+			return (HWINEVENTHOOK) (0xCB700000 | i); /* marks a CBT slot */
+		}
+	}
+	return NULL;
+}
+
+static void UniCreateEnd(HWINEVENTHOOK h)
+{
+	if (((DWORD) h & 0xFFFF0000) != 0xCB700000)
+	{
+		if (h)
+			UnhookWinEvent(h);
+		return;
+	}
+	int i = (DWORD) h & 0xFFFF;
+	UnhookWindowsHookEx(uni_slot[i].hook);
+	for (int w = 0 ; w < uni_slot[i].count ; w++)
+		UnicodeEvent(NULL, EVENT_OBJECT_CREATE, uni_slot[i].hwnd[w], OBJID_WINDOW, 0, GetCurrentThreadId(), 0);
+	uni_slot[i].count = 0;
+	InterlockedExchange(&uni_slot[i].tid, 0);
+}
+
+
 /* MAKE_EXPORT CreateWindowExW_NEW=CreateWindowExW */
 HWND WINAPI CreateWindowExW_NEW(DWORD dwExStyle, LPCWSTR lpClassName, LPCWSTR lpWindowName, DWORD dwStyle, int x, int y, int nWidth, int nHeight, HWND hWndParent, HMENU hMenu, HINSTANCE hInstance, LPVOID lpParam)
 {
@@ -399,9 +469,9 @@ HWND WINAPI CreateWindowExW_NEW(DWORD dwExStyle, LPCWSTR lpClassName, LPCWSTR lp
 	
 	STACK_WtoA(lpClassName, lpClassNameA);
 	STACK_WtoA(lpWindowName, lpWindowNameA);	
-	uniEvent = SetWinCreateEvent(UnicodeEvent);
+	uniEvent = UniCreateBegin();
 	ret = CreateWindowExA(dwExStyle,lpClassNameA,lpWindowNameA,dwStyle,x,y,nWidth,nHeight,hWndParent,hMenu,hInstance,lpParam);
-	UnhookWinEvent(uniEvent);
+	UniCreateEnd(uniEvent);
 	return ret;
 }
 
@@ -422,9 +492,9 @@ HWND WINAPI CreateMDIWindowW_NEW( LPCWSTR lpClassName, LPCWSTR lpWindowName, DWO
 	
 	STACK_WtoA(lpClassName, lpClassNameA);
 	STACK_WtoA(lpWindowName, lpWindowNameA);	
-	uniEvent = SetWinCreateEvent(UnicodeEvent);
+	uniEvent = UniCreateBegin();
 	ret = CreateMDIWindowA(lpClassNameA,lpWindowNameA,dwStyle,X,Y,nWidth,nHeight,hWndParent,hInstance,lParam);
-	UnhookWinEvent(uniEvent);
+	UniCreateEnd(uniEvent);
 	return ret;
 }
 
@@ -436,9 +506,9 @@ HWND WINAPI CreateDialogParamW_NEW( HINSTANCE hInstance, LPCTSTR lpTemplateName,
 	HWND ret;
 	
 	STACK_WtoA(lpTemplateName, lpTemplateNameA);
-	uniEvent = SetWinCreateEvent(UnicodeEvent);
+	uniEvent = UniCreateBegin();
 	ret = CreateDialogParamA( hInstance, lpTemplateNameA, hWndParent, lpDialogFunc, dwInitParam );
-	UnhookWinEvent(uniEvent);
+	UniCreateEnd(uniEvent);
 	return ret;		
 }
 
@@ -448,9 +518,9 @@ HWND WINAPI CreateDialogIndirectParamW_NEW( HINSTANCE hInstance, LPCDLGTEMPLATE 
 	HWINEVENTHOOK uniEvent;
 	HWND ret;
 	
-	uniEvent = SetWinCreateEvent(UnicodeEvent);
+	uniEvent = UniCreateBegin();
 	ret = CreateDialogIndirectParamA( hInstance, lpTemplate, hWndParent, lpDialogFunc, lParamInit );
-	UnhookWinEvent(uniEvent);
+	UniCreateEnd(uniEvent);
 	return ret;	
 }
 
@@ -462,9 +532,9 @@ INT_PTR WINAPI DialogBoxParamW_NEW( HINSTANCE hInstance,  LPCWSTR lpTemplateName
 	INT_PTR ret;
 
 	STACK_WtoA( lpTemplateName, lpTemplateNameA );
-	uniEvent = SetWinCreateEvent(UnicodeEvent);
+	uniEvent = UniCreateBegin();
 	ret = DialogBoxParamA( hInstance, lpTemplateNameA, hWndParent, lpDialogFunc, dwInitParam );
-	UnhookWinEvent(uniEvent);
+	UniCreateEnd(uniEvent);
 	return ret;	
 }
 
@@ -475,9 +545,9 @@ INT_PTR WINAPI DialogBoxIndirectParamW_NEW( HINSTANCE hInstance, LPCDLGTEMPLATE 
 	INT_PTR ret;
 	
 
-	uniEvent = SetWinCreateEvent(UnicodeEvent);
+	uniEvent = UniCreateBegin();
 	ret = DialogBoxIndirectParamA( hInstance, hDialogTemplate, hWndParent, lpDialogFunc, dwInitParam );
-	UnhookWinEvent(uniEvent);
+	UniCreateEnd(uniEvent);
 	return ret;
 }
 

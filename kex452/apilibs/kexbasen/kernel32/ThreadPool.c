@@ -22,6 +22,7 @@
 #include <windows.h>
 #include <malloc.h>
 #include "shlord.h"
+#include "kexcoresdk.h" /* win95 port: kexGetProcAddress */
 
 /*
  *  The following functions are implemented:
@@ -64,8 +65,28 @@ static SHQueueUserWorkItem_API SHQueueUserWorkItem;
 /* MAKE_EXPORT QueueUserWorkItem_new=QueueUserWorkItem */
 BOOL WINAPI QueueUserWorkItem_new( LPTHREAD_START_ROUTINE Function, PVOID Context, ULONG Flags)
 {
+	/* win95 port: SHQueueUserWorkItem (SHLWAPI #260) came with Internet Explorer 5; Windows 95 may have an older
+	 * SHLWAPI (the 95 OSR 2.5 VM: IE 3, 1996). Then the work item gets a thread of its own instead of a fatal
+	 * error - same result for the caller, without the pooling. */
+	static BOOL looked_up;
+	if (!looked_up)
+	{
+		HMODULE shlwapi = GetModuleHandle("shlwapi.dll");
+		if (!shlwapi)
+			shlwapi = LoadLibrary("shlwapi.dll");
+		if (shlwapi)
+			SHQueueUserWorkItem = (SHQueueUserWorkItem_API) kexGetProcAddress(shlwapi, (LPSTR) 260);
+		looked_up = TRUE;
+	}
 	if (!SHQueueUserWorkItem)
-		SHQueueUserWorkItem = (SHQueueUserWorkItem_API)GetShlwapiProc(260);
+	{
+		DWORD tid;
+		HANDLE h = CreateThread(NULL, 0, Function, Context, 0, &tid);
+		if (!h)
+			return FALSE;
+		CloseHandle(h);
+		return TRUE;
+	}
 
 	DWORD dwFlags = 0;
 	if (Flags & WT_EXECUTEINIOTHREAD) dwFlags |= TPS_EXECUTEIO;

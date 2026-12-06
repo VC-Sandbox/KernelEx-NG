@@ -121,6 +121,90 @@ static PROC LoadShProc(LPCSTR proc)
 	return ret;
 }
 
+/* win95 port: without SHELL32 5 or SHFOLDER.DLL (Windows 95 before Internet Explorer 5) the folders come from the
+ * shell's special folder list, then the "Shell Folders" key, then the Windows directory - what SHFOLDER.DLL does on
+ * such systems. CSIDL_FLAG_CREATE creates the folder. */
+static HRESULT k95_get_folder_path(HWND hwnd, int nFolder, DWORD dwFlags, LPSTR path)
+{
+	int csidl = nFolder & 0xff;
+	BOOL create = (nFolder & CSIDL_FLAG_CREATE) != 0;
+	LPITEMIDLIST pidl;
+	const char* value = NULL;
+	const char* sub = NULL;
+	char win[MAX_PATH];
+	HKEY key;
+	DWORD size, type;
+
+	if (!path)
+		return E_INVALIDARG;
+	path[0] = 0;
+	switch (csidl)
+	{
+	case CSIDL_WINDOWS: return GetWindowsDirectoryA(path, MAX_PATH) ? S_OK : E_FAIL;
+	case CSIDL_SYSTEM: return GetSystemDirectoryA(path, MAX_PATH) ? S_OK : E_FAIL;
+	case CSIDL_PROGRAM_FILES:
+		size = MAX_PATH;
+		if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\Microsoft\\Windows\\CurrentVersion", 0, KEY_READ, &key) == 0)
+		{
+			if (RegQueryValueExA(key, "ProgramFilesDir", NULL, &type, (BYTE*) path, &size) != 0)
+				path[0] = 0;
+			RegCloseKey(key);
+		}
+		return path[0] ? S_OK : E_FAIL;
+	case CSIDL_APPDATA: value = "AppData"; sub = "Application Data"; break;
+	case CSIDL_LOCAL_APPDATA: value = "Local AppData"; sub = "Local Settings\\Application Data"; break;
+	case CSIDL_COMMON_APPDATA: value = "Common AppData"; sub = "All Users\\Application Data"; break;
+	case CSIDL_PERSONAL: value = "Personal"; break;
+	case CSIDL_MYPICTURES: value = "My Pictures"; break;
+	}
+	if (SUCCEEDED(SHGetSpecialFolderLocation(hwnd, csidl, &pidl)))
+	{
+		BOOL ok = SHGetPathFromIDListA(pidl, path);
+		LPMALLOC m;
+		if (SUCCEEDED(SHGetMalloc(&m)))
+		{
+			m->Free(pidl);
+			m->Release();
+		}
+		if (ok && path[0])
+			return S_OK;
+	}
+	if (value && RegOpenKeyExA(HKEY_CURRENT_USER,
+			"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Shell Folders", 0, KEY_READ, &key) == 0)
+	{
+		size = MAX_PATH;
+		if (RegQueryValueExA(key, value, NULL, &type, (BYTE*) path, &size) != 0 || type != REG_SZ)
+			path[0] = 0;
+		RegCloseKey(key);
+		if (path[0])
+			return S_OK;
+	}
+	if (!sub || !GetWindowsDirectoryA(win, MAX_PATH) || lstrlenA(win) + lstrlenA(sub) + 2 > MAX_PATH)
+		return E_FAIL;
+	lstrcpyA(path, win);
+	if (path[lstrlenA(path) - 1] != '\\')
+		lstrcatA(path, "\\");
+	lstrcatA(path, sub);
+	if (GetFileAttributesA(path) == 0xFFFFFFFF)
+	{
+		char* p;
+		if (!create)
+			return S_FALSE; /* documented: a valid folder that does not exist yet */
+		for (p = path + lstrlenA(win) + 1 ; *p ; p++) /* create each level */
+		{
+			if (*p == '\\')
+			{
+				*p = 0;
+				CreateDirectoryA(path, NULL);
+				*p = '\\';
+			}
+		}
+		if (!CreateDirectoryA(path, NULL) && GetFileAttributesA(path) == 0xFFFFFFFF)
+			return E_FAIL;
+	}
+	return S_OK;
+}
+
 void uninit_SHGetFolderPath()
 {
 	if (!hShfolder) return;
@@ -135,9 +219,9 @@ HRESULT WINAPI SHGetFolderPathA_new(
 {
 	if (SHGetFolderPathA_pfn == (void*)-1)
 		SHGetFolderPathA_pfn = (SHGetFolderPathA_t) LoadShProc("SHGetFolderPathA");
-	if (SHGetFolderPathA_pfn == NULL)
-		return E_NOTIMPL;
 	nFolder = folder_fix(nFolder);
+	if (SHGetFolderPathA_pfn == NULL)
+		return k95_get_folder_path(hwndOwner, nFolder, dwFlags, pszPath); /* win95 port: was E_NOTIMPL */
 	return SHGetFolderPathA_pfn(hwndOwner, nFolder, hToken, dwFlags, pszPath);
 }
 
@@ -147,8 +231,14 @@ HRESULT WINAPI SHGetFolderPathW_new(
 {
 	if (SHGetFolderPathW_pfn == (void*)-1)
 		SHGetFolderPathW_pfn = (SHGetFolderPathW_t) LoadShProc("SHGetFolderPathW");
-	if (SHGetFolderPathW_pfn == NULL)
-		return E_NOTIMPL;
 	nFolder = folder_fix(nFolder);
+	if (SHGetFolderPathW_pfn == NULL) /* win95 port: was E_NOTIMPL */
+	{
+		char path[MAX_PATH];
+		HRESULT hr = k95_get_folder_path(hwndOwner, nFolder, dwFlags, path);
+		if (SUCCEEDED(hr) && pszPath && !MultiByteToWideChar(CP_ACP, 0, path, -1, pszPath, MAX_PATH))
+			hr = E_FAIL;
+		return hr;
+	}
 	return SHGetFolderPathW_pfn(hwndOwner, nFolder, hToken, dwFlags, pszPath);
 }
