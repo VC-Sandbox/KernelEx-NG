@@ -27,7 +27,9 @@
 #include "pemanip.h"
 #include "ModInit.h"
 
+#ifndef __MINGW32__ /* clang port: mingw's <cstdio> already declares snprintf */
 extern "C" int snprintf(char*, size_t, const char*, ...);
+#endif
 
 #ifdef _DEBUG
 #define _D(x) x

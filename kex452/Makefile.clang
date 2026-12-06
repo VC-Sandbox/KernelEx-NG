@@ -1,0 +1,97 @@
+# Makefile.clang - build KernelEx 4.5.2 with clang/lld (llvm-mingw, i686-w64-mingw32) on Linux.
+# The original build used Visual C++ 6.0 SP6 + the Windows 98 DDK (see COMPILE.TXT).
+#
+#   make -f Makefile.clang LLVM_MINGW=/path/to/llvm-mingw        -> out/KernelEx.dll ...
+#
+# Rules kept from the original: no SSE (Windows 95 never enables it, and KernelEx must keep pre-SSE CPUs
+# working), KernelEx's own C runtime (kexcrt) instead of a compiler CRT, same .def files, bases and entry points.
+# Every linked binary is checked for SSE instructions (target sse-check).
+
+LLVM_MINGW ?= /home/claude/tc/llvm-mingw-20250114-msvcrt-ubuntu-20.04-x86_64
+CC      = $(LLVM_MINGW)/bin/clang --target=i686-w64-mingw32
+CXX     = $(LLVM_MINGW)/bin/clang++ --target=i686-w64-mingw32
+AR      = $(LLVM_MINGW)/bin/llvm-ar
+OBJDUMP = $(LLVM_MINGW)/bin/llvm-objdump
+WINDRES = $(LLVM_MINGW)/bin/i686-w64-mingw32-windres
+OUT     = out
+DLLTOOL = $(LLVM_MINGW)/bin/llvm-dlltool
+# stack probe (__alloca/___chkstk) etc. from the i686 libgcc of Debian's mingw-w64 gcc: built without SSE
+# (llvm-mingw's own compiler-rt is built for SSE2)
+LIBGCC ?= $(shell i686-w64-mingw32-gcc -print-libgcc-file-name)
+
+ARCH    = -march=i586 -mno-sse -mno-mmx
+MSFLAGS = -fms-extensions -fasm-blocks
+CFLAGS  = $(ARCH) $(MSFLAGS) -O2 -fno-strict-aliasing -fno-exceptions -Wno-everything \
+          -DWIN32 -DNDEBUG -D_WINDOWS -D_MBCS -D__USE_MINGW_ANSI_STDIO=0 -D_CRTIMP= -include common/msvc_quirks.h -iquote common
+CXXFLAGS = $(CFLAGS) -fno-rtti
+LDFLAGS = -nostdlib -Wl,--enable-stdcall-fixup
+
+# ---------------------------------------------------------------- kexcrt (KernelEx's own C runtime)
+# file list = the original kexcrt/makefile (gcc build)
+KEXCRT_SRC = kexcrt/abort.c kexcrt/assert.c kexcrt/atoi.c kexcrt/atol.c kexcrt/atoll.c kexcrt/ctypes.c kexcrt/memccpy.c kexcrt/memchr.c \
+  kexcrt/memcmp.c kexcrt/memcpy.c kexcrt/memmem.c kexcrt/memmove.c kexcrt/memory.c kexcrt/memory-cpp.cpp kexcrt/memrchr.c kexcrt/memset.c \
+  kexcrt/memswap.c kexcrt/printf.c kexcrt/snprintf.c kexcrt/sprintf.c kexcrt/sscanf.c kexcrt/strcat.c kexcrt/strchr.c kexcrt/strcmp.c \
+  kexcrt/strcmpi.c kexcrt/strcpy.c kexcrt/strdup.c kexcrt/strlen.c kexcrt/strncat.c kexcrt/strncmp.c kexcrt/strncpy.c kexcrt/strnicmp.c \
+  kexcrt/strnlen.c kexcrt/strntoimax.c kexcrt/strntoumax.c kexcrt/strpbrk.c kexcrt/strrchr.c kexcrt/strsep.c kexcrt/strstr.c kexcrt/strtok.c \
+  kexcrt/strtok_r.c kexcrt/strtol.c kexcrt/strtoll.c kexcrt/strtoul.c kexcrt/strtoull.c kexcrt/strtoumax.c kexcrt/strupr.c kexcrt/strxspn.c \
+  kexcrt/vsnprintf.c kexcrt/vsprintf.c kexcrt/vsscanf.c kexcrt/_vsnprintf.c kexcrt/write.c kexcrt/exit.c kexcrt/ctype/isalnum.c kexcrt/ctype/isalpha.c \
+  kexcrt/ctype/isascii.c kexcrt/ctype/isblank.c kexcrt/ctype/iscntrl.c kexcrt/ctype/isdigit.c kexcrt/ctype/isgraph.c kexcrt/ctype/islower.c kexcrt/ctype/isprint.c kexcrt/ctype/ispunct.c \
+  kexcrt/ctype/isspace.c kexcrt/ctype/isupper.c kexcrt/ctype/isxdigit.c kexcrt/ctype/tolower.c kexcrt/ctype/toupper.c kexcrt/gcc/init.c kexcrt/gcc/dllcrt0.c kexcrt/gcc/pseudo-reloc.c \
+  kexcrt/gcc/pseudo-reloc-list.c kexcrt/gcc/purecall.c kexcrt/gcc/mingw_compat.c
+KEXCRT_OBJ = $(patsubst %,$(OUT)/obj/%.o,$(KEXCRT_SRC))
+KEXCRT_FLAGS = -iquote kexcrt -D__NO_CTYPE_INLINES -D__NO_ISOCEXT -D_CTYPE_DISABLE_MACROS -fno-builtin
+
+$(OUT)/libkexcrt.a: $(KEXCRT_OBJ)
+	rm -f $@; $(AR) rcs $@ $^
+
+$(OUT)/obj/kexcrt/%.c.o: kexcrt/%.c
+	@mkdir -p $(dir $@); $(CC) $(CFLAGS) $(KEXCRT_FLAGS) -c $< -o $@
+$(OUT)/obj/kexcrt/%.cpp.o: kexcrt/%.cpp
+	@mkdir -p $(dir $@); $(CXX) $(CXXFLAGS) $(filter-out -D__NO_ISOCEXT,$(KEXCRT_FLAGS)) -c $< -o $@   # libc++ <cstdlib> needs lldiv
+
+# ---------------------------------------------------------------- core -> KernelEx.dll
+# debug.cpp, debugproto.cpp and apihook.cpp are excluded from the original Release build too
+CORE_SRC = $(filter-out core/debug.cpp core/debugproto.cpp core/apihook.cpp,$(wildcard core/*.cpp)) common/pemanip.cpp
+CORE_OBJ = $(patsubst %,$(OUT)/obj/%.o,$(CORE_SRC)) $(OUT)/obj/core/Core.res.o
+CORE_FLAGS = -iquote core -D_USRDLL -DKEXCORE_EXPORTS
+
+$(OUT)/obj/core/%.cpp.o: core/%.cpp
+	@mkdir -p $(dir $@); $(CXX) $(CXXFLAGS) $(CORE_FLAGS) -c $< -o $@
+$(OUT)/obj/common/%.cpp.o: common/%.cpp
+	@mkdir -p $(dir $@); $(CXX) $(CXXFLAGS) $(CORE_FLAGS) -c $< -o $@
+$(OUT)/obj/core/Core.res.o: core/Core.rc
+	@mkdir -p $(dir $@); $(WINDRES) -I common -I core -DNDEBUG $< -o $@
+
+# lld reads neither "BASE=" nor a SECTIONS block in a .def file: strip them (DEFCLEAN) and give the base with
+# --image-base. A shared-arena DLL (base >= 0x80000000) must have ALL its sections shared like the VC6 build:
+# .bss/.CRT/.tls are merged into .data, .edata/.idata into .rdata, then .text/.rdata/.data get the SHARED flag
+# (stock KernelEx.dll: .text 70000020, .rdata 50000040, .data D0000040). No ASLR/NX flags, .reloc kept.
+DEFCLEAN = sed -e 's/[[:space:]]*BASE=[0-9A-Fa-fx]*//' -e '/^SECTIONS/,/^EXPORTS/{/^EXPORTS/!d}'
+SHARED_ALL = -Wl,--Xlink=/merge:.bss=.data -Wl,--Xlink=/merge:.CRT=.data -Wl,--Xlink=/merge:.tls=.data \
+  -Wl,--Xlink=/merge:.edata=.rdata -Wl,--Xlink=/merge:.idata=.rdata -Wl,--Xlink=/merge:.buildid=.rdata -Wl,--Xlink=/merge:.eh_frame=.rdata \
+  -Xlinker --Xlink=/section:.text,ERS -Xlinker --Xlink=/section:.rdata,RS -Xlinker --Xlink=/section:.data,RWS
+PE4 = -Wl,--major-subsystem-version,4 -Wl,--minor-subsystem-version,0 -Wl,--major-os-version,4 \
+  -Wl,--minor-os-version,0 -Wl,--disable-dynamicbase -Wl,--disable-nxcompat -Wl,--disable-high-entropy-va \
+  -Wl,--enable-reloc-section -Wl,--no-insert-timestamp
+
+$(OUT)/libk32ord.a: common/k32ord_gnu.def
+	@mkdir -p $(OUT); $(DLLTOOL) -m i386 -k -d $< -l $@
+
+$(OUT)/core.def: core/core.def
+	@mkdir -p $(OUT); tr -d '\r' < $< | $(DEFCLEAN) > $@
+
+$(OUT)/KernelEx.dll: $(CORE_OBJ) $(OUT)/core.def $(OUT)/libkexcrt.a $(OUT)/libk32ord.a
+	$(CXX) $(LDFLAGS) -shared -o $@ $(CORE_OBJ) $(OUT)/core.def \
+	  -Wl,--image-base,0xBFA00000 -Wl,-e,_PreDllMain@12 -Wl,--out-implib,$(OUT)/libKernelEx.a $(PE4) $(SHARED_ALL) \
+	  $(OUT)/libkexcrt.a $(OUT)/libk32ord.a -lkernel32 -luser32 -lgdi32 -ladvapi32 -lcomctl32 -lkernel32 $(LIBGCC)
+
+# ---------------------------------------------------------------- checks
+sse-check: $(OUT)/KernelEx.dll
+	@for f in $(OUT)/*.dll; do n=$$($(OBJDUMP) -d $$f | grep -c 'xmm\|mxcsr'); echo "$$f: $$n SSE instructions"; \
+	  [ $$n = 0 ] || exit 1; done
+
+all: $(OUT)/KernelEx.dll sse-check
+clean:
+	rm -rf $(OUT)
+.PHONY: all clean sse-check
+.DEFAULT_GOAL := all

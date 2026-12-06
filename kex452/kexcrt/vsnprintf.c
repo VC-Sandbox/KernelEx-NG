@@ -10,7 +10,10 @@
 #include <stdint.h>
 #include <string.h>
 #include <limits.h>
+/* clang port: mingw's <stdio.h> defines vsnprintf/vsprintf inline, which clashes with kexcrt's own */
+#ifndef __MINGW32__
 #include <stdio.h>
+#endif
 
 enum flags {
 	FL_ZERO		= 0x01,	/* Zero modifier */

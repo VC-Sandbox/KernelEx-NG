@@ -104,6 +104,9 @@ __asm {
 	}
 }
 
+/* clang port: asm blocks need the complete array type (resolver.h declares it without a size) */
+extern LONG old_jtab[JTAB_SIZE];
+
 BYTE mod_ext_ena;
 
 __declspec(naked)

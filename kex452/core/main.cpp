@@ -90,6 +90,11 @@ int kexUninit()
 	return --init_count;
 }
 
+#ifdef __MINGW32__
+/* clang port: export it as "_MprStart@4" like the VC6 build (KernelEx.nsi registers that name as the
+   MPRServices EntryPoint); mingw strips one leading underscore from the symbol when exporting */
+extern "C" _KEXCOREIMP DWORD WINAPI MprStart(LPVOID) __asm__("__MprStart@4");
+#endif
 extern "C" _KEXCOREIMP
 DWORD WINAPI MprStart(LPVOID)
 {
