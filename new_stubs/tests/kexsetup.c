@@ -634,8 +634,8 @@ static int is_ours(const char *name)
     return 0;
 }
 
-/* Rewrite [ApiConfigurations] as: KernelEx entries before NOHEAP, our profiles (if add), NOHEAP and
- * whatever followed it. Keys stay contiguous (KernelEx stops at the first gap); "default=" is untouched
+/* Rewrite [ApiConfigurations] as: KernelEx entries before NOHEAP (Windows XP SP3 placed just above KernelEx's
+ * Windows XP SP2), our profiles (if add), NOHEAP and whatever followed it. Keys stay contiguous (KernelEx stops at the first gap); "default=" is untouched
  * because every entry before NOHEAP keeps its index. Per-program choices are stored by name, not index. */
 static void rebuild_list(const char *ini, BOOL add)
 {
@@ -651,14 +651,27 @@ static void rebuild_list(const char *ini, BOOL add)
     }
     total = i;
     if (tail < 0) tail = n;                                       /* no NOHEAP: append at the end */
-    for (i = 0; i < tail; i++) { sprintf(key, "%d", out++); WritePrivateProfileStringA("ApiConfigurations", key, names[i], ini); }
+    for (i = 0; i < tail; i++) {
+        /* build 149: "Windows XP SP3" right above KernelEx's "Windows XP SP2" (WINXP) in the KernelEx tab's list */
+        if (add && !stricmp(names[i], "WINXP")) {
+            int d = GetPrivateProfileIntA("ApiConfigurations", "default", 0, ini);
+            if (d >= out) { char dv[12]; sprintf(dv, "%d", d + 1); WritePrivateProfileStringA("ApiConfigurations", "default", dv, ini); }
+            sprintf(key, "%d", out++); WritePrivateProfileStringA("ApiConfigurations", key, "WINXPSP3", ini);
+        }
+        sprintf(key, "%d", out++); WritePrivateProfileStringA("ApiConfigurations", key, names[i], ini);
+    }
     if (add && g_probe)
         for (j = 1; j <= NPROBES; j++) {
             char pn[16]; sprintf(pn, "KXPROBE%d", j);
             sprintf(key, "%d", out++); WritePrivateProfileStringA("ApiConfigurations", key, pn, ini);
         }
     if (add)
-        for (j = 0; j < (int)NPROFILES; j++) { sprintf(key, "%d", out++); WritePrivateProfileStringA("ApiConfigurations", key, g_profiles[j].name, ini); }
+        for (j = 0; j < (int)NPROFILES; j++) {
+            int xp = 0, q;
+            if (!strcmp(g_profiles[j].name, "WINXPSP3")) { for (q = 0; q < tail; q++) if (!stricmp(names[q], "WINXP")) xp = 1; }
+            if (xp) continue;                                     /* already placed above WINXP */
+            sprintf(key, "%d", out++); WritePrivateProfileStringA("ApiConfigurations", key, g_profiles[j].name, ini);
+        }
     for (i = tail; i < n; i++) { sprintf(key, "%d", out++); WritePrivateProfileStringA("ApiConfigurations", key, names[i], ini); }
     for (i = out; i < total + (int)NPROFILES + NPROBES; i++) { sprintf(key, "%d", i); WritePrivateProfileStringA("ApiConfigurations", key, NULL, ini); }
 }
