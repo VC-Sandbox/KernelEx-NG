@@ -17,6 +17,7 @@
  * MS-DOS and 16-bit Windows programs are never touched by KernelEx at all.
  */
 #include "kexnt_common.h"
+#include <tlhelp32.h>
 
 typedef struct { const char *dll, *name; void (*real)(void); } kexgate_entry;
 extern const kexgate_entry kexgate_tab[];     /* kexnt_apitable.c (generated) */
@@ -25,7 +26,7 @@ FARPROC kex_prev_impl(const char *dll, const char *name);   /* gdiguard_ext.c */
 
 volatile LONG kex_gate_state;                  /* 0 not decided, 1 Windows 9x program, 2 modern program */
 static FARPROC *g_prev;                        /* per gate: the function without kexnt (lazily) */
-static int g_why;                              /* for the KEXCRASH note: 1 subsystem, 2 profile, 3 marker, 4 override, 5 .NET */
+static int g_why;                              /* for the KEXCRASH note: 1 subsystem, 2 profile, 3 marker, 4 override, 5 .NET, 6 inherited profile */
 static int g_clr;                              /* build 132: the EXE is a .NET program */
 int kex_gate_is_clr(void) { return g_clr; }
 
@@ -59,26 +60,93 @@ static BOOL wild(const char *p, const char *s)
     return FALSE;
 }
 
-static BOOL nt_profile_chosen(const char *exe)
+/* the KernelEx rule for an EXE path (upper case): 0 none, 1 a Windows 9x configuration, 2 an NT profile.
+ * *noinh = its AppSettings\Flags value has LDR_NO_INHERIT (16). */
+static int profile_rule(const char *exe, BOOL *noinh)
 {
-    HKEY k; DWORD i, nl, dl, t; char nm[MAX_PATH], ex[MAX_PATH], conf[64]; BOOL found = FALSE, modern = FALSE;
-    if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\AppSettings\\Configs", 0, KEY_QUERY_VALUE, &k) != ERROR_SUCCESS)
-        return FALSE;
-    for (i = 0; !found; i++) {
-        nl = sizeof(nm); dl = sizeof(conf) - 1;
-        if (RegEnumValueA(k, i, nm, &nl, NULL, &t, (BYTE *)conf, &dl) != ERROR_SUCCESS) break;
-        if (t != REG_SZ) continue;
-        conf[dl < sizeof(conf) ? dl : sizeof(conf) - 1] = 0;
-        if (!ExpandEnvironmentStringsA(nm, ex, MAX_PATH)) continue;
-        upc(ex); upc(conf);
-        if (lstrcmpA(ex, exe) && !wild(ex, exe)) continue;
-        found = TRUE;
-        modern = lstrcmpA(conf, "DCFG1") && lstrcmpA(conf, "WIN95") && lstrcmpA(conf, "WIN98") &&
+    HKEY k; DWORD i, nl, dl, t; char nm[MAX_PATH], ex[MAX_PATH], conf[64]; int r = 0;
+    if (noinh) *noinh = FALSE;
+    if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\AppSettings\\Configs", 0, KEY_QUERY_VALUE, &k) == ERROR_SUCCESS) {
+        for (i = 0; !r; i++) {
+            nl = sizeof(nm); dl = sizeof(conf) - 1;
+            if (RegEnumValueA(k, i, nm, &nl, NULL, &t, (BYTE *)conf, &dl) != ERROR_SUCCESS) break;
+            if (t != REG_SZ) continue;
+            conf[dl < sizeof(conf) ? dl : sizeof(conf) - 1] = 0;
+            if (!ExpandEnvironmentStringsA(nm, ex, MAX_PATH)) continue;
+            upc(ex); upc(conf);
+            if (lstrcmpA(ex, exe) && !wild(ex, exe)) continue;
+            r = (lstrcmpA(conf, "DCFG1") && lstrcmpA(conf, "WIN95") && lstrcmpA(conf, "WIN98") &&
                  lstrcmpA(conf, "WINME") && lstrcmpA(conf, "NOHEAP") &&
-                 lstrcmpA(conf, "WIN98VER");   /* build 149: Default mode + version API (Java): a 9x program stays one */
+                 lstrcmpA(conf, "WIN98VER")) ? 2 : 1;   /* build 149: Default mode + version API (Java): a 9x program stays one */
+        }
+        RegCloseKey(k);
     }
-    RegCloseKey(k);
-    return modern;
+    if (noinh && RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\AppSettings\\Flags", 0, KEY_QUERY_VALUE, &k) == ERROR_SUCCESS) {
+        for (i = 0; ; i++) {
+            DWORD f = 0;
+            nl = sizeof(nm); dl = sizeof(f);
+            if (RegEnumValueA(k, i, nm, &nl, NULL, &t, (BYTE *)&f, &dl) != ERROR_SUCCESS) break;
+            if (t != REG_DWORD || !ExpandEnvironmentStringsA(nm, ex, MAX_PATH)) continue;
+            upc(ex);
+            if (lstrcmpA(ex, exe) && !wild(ex, exe)) continue;
+            *noinh = (f & 16) != 0;
+            break;
+        }
+        RegCloseKey(k);
+    }
+    return r;
+}
+
+/* build 152: a program without a rule of its own runs with its parent's KernelEx configuration (core/resolver.cpp:
+ * process settings "take them from parent process ... unless parent disallows us to inherit them"). The gate followed
+ * only the program's own rule, so a child of an NT-profile program got the NT version answers but none of kexnt's
+ * NT functions: the WIC package (WIC_x86_enu.exe, started by the .NET 3.5 setup under its Windows XP SP3 rule) runs
+ * update.exe, which then found no pSetupStringTableInitializeEx ("InitializeCustomStringTable: Failed", exit 1603)
+ * and also died in a stack overflow (2026-12-06). Now the ancestors are followed the same way, up to the first one
+ * with a rule. Windows 98's own programs (in the Windows or SYSTEM folder: regsvr32, rundll32, msiexec ...) stay
+ * Windows 9x programs whatever started them. */
+static BOOL in_windows_dirs(const char *exe)
+{
+    char d[MAX_PATH]; int n, i;
+    const char *slash = NULL, *p;
+    for (p = exe; *p; p++) if (*p == '\\') slash = p;
+    if (!slash) return FALSE;
+    for (i = 0; i < 2; i++) {
+        n = (int)(i ? GetSystemDirectoryA(d, MAX_PATH) : GetWindowsDirectoryA(d, MAX_PATH));
+        if (n <= 0 || n >= MAX_PATH) continue;
+        upc(d);
+        if (slash - exe == n && !memcmp(exe, d, n)) return TRUE;
+    }
+    return FALSE;
+}
+static BOOL inherited_nt_profile(void)
+{
+    PROCESSENTRY32 pe; HANDLE sn; DWORD pid = GetCurrentProcessId(), parent; int depth; BOOL noinh;
+    char exe[MAX_PATH];
+    for (depth = 0; depth < 8; depth++) {
+        parent = 0; exe[0] = 0;
+        if ((sn = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)) == INVALID_HANDLE_VALUE) return FALSE;
+        pe.dwSize = sizeof(pe);
+        if (Process32First(sn, &pe)) do {
+            if (pe.th32ProcessID == pid) { parent = pe.th32ParentProcessID; break; }
+        } while (Process32Next(sn, &pe));
+        if (parent) {
+            pe.dwSize = sizeof(pe);
+            if (Process32First(sn, &pe)) do {
+                if (pe.th32ProcessID == parent) { lstrcpynA(exe, pe.szExeFile, MAX_PATH); break; }
+            } while (Process32Next(sn, &pe));
+        }
+        CloseHandle(sn);
+        if (!parent || !exe[0]) return FALSE;              /* no living parent: KernelEx's defaults */
+        upc(exe);
+        switch (profile_rule(exe, &noinh)) {
+        case 2: return !noinh;
+        case 1: return FALSE;
+        }
+        if (noinh) return FALSE;
+        pid = parent;                                      /* no rule: it ran with its own parent's settings */
+    }
+    return FALSE;
 }
 
 static LONG decide(void)
@@ -102,7 +170,12 @@ static LONG decide(void)
     }
     if (!v) { g_why = 4; return 2; }
     if (st == 1 && b && GetProcAddress((HMODULE)b, "KexNG_ModernProcess")) { g_why = 3; st = 2; }
-    if (st == 1 && GetModuleFileNameA(NULL, exe, MAX_PATH)) { upc(exe); if (nt_profile_chosen(exe)) { g_why = 2; st = 2; } }
+    if (st == 1 && GetModuleFileNameA(NULL, exe, MAX_PATH)) {
+        BOOL noinh; int r;
+        upc(exe);
+        if ((r = profile_rule(exe, &noinh)) == 2) { g_why = 2; st = 2; }
+        else if (!r && !in_windows_dirs(exe) && inherited_nt_profile()) { g_why = 6; st = 2; }
+    }
     return st;
 }
 
