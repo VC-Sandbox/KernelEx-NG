@@ -66,9 +66,20 @@ static LPVOID GetMapViewAddress(HANDLE hFileMapping)
 	if (!k32lock)
 		k32lock = (CRITICAL_SECTION*) kexGetK32Lock();
 	_EnterSysLevel(k32lock);
+	/* win95 port: on Windows 95 the mapping object is type 0Bh (a DWORD), MapHandle selects it with mask
+	 * 400h and the current view address is at +14h - all checked on the running system (probes/k32lay) */
+	if ((kexGetVersion() & 0x8000ffff) == 0x80000004)
+	{
+		PDWORD obj95 = (PDWORD)MapHandle(hFileMapping,0x400,0);
+		if (obj95 && obj95[0] == 0x0B)
+			ret = (PVOID)obj95[5];
+	}
+	else
+	{
 	mapobj = (PFILEMAPPING)MapHandle(hFileMapping,MAPHANDLE_MAPPED,0);
 	if (mapobj && mapobj->type == WIN98_K32OBJ_MEM_MAPPED_FILE)
 		ret = mapobj->mapaddr;
+	}
 	_LeaveSysLevel(k32lock);
 	return ret;
 }

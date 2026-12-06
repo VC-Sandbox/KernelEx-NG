@@ -48,10 +48,21 @@ typedef struct _WIN_CRITICAL_SECTION
 
 static DWORD _offset;
 
+/* win95 port: on Windows 95 the CRITICAL_SECTION type is a DWORD, the internal critical section pointer is at
+ * +0Ch, and KERNEL32 records the owner as the thread's TDB itself (TIB - 10h) - there is no TDBX. The internal
+ * structure (recursion +4, owner +8, lock count +10h) is the same. Checked with probes/k32lay. */
+static BOOL is_win95;
+BOOL WINAPI TryEnterCrst95(CRIT_SECT* crit);
+
 BOOL init_tryentercritsec()
 {
 	DWORD GV = kexGetVersion();
 	
+	if ((GV & 0x8000ffff) == 0x80000004) //95
+	{
+		is_win95 = TRUE;
+		return TRUE;
+	}
 	if (GV == 0xc0000a04) //98
 	{
 		_offset = 0x58 - 0x8;
@@ -141,10 +152,49 @@ L2:
 
 #endif
 
+/* win95 port: as TryEnterCrst, the owner being the TDB (TIB - 10h) */
+__declspec(naked) BOOL WINAPI TryEnterCrst95(CRIT_SECT* crit)
+{
+__asm {
+	mov edx, [esp+4]
+	xor eax, eax
+	inc eax
+	xor ecx, ecx
+	cmpxchg [edx+10h], ecx ;if (OP1==eax) { OP1=OP2; ZF=1; } else { eax=OP1; ZF=0 }
+	mov ecx, fs:[18h]
+	sub ecx, 10h ;ecx = TDB
+	cmp eax, 1
+	jnz L95_1
+	;critical section was unowned => successful lock
+	mov [edx+8], ecx
+	inc dword ptr [edx+4]
+	ret 4
+L95_1:
+	cmp [edx+8], ecx
+	jnz L95_2
+	;critical section owned by this thread
+	dec dword ptr [edx+10h]
+	inc dword ptr [edx+4]
+	xor eax, eax
+	inc eax
+	ret 4
+L95_2:
+	;critical section owned by other thread - do nothing
+	xor eax, eax
+	ret 4
+	}
+}
+
 /* MAKE_EXPORT TryEnterCriticalSection_new=TryEnterCriticalSection */
 BOOL WINAPI TryEnterCriticalSection_new(CRITICAL_SECTION* cs)
 {
 	WIN_CRITICAL_SECTION* mycs = (WIN_CRITICAL_SECTION*) cs;
+	if (is_win95) /* win95 port */
+	{
+		if (*(DWORD*) cs != K32OBJ_CRITICAL_SECTION)
+			RaiseException(STATUS_ACCESS_VIOLATION, 0, 0, NULL);
+		return TryEnterCrst95(((CRIT_SECT**) cs)[3]);
+	}
 	if (mycs->Type != K32OBJ_CRITICAL_SECTION)
 		RaiseException(STATUS_ACCESS_VIOLATION, 0, 0, NULL);
 	

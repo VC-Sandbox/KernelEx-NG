@@ -38,7 +38,9 @@ DWORD WINAPI GetProcessId_new(
 		faddr = (DWORD *) ( (DWORD)SetFilePointer + 0x1D ); //there is jmp _SetFilePointer	
 		addr = (DWORD) faddr + *faddr + 4 - 0x16; //0x16 bytes before _SetFilePointer there is MapProcessHandle, just what we need	
 		faddr = (DWORD *) addr;
-		if (*faddr != 0x206A006A)
+		/* push 0; push 20h (type mask: process = object type 6) - win95 port: on Windows 95 the same
+		 * function pushes 10h (process = type 5), proven from its KERNEL32 4.00.950-1111 */
+		if (*faddr != ((kexGetVersion() & 0x8000ffff) == 0x80000004 ? 0x106A006A : 0x206A006A))
 			fatal_error("GetProcessId: ASSERTION FAILED"); //push 0; push 0x20
 		MapProcessHandle = (MPH) addr;
 	}

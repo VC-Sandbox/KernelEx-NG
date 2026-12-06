@@ -37,7 +37,9 @@ BOOL init_user32()
 	DrawCaptionTempA_pfn = (DrawCaptionTempA_t)kexGetProcAddress(hUser32, "DrawCaptionTempA");
 	GetMouseMovePoints_pfn = (GetMouseMovePoints_t)kexGetProcAddress(hUser32, "GetMouseMovePoints");
 	
-	return IsHungThread_pfn && DrawCaptionTempA_pfn && GetMouseMovePoints_pfn
+	/* win95 port: Windows 95 USER32 has no GetMouseMovePoints - GetMouseMovePointsEx then fails cleanly */
+	return IsHungThread_pfn && DrawCaptionTempA_pfn
+			&& (GetMouseMovePoints_pfn || (kexGetVersion() & 0x8000ffff) == 0x80000004)
 			&& InitUniThunkLayer();
 }
 

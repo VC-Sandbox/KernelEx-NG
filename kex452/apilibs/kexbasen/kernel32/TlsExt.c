@@ -33,11 +33,21 @@
 
 #define __ASM_IS_L33T__
 
-#define TLS_SIZE             80  /* size of TDB98->TlsSlots */
-#define TLS_BITMAP_SIZE      3   /* size of PDB98->tlsInUseBits */
 #define EXT_TLS_SIZE         1024
 #define EXT_TLS_BITMAP_SIZE  ((EXT_TLS_SIZE - 1) / (8 * sizeof(DWORD)) + 1)
-#define TOTAL_TLS_SIZE       (TLS_SIZE-1 + EXT_TLS_SIZE)
+
+/* win95 port: the native TLS table differs - set by init_exttls(), proven on both systems (probes/k32lay):
+ *                                   98/ME   95
+ *   native TLS slots (TIB+88h)      80      64      (TlsGetValue: cmp ecx,50h / 40h)
+ *   PDB+84h tlsInUseBits dwords     3       2       (TlsAlloc)
+ *   TlsSlots in the TDB             +90h    +98h    (the TIB is at TDB+8 / TDB+10h)
+ * tls_last is the last native slot, which holds the pointer to the extended table. */
+static DWORD tls_last = 80 - 1;
+static DWORD tls_bitmap_size = 3;
+static DWORD tdb_tls_offs = 0x90;
+static DWORD tls_total = 80 - 1 + EXT_TLS_SIZE;
+static DWORD tls_ext_offs = (80 - 1) * 4 + 0x88;   /* TIB offset of slot tls_last */
+#define TIB_TLS_SLOTS(tib)   ((LPVOID*) ((DWORD) (tib) + 0x88))
 
 /* Process extended TLS bitmap. */
 static DWORD ExtTlsBitmap[EXT_TLS_BITMAP_SIZE];
@@ -80,6 +90,15 @@ BOOL init_exttls(void)
 	{
 		lasterror_offs = 0x74;
 	}
+	else if ((GV & 0x8000ffff) == 0x80000004) //95 (win95 port)
+	{
+		lasterror_offs = 0x60;
+		tls_last = 64 - 1;
+		tls_bitmap_size = 2;
+		tdb_tls_offs = 0x98;
+		tls_total = tls_last + EXT_TLS_SIZE;
+		tls_ext_offs = tls_last * 4 + 0x88;
+	}
 	else 
 	{
 		return FALSE;
@@ -91,11 +110,11 @@ BOOL init_exttls(void)
 
 	_EnterSysLevel(TlsLock);
 
-	//check if TLS index 79 free
-	if (!(pdb->tlsInUseBits[2] & (1 << 15)))
+	//check if TLS index 79 (95: 63) free
+	if (!(pdb->tlsInUseBits[tls_last / 32] & (1 << (tls_last % 32))))
 	{
-		//reserve TLS index 79
-		pdb->tlsInUseBits[2] |= (1 << 15); 
+		//reserve TLS index 79 (95: 63)
+		pdb->tlsInUseBits[tls_last / 32] |= (1 << (tls_last % 32)); 
 		ret = TRUE;
 	}
 
@@ -109,12 +128,12 @@ BOOL init_exttls(void)
 
 void detach_exttls(void)
 {
-	TDB98* tdb = get_tdb();
-	LPVOID ext = tdb->TlsSlots[TLS_SIZE-1];
+	LPVOID* slots = TIB_TLS_SLOTS(get_tib()); /* win95 port: via the TIB, whose place in the TDB differs */
+	LPVOID ext = slots[tls_last];
 	if (ext)
 	{
 		HeapFree(GetProcessHeap(), 0, ext);
-		tdb->TlsSlots[TLS_SIZE-1] = 0;
+		slots[tls_last] = 0;
 	}
 }
 
@@ -129,12 +148,12 @@ DWORD WINAPI TlsAlloc_new(void)
 
 	_EnterSysLevel(TlsLock);
 
-	for (i = 0 ; i < TLS_BITMAP_SIZE ; i++, index += 32)
+	for (i = 0 ; i < (int) tls_bitmap_size ; i++, index += 32)
 	{
 		if (pdb->tlsInUseBits[i] == 0xffffffff)
 			continue;
 
-		for (int j = 0, a = 1 ; j < 32, index < TLS_SIZE-1 ; j++, a <<= 1, index++)
+		for (int j = 0, a = 1 ; j < 32, index < tls_last ; j++, a <<= 1, index++)
 		{
 			if ((pdb->tlsInUseBits[i] & a) == 0)
 			{
@@ -150,7 +169,7 @@ DWORD WINAPI TlsAlloc_new(void)
 		if (ExtTlsBitmap[i] == 0xffffffff)
 			continue;
 
-		for (int j = 0, a = 1 ; j < 32, index < TOTAL_TLS_SIZE ; j++, a <<= 1, index++)
+		for (int j = 0, a = 1 ; j < 32, index < tls_total ; j++, a <<= 1, index++)
 		{
 			if ((ExtTlsBitmap[i] & a) == 0)
 			{
@@ -176,7 +195,7 @@ BOOL WINAPI TlsFree_new(DWORD dwTlsIndex)
 	_EnterSysLevel(k32lock);
 	_EnterSysLevel(TlsLock);
 
-	if (dwTlsIndex < TLS_SIZE-1)
+	if (dwTlsIndex < tls_last)
 	{
 		int rem = dwTlsIndex % (sizeof(DWORD) * 8);
 		int div = dwTlsIndex / (sizeof(DWORD) * 8);
@@ -186,9 +205,9 @@ BOOL WINAPI TlsFree_new(DWORD dwTlsIndex)
 			ret = 1;
 		}
 	}
-	else if (dwTlsIndex < TOTAL_TLS_SIZE)
+	else if (dwTlsIndex < tls_total)
 	{
-		dwTlsIndex -= TLS_SIZE-1;
+		dwTlsIndex -= tls_last;
 		int rem = dwTlsIndex % (sizeof(DWORD) * 8);
 		int div = dwTlsIndex / (sizeof(DWORD) * 8);
 		if (ExtTlsBitmap[div] & (1 << rem))
@@ -204,12 +223,12 @@ BOOL WINAPI TlsFree_new(DWORD dwTlsIndex)
 
 		for (thread = pdb->ThreadList->firstNode ; thread != NULL ; thread = thread->next)
 		{
-			TDB98* tdb = (TDB98*) thread->data;
+			LPVOID* slots = (LPVOID*) ((DWORD) thread->data + tdb_tls_offs); /* win95 port */
 			if (ret == 1)
-				tdb->TlsSlots[dwTlsIndex] = NULL;
+				slots[dwTlsIndex] = NULL;
 			else
 			{
-				LPVOID* ext = (LPVOID*) tdb->TlsSlots[TLS_SIZE-1];
+				LPVOID* ext = (LPVOID*) slots[tls_last];
 				if (ext)
 					ext[dwTlsIndex] = 0;
 			}
@@ -233,7 +252,7 @@ LPVOID WINAPI TlsGetValue_new2(DWORD dwTlsIndex)
 __asm {
 	mov     ecx, [esp+4] ;dwTlsIndex
 	mov     edx, fs:18h // Thread Info Block
-	cmp     ecx, TLS_SIZE-1
+	cmp     ecx, tls_last
 	jnb     __more
 	mov     eax, [edx+ecx*4+88h]
 __exit_no_error:
@@ -242,12 +261,13 @@ __exit_no_error:
 __exit:
 	retn    4
 __more:
-	cmp     ecx, TOTAL_TLS_SIZE
+	cmp     ecx, tls_total
 	jnb     __error
-	mov     eax, [edx+(TLS_SIZE-1)*4+88h]
+	mov     eax, tls_ext_offs
+	mov     eax, [edx+eax]
 	test    eax, eax
 	jz      __exit_no_error
-	sub     ecx, TLS_SIZE-1
+	sub     ecx, tls_last
 	mov     eax, [eax+ecx*4]
 	jmp     __exit_no_error
 __error:
@@ -265,7 +285,7 @@ BOOL WINAPI TlsSetValue_new2(DWORD dwTlsIndex, LPVOID lpTlsValue)
 __asm {
 	mov     ecx, [esp+4] ;dwTlsIndex
 	mov     edx, fs:18h // Thread Info Block
-	cmp     ecx, TLS_SIZE-1
+	cmp     ecx, tls_last
 	jnb     __more
 	mov     eax, [esp+8] ;lpTlsValue
 	mov     [edx+ecx*4+88h], eax
@@ -274,14 +294,15 @@ __exit_no_error:
 __exit:
 	retn    8
 __more:
-	cmp     ecx, TOTAL_TLS_SIZE
+	cmp     ecx, tls_total
 	jnb     __error
-	mov     eax, [edx+(TLS_SIZE-1)*4+88h]
+	mov     eax, tls_ext_offs
+	mov     eax, [edx+eax]
 	test    eax, eax
 	jz      __alloc
 __no_alloc:
 	mov     edx, [esp+8] ;lpTlsValue
-	sub     ecx, TLS_SIZE-1
+	sub     ecx, tls_last
 	mov     [eax+ecx*4], edx
 	jmp     __exit_no_error
 __alloc:
@@ -289,7 +310,8 @@ __alloc:
 	test    eax, eax
 	jz      __exit
 	mov     ecx, fs:18h
-	lea     edx, [ecx+(TLS_SIZE-1)*4+88h]
+	mov     edx, tls_ext_offs
+	add     edx, ecx
 	mov     [edx], eax
 	mov     ecx, [esp+4] ;dwTlsIndex
 	jmp     __no_alloc
@@ -303,61 +325,64 @@ __error:
 
 #else //__ASM_IS_L33T__
 
-static inline void SetLastError_fast(TDB98* tdb, DWORD error)
+/* C equivalent of the asm above (win95 port: TIB-relative like the asm, so it works with both TDB layouts) */
+static inline void SetLastError_fast(BYTE* tib, DWORD error)
 {
-	*(DWORD*) ((DWORD) tdb + lasterror_offs + 8) = error;
+	*(DWORD*) (tib + lasterror_offs) = error;
 }
 
 LPVOID WINAPI TlsGetValue_new2(DWORD dwTlsIndex)
 {
-	TDB98* tdb = get_tdb();
+	BYTE* tib = (BYTE*) get_tib();
+	LPVOID* slots = TIB_TLS_SLOTS(tib);
 
-	if (dwTlsIndex < TLS_SIZE-1)
+	if (dwTlsIndex < tls_last)
 	{
-		SetLastError_fast(tdb, NO_ERROR);
-		return tdb->TlsSlots[dwTlsIndex];
+		SetLastError_fast(tib, NO_ERROR);
+		return slots[dwTlsIndex];
 	}
-	else if (dwTlsIndex < TOTAL_TLS_SIZE)
+	else if (dwTlsIndex < tls_total)
 	{
-		LPVOID* ext;
-		ext = (LPVOID*) tdb->TlsSlots[TLS_SIZE-1];
+		LPVOID* ext = (LPVOID*) slots[tls_last];
+		SetLastError_fast(tib, NO_ERROR);
 		if (ext)
-			return ext[dwTlsIndex-TLS_SIZE-1];
+			return ext[dwTlsIndex - tls_last];
 		else
 			return NULL;
 	}
 	else
 	{
-		SetLastError_fast(tdb, ERROR_INVALID_PARAMETER);
+		SetLastError_fast(tib, ERROR_INVALID_PARAMETER);
 		return NULL;
 	}
 }
 
 BOOL WINAPI TlsSetValue_new2(DWORD dwTlsIndex, LPVOID lpTlsValue)
 {
-	TDB98* tdb = get_tdb();
+	BYTE* tib = (BYTE*) get_tib();
+	LPVOID* slots = TIB_TLS_SLOTS(tib);
 
-	if (dwTlsIndex < TLS_SIZE-1)
+	if (dwTlsIndex < tls_last)
 	{
-		tdb->TlsSlots[dwTlsIndex] = lpTlsValue;
+		slots[dwTlsIndex] = lpTlsValue;
 		return TRUE;
 	}
-	else if (dwTlsIndex < TOTAL_TLS_SIZE)
+	else if (dwTlsIndex < tls_total)
 	{
-		LPVOID* ext = (LPVOID*) tdb->TlsSlots[TLS_SIZE-1];
+		LPVOID* ext = (LPVOID*) slots[tls_last];
 		if (!ext)
 		{
 			ext = AllocExtTlsSlots();
 			if (!ext)
 				return FALSE;
-			tdb->TlsSlots[TLS_SIZE-1] = ext;
+			slots[tls_last] = ext;
 		}
-		ext[dwTlsIndex-TLS_SIZE-1] = lpTlsValue;
+		ext[dwTlsIndex - tls_last] = lpTlsValue;
 		return TRUE;
 	}
 	else
 	{
-		SetLastError_fast(tdb, ERROR_INVALID_PARAMETER);
+		SetLastError_fast(tib, ERROR_INVALID_PARAMETER);
 		return FALSE;
 	}
 }

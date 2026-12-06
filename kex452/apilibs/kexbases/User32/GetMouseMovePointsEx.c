@@ -27,5 +27,10 @@ GetMouseMovePoints_t GetMouseMovePoints_pfn;
 /* MAKE_EXPORT GetMouseMovePointsEx_98=GetMouseMovePointsEx */
 int WINAPI GetMouseMovePointsEx_98(UINT size, LPMOUSEMOVEPOINT ptin, LPMOUSEMOVEPOINT ptout, int count, DWORD res)
 {
+	if (!GetMouseMovePoints_pfn) /* win95 port: Windows 95 USER32 has no GetMouseMovePoints */
+	{
+		SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
+		return -1;
+	}
 	return GetMouseMovePoints_pfn(size, ptin, ptout, count, res);
 }
