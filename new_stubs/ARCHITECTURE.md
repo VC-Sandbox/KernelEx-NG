@@ -467,6 +467,45 @@ fmap.cs, d3dnet.cs + d3dp.c (Direct3D 9 from .NET vs a Windows 98 program).
 Results: WPFSTEP 13/14, WPF 4/5 (window with animation/binding, XAML, layout, fonts), XPS 3/4, CORE20 25/25, WCF 6/6.
 Open: WindowsCodecs (WIC) for RenderTargetBitmap/encoders; LocalPrintServer "parameter is incorrect"; WF.
 
+## Build 153 (cpu486 branch) - every CPU Windows 98 SE runs on: 486, Pentium, Pentium II and later
+
+Windows 98 SE runs on a 486DX. Until build 152 everything was compiled with -march=i686 (CMOV, long NOP 0F 1F) and
+kexnt used CPUID at process attach (proctime_ext has_tsc) and RDTSC/CMPXCHG8B unguarded. Measured: QEMU TCG
+`-cpu 486` + the build-15x kexnt.dll -> "MPREXE executed an invalid instruction in module KEXNT.DLL at
+0167:6a052b83", bytes 0F 43 C1 = cmovae (every boot). QEMU TCG raises #UD for CMOV/CMPXCHG8B the CPU model lacks.
+- Makefile: CPUFLAGS := -march=i486 -mtune=generic -mno-mmx -mno-sse for every target (tuning unchanged in effect).
+- check_cpu486.py (replaces check_nosse.py; `make check486`, part of `make iso`): disassembles every DLL/EXE on the
+  CD + KEXALIAS.VXD (LE: its executable objects through the host's GNU objdump) and fails on cmov*, fcmov*,
+  f(u)comi(p), long NOP, cpuid, rdtsc(p), rdmsr/wrmsr, rdpmc, cmpxchg8b, sysenter/exit, MMX/SSE registers, emms,
+  fxsave/fxrstor, prefetch*, *fence, clflush, movnti - except in functions named *cpu486_guarded* and kexnt's
+  _libm_sse2_* replacements (only SSE2 programs call them). ucrttest.exe is not checked (it tests Win10 ucrtbase).
+- MinGW start-up code: llvm-mingw's crt2.o/dllcrt2.o/libmingw32.a are i686 code (__tmainCRTStartup long NOPs,
+  _pei386_runtime_relocator CMOV, __mingw_raise_matherr SSE). third_party/mingw-crt486 = the unchanged mingw-w64-crt
+  sources of the toolchain's version (commit 9f56d8ee, 2025-01-13), compiled with CPUFLAGS into build/crt486;
+  CRT486_EXE / CRT486_DLL link every CRT user with -nostartfiles + crtexe.o/crtdll.o + libcrt486.a ahead of the
+  toolchain libraries (crtexewin.o, main() for WinMain-only programs, is a separate object: inside the archive it was
+  pulled before the program's own main -> duplicate _main). Keep -D__USE_MINGW_ANSI_STDIO=0: MinGW's printf
+  (libmingwex __mingw_pformat) is i686 code; check_cpu486.py catches it if it comes back.
+- cpu_ext.c (kexnt): kex_cpu_has_cpuid (EFLAGS ID bit 21), kex_cpu_features (CPUID.1:EDX, cached; 0 without CPUID),
+  kex_cpuid, kex_rdtsc (TSC, else the QueryPerformanceCounter count), kex_cas64 (CMPXCHG8B when CX8, else one
+  process-wide spin lock - Windows 98 has one CPU; atomic for every caller that goes through kex_cas64), kex_patch8
+  (8-byte code patches: CMPXCHG8B when CX8, else "jmp $" EB FE over the first 2 bytes with one locked 16-bit cmpxchg,
+  bytes 2..7, then the first 2 bytes with one xchg - a thread arriving meanwhile waits in the 2-byte loop).
+  Users: proctime_ext (TSC rate), sysinfo_ext (cache info), yield_ext (timeGetTime cache only with a TSC, else
+  Windows' timeGetTime every call), prof_ext/gdiguard_ext/ws_ext (profiler cycles), sysdll_ext (RNG seed),
+  kernel32_ext GetTickCount64, chrome_ext SList functions, nt61_ext InterlockedCompareExchange64, sync_ext
+  WaitOnAddress (8-byte compare), veh_ext (6 code-patch sites). fwdload_pic.c has its own position-independent copy
+  (kxpic_patch8: ID-bit test + CPUID each time, once per forwarder thunk).
+- Tests: tests/cpu486.h (cpu486_cpuid) for kextest ([who holds the memory], [CPU: AVX], SSE state test -
+  simd_round_cpu486_guarded), kexdbg's log header and KEXSETUP.
+- KEXSETUP: Windows 10 DLLs (WIN10 folder / *.W10) are installed only on a CPU with SSE2 (Windows 10 itself needs
+  SSE2; ucrtbase.dll has 5627 SSE and 19 CMOV instructions, DWrite.dll 10402/1471 + long NOPs). Without SSE2 the
+  stubs (e.g. dwrite.dll) are installed instead of being skipped for the Windows 10 copy.
+Not ours (documented): Windows 10 DLLs, Chromium/Firefox-class programs (SSE2), SoftGPU's VMHAL9X.DLL (Tray3d:
+"pxor xmm1,xmm1" on the 486 VM), KernelEx 4.5.2 itself (not rebuilt here).
+Test harness (private): vmharness/agent486 - throwaway overlay on the clean base, TCG `-cpu 486` / `-cpu pentium`,
+agent built with crt486 on port 8486.
+
 ## Build 152 - .NET Framework 3.5 SP1 complete on a clean Windows 98 SE (WIC, XPS, the XP hotfix engine)
 
 The .NET 3.5 SP1 offline setup now runs to the end on a machine with nothing but Windows 98 SE + KernelEx-NG, and its

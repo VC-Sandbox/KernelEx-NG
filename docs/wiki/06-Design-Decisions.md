@@ -57,8 +57,13 @@ for Chromium.
 
 ## Keep old CPUs working
 
-Our code is built with `-march=i686 -mno-sse`, and `check_nosse.py` checks every binary. Modern browsers need
-SSE2 anyway, but KernelEx-NG itself must not stop a Pentium II from booting.
+Windows 98 SE runs on a 486DX, so KernelEx-NG does too. Everything is built with `-march=i486` (`CPUFLAGS` in the
+Makefile), including the MinGW start-up code (`third_party/mingw-crt486`, the toolchain's own is i686 code).
+`check_cpu486.py` disassembles every shipped binary and fails on CMOV, FCOMI, long NOPs, CPUID, RDTSC, CMPXCHG8B,
+MMX/SSE and the like. Newer instructions are used only in `cpu_ext.c` functions named `*cpu486_guarded*`, after
+the EFLAGS ID bit and the CPUID feature bit say the CPU has them; without CMPXCHG8B a lock (data) or a "jmp $"
+patch sequence (code) takes its place. Modern browsers and Windows 10's DLLs need SSE2 anyway (KEXSETUP installs
+Windows 10 DLLs only on SSE2 CPUs), but KernelEx-NG itself must never stop a 486 or a Pentium from booting.
 
 ## Windows 98 PE rules
 

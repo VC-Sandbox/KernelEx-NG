@@ -1349,7 +1349,9 @@ Between Suspend and Resume the sampler only calls GetThreadContext - no heap, no
 | `apisets*.txt`, `gen_apiset_thunks.py`, `gen_apiset_deps.sh` | API-set DLL tables, lazy thunks and loader anchors |
 | `stubs/stubs.txt`, `stubs/gen_stubs.py`, `stubs/*.c` | stub DLLs |
 | `dll_base.py` | a fixed, non-overlapping load address for every DLL we build (moved DLLs were a real bug source) |
-| `check_nosse.py` | fails the build if SSE instructions appear (CPUs without SSE must keep working) |
+| `check_cpu486.py` | fails the build if an instruction a 486 cannot run appears outside the guarded CPU helpers (`make check486`) |
+| `cpu_ext.c` | 486-safe CPUID / RDTSC / 64-bit compare-exchange / 8-byte code patch helpers (build 153) |
+| `third_party/mingw-crt486/` | MinGW start-up code compiled for the 486 |
 | `vxd_alias/` | `KEXALIAS.VXD`, the ring-0 helper for second section views |
 | `psapi/`, `userenv/`, `audio/` | replacement DLLs built here (psapi, userenv, `kexaudio.dll` for Core Audio on waveIn/waveOut) |
 | `tests/` | kextest, kexsetup, kexdbg and the other tools (see [Testing](08-Testing-and-Debugging.md)) |

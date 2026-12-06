@@ -74,7 +74,8 @@ This is a moving target; see `docs/wiki/10-Status-and-Limitations.md` and `new_s
   The source tree here is KernelEx 4.6.0 Beta 1 (by Ley0k). That version uses the same plugin interface, but
   KernelEx-NG has **not** been tested on an installed 4.6 beta. KEXSETUP's shared-memory enlargement only applies
   to KernelEx 4.5.x and is skipped (with a log line) on other versions.
-- A CPU with SSE2 for modern browsers. KernelEx-NG itself also runs on CPUs without SSE.
+- Any CPU Windows 98 SE runs on: KernelEx-NG itself runs on a 486DX, Pentium, Pentium II and later (built for the
+  486, checked by `check_cpu486.py`). Modern browsers and Windows 10's DLLs need a CPU with SSE2.
 - **AVX hidden from the guest.** Windows 98 cannot save AVX registers, and programs that use AVX will crash:
   - VMware: add `cpuid.1.ecx = "--00:----:----:----:---0:----:----:----"` to the `.vmx` file.
   - QEMU: use `-cpu max,-avx,-avx2,-fma,-f16c`.
@@ -137,7 +138,8 @@ Useful options:
 
 The build refuses some mistakes by itself:
 - `kexnt.dll` may import only KERNEL32 and ADVAPI32.
-- `check_nosse.py` fails the build if SSE instructions slip into the binaries.
+- `check_cpu486.py` fails the build if an instruction a 486 cannot run (CMOV, CPUID, RDTSC, CMPXCHG8B, long NOP,
+  MMX/SSE...) slips into a shipped binary outside the guarded CPU helpers.
 
 ---
 

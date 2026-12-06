@@ -24,6 +24,7 @@ Install (and after every new CD)
 Windows 10 DLLs (optional)
   Some programs need Microsoft's own Windows 10 DLLs (DWrite.dll, TextShaping.dll, ucrtbase.dll). KernelEx-NG
   does not include them; KEXSETUP installs the ones you put in a WIN10 folder next to it from your own Windows 10.
+  They need a CPU with SSE2 (Pentium 4 / Athlon 64 or later); on an older CPU KEXSETUP leaves them out.
 
 Windows Imaging Component (optional, for WPF images)
   WPF draws and encodes bitmaps with Microsoft's Windows Imaging Component (WIC). KernelEx-NG does not include it;
@@ -57,6 +58,10 @@ Explorer crash diagnosis (EXPLDBG) - independent of KernelEx-NG
   c) The log is appended after each crash. Run EXPLDBG.BAT again after each Windows start.
 
 Build history (most recent first)
+  Build 153 (cpu486 branch): KernelEx-NG now runs on every CPU Windows 98 SE runs on - 486, Pentium, Pentium MMX,
+    Pentium Pro/II and later (it used Pentium Pro instructions and crashed at start on older CPUs). Everything is
+    built for the 486; newer instructions are used only after the CPU says it has them. KEXSETUP installs Windows 10
+    DLLs only on a CPU with SSE2 (they need it); on older CPUs the KernelEx-NG stubs are used.
   Build 152 (2026-12-06): .NET Framework 3.5 SP1 installs completely on a clean Windows 98 SE, including the
     Windows Imaging Component, which its setup installs with Windows XP's hotfix installer (WPF can now save and render
     images). For that installer KernelEx-NG adds Windows XP's catalog, string-table and version functions, publishes

@@ -17,7 +17,7 @@ tests/*.c ─► kextest.exe, kexsetup.exe, kexdbg.exe, kexroute.exe, kexcfg.exe
 kexver.c ─► kexver.dll    sheet/ ─► sheet.dll    psapi/ userenv/ audio/ ─► replacement DLLs
                          │
                          ▼
-check_nosse.py (fails on SSE) ─► build/iso/ + README.TXT ─► kexng.iso (xorriso or tools/mkiso.py)
+check_cpu486.py (fails on non-486 code) ─► build/iso/ + README.TXT ─► kexng.iso (xorriso or tools/mkiso.py)
 ```
 
 ## Targets
@@ -39,7 +39,7 @@ private CD), `UCRT_CC=<ucrt gcc>` (builds `ucrttest.exe`).
 
 | Flag | Why |
 |---|---|
-| `-march=i686 -mno-sse` | runs on any 9x-era CPU |
+| `-march=i486 -mtune=generic -mno-mmx -mno-sse` (`CPUFLAGS`) | runs on every Windows 98 CPU (486 and later); `check_cpu486.py` checks it |
 | `-Wl,--subsystem,windows:4.0`, OS version 4.0 | Windows 98 loads only images it considers its own version |
 | `--disable-dynamicbase --disable-nxcompat` | no ASLR/NX flags (meaningless on 98) |
 | `--enable-reloc-section` | Windows 98 must be able to relocate a DLL |
