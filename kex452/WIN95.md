@@ -54,7 +54,32 @@ every name Windows 98's KERNEL32, USER32, GDI32 and ADVAPI32 export and Windows 
 * the `k95imp.c` implementations;
 * a failing stub for the rest; the generated file lists them ("not implemented on 95").
 
-These tables are only added on Windows 95; Windows 98/ME never see them.
+These tables are only added on Windows 95; Windows 98/ME never see them. Core merges every table an API library
+gives for a module (it used to stop at the first one).
+
+Other Windows 95 differences in the API libraries:
+
+* **Unicode windows.** CreateWindowExW & co. mark new windows Unicode from an `EVENT_OBJECT_CREATE` WinEvent.
+  Windows 95 has no WinEvents; a thread CBT hook records the windows created inside the call instead and they are
+  marked once the call returns.
+* **Internet Explorer level.** Windows 98 SE ships the IE 5 shell libraries. A Windows 95 without IE 5 lacks
+  SHLWAPI's `SHQueueUserWorkItem` (QueueUserWorkItem then gives each work item its own thread) and
+  `SHGetFolderPath` in SHELL32/SHFOLDER (the special-folder list, the Shell Folders key or the Windows
+  directory are used instead).
+
+## Results
+
+`verify/k452test.c` checks what KernelEx 4.5.2 adds (Unicode files/registry/windows, extended TLS,
+TryEnterCriticalSection, thread pool, timer queues, registered waits, GetProcessId, OpenThread, VirtualAllocEx,
+GetAncestor, the monitor API, SHGetFolderPath) through static imports:
+
+| System | Result |
+|---|---|
+| Windows 98 SE, stock KernelEx 4.5.2 | 47 passed, 2 failed |
+| Windows 98 SE, this build | 47 passed, 2 failed (the same checks) |
+| Windows 95 OSR 2.5, this build | 47 passed, 2 failed (the same checks) |
+
+The two failures are Unicode window text with characters the ANSI code page cannot hold - a Windows 9x limit.
 
 ## Installing on Windows 95
 
