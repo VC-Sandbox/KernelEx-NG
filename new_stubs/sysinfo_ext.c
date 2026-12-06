@@ -244,13 +244,16 @@ static BOOL is_self(HANDLE h) { return h == GetCurrentProcess() || h == (HANDLE)
 
 /* PID for a process handle. Native Win98 has no GetProcessId; KernelEx's kexbases provides
  * one (PDB lookup), so use it when the resolver exposes it. Returns 0 if unknown. */
+/* build 152: Windows 98's KERNEL32 has no GetProcessId, so the lookup above always gave NULL and every psapi call with a
+ * real process handle (not the pseudo handle) failed with ERROR_INVALID_HANDLE - .NET's Process.MainModule /
+ * Process.Modules: WCF's ServiceModelReg.exe /r stopped with "The handle is invalid", machine.config never got the
+ * system.serviceModel sections and every WCF/WF program failed to start. kex_process_id reads the handle's process
+ * object (chrome_ext.c): the real Windows 98 process ID, as Toolhelp wants it. */
+DWORD kex_process_id(HANDLE process);   /* chrome_ext.c */
 static DWORD pid_of(HANDLE h)
 {
-    static pGetProcessId fn;
-    static BOOL looked;
     if (is_self(h)) return GetCurrentProcessId();
-    if (!looked) { fn = (pGetProcessId)kex_sysproc("kernel32.dll", "GetProcessId"); looked = TRUE; }
-    return fn ? fn(h) : 0;
+    return kex_process_id(h);
 }
 
 static DWORD a_to_w(const char *a, LPWSTR w, DWORD wlen)

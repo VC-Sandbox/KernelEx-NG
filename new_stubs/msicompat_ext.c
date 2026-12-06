@@ -628,7 +628,17 @@ UINT KEXAPI kex_MsiInstallProductW(LPCWSTR pkg, LPCWSTR cmd)
      * version-3 files (.NET 3.5) the conversion changes nothing and the order makes no difference. */
     cpkg = conv_w(pkg, c) ? c : pkg;
     nc = cmd_patch_w(cmd); ccmd = nc ? nc : cmd;
-    if (kex_slip_install(cpkg, ccmd, sp, &sc)) { cpkg = conv_w(sp, c2) ? c2 : sp; ccmd = sc; }   /* Windows Installer 3 patches merged into the package */
+    if (kex_slip_install(cpkg, ccmd, sp, &sc)) {   /* Windows Installer 3 patches merged into the package */
+        cpkg = conv_w(sp, c2) ? c2 : sp; ccmd = sc;
+        /* build 152: the merged package is a new database, and the patch's transforms can bring back rows the conversion
+         * had adjusted - .NET 3.0 SP2's patch re-adds its ServiceConfig rows: ExecServiceConfig -> OpenService error 120 ->
+         * 1603 on a clean Windows 98 (KXMSI.LOG of the 3.5 SP1 offline setup, clean VM, build 151). The
+         * same fixes as for a converted package are applied to the merged one. */
+        {   char a[MAX_PATH];
+            if (WideCharToMultiByte(CP_ACP, 0, cpkg, -1, a, MAX_PATH, NULL, NULL)) {
+                xp_launch_conditions(a); nt_component_conditions(a); drop_service_config(a);
+            } }
+    }
     r = ((T_IPW)p_MsiInstallProductW)(cpkg, ccmd);
     xfree(nc); if (sc) HeapFree(GetProcessHeap(), 0, sc); return r;
 }

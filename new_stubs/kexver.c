@@ -358,11 +358,24 @@ static int caller_nt(void *ra)
     if (IsBadReadPtr(nt, sizeof(*nt)) || nt->Signature != IMAGE_NT_SIGNATURE) return 1;
     return nt->OptionalHeader.MajorSubsystemVersion >= 5;
 }
+/* build 152: in a modern process (kexnt's gate decided "NT program") every module already gets kexnt's functions;
+ * only inside a Windows 9x process does a module built for 9x keep Windows 98's own. .NET 3.0 SP2's WiX custom
+ * action DLL (subsystem 4.0) runs inside the modern .NET 3.5 setup.exe. */
+static int process_modern(void)
+{
+    static int m = -1;
+    if (m < 0) {
+        typedef VOID (WINAPI *T_GI)(PDWORD, PDWORD); T_GI gi = (T_GI)(void *)kexnt_proc("KexGateInfo"); DWORD st = 0, why = 0;
+        if (gi) gi(&st, &why);
+        m = st == 2;
+    }
+    return m;
+}
 #define SVCFWD(name, n, params, args) \
 static ULONG_PTR WINAPI name##_0 params \
 { \
     static FARPROC f, w; typedef ULONG_PTR (WINAPI *T) params; \
-    if (!caller_nt(__builtin_return_address(0))) { \
+    if (!process_modern() && !caller_nt(__builtin_return_address(0))) { \
         if (!w) w = GetProcAddress(LoadLibraryA("ADVAPI32.DLL"), #name); \
         if (!w) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return 0; } \
         return ((T)(void *)w) args; \
