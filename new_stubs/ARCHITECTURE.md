@@ -467,6 +467,29 @@ fmap.cs, d3dnet.cs + d3dp.c (Direct3D 9 from .NET vs a Windows 98 program).
 Results: WPFSTEP 13/14, WPF 4/5 (window with animation/binding, XAML, layout, fonts), XPS 3/4, CORE20 25/25, WCF 6/6.
 Open: WindowsCodecs (WIC) for RenderTargetBitmap/encoders; LocalPrintServer "parameter is incorrect"; WF.
 
+## Build 155 - KernelEx tab list order, review fixes, .NET 4.0 MSXML 3 finding
+
+1. .NET 4.0 needs MSXML 3 - measured why it cannot be MSXML 6. The .NET 4.0 setup creates DOMDocument30 first; Windows 98
+   SE has no MSXML 3 (Internet Explorer 6 SP1 or Microsoft's MSXML 3 package bring it), and on REGDB_E_CLASSNOTREG the
+   setup quits without a message (Setup_*.html: "CoCreateInstance(__uuidof(DOMDocument30)) failed with
+   hr=-2147221164 / Class not registered"; the user saw the splash screen and then nothing). Tried: kexnt creating
+   MSXML 6's DOMDocument60 instead (the .NET 3.5 SP1 setup installs MSXML 6). The setup then stopped at "Unable to find
+   Language element for LangID=1033": SetupEngine.dll queries "//Setup/LocalizedData/Language" without a namespace
+   prefix in documents with a default namespace - MSXML 3's default query language (XSLPattern) matches that, MSXML 6
+   has only XPath, which does not. Bridging it would mean wrapping every DOM node object; not done. MSXML 3 stays a
+   prerequisite (documented; KEXSETUP's log says when it is missing).
+2. KernelEx tab: "Windows XP SP3" now follows "Windows XP SP2" (builds 149-153 listed it before SP2). The profile
+   "Windows 98 SE + version API" is now "Default mode + version API": it always reported the real system (95, 98, 98 SE
+   or ME); only the name said 98 SE. Its key stays WIN98VER, so program rules keep working.
+3. Review fixes (independent review of builds 154/155): KEXSETUP keeps "default=" naming the same configuration (found
+   again by name; the old index shift counted WINXPSP3 twice on a reinstall); ntfacade_ext.c caller_9x keeps its
+   one-entry cache in one word (base | result), since build 154 every thread of a Windows 9x program can reach it.
+Results on a clean Windows 98 SE with build 155: .NET 3.5 SP1 suites as build 154; without MSXML 3 the .NET 4.0 setup
+fails as described (KEXSETUP log note shown); with MSXML 3 it installs, 4.0 suites CORE20 24/1 (RSA), NET35 10, NET40 13,
+WF 3, WCF 6, WPF 5, XPS 4, WINFORMS 2; KernelEx tab list NT2K, WINXP, WINXPSP3, WIN2K3; kextest 849/0.
+Open: Mypal on html5test.co - after scrolling, the sticky header is drawn mid-page with empty blocks around it (stale
+repaint), and the test's score never appears (still "Transferring data" after 13 min).
+
 ## Build 154 - regressions of builds 150-153 fixed (Mypal start, MSLU in Windows 9x programs)
 
 1. Thread stacks (mem_ext.c kex_stack_usable_base). Build 150 reports a thread's own stack from its usable start

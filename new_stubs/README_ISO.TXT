@@ -57,6 +57,13 @@ Explorer crash diagnosis (EXPLDBG) - independent of KernelEx-NG
   c) The log is appended after each crash. Run EXPLDBG.BAT again after each Windows start.
 
 Build history (most recent first)
+  Build 155 (2026-12-06): the .NET Framework 4.0 setup needs Microsoft's MSXML 3, which Windows 98 SE does not have:
+    without it the setup ends right after its splash screen, with no message (its log C:\WINDOWS\TEMP\Setup_*.html
+    says "DOMDocument30 ... Class not registered"). Install Internet Explorer 6 SP1 or Microsoft's MSXML 3.0 SP7 first
+    (MSXML 6 from the .NET 3.5 setup cannot stand in for it). KEXSETUP's log now says when MSXML 3 is missing. In the
+    KernelEx tab "Windows XP SP3" now comes after "Windows XP SP2", and "Windows 98 SE + version API" is called
+    "Default mode + version API" (it always reported the real Windows version - 95, 98 or ME).
+
   Build 154 (2026-12-06): fixes two regressions. Mypal (and other Mozilla browsers with a 1 MB stack) stopped at start
     with "Couldn't load XPCOM" and an illegal operation in XUL.DLL since build 150: KernelEx-NG reported a stack a few
     KB smaller than 1 MB, which Mozilla refuses. Since build 152, installers and other Windows 9x programs that use
