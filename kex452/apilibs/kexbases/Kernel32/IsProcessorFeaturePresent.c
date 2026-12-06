@@ -47,7 +47,7 @@ static BYTE PF[17] = {0,};
 
 static void do_cpuid(unsigned int _eax, unsigned int *p)
 {
-#ifdef __GNUC__
+#if defined(__GNUC__) && !defined(__clang__) /* clang port: clang takes the MSVC branch, as compiled by VC6 */
 	__asm__("cpuid"
 			: "=a" (p[0]), "=b" (p[1]), "=c" (p[2]), "=d" (p[3])
 			:  "a" (_eax));

@@ -21,11 +21,12 @@ LIBGCC ?= $(shell i686-w64-mingw32-gcc -print-libgcc-file-name)
 
 ARCH    = -march=i586 -mno-sse -mno-mmx
 MSFLAGS = -fms-extensions -fasm-blocks -fno-auto-import
-CFLAGS  = $(ARCH) $(MSFLAGS) -O2 -fno-strict-aliasing -fno-exceptions -Wno-everything \
+CFLAGS  = $(ARCH) $(MSFLAGS) $(DEPFLAGS) -O2 -fno-strict-aliasing -fno-exceptions -Wno-everything \
           -DWIN32 -DNDEBUG -D_WINDOWS -D_MBCS -D__USE_MINGW_ANSI_STDIO=0 -D_CRTIMP= -include common/msvc_quirks.h -idirafter common
 # common/ is searched AFTER the system headers: it carries a VC6-era stdint.h that must not hide the real one
 CXXFLAGS = $(CFLAGS) -fno-rtti
-LDFLAGS = -nostdlib -Wl,--enable-stdcall-fixup
+LDFLAGS = -nostdlib -Wl,--enable-stdcall-fixup -Wl,--strip-debug
+DEPFLAGS = -MMD -MP
 
 # ---------------------------------------------------------------- kexcrt (KernelEx's own C runtime)
 # file list = the original kexcrt/makefile (gcc build)
@@ -107,9 +108,47 @@ $(OUT)/obj/common/%.c.o: common/%.c
 apilib-objs: $(KEXBASES_OBJ) $(KEXBASEN_OBJ)
 .PHONY: apilib-objs
 
+$(OUT)/obj/apilibs/kexbases/kexbases.res.o: apilibs/kexbases/kexbases.rc
+	@mkdir -p $(dir $@); $(WINDRES) -I common -I apilibs/kexbases -DNDEBUG $< -o $@
+$(OUT)/kexbases.def: apilibs/kexbases/kexbases.def
+	@mkdir -p $(OUT); tr -d '\r' < $< | $(DEFCLEAN) > $@
+
+# kexbases.dll: shared arena like KernelEx.dll (stock: base BFA40000, all sections shared)
+$(OUT)/kexbases.dll: $(KEXBASES_OBJ) $(OUT)/obj/apilibs/kexbases/kexbases.res.o $(OUT)/kexbases.def $(OUT)/KernelEx.dll
+	$(CXX) $(LDFLAGS) -shared -o $@ $(KEXBASES_OBJ) $(OUT)/obj/apilibs/kexbases/kexbases.res.o $(OUT)/kexbases.def \
+	  -Wl,--image-base,0xBFA40000 -Wl,-e,__DllMainCRTStartup@12 $(PE4) $(SHARED_ALL) \
+	  $(OUT)/libKernelEx.a $(OUT)/libkexcrt.a $(OUT)/libk32ord.a -lkernel32 -luser32 -lgdi32 -lwinspool -lcomdlg32 \
+	  -ladvapi32 -lshell32 -lversion -lkernel32 $(LIBGCC)
+
+# kexbasen.dll: an ordinary private DLL (stock: base 7D000000, no shared sections), nine delay-loaded DLLs like
+# the VC6 /DELAYLOAD list. -lusp10 must come BEFORE -lgdi32: mingw's libgdi32.a also carries the Uniscribe
+# (Script*) functions, which Windows 9x GDI32 does not export - VC6 imported them from USP10. lld builds the delay-import tables; __delayLoadHelper2 comes from Debian's i686
+# libmingwex (no SSE); KernelEx's own DelayLoadFailureHook.c provides the failure hook it calls.
+MINGWEX ?= $(dir $(shell i686-w64-mingw32-gcc -print-file-name=libmingwex.a))libmingwex.a
+KEXBASEN_DELAY = shell32.dll rpcrt4.dll usp10.dll comdlg32.dll winspool.drv shlwapi.dll winmm.dll ws2_32.dll cryptui.dll
+PE4_PRIVATE = $(PE4) -Wl,--Xlink=/merge:.CRT=.rdata -Wl,--Xlink=/merge:.tls=.data -Wl,--Xlink=/merge:.eh_frame=.rdata \
+  -Wl,--Xlink=/merge:.buildid=.rdata
+
+$(OUT)/obj/apilibs/kexbasen/kexbasen.res.o: apilibs/kexbasen/kexbasen.rc
+	@mkdir -p $(dir $@); $(WINDRES) -I common -I apilibs/kexbasen -DNDEBUG $< -o $@
+$(OUT)/kexbasen.def: apilibs/kexbasen/kexbasen.def
+	@mkdir -p $(OUT); tr -d '\r' < $< | $(DEFCLEAN) > $@
+
+$(OUT)/libcryptui.a: common/cryptui_gnu.def
+	@mkdir -p $(OUT); $(DLLTOOL) -m i386 -k -d $< -l $@
+$(OUT)/libshell32ord.a: common/shell32_gnu.def
+	@mkdir -p $(OUT); $(DLLTOOL) -m i386 -k -d $< -l $@
+
+$(OUT)/kexbasen.dll: $(KEXBASEN_OBJ) $(OUT)/obj/apilibs/kexbasen/kexbasen.res.o $(OUT)/kexbasen.def $(OUT)/KernelEx.dll $(OUT)/libcryptui.a $(OUT)/libshell32ord.a
+	$(CXX) $(LDFLAGS) -shared -o $@ $(KEXBASEN_OBJ) $(OUT)/obj/apilibs/kexbasen/kexbasen.res.o $(OUT)/kexbasen.def \
+	  -Wl,--image-base,0x7D000000 -Wl,-e,__DllMainCRTStartup@12 $(PE4_PRIVATE) \
+	  $(foreach d,$(KEXBASEN_DELAY),-Wl,--Xlink=/delayload:$(d)) \
+	  $(OUT)/libKernelEx.a $(OUT)/libkexcrt.a $(OUT)/libk32ord.a -lkernel32 -luser32 -lusp10 -lgdi32 -lwinspool $(OUT)/libcryptui.a \
+	  -lcomdlg32 -ladvapi32 -lshlwapi $(OUT)/libshell32ord.a -lshell32 -lrpcrt4 -lwinmm -lws2_32 -lkernel32 $(MINGWEX) $(LIBGCC)
+
 # ---------------------------------------------------------------- checks
-sse-check: $(OUT)/KernelEx.dll
-	@for f in $(OUT)/*.dll; do n=$$($(OBJDUMP) -d $$f | grep -c 'xmm\|mxcsr'); echo "$$f: $$n SSE instructions"; \
+sse-check: $(DLLS)
+	@for f in $(OUT)/*.dll; do n=$$($(OBJDUMP) -d $$f | grep -cE '%xmm|mxcsr'); echo "$$f: $$n SSE instructions"; \
 	  [ $$n = 0 ] || exit 1; done
 
 # clang port check: no __asm block may reach an imported function through a register (see common/asmimp.h)
@@ -120,8 +159,18 @@ asm-import-check:
 	@$(foreach f,$(ASM_SRC),$(CXX) $(call asm_flags,$(f)) -iquote $(dir $(f)) -S $(f) -o $(OUT)/asmcheck/$(subst /,_,$(f)).s &&) true
 	@python3 tools/asmimpcheck.py $(OUT)/asmcheck/*.s && echo "asm-import-check: OK ($(words $(ASM_SRC)) files)"
 
-all: $(OUT)/KernelEx.dll sse-check
+# clang port check: clang emits NO exception handling for __try on this target - every file using __try must
+# include common/kexseh.h (real SEH frames)
+seh-check:
+	@bad=$$(grep -lE '\b__try\b' $(ASM_SRC) | xargs -r grep -L 'kexseh\.h'); \
+	  if [ -n "$$bad" ]; then echo "seh-check: __try without kexseh.h in: $$bad"; exit 1; fi; echo "seh-check: OK"
+
+DLLS = $(OUT)/KernelEx.dll $(OUT)/kexbases.dll $(OUT)/kexbasen.dll
+all: $(DLLS) sse-check seh-check
 clean:
 	rm -rf $(OUT)
-.PHONY: all clean sse-check asm-import-check
+.PHONY: all clean sse-check asm-import-check seh-check
 .DEFAULT_GOAL := all
+
+# header dependencies
+-include $(shell find $(OUT)/obj -name "*.d" 2>/dev/null)

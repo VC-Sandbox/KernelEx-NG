@@ -25,6 +25,7 @@
 #include "k32ord.h"
 #include "kexcoresdk.h"
 #include "Orhpans.h"
+#include "kexseh.h" /* clang port: real SEH frames for __try/__except */
 
 static WORD g_GDILH_addr;
 static DWORD g_GdiBase;

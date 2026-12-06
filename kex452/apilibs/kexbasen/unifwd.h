@@ -46,7 +46,7 @@ unsigned long __stdcall GetUnicowsAddress(const char* name);
  *	}
  */
 
-#ifdef __GNUC__
+#if defined(__GNUC__) && !defined(__clang__) /* clang port: clang takes the MSVC branch, as compiled by VC6 */
 
 /* How to make it less messy? */
 #define FORWARD_TO_UNICOWS(name) \
@@ -67,6 +67,27 @@ unsigned long __stdcall GetUnicowsAddress(const char* name);
 		"movl _ref_" #name ", %eax\n\t" \
 		"jmp *%eax\n" \
 	".lcomm _ref_" #name ",4\n\t") /* clang port: the closing parenthesis was missing */
+
+#elif defined(__clang__)
+
+/* clang port: the VC6 code below, rearranged around three clang bugs that crash the compiler: static locals
+ * in a naked function, a label used across separate __asm statements, and "push offset". Same instructions,
+ * except "push offset n" = "mov eax, offset n; push eax" (eax carries nothing here: the call returns in it). */
+#define FORWARD_TO_UNICOWS(name) \
+	static const char name##_fwd_n[] = #name; \
+	static unsigned long name##_fwd_ref = 0; \
+	int __declspec(naked) __stdcall name##_fwd(void) \
+	{ \
+		__asm { \
+			__asm cmp dword ptr [name##_fwd_ref], 0 \
+			__asm jnz L1 \
+			__asm mov eax, offset name##_fwd_n \
+			__asm push eax \
+			__asm call GetUnicowsAddress \
+			__asm mov dword ptr [name##_fwd_ref], eax \
+			__asm L1: jmp [name##_fwd_ref] \
+		} \
+	}
 
 #else
 

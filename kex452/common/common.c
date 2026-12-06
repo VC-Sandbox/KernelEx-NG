@@ -20,6 +20,7 @@
  */
 
 #include "common.h"
+#include "kexseh.h" /* clang port: real SEH frames for __try/__except */
 
 int acp_mcs;
 

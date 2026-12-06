@@ -210,6 +210,7 @@
 #define SIZE_MAX UINT_MAX
 #endif
 #include <windows.h>
+#include "kexseh.h" /* clang port: real SEH frames for __try/__except */
 
 #pragma warning( disable: 4267 4996 4146 )
 

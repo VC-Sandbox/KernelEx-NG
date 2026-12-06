@@ -24,6 +24,7 @@
 #include "common.h"
 #include <tlhelp32.h>
 #include "_kernel32_apilist.h"
+#include "kexseh.h" /* clang port: real SEH frames for __try/__except */
 
 //MAKE_EXPORT AddAtomW_new=AddAtomW
 ATOM WINAPI AddAtomW_new(LPCWSTR strW)
