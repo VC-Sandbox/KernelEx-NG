@@ -467,6 +467,29 @@ fmap.cs, d3dnet.cs + d3dp.c (Direct3D 9 from .NET vs a Windows 98 program).
 Results: WPFSTEP 13/14, WPF 4/5 (window with animation/binding, XAML, layout, fonts), XPS 3/4, CORE20 25/25, WCF 6/6.
 Open: WindowsCodecs (WIC) for RenderTargetBitmap/encoders; LocalPrintServer "parameter is incorrect"; WF.
 
+## Build 165 - cache DCs changed after ReleaseDC (window smearing in Basilisk / Mypal)
+
+User: Basilisk and Mypal leave stale copies of their window on the desktop and inside the window when it is dragged
+(also on other sites and in the browser's own UI). Reproduced with fast drags through all screen corners: 3/3 smeared.
+Not the display driver (std VGA too), not Explorer (Notepad drags clean). Off-main-thread compositing switched off
+(layers.offmainthreadcomposition.force-disabled, test only) -> about 20 drags clean, so the compositor thread is the
+trigger. KexNG\GdiCallTrace: its window-DC blits use the right origin and the right dirty strip (GetDCOrgEx =
+ClientToScreen, clip box = newly exposed area), no move falls inside GetDC..ReleaseDC; probes/pollupd.c: the desktop's
+update region is set and cleared within ~1 ms of each move, yet the pixels stay stale. The trace shows why: after
+WinCompositorWidget::EndRemoteDrawing releases the window DC, cairo_surface_finish restores its "initial clip" on the
+same handle (SelectClipRgn(NULL) + IntersectClipRect(saved clip box)). Windows 98 has a handful of cached window DCs
+shared by all programs and does not reset a cached DC's clipping when it hands it out (NT does). The next owner -
+Explorer's desktop BeginPaint, the browser's own BeginPaint - paints through that leftover clip; Windows counts the
+whole update region as painted. gdiguard_ext.c now remembers cache DCs a thread released (not CS_OWNDC/CS_CLASSDC
+windows) and ignores that thread's clip / origin / mode changes on them (SelectClipRgn, ExtSelectClipRgn,
+IntersectClipRect, ExcludeClipRect, OffsetClipRgn, Set{Viewport,Window}OrgEx, SetGraphicsMode, SetMapMode, RestoreDC,
+world transforms) until GetDC/GetDCEx/GetWindowDC/BeginPaint hands the handle out again. KexNG\CacheDcGuard=0 switches
+it off for A/B tests. Measured: Basilisk 4/4 and Mypal 4/4 fast drags clean with it, Mypal 3/3 smeared without it.
+Still open: html5test scrolling in Basilisk (blocks missing / overlapping after Page Down) - a separate content-painting
+problem (cairo paints only 256-px bands per scroll frame on 98, Wine also fills the full-width strip).
+Also in this round: region/clip coordinates clamped to +-32767 (98 keeps them 16-bit and wraps; probes/rgnbig.c), and
+the opt-in diagnostics GdiFailTrace / GdiCallTrace (C:\GT.ON arms it; C:\GCT_<pid>.LOG, C:\GCTD\ bitmap dumps).
+
 ## Build 163 - web fonts Windows 98 registers but cannot find by name (garbled page text)
 
 User's screenshots (Mypal, html5test.co): page text like "+70/ GHlQhV" for "HTML5 defines" - the web font's glyph

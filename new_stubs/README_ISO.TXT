@@ -57,6 +57,12 @@ Explorer crash diagnosis (EXPLDBG) - independent of KernelEx-NG
   c) The log is appended after each crash. Run EXPLDBG.BAT again after each Windows start.
 
 Build history (most recent first)
+  Build 165 (2026-12-07): Basilisk / Mypal (and other programs that draw from a second thread): fixes the smearing
+    when a window is dragged - copies of the window left on the desktop and inside the window. The browser changed the
+    clipping of a shared Windows 98 drawing context after giving it back, and the next program to paint (often the
+    desktop) painted only part of what it should. Not fixed yet: missing or overlapping blocks while scrolling
+    html5test in Basilisk.
+
   Build 163 (2026-12-06): Mypal / Basilisk: fixes garbled page text (letters replaced by other letters or symbols, e.g.
     on html5test.co). Some web fonts declare no code pages; Windows 98 then installs them but cannot find them by name,
     and the browser drew text with the wrong font. KernelEx-NG now prepares such fonts for Windows 98, and if a font
