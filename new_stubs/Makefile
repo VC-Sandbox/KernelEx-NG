@@ -205,6 +205,13 @@ $(B)/userenv.dll: ../auxiliary/userenv/userenv.c userenv/userenv_ng.c userenv/us
 $(B)/thunktst.exe: tests/thunktst.c | $(B)
 	$(CC) $(EXE_FLAGS) -o $@ $< -lkernel32 -luser32 -lgdi32
 
+# Zen 2 crash hunt (not in 'all'): plain Win32 sync stress and the minimal cross-thread SendMessage reproducer
+$(B)/synctst.exe: tests/synctst.c | $(B)
+	$(CC) $(EXE_FLAGS) -o $@ $< -lkernel32
+
+$(B)/xsendtst.exe: tests/xsendtst.c | $(B)
+	$(CC) $(EXE_FLAGS) -o $@ $< -lkernel32 -luser32
+
 # Thread dump on request: KEXDUMP -> KEXHANG_<program>.LOG (hang_ext.c).
 $(B)/kexdump.exe: tests/kexdump.c | $(B)
 	$(CC) $(EXE_FLAGS) -o $@ $< -lkernel32
