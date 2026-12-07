@@ -467,6 +467,20 @@ fmap.cs, d3dnet.cs + d3dp.c (Direct3D 9 from .NET vs a Windows 98 program).
 Results: WPFSTEP 13/14, WPF 4/5 (window with animation/binding, XAML, layout, fonts), XPS 3/4, CORE20 25/25, WCF 6/6.
 Open: WindowsCodecs (WIC) for RenderTargetBitmap/encoders; LocalPrintServer "parameter is incorrect"; WF.
 
+## Build 167 - rotated text drawn rotated (html5test's expander arrows)
+
+After build 166 the page painted, but rotated glyphs were missing (html5test's ▸ expanders). Windows 98 GDI cannot rotate
+through a world transform, but it rotates TrueType text drawn with lfEscapement (probes/escape.c: glyph-index text in all
+four directions, lpDx advances along the rotated baseline). KexNG notes showed cairo drawing each arrow into a small
+glyph mask (6x4 .. 10x6 px) with a 90-degree matrix. kexnt now remembers a rotated matrix per DC (SetWorldTransform),
+draws ExtTextOutW on that DC at the matrix-mapped device position with an escapement copy of the selected font (size from
+the matrix's scales, advances scaled), and answers GetGlyphOutline(GGO_METRICS) on that DC in rotated device space
+(box, origin and advance rotated - cairo's 90-degree "swap axes" case builds its glyph mask from these). The record is
+forgotten at RestoreDC, DeleteDC, ModifyWorldTransform and the next unrotated SetWorldTransform; KEXSETUP also routes the
+NT profile's GDI32.ModifyWorldTransform to KEXNT.0 (kexnt calls KernelEx's version). Measured: html5test's arrows in
+Basilisk and Mypal match the Wine reference; Page Down clean in both; window drags clean; kextest 849/0.
+Limits: only TrueType text rotates on Windows 98; shear and mirroring are dropped.
+
 ## Build 166 - SetWorldTransform with a rotation (Basilisk / Mypal pages lose content while scrolling)
 
 User: Basilisk shows missing and overlapping blocks after scrolling (html5test, other sites). Reproduced with Down-arrow
@@ -483,8 +497,7 @@ restores kexbases.1), keeps KernelEx's emulation (the second "SetWorldTransform"
 rotated or sheared matrix reduced to its axis scales, so the glyph is drawn without its rotation instead of the paint
 being lost. KexNG\NoRotateXform=0 restores the refusal. A/B on html5test, 8 Down-step frames: with it every frame matches
 Wine; without it the old glitch returns. Page Down in Basilisk and Mypal clean; window drags clean; kextest 849/0.
-Known limit: rotated text is drawn unrotated (the expander arrows are not visible; Windows 98 GDI cannot rotate with a
-world transform).
+Rotated text: build 167.
 
 ## Build 165 - cache DCs changed after ReleaseDC (window smearing in Basilisk / Mypal)
 

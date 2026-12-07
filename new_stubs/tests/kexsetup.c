@@ -291,6 +291,11 @@ static void edit_core_ini(BOOL add)
             if (add && !stricmp(line, wk)) { fprintf(out, "%s\n", wn); changed++; continue; }
             if (!add && !stricmp(line, wn)) { fprintf(out, "%s\n", wk); changed++; continue; }
         }
+        {   /* build 167: ModifyWorldTransform too (kexnt forgets a remembered rotation, then calls KernelEx's) */
+            static const char mk[] = "GDI32.ModifyWorldTransform=kexbases.0", mn[] = "GDI32.ModifyWorldTransform=KEXNT.0";
+            if (add && !stricmp(line, mk)) { fprintf(out, "%s\n", mn); changed++; continue; }
+            if (!add && !stricmp(line, mn)) { fprintf(out, "%s\n", mk); changed++; continue; }
+        }
         if (!strnicmp(line, "contents=", 9)) {
             val = line + 9;
             char up[1024];

@@ -722,6 +722,93 @@ static FARPROC kex_prev_impl_nth(const char *dll, const char *name, int nth)
     return NULL;
 }
 static double x87_sqrt(double v) { double r; __asm__("fsqrt" : "=t"(r) : "0"(v)); return r; }   /* no SSE needed */
+/* build 167: rotated text. Windows 98 GDI cannot rotate through a world transform, but it rotates TrueType text drawn
+ * with a font whose lfEscapement is set (probes/escape.c: glyph-index text in all four directions, lpDx advances along
+ * the rotated baseline). swt_call remembers a rotated matrix per DC; ExtTextOutW on that DC (cairo: SaveDC, select font
+ * + SetWorldTransform, ExtTextOutW at logical coordinates, RestoreDC) is drawn at the matrix-mapped device position
+ * with an escapement copy of the selected font, sized by the matrix's scales. Forgotten at RestoreDC / DeleteDC / the
+ * next unrotated SetWorldTransform on that DC. */
+typedef struct { volatile DWORD dc; float m[6]; } WXREC;
+static WXREC g_wx[16]; static volatile LONG g_wx_n, g_wx_any;
+static WXREC *wx_find(DWORD dc) { int i; if (!g_wx_any) return NULL; for (i = 0; i < 16; i++) if (g_wx[i].dc == dc) return &g_wx[i]; return NULL; }
+static void wx_forget(DWORD dc) { WXREC *w; while ((w = wx_find(dc)) != NULL) w->dc = 0; }
+static void wx_remember(DWORD dc, const XFORM *x)
+{
+    WXREC *w = wx_find(dc);
+    if (!w) { w = &g_wx[InterlockedIncrement(&g_wx_n) & 15]; w->dc = 0; }
+    w->m[0] = x->eM11; w->m[1] = x->eM12; w->m[2] = x->eM21; w->m[3] = x->eM22; w->m[4] = x->eDx; w->m[5] = x->eDy;
+    w->dc = dc; g_wx_any = 1;
+}
+static double x87_atan2(double y, double x) { double r; __asm__("fpatan" : "=t"(r) : "0"(x), "u"(y) : "st(1)"); return r; }
+static double x87_sqrt(double v);
+static int wx_round(double v) { return (int)(v < 0 ? v - 0.5 : v + 0.5); }
+static int wx_text(const WXREC *w, const DWORD *a, DWORD *r)   /* ExtTextOutW(dc, x, y, opt, rect, str, n, dx) */
+{
+    typedef HGDIOBJ (WINAPI *T_GCO)(HDC, UINT); typedef int (WINAPI *T_GOA)(HGDIOBJ, int, LPVOID); typedef HFONT (WINAPI *T_CFI)(const LOGFONTA *);
+    typedef HGDIOBJ (WINAPI *T_SO)(HDC, HGDIOBJ); typedef BOOL (WINAPI *T_DO)(HGDIOBJ); typedef int (WINAPI *T_SDC)(HDC); typedef BOOL (WINAPI *T_RDC)(HDC, int);
+    typedef BOOL (WINAPI *T_ORG)(HDC, int, int, LPPOINT); typedef BOOL (WINAPI *T_ETO)(HDC, int, int, UINT, const RECT *, LPCWSTR, UINT, const INT *);
+    static T_GCO gco; static T_GOA goa; static T_CFI cfi; static T_SO so; static T_DO dlo; static T_SDC sdc; static T_RDC rdc; static T_ORG vorg, worg; static T_ETO eto;
+    static LONG nn;
+    HDC dc = (HDC)(ULONG_PTR)a[0]; UINT opt = (UINT)a[3], n = (UINT)a[6]; const INT *dx = (const INT *)(ULONG_PTR)a[7];
+    double x = (double)(int)a[1], y = (double)(int)a[2], sx, sy, ang, X, Y; LOGFONTA lf; HFONT f, of; INT *ndx = NULL, sdx[64]; UINT i;
+    if (!gco) { gco = (T_GCO)(void *)kex_sysproc("GDI32.DLL", "GetCurrentObject"); goa = (T_GOA)(void *)kex_sysproc("GDI32.DLL", "GetObjectA");
+                cfi = (T_CFI)(void *)kex_sysproc("GDI32.DLL", "CreateFontIndirectA"); so = (T_SO)(void *)kex_sysproc("GDI32.DLL", "SelectObject");
+                dlo = (T_DO)(void *)kex_sysproc("GDI32.DLL", "DeleteObject"); sdc = (T_SDC)(void *)kex_sysproc("GDI32.DLL", "SaveDC");
+                rdc = (T_RDC)(void *)kex_sysproc("GDI32.DLL", "RestoreDC"); vorg = (T_ORG)(void *)kex_sysproc("GDI32.DLL", "SetViewportOrgEx");
+                worg = (T_ORG)(void *)kex_sysproc("GDI32.DLL", "SetWindowOrgEx"); eto = (T_ETO)(void *)kex_sysproc("GDI32.DLL", "ExtTextOutW"); }
+    if (!gco || !goa || !cfi || !so || !dlo || !sdc || !rdc || !vorg || !worg || !eto) return 0;
+    if (a[4] || (opt & (ETO_OPAQUE | ETO_CLIPPED)) || n == 0 || n > 4096) return 0;   /* only what cairo does */
+    if ((f = (HFONT)gco(dc, OBJ_FONT)) == NULL || goa(f, sizeof(lf), &lf) != sizeof(lf)) return 0;
+    sx = x87_sqrt((double)w->m[0] * w->m[0] + (double)w->m[1] * w->m[1]); sy = x87_sqrt((double)w->m[2] * w->m[2] + (double)w->m[3] * w->m[3]);
+    if (sx < 1e-6 || sy < 1e-6) return 0;
+    ang = x87_atan2(-(double)w->m[1], (double)w->m[0]) * 1800.0 / 3.14159265358979323846;   /* x axis, counter-clockwise on screen */
+    { int e = wx_round(ang); while (e < 0) e += 3600; while (e >= 3600) e -= 3600; lf.lfEscapement = lf.lfOrientation = e; }
+    lf.lfHeight = wx_round(lf.lfHeight * sy); if (!lf.lfHeight) lf.lfHeight = -1;
+    lf.lfWidth = wx_round(lf.lfWidth * sx);
+    X = x * w->m[0] + y * w->m[2] + w->m[4]; Y = x * w->m[1] + y * w->m[3] + w->m[5];
+    if (dx) {
+        int stride = (opt & 0x2000) ? 2 : 1;                                     /* ETO_PDY pairs: x part is the advance */
+        if (IsBadReadPtr(dx, n * stride * sizeof(INT))) return 0;
+        ndx = n <= 64 ? sdx : (INT *)HeapAlloc(GetProcessHeap(), 0, n * sizeof(INT));
+        if (!ndx) return 0;
+        for (i = 0; i < n; i++) ndx[i] = wx_round(dx[i * stride] * sx);
+    }
+    if ((f = cfi(&lf)) == NULL) { if (ndx && ndx != sdx) HeapFree(GetProcessHeap(), 0, ndx); return 0; }
+    sdc(dc); vorg(dc, 0, 0, NULL); worg(dc, 0, 0, NULL);                         /* device coordinates for this call */
+    of = (HFONT)so(dc, f);
+    *r = (DWORD)eto(dc, wx_round(X), wx_round(Y), opt & ~0x2000u, NULL, (LPCWSTR)(ULONG_PTR)a[5], n, ndx);
+    so(dc, of); rdc(dc, -1); dlo(f);
+    if (ndx && ndx != sdx) HeapFree(GetProcessHeap(), 0, ndx);
+    if (InterlockedIncrement(&nn) <= 12) {
+        typedef HGDIOBJ (WINAPI *T_GCO2)(HDC, UINT); BITMAP bm; HGDIOBJ b = gco(dc, OBJ_BITMAP); memset(&bm, 0, sizeof(bm)); if (b) goa(b, sizeof(bm), &bm);
+        kex_crashnote("ExtTextOutW: rotated text drawn with escapement (escapement, height, device x|y<<16, glyphs)",
+                      (DWORD)lf.lfEscapement, (DWORD)lf.lfHeight, (DWORD)(wx_round(X) & 0xFFFF) | ((DWORD)wx_round(Y) << 16), n);
+        kex_crashnote("  rotated text input (logical x|y<<16, matrix dx|dy<<16, bitmap w|h<<16, options)",
+                      (a[1] & 0xFFFF) | (a[2] << 16), ((DWORD)wx_round(w->m[4]) & 0xFFFF) | ((DWORD)wx_round(w->m[5]) << 16),
+                      ((DWORD)bm.bmWidth & 0xFFFF) | ((DWORD)bm.bmHeight << 16), opt);
+    }
+    return 1;
+}
+/* build 167: GetGlyphOutline(GGO_METRICS) on a DC with a remembered rotation. NT answers in rotated device space and
+ * cairo relies on it for 90-degree text (its "swap axes" case: it builds the glyph mask from these numbers); Windows 98
+ * answers unrotated (only the scale reached the DC). The box, origin and advance are rotated by the remembered matrix
+ * (GDI convention: origin and advance y point up). */
+static void wx_metrics(const WXREC *w, GLYPHMETRICS *gm)
+{
+    double sx = x87_sqrt((double)w->m[0] * w->m[0] + (double)w->m[1] * w->m[1]), sy = x87_sqrt((double)w->m[2] * w->m[2] + (double)w->m[3] * w->m[3]);
+    double r11, r12, r21, r22, cx[4], cy[4], minx, maxx, miny, maxy, ax, ay; int i;
+    if (sx < 1e-6 || sy < 1e-6) return;
+    r11 = w->m[0] / sx; r12 = w->m[1] / sx; r21 = w->m[2] / sy; r22 = w->m[3] / sy;
+    cx[0] = cx[3] = gm->gmptGlyphOrigin.x; cx[1] = cx[2] = gm->gmptGlyphOrigin.x + (double)gm->gmBlackBoxX;   /* y down */
+    cy[0] = cy[1] = -gm->gmptGlyphOrigin.y; cy[2] = cy[3] = -gm->gmptGlyphOrigin.y + (double)gm->gmBlackBoxY;
+    for (i = 0; i < 4; i++) { double x = cx[i] * r11 + cy[i] * r21, y = cx[i] * r12 + cy[i] * r22; cx[i] = x; cy[i] = y; }
+    minx = maxx = cx[0]; miny = maxy = cy[0];
+    for (i = 1; i < 4; i++) { if (cx[i] < minx) minx = cx[i]; if (cx[i] > maxx) maxx = cx[i]; if (cy[i] < miny) miny = cy[i]; if (cy[i] > maxy) maxy = cy[i]; }
+    ax = gm->gmCellIncX * r11 - gm->gmCellIncY * r21; ay = gm->gmCellIncX * r12 - gm->gmCellIncY * r22;          /* advance, y down */
+    gm->gmptGlyphOrigin.x = wx_round(minx); gm->gmptGlyphOrigin.y = -wx_round(miny);
+    gm->gmBlackBoxX = (UINT)wx_round(maxx - minx); gm->gmBlackBoxY = (UINT)wx_round(maxy - miny);
+    gm->gmCellIncX = (short)wx_round(ax); gm->gmCellIncY = (short)-wx_round(ay);
+}
 static DWORD swt_call(const DWORD *args)
 {
     typedef BOOL (WINAPI *T_SWT)(HDC, const XFORM *);
@@ -746,8 +833,10 @@ static DWORD swt_call(const DWORD *args)
         y.eM11 = (FLOAT)(x->eM11 < 0 && x->eM11 * x->eM11 >= x->eM12 * x->eM12 ? -a : a);
         y.eM22 = (FLOAT)(x->eM22 < 0 && x->eM22 * x->eM22 >= x->eM21 * x->eM21 ? -b : b);
         y.eM12 = y.eM21 = 0; y.eDx = x->eDx; y.eDy = x->eDy;
+        wx_remember(args[0], x);                                                /* build 167: text drawn rotated */
         return nt((HDC)(ULONG_PTR)args[0], &y);
     }
+    wx_forget(args[0]);
     return nt((HDC)(ULONG_PTR)args[0], x);
 }
 
@@ -767,6 +856,14 @@ static DWORD guarded_at(const char *dll, const char *name, FARPROC *cache, int n
         SetLastError(le);
     }
     if (rel_skip(name, nargs, args, &r)) return r;                /* build 165: cache DC after ReleaseDC */
+    if (g_wx_any && args && ((nargs == 2 && !lstrcmpA(name, "RestoreDC")) || (nargs == 1 && !lstrcmpA(name, "DeleteDC")) ||
+                             (nargs == 3 && !lstrcmpA(name, "ModifyWorldTransform"))))
+        wx_forget(args[0]);                                                     /* build 167 */
+    if (g_wx_any && args && nargs == 8 && name[0] == 'E' && !lstrcmpA(name, "ExtTextOutW")) {
+        WXREC *w = wx_find(args[0]); DWORD le = GetLastError();
+        if (w && wx_text(w, args, &r)) return r;
+        SetLastError(le);
+    }
     if (args && nargs == 2 && name[0] == 'S' && !lstrcmpA(name, "SetWorldTransform")) {   /* build 166 */
         r = swt_call(args);
         if (g_gct_on > 0) { DWORD le = GetLastError(); gct_note(name, args, nargs, r, caller); SetLastError(le); }
@@ -916,6 +1013,11 @@ static DWORD guarded_at(const char *dll, const char *name, FARPROC *cache, int n
         kex_prof_call(name, __rdtsc() - t0);
     } else r = guard_call((void *)fn, nargs, args, &s);
     if (args && (name[0] == 'R' || name[0] == 'G' || name[0] == 'B')) rel_after(name, nargs, args, r);   /* build 165 */
+    if (g_wx_any && args && nargs == 7 && r != GDI_ERROR && (args[2] & 0x7F) == GGO_METRICS && args[3] && name[0] == 'G' &&
+        (!lstrcmpA(name, "GetGlyphOutlineW") || !lstrcmpA(name, "GetGlyphOutlineA"))) {   /* build 167 */
+        WXREC *w = wx_find(args[0]);
+        if (w && !IsBadWritePtr((void *)(ULONG_PTR)args[3], sizeof(GLYPHMETRICS))) wx_metrics(w, (GLYPHMETRICS *)(ULONG_PTR)args[3]);
+    }
     if (g_gft_on) gft_check(name, args, nargs, r);   /* build 164: GdiFailTrace */
     if (g_gct_on) { DWORD le = GetLastError(); gct_note(name, args, nargs, r, caller); SetLastError(le); }   /* build 164: GdiCallTrace */
     if (g_txt_on == 1 && args && name[0] == 'G' && name[1] == 'e' && name[3] == 'T') { DWORD le = GetLastError(); txt_after(name, args, nargs, r); SetLastError(le); }

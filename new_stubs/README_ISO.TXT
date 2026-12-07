@@ -57,6 +57,10 @@ Explorer crash diagnosis (EXPLDBG) - independent of KernelEx-NG
   c) The log is appended after each crash. Run EXPLDBG.BAT again after each Windows start.
 
 Build history (most recent first)
+  Build 167 (2026-12-07): Basilisk / Mypal: rotated text and symbols are drawn again (e.g. the small arrows in front of
+    html5test's rows). Windows 98 cannot rotate text the way these browsers ask; KernelEx-NG now draws it with a rotated
+    font instead.
+
   Build 166 (2026-12-07): Basilisk / Mypal: fixes missing and overlapping parts of pages after scrolling (rows without
     labels or icons, missing headings, pieces of earlier scroll positions). One rotated character on a page (Windows 98
     cannot draw rotated text this way) made the browser drop the rest of what it was drawing. Rotated text is now drawn
