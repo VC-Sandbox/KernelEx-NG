@@ -57,6 +57,12 @@ Explorer crash diagnosis (EXPLDBG) - independent of KernelEx-NG
   c) The log is appended after each crash. Run EXPLDBG.BAT again after each Windows start.
 
 Build history (most recent first)
+  Build 166 (2026-12-07): Basilisk / Mypal: fixes missing and overlapping parts of pages after scrolling (rows without
+    labels or icons, missing headings, pieces of earlier scroll positions). One rotated character on a page (Windows 98
+    cannot draw rotated text this way) made the browser drop the rest of what it was drawing. Rotated text is now drawn
+    unrotated instead, so the rest of the page is painted. Known limit: rotated symbols (e.g. small arrows) may be
+    missing or upright.
+
   Build 165 (2026-12-07): Basilisk / Mypal (and other programs that draw from a second thread): fixes the smearing
     when a window is dragged - copies of the window left on the desktop and inside the window. The browser changed the
     clipping of a shared Windows 98 drawing context after giving it back, and the next program to paint (often the

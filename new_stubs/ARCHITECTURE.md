@@ -467,6 +467,25 @@ fmap.cs, d3dnet.cs + d3dp.c (Direct3D 9 from .NET vs a Windows 98 program).
 Results: WPFSTEP 13/14, WPF 4/5 (window with animation/binding, XAML, layout, fonts), XPS 3/4, CORE20 25/25, WCF 6/6.
 Open: WindowsCodecs (WIC) for RenderTargetBitmap/encoders; LocalPrintServer "parameter is incorrect"; WF.
 
+## Build 166 - SetWorldTransform with a rotation (Basilisk / Mypal pages lose content while scrolling)
+
+User: Basilisk shows missing and overlapping blocks after scrolling (html5test, other sites). Reproduced with Down-arrow
+steps on html5test: newly scrolled-in rows got their "Yes" but no label, icon or check mark, section headings were
+missing, and rows of earlier scroll positions stayed in the retained layer buffer (layers.dump: one page layer, valid ==
+visible). The same build under Wine (NT GDI) paints every step correctly. GdiCallTrace: Gecko simply issued no drawing
+calls for the missing items (e.g. no blue FillRect for a heading inside a repainted strip). Cause: cairo selects every font
+with SetGraphicsMode(GM_ADVANCED) + SetWorldTransform(the font's device matrix) and turns a FALSE into an error that
+sticks to the drawing context, so the rest of that paint is dropped. KernelEx's SetWorldTransform_NT (NT profiles,
+core.ini [NT40.names] kexbases.1) emulates scale + offset with the mapping mode and refuses any rotation; html5test's
+expander arrows are CSS-rotated glyphs. Measured with the new kexnt route: Basilisk and Mypal call SetWorldTransform with
+m11=0, m12=-1, m21=1, m22=0 (90 degrees). kexnt now owns that route (KEXSETUP: GDI32.SetWorldTransform=KEXNT.0; uninstall
+restores kexbases.1), keeps KernelEx's emulation (the second "SetWorldTransform" entry of kexbases' table) and accepts a
+rotated or sheared matrix reduced to its axis scales, so the glyph is drawn without its rotation instead of the paint
+being lost. KexNG\NoRotateXform=0 restores the refusal. A/B on html5test, 8 Down-step frames: with it every frame matches
+Wine; without it the old glitch returns. Page Down in Basilisk and Mypal clean; window drags clean; kextest 849/0.
+Known limit: rotated text is drawn unrotated (the expander arrows are not visible; Windows 98 GDI cannot rotate with a
+world transform).
+
 ## Build 165 - cache DCs changed after ReleaseDC (window smearing in Basilisk / Mypal)
 
 User: Basilisk and Mypal leave stale copies of their window on the desktop and inside the window when it is dragged

@@ -308,3 +308,12 @@ cached window DCs between all programs and does not reset their clipping when it
 often Explorer drawing the desktop - painted through Basilisk's leftover clip while Windows counted the area as done.
 KernelEx-NG now ignores clip and origin changes a thread makes on a cache DC it has already released (build 165).
 
+## One rotated arrow erased the rest of the page
+
+Scrolling html5test in Basilisk left rows without labels, missing headings and leftovers of earlier positions; the same
+browser under Wine was fine, and a GDI trace showed the browser simply never asked to draw the missing parts. Cairo,
+its drawing library, selects every font with a world transform and treats a refused transform as an error that stays
+on the drawing context for the rest of the paint. KernelEx emulates world transforms on Windows 98 but refuses rotation,
+and html5test's expander arrows are rotated with CSS. Since build 166 KernelEx-NG accepts such a transform without the
+rotation, so the arrow is drawn upright (or not at all) and everything after it is painted.
+

@@ -696,6 +696,61 @@ static int rel_skip(const char *name, int nargs, const DWORD *args, DWORD *r)
     return 1;
 }
 
+/* build 166: SetWorldTransform with rotation. Cairo (Basilisk / Pale Moon / Mypal content painting) selects every font
+ * with SetGraphicsMode(GM_ADVANCED) + SetWorldTransform(the font's device matrix) and treats a FALSE as an error that
+ * sticks to the drawing context: every later drawing call of that paint is dropped. Windows 98 GDI has no world
+ * transforms; KernelEx's SetWorldTransform_NT emulates scale + offset with the mapping mode and refuses any rotation or
+ * shear ("no rotating for you"). One CSS-rotated glyph (html5test's expander arrows) then wiped the rest of the paint:
+ * rows without labels and icons, missing section headings, leftovers of earlier scroll positions in the retained
+ * buffer. kexnt takes the NT-profile route (KEXSETUP: GDI32.SetWorldTransform=KEXNT.0) and keeps KernelEx's emulation;
+ * a rotated or sheared matrix is reduced to its axis scales (signs kept) and accepted, so the glyph is drawn upright
+ * instead of the whole paint being lost. KexNG\NoRotateXform=0 restores the refusal (A/B tests). */
+static FARPROC kex_prev_impl_nth(const char *dll, const char *name, int nth)
+{
+    static const char *libs[] = { "KEXBASEN.DLL", "KEXBASES.DLL" };
+    int l, k, seen;
+    for (l = 0; l < 2; l++) {
+        HMODULE h = GetModuleHandleA(libs[l]); T_GAT gat; const ATAB *t;
+        if (!h || !(gat = (T_GAT)(void *)GetProcAddress(h, "get_api_table"))) continue;
+        for (seen = 0, t = gat(); t && t->lib; t++) {
+            if (lstrcmpiA(t->lib, dll)) continue;
+            for (k = 0; k < t->nnamed; k++)
+                if (t->named[k].name && !lstrcmpA(t->named[k].name, name) && t->named[k].addr && seen++ == nth)
+                    return (FARPROC)t->named[k].addr;
+        }
+    }
+    return NULL;
+}
+static double x87_sqrt(double v) { double r; __asm__("fsqrt" : "=t"(r) : "0"(v)); return r; }   /* no SSE needed */
+static DWORD swt_call(const DWORD *args)
+{
+    typedef BOOL (WINAPI *T_SWT)(HDC, const XFORM *);
+    static T_SWT nt; static LONG on = -1, nn;
+    const XFORM *x = (const XFORM *)(ULONG_PTR)args[1]; XFORM y;
+    if (!nt) { nt = (T_SWT)(void *)kex_prev_impl_nth("GDI32.DLL", "SetWorldTransform", 1);         /* SetWorldTransform_NT */
+               if (!nt) nt = (T_SWT)(void *)kex_prev_impl("GDI32.DLL", "SetWorldTransform"); }
+    if (!nt) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
+    if (on < 0) {
+        HKEY hk; DWORD v = 1, n = sizeof(v);
+        if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\KexNG", 0, KEY_QUERY_VALUE, &hk) == ERROR_SUCCESS) {
+            if (RegQueryValueExA(hk, "NoRotateXform", NULL, NULL, (BYTE *)&v, &n) != ERROR_SUCCESS) v = 1;
+            RegCloseKey(hk);
+        }
+        on = v != 0;
+    }
+    if (on && x && !IsBadReadPtr(x, sizeof(XFORM)) && (x->eM12 > 1e-4f || x->eM12 < -1e-4f || x->eM21 > 1e-4f || x->eM21 < -1e-4f)) {
+        double a = x87_sqrt((double)x->eM11 * x->eM11 + (double)x->eM12 * x->eM12), b = x87_sqrt((double)x->eM21 * x->eM21 + (double)x->eM22 * x->eM22);
+        if (InterlockedIncrement(&nn) <= 6)
+            kex_crashnote("SetWorldTransform: rotation/shear dropped, Windows 98 GDI cannot rotate (m11, m12, m21, m22 x 65536)",
+                          (DWORD)(LONG)(x->eM11 * 65536.0f), (DWORD)(LONG)(x->eM12 * 65536.0f), (DWORD)(LONG)(x->eM21 * 65536.0f), (DWORD)(LONG)(x->eM22 * 65536.0f));
+        y.eM11 = (FLOAT)(x->eM11 < 0 && x->eM11 * x->eM11 >= x->eM12 * x->eM12 ? -a : a);
+        y.eM22 = (FLOAT)(x->eM22 < 0 && x->eM22 * x->eM22 >= x->eM21 * x->eM21 ? -b : b);
+        y.eM12 = y.eM21 = 0; y.eDx = x->eDx; y.eDy = x->eDy;
+        return nt((HDC)(ULONG_PTR)args[0], &y);
+    }
+    return nt((HDC)(ULONG_PTR)args[0], x);
+}
+
 static DWORD guarded_at(const char *dll, const char *name, FARPROC *cache, int nargs, const DWORD *args, DWORD caller)
 {
     GSAVE s; DWORD r; FARPROC fn = *cache;
@@ -712,6 +767,11 @@ static DWORD guarded_at(const char *dll, const char *name, FARPROC *cache, int n
         SetLastError(le);
     }
     if (rel_skip(name, nargs, args, &r)) return r;                /* build 165: cache DC after ReleaseDC */
+    if (args && nargs == 2 && name[0] == 'S' && !lstrcmpA(name, "SetWorldTransform")) {   /* build 166 */
+        r = swt_call(args);
+        if (g_gct_on > 0) { DWORD le = GetLastError(); gct_note(name, args, nargs, r, caller); SetLastError(le); }
+        return r;
+    }
     if (g_pos_on == 1 && args && nargs >= 1 && (!lstrcmpA(name, "BitBlt") || !lstrcmpA(name, "StretchDIBits") || !lstrcmpA(name, "SetDIBitsToDevice")))
         pos_check_dc(name, (HDC)(ULONG_PTR)args[0]);              /* build 132: WinPosTrace */
     { extern volatile LONG kex_glass_pending; void kex_glass_apply_pending(void); if (kex_glass_pending) kex_glass_apply_pending(); }   /* layered_ext.c (build 51) */

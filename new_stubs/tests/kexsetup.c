@@ -283,6 +283,14 @@ static void edit_core_ini(BOOL add)
             if (add && !stricmp(line, pk)) { fprintf(out, "%s\n", pn); changed++; continue; }
             if (!add && !stricmp(line, pn)) { fprintf(out, "%s\n", pk); changed++; continue; }
         }
+        /* build 166: GDI32.SetWorldTransform in [NT40.names] (KernelEx's mapping-mode emulation, refuses rotations) is
+         * routed to kexnt, which keeps that emulation and accepts rotated matrices without the rotation (gdiguard_ext.c
+         * swt_call): cairo dropped whole paints after one refused rotation. Uninstall puts KernelEx's line back. */
+        {
+            static const char wk[] = "GDI32.SetWorldTransform=kexbases.1", wn[] = "GDI32.SetWorldTransform=KEXNT.0";
+            if (add && !stricmp(line, wk)) { fprintf(out, "%s\n", wn); changed++; continue; }
+            if (!add && !stricmp(line, wn)) { fprintf(out, "%s\n", wk); changed++; continue; }
+        }
         if (!strnicmp(line, "contents=", 9)) {
             val = line + 9;
             char up[1024];
