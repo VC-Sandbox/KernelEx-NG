@@ -287,6 +287,42 @@ $(OUT)/SSE95.vxd: $(OUT)/sse95/sse95.obj sse95/sse95.lnk $(FIXLINK)
 sse95: $(OUT)/SSE95.vxd
 .PHONY: sse95
 
+# ---------------------------------------------------------------- installer (KernelEx.nsi, NSIS 2)
+# make -f Makefile.clang installer REL452=<folder> MAKENSIS=<makensis> -> $(OUT)/KernelEx-4.5.2-setup.exe
+# NSIS 2 like the 4.5.2 release (it used 2.44): NSIS 2.51's official Windows stubs and plug-ins, with makensis built
+# on the build machine from NSIS's source by tools/build-makensis251.sh (MAKENSIS=<its output>/nsis-2.51/makensis).
+# The files are staged under the paths KernelEx.nsi names. The clang build gives KernelEx.dll, kexbases,
+# kexbasen, VKrnlEx.vxd and the Windows 95 parts; sheet.dll, kexCOM.dll, verify.exe and the auxiliary DLLs are
+# not built here and come from the KernelEx 4.5.2 release (REL452: e.g. an installed KernelEx folder).
+MAKENSIS ?= makensis
+REL452   ?=
+REL452_FILES = sheet.dll kexCOM.dll verify.exe msimg32.dll pdh.dll psapi.dll uxtheme.dll wtsapi32.dll userenv.dll
+NSIS_DIR = $(OUT)/nsis
+installer: $(DLLS) $(OUT)/VKrnlEx.vxd $(OUT)/SSE95.vxd aux95 sse-check cpu-check
+	@[ -n "$(REL452)" ] || { echo "installer: set REL452 to a KernelEx 4.5.2 release folder ($(REL452_FILES))"; exit 1; }
+	@for f in $(REL452_FILES); do [ -f "$(REL452)/$$f" ] || { echo "installer: $(REL452)/$$f missing"; exit 1; }; done
+	rm -rf $(NSIS_DIR) && mkdir -p $(NSIS_DIR)/Core/Release $(NSIS_DIR)/apilibs/kexbases/Release \
+	  $(NSIS_DIR)/apilibs/kexbasen/Release $(NSIS_DIR)/sheet/Release $(NSIS_DIR)/kexCOM/Release \
+	  $(NSIS_DIR)/vxd/Release $(NSIS_DIR)/verify/Release $(NSIS_DIR)/auxiliary $(NSIS_DIR)/aux95 $(NSIS_DIR)/sse95 \
+	  $(NSIS_DIR)/util/sdbcreate/sdbdb
+	cp -p $(OUT)/KernelEx.dll $(NSIS_DIR)/Core/Release/KernelEx.dll
+	cp -p $(OUT)/kexbases.dll $(NSIS_DIR)/apilibs/kexbases/Release/kexbases.dll
+	cp -p $(OUT)/kexbasen.dll $(NSIS_DIR)/apilibs/kexbasen/Release/kexbasen.dll
+	cp -p $(OUT)/VKrnlEx.vxd $(NSIS_DIR)/vxd/Release/VKrnlEx.vxd
+	cp -p $(REL452)/sheet.dll $(NSIS_DIR)/sheet/Release/sheet.dll
+	cp -p $(REL452)/kexCOM.dll $(NSIS_DIR)/kexCOM/Release/kexCOM.dll
+	cp -p $(REL452)/verify.exe $(NSIS_DIR)/verify/Release/verify.exe
+	for f in msimg32 pdh psapi uxtheme wtsapi32 userenv; do cp -p $(REL452)/$$f.dll $(NSIS_DIR)/auxiliary/$$f.dll; done
+	cp -p $(OUT)/aux95/*.dll $(NSIS_DIR)/aux95/ && cp -p $(OUT)/SSE95.vxd $(NSIS_DIR)/sse95/SSE95.vxd
+	cp -p apilibs/CORE.INI $(NSIS_DIR)/apilibs/core.ini && cp -p apilibs/settings.reg $(NSIS_DIR)/apilibs/settings.reg
+	cp -p util/sdbcreate/sdbdb/KernelEx.sdb util/sdbcreate/sdbdb/kexsdb.i.reg util/sdbcreate/sdbdb/kexsdb.u.reg \
+	  $(NSIS_DIR)/util/sdbcreate/sdbdb/
+	cp -p License.txt $(NSIS_DIR)/License.txt && cp -p License.txt $(NSIS_DIR)/license.txt
+	cp -p "Release Notes.txt" KernelEx.nsi UpdateDLL.nsh $(NSIS_DIR)/
+	cd $(NSIS_DIR) && NSISDIR=$(abspath $(dir $(MAKENSIS))) $(MAKENSIS) -V2 KernelEx.nsi
+	cp $(NSIS_DIR)/KernelEx-dev.exe $(OUT)/KernelEx-4.5.2-setup.exe
+.PHONY: installer
+
 vxd-check: $(VXD_OBJ)
 	@! grep -nE 'static[^;]*__declspec\(naked\)|__declspec\(naked\)[^;]*static' vxd/*.h vxd/watcom/*.h || { echo 'vxd-check: static naked function in a header (would be inlined)'; exit 1; }
 	@WATCOM=$(WATCOM) python3 tools/vxdjmpcheck.py $(VXD_OBJ) && echo "vxd-check: OK"

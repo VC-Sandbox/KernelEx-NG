@@ -137,8 +137,19 @@ Function UpgradeDLL_Func
  
   IntCmp $R6 0 upgradedll.done
  
+  StrCpy $R0 "Register $R4"
+  ;win95 port: Windows 95 does not run a RunOnce value whose name is longer than about 30 characters
+  ;(measured: 30 runs, 39 and 44 do not; Windows 98 runs them) - there, name it by the file name only
+  ${If} ${IsWin95}
+    StrLen $R1 "$INSTDIR\"
+    StrCpy $R2 $R4 $R1
+    ${If} $R2 == "$INSTDIR\"
+      StrCpy $R3 $R4 "" $R1
+      StrCpy $R0 "Register $R3"
+    ${EndIf}
+  ${EndIf}
   WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\RunOnce" \
-    "Register $R4" '"$SYSDIR\regsvr32.exe" /s "$R4"'
+    "$R0" '"$SYSDIR\regsvr32.exe" /s "$R4"'
   Goto upgradedll.done
  
   ;------------------------

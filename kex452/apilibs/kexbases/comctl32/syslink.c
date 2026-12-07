@@ -53,10 +53,31 @@
 
 //comctl32 has StrCmpNIW, good enough for tag matching
 typedef int (WINAPI* CC361) (LPCWSTR,LPCWSTR,int);
+
+/* win95 port: Windows 95's COMCTL32 4.70 has ordinal 361 too, but it returns -1 for every pair (it relies on
+ * wide-string functions 95's KERNEL32 does not implement - measured), so no tag was ever recognised and SysLink
+ * controls showed their markup. The tags are ASCII: compare them case-insensitively here. */
+static int strcmpniw_ascii(LPCWSTR a, LPCWSTR b, int n)
+{
+	for ( ; n > 0 ; n--, a++, b++)
+	{
+		WCHAR x = *a, y = *b;
+		if (x >= 'A' && x <= 'Z') x += 'a' - 'A';
+		if (y >= 'A' && y <= 'Z') y += 'a' - 'A';
+		if (x != y)
+			return x < y ? -1 : 1;
+		if (!x)
+			break;
+	}
+	return 0;
+}
+
 int WINAPI StrCmpNIW(LPCWSTR lpStr1,LPCWSTR lpStr2,int nChar)
 {
 	static CC361 StrCmpNIW_dld;
 
+	if ((kexGetVersion() & 0x8000ffff) == 0x80000004)
+		return strcmpniw_ascii(lpStr1, lpStr2, nChar);
 	if (!StrCmpNIW_dld)
 		StrCmpNIW_dld = (CC361) kexGetProcAddress(GetModuleHandle("COMCTL32.DLL"),(LPSTR)361);
 	

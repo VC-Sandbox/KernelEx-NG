@@ -10,18 +10,21 @@
   !endif
 
 ;--------------------------------
+;Compressor (must come before any code, including the included functions)
+
+  SetCompressor /SOLID lzma
+
+;--------------------------------
 ;Includes
 
   !include "MUI2.nsh"
-  !include "UpdateDLL.nsh"
   !include "WinVer.nsh"
+  !include "UpdateDLL.nsh"
   !include "nsDialogs.nsh"
 
 ;--------------------------------
 ;General
 
-  SetCompressor /SOLID lzma
-  
   ;Name and file
   Name "KernelEx"
   Caption "KernelEx ${VERSION} Setup"
@@ -38,6 +41,7 @@
 
   Var ENABLEBUTTON
   Var WARNING_TEXT
+  Var SSEBUTTON
   Var StartMenuFolder
 
 ;--------------------------------
@@ -114,6 +118,16 @@ Function PageDefConfig
 
   SendMessage $ENABLEBUTTON ${BM_SETCHECK} 1 0
 
+  ;Windows 95 only: SSE for programs (SSE95.VXD, off unless chosen; kept on an upgrade)
+  ${If} ${IsWin95}
+    nsDialogs::CreateItem /NOUNLOAD BUTTON ${BS_AUTOCHECKBOX}|${BS_MULTILINE}|${WS_VISIBLE}|${WS_CHILD}|${WS_CLIPSIBLINGS}|${WS_GROUP}|${WS_TABSTOP} 0 10 140 100% 30 "Windows 95: let programs use SSE (SSE95.VXD - no effect on processors without SSE)"
+    Pop $SSEBUTTON
+    ReadRegStr $R0 HKLM "System\CurrentControlSet\Services\VxD\SSE95" "StaticVxD"
+    ${If} $R0 != ""
+      SendMessage $SSEBUTTON ${BM_SETCHECK} 1 0
+    ${EndIf}
+  ${EndIf}
+
   nsDialogs::Show
 
 FunctionEnd
@@ -125,6 +139,15 @@ Function PageLeaveDefConfig
 	WriteRegDWORD HKLM "Software\KernelEx" "DisableExtensions" 0
   ${Else}
 	WriteRegDWORD HKLM "Software\KernelEx" "DisableExtensions" 1
+  ${EndIf}
+
+  ${If} ${IsWin95}
+    SendMessage $SSEBUTTON ${BM_GETCHECK} 0 0 $R0
+    ${If} $R0 == 1
+      WriteRegStr HKLM "System\CurrentControlSet\Services\VxD\SSE95" "StaticVxD" "$INSTDIR\SSE95.vxd"
+    ${Else}
+      DeleteRegKey HKLM "System\CurrentControlSet\Services\VxD\SSE95"
+    ${EndIf}
   ${EndIf}
 
 FunctionEnd
@@ -139,6 +162,23 @@ Function ToggleWarning
 	${EndIf}
 
 FunctionEnd
+
+;--------------------------------
+;Windows 95: the DLLs Windows 98 SE has and Windows 95 lacks (aux95), loaded by KernelEx from its folder for
+;the names under KnownDLLs95 while the system has no DLL of that name
+
+!macro AUX95_INSTALL FILE NAME
+  GetTempFileName $0 "$INSTDIR"
+  File /oname=$0 "aux95\${FILE}"
+  Delete "$INSTDIR\${FILE}"
+  Rename /REBOOTOK $0 "$INSTDIR\${FILE}"
+  WriteRegStr HKLM "Software\KernelEx\KnownDLLs95" "${NAME}" "${NAME}.DLL"
+!macroend
+
+!macro AUX95_UNINSTALL FILE NAME
+  Delete /REBOOTOK "$INSTDIR\${FILE}"
+  DeleteRegValue HKLM "Software\KernelEx\KnownDLLs95" "${NAME}"
+!macroend
 
 ;--------------------------------
 ;Installer Section
@@ -326,6 +366,23 @@ Section "Install"
   WriteRegStr HKLM "Software\KernelEx\KnownDLLs" \
     "USERENV" "USERENV.DLL"
   
+  ${If} ${IsWin95}
+    !insertmacro AUX95_INSTALL shfolder.dll SHFOLDER
+    !insertmacro AUX95_INSTALL sensapi.dll SENSAPI
+    !insertmacro AUX95_INSTALL powrprof.dll POWRPROF
+    !insertmacro AUX95_INSTALL hid.dll HID
+    !insertmacro AUX95_INSTALL oleacc.dll OLEACC
+    !insertmacro AUX95_INSTALL cfgmgr32.dll CFGMGR32
+    !insertmacro AUX95_INSTALL setupapi.dll SETUPAPI
+    !insertmacro AUX95_INSTALL iphlpapi.dll IPHLPAPI
+    !insertmacro AUX95_INSTALL cabinet.dll CABINET
+    ;SSE95.VXD: the file always, the VxD key only when chosen (default configuration page)
+    GetTempFileName $0 "$INSTDIR"
+    File /oname=$0 "sse95\SSE95.vxd"
+    Delete "$INSTDIR\SSE95.vxd"
+    Rename /REBOOTOK $0 "$INSTDIR\SSE95.vxd"
+  ${EndIf}
+
   SetOverwrite lastused
   
   ExecWait '"$WINDIR\regedit.exe" /s "$INSTDIR\settings.reg"'
@@ -413,6 +470,19 @@ Section "Uninstall"
   DeleteRegValue HKLM "Software\KernelEx\KnownDLLs" "WTSAPI32"
   Delete /REBOOTOK "$INSTDIR\userenv.dll"
   DeleteRegValue HKLM "Software\KernelEx\KnownDLLs" "USERENV"
+
+  ;Windows 95 parts (nothing to do on Windows 98/ME)
+  !insertmacro AUX95_UNINSTALL shfolder.dll SHFOLDER
+  !insertmacro AUX95_UNINSTALL sensapi.dll SENSAPI
+  !insertmacro AUX95_UNINSTALL powrprof.dll POWRPROF
+  !insertmacro AUX95_UNINSTALL hid.dll HID
+  !insertmacro AUX95_UNINSTALL oleacc.dll OLEACC
+  !insertmacro AUX95_UNINSTALL cfgmgr32.dll CFGMGR32
+  !insertmacro AUX95_UNINSTALL setupapi.dll SETUPAPI
+  !insertmacro AUX95_UNINSTALL iphlpapi.dll IPHLPAPI
+  !insertmacro AUX95_UNINSTALL cabinet.dll CABINET
+  Delete /REBOOTOK "$INSTDIR\SSE95.vxd"
+  DeleteRegKey HKLM "System\CurrentControlSet\Services\VxD\SSE95"
   
   File "util\sdbcreate\sdbdb\kexsdb.u.reg"
   ExecWait '"$WINDIR\regedit.exe" /s "$INSTDIR\kexsdb.u.reg"'
@@ -484,8 +554,16 @@ Function .onInit
   ${OrIf} ${IsWinME}
   Goto lbl_Ok
   ${EndIf}
+
+  ;Windows 95: OSR 2 or later (build 1111, the one KernelEx's Windows 95 support was proven on)
+  ${If} ${IsWin95}
+    ${WinVerGetBuild} $0
+    IntCmp $0 1111 lbl_Ok 0 lbl_Ok
+    MessageBox MB_ICONSTOP|MB_OK "On Windows 95 this program requires Windows 95 OSR 2 (Windows 95 B or C)."
+    Abort
+  ${EndIf}
   
-  MessageBox MB_ICONSTOP|MB_OK "This program requires Windows 98 or Windows Millennium."
+  MessageBox MB_ICONSTOP|MB_OK "This program requires Windows 95 OSR 2, Windows 98 or Windows Millennium."
   Abort
   
   lbl_Ok:

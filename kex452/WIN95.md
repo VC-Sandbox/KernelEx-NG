@@ -25,6 +25,7 @@ VMM behaviour) and checked on the running system with small probe programs; no W
 | CRITICAL_SECTION internal pointer | +4 | +0Ch | same |
 | File mapping object | type 0Dh, MapHandle mask 1000h, view at +0Ch | type 0Bh, mask 400h, view at +14h | `kexbases/Kernel32/MapViewOfFile.c` |
 | TIDtoTDB, MRLoadTree, AllocHandle | found by 98 call-site patterns | other code; 95 patterns | `core/internals.cpp` |
+| COMCTL32 ordinal 361 (StrCmpNIW, used by the SysLink control) | compares | always returns -1 (COMCTL32 4.70) | `kexbases/comctl32/syslink.c` compares itself on 95 |
 
 Unchanged on 95 (checked): PDB DefaultHeap +18h, Flags +20h, ParentPDB +48h, MODREFList +4Ch, ThreadList +50h,
 debuggee context +54h; MODREF mteIndex/cImportedModules/ppdb; IMTE layout; LastError at TIB+60h; TLS slots at
@@ -185,11 +186,39 @@ deleting the key turns it off.
 
 ## Installing on Windows 95
 
-The stock installer refuses Windows 95. Until there is a 95 installer, the files are copied by hand into
-`C:\WINDOWS\KERNELEX` (KernelEx.dll, kexbases.dll, kexbasen.dll, VKrnlEx.vxd, core.ini, the auxiliary DLLs) with
-the registry values the installer writes (`HKLM\Software\KernelEx` InstallDir, `...\Services\VxD\VKRNLEX`
-StaticVxD, `...\Control\MPRServices\KernelEx` DLLName/EntryPoint/StackSize, `settings.reg`); MSLU (unicows.dll)
-in SYSTEM as on 98.
+`KernelEx-4.5.2-setup.exe` (`make -f Makefile.clang installer`, from `KernelEx.nsi`) is one setup for
+Windows 95 OSR 2 (build 1111 or later), 98 and ME. On 98/ME it installs exactly what the stock 4.5.2 setup
+installs (registry and file footprint compared with the stock setup on a clean 98 SE: identical; the uninstaller
+leaves nothing behind). On Windows 95 it adds:
+
+- the 95-only DLLs from `aux95/` (SHFOLDER, SENSAPI, POWRPROF, HID, OLEACC, CFGMGR32, SETUPAPI, IPHLPAPI,
+  CABINET) in the KernelEx folder, each listed under `HKLM\Software\KernelEx\KnownDLLs95` - KernelEx loads them
+  only for programs it runs, nothing is put into SYSTEM;
+- SSE95.VXD, and on the Default configuration page a check box for it (off by default; the setup remembers it);
+- Windows 95 retail (build 950) is refused with a message: KernelEx needs OSR 2.
+
+MSLU (unicows.dll) must be in SYSTEM, as on 98 (the setup offers to download it otherwise).
+
+Two Windows 95 limits the setup works around or lives with (both measured):
+
+- **RunOnce value names.** Windows 95 does not run a RunOnce value whose name is longer than about 30
+  characters (30 runs; 39 and 44 stay unrun; 98 runs them). When a DLL is in use during a reinstall,
+  `UpdateDLL.nsh` registers it at the next boot through RunOnce; on 95 the value is named after the file only
+  (`Register sheet.dll`), on 98 it keeps the stock name (`Register C:\WINDOWS\KernelEx\sheet.dll`).
+- **Folders removed at reboot.** NSIS removes an in-use folder with a `DIRNUL=` line in WININIT.INI. Windows 95's
+  WININIT deletes every file but not the folder, so after uninstalling on 95 an empty `C:\WINDOWS\KernelEx`
+  folder remains (98 removes it). Any NSIS uninstaller, the stock 4.5.2 one included, behaves the same there.
+
+The setup is made with NSIS 2.51, like the stock one with NSIS 2 (NSIS 3 stubs do not run on Windows 95).
+`tools/build-makensis251.sh` builds makensis on Linux from the NSIS 2.51 source and uses the official stubs and
+plug-ins. NSIS 2.51's POSIX makensis is not 64-bit clean; the script fixes the host types it measured as wrong.
+One of them (`COLORREF`/`HBRUSH` 8 bytes, which moves the SetCtlColors records) made a setup read past its own
+header on Windows 95 and stop with "Error decompressing data". With the fixes, `KernelEx.nsi` builds
+byte-identical to the official makensis.exe 2.51.
+
+Testing the setup's user interface in QEMU: run Windows 95/98 under TCG (emulated CPU). Under KVM on fast host
+CPUs Windows 9x's COMCTL32 crashes in NSIS wizard pages on a clean 98 without KernelEx too - a timing problem of
+the host, not of the setup.
 
 ## Diagnostics
 
