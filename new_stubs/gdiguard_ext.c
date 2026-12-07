@@ -862,6 +862,7 @@ DWORD kexg_dispatch(int idx, const DWORD *args)
 {
     const char *n = kexg_names[idx];
     DWORD fixed[12], r, caller = args ? args[-1] : 0;   /* kexg_common: the return address lies just below the arguments */
+    DWORD wcfix[12];                                      /* build 158: a WNDCLASS(EX) copy (RegisterClass*, below) */
     if (idx < 1200) InterlockedIncrement(&g_st_cnt[idx]);
     if (g_ix_cwa == -2) ix_init();
     if ((idx == g_ix_liw || idx == g_ix_lia) && (args[0] & 3)) {   /* build 85: icons of data-file modules (res_ext.c) */
@@ -882,6 +883,22 @@ DWORD kexg_dispatch(int idx, const DWORD *args)
         }
     }
     if (idx == g_ix_gqs && (args[0] & ~0xFFu)) { fixed[0] = args[0] & 0xFFu; args = fixed; }   /* build 63: 98 wake bits only */
+    /* build 158: CS_DROPSHADOW (0x00020000, Windows XP) in a window class's style. Windows 98 refuses the whole
+     * registration. Measured (VLC 3.0.24 under KEXDBG): "QApplication::regClass: Registering window class
+     * 'Qt5QWindowPopupDropShadowSaveBits' failed", "Failed to create platform window for QWidgetWindow(...
+     * "QMenuClassWindow") with flags Popup|..." and then the access violation at LIBQT_PLUGIN.DLL+1fca5a - every Qt 5
+     * menu crashed VLC. The bit only adds a shadow on XP; the class is registered without it (the menu shows, unshaded). */
+    if ((idx == g_ix_rcw || idx == g_ix_rca || idx == g_ix_rcxw || idx == g_ix_rcxa) && args && args[0]) {
+        BOOL ex = idx == g_ix_rcxw || idx == g_ix_rcxa;
+        const DWORD *wc = (const DWORD *)(ULONG_PTR)args[0];
+        if (wc[ex ? 1 : 0] & 0x00020000UL) {
+            memcpy(wcfix, wc, ex ? 48 : 40);
+            wcfix[ex ? 1 : 0] &= ~0x00020000UL;
+            if (args != fixed) { memcpy(fixed, args, (size_t)kexg_nargs[idx] * 4); args = fixed; }
+            fixed[0] = (DWORD)(ULONG_PTR)wcfix;
+            {   static LONG nd; if (InterlockedIncrement(&nd) <= 10) kex_crashnote("RegisterClass: CS_DROPSHADOW (Windows XP) removed from the class style - Windows 98 refuses it (style, caller)", wc[ex ? 1 : 0], caller, 0, 0); }
+        }
+    }
     /* build 128: CAPTUREBLT (0x40000000, "include layered windows") and NOMIRRORBITMAP (0x80000000) are 2000+ flags in
      * the raster operation. Windows 98's BitBlt returns TRUE for such a rop but copies NOTHING (measured: 0 of 307200
      * pixels from the screen DC with SRCCOPY|CAPTUREBLT, 175197 with plain SRCCOPY) - Chrome's/WebRTC's GDI screen

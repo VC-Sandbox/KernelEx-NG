@@ -467,6 +467,17 @@ fmap.cs, d3dnet.cs + d3dp.c (Direct3D 9 from .NET vs a Windows 98 program).
 Results: WPFSTEP 13/14, WPF 4/5 (window with animation/binding, XAML, layout, fonts), XPS 3/4, CORE20 25/25, WCF 6/6.
 Open: WindowsCodecs (WIC) for RenderTargetBitmap/encoders; LocalPrintServer "parameter is incorrect"; WF.
 
+## Build 158 - window classes with CS_DROPSHADOW (VLC's menus)
+
+VLC 3.0.24 crashed as soon as a menu opened (user: "VLC caused an invalid page fault in module LIBQT_PLUGIN.DLL"; VLC's
+own crash log empty). Under KEXDBG, Qt's debug output: "QApplication::regClass: Registering window class
+'Qt5QWindowPopupDropShadowSaveBits' failed", "create: CreateWindowEx failed", "Failed to create platform window for
+QWidgetWindow(... "QMenuClassWindow") with flags Popup|...", then the access violation at LIBQT_PLUGIN.DLL+1fca5a
+(QWindow::handle() returned NULL, +1fca55). Qt 5 registers popup classes with CS_DROPSHADOW (0x00020000, Windows XP);
+Windows 98 refuses the whole registration. gdiguard_ext.c kexg_dispatch: RegisterClass(Ex)A/W of a modern program get a
+copy of the WNDCLASS(EX) without that bit (on XP it only adds a shadow). Measured: every VLC menu and submenu, the
+Preferences dialog and its drop-down lists open; no crash. kextest 849/0.
+
 ## Build 157 - audio session volume (VLC's volume slider)
 
 VLC 3.0.24 (default output "mmdevice" = WASAPI): the volume slider did nothing from 0 to 100 %, only above 100 % it got
@@ -477,8 +488,7 @@ IAudioSessionManager2 with the process's default session: IAudioSessionControl(2
 sent) and the session's ISimpleAudioVolume; every render stream multiplies its samples by stream volume x session
 volume (mute from either). Measured with QEMU's wavcapture on a 440 Hz tone: 100 % RMS 8485, ten steps down RMS 1411
 (VLC's cubic taper), 0 % RMS 0. kextest 849/0.
-Open: VLC crashes while its Media menu is navigated (LIBQT_PLUGIN.DLL+1fca5a reads through a null pointer returned by
-the call at +1fca55); being investigated.
+VLC's menu crash: fixed in build 158.
 
 ## Build 156 - SysLink for modern programs (.NET 4.0 setup's requirement dialog)
 

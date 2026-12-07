@@ -57,6 +57,10 @@ Explorer crash diagnosis (EXPLDBG) - independent of KernelEx-NG
   c) The log is appended after each crash. Run EXPLDBG.BAT again after each Windows start.
 
 Build history (most recent first)
+  Build 158 (2026-12-06): VLC no longer crashes when you open a menu ("invalid page fault in module LIBQT_PLUGIN.DLL").
+    Qt 5 programs register their menu windows with a Windows XP drop-shadow style that Windows 98 refuses; KernelEx-NG
+    now registers them without the shadow. Other Qt 5 programs with menus or drop-down lists benefit too.
+
   Build 157 (2026-12-06): VLC's volume slider works. VLC (and other programs using Windows' modern audio) set the
     volume through the "audio session", which KernelEx-NG's audio layer did not have, so 0-100 % sounded the same.
 
