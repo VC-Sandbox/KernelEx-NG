@@ -139,6 +139,10 @@ static int sig_alg(const BYTE *b, const NODE *algseq, DWORD n)
     if (kids(b, n, algseq, k, 2) < 1) return 0;
     if (is_oid(b, &k[0], O_RSA256)) return 2;
     if (is_oid(b, &k[0], O_RSA1)) return 1;
+    /* build 161: OIW sha1WithRSASignature (1.3.14.3.2.29) - the same SHA-1/RSA signature under its older identifier. Measured:
+     * "Microsoft Code Signing PCA" and "Microsoft Timestamping PCA" (issued by Microsoft Root Authority) in the .NET 4.0
+     * package's signatures use it; without it kexnt's check ended with "no trusted root certificate". */
+    if (is_oid(b, &k[0], "2b0e03021d")) return 1;
     return 0;
 }
 
@@ -370,13 +374,42 @@ static int signer_ok(SD *s, const BYTE *content, DWORD cl, int *ci, const BYTE *
     *ci = i; return 1;
 }
 /* RFC 3161 timestamp in the unauthenticated attributes -> time "YYYYMMDDHHMMSS"; 0 if none (or not valid) */
+/* build 161: the classic Authenticode timestamp - a PKCS #9 counterSignature (1.2.840.113549.1.9.6) among the signer's
+ * unauthenticated attributes, as Windows' timestamp service wrote it before RFC 3161. Its value is a SignerInfo over the
+ * outer signature value: messageDigest = hash of that value, signingTime (1.2.840.113549.1.9.5) among its authenticated
+ * attributes, its certificate among the outer signature's certificates. Measured: netfx_Core.mzz of the .NET 4.0 package
+ * (signed 2010, certificate long expired) - kexnt's check said "certificate not valid at the signing time" because only
+ * RFC 3161 tokens were read, so the current date was used. */
+static SD *g_outer_sd;                                    /* the outer SignedData, set by kex_ac_verify_file */
+static int legacy_timestamp(const BYTE *b, DWORD n, const NODE *a, int na, const BYTE *sig, DWORD sigl, char *when, char *why)
+{
+    NODE av[2], vals[2], f[8], at[16], tv[2], tval[2]; int i, k, nat, ci, ok = 0; SD *cs; const BYTE *csig; DWORD csigl; NODE cun;
+    if (!g_outer_sd) return 0;
+    for (i = 0; i < na; i++) if (kids(b, n, &a[i], av, 2) == 2 && is_oid(b, &av[0], "2a864886f70d010906") && kids(b, n, &av[1], vals, 1) == 1) break;
+    if (i == na || vals[0].t != 0x30) return 0;
+    /* the signing time, from the countersigner's authenticated attributes */
+    if (kids(b, n, &vals[0], f, 8) < 5 || f[3].t != 0xa0 || (nat = kids(b, n, &f[3], at, 16)) < 0) return 0;
+    for (k = 0; k < nat; k++)
+        if (kids(b, n, &at[k], tv, 2) == 2 && is_oid(b, &tv[0], "2a864886f70d010905") && kids(b, n, &tv[1], tval, 1) == 1 &&
+            (tval[0].t == 0x17 || tval[0].t == 0x18)) break;
+    if (k == nat) return 0;
+    if (!(cs = (SD *)HeapAlloc(GetProcessHeap(), 0, sizeof(SD)))) return 0;
+    *cs = *g_outer_sd; cs->signer = vals[0];                 /* same certificates, the countersigner's SignerInfo */
+    if (!signer_ok(cs, sig, sigl, &ci, &csig, &csigl, &cun, why)) goto out;
+    tm14(b, &tval[0], when);
+    if (!chain_ok(&cs->c[ci], cs->c, cs->nc, when, 1, why)) goto out;
+    ok = 1;
+out:
+    HeapFree(GetProcessHeap(), 0, cs);
+    return ok;
+}
 static int timestamp(const BYTE *b, DWORD n, const NODE *unauth, const BYTE *sig, DWORD sigl, char *when, char *why)
 {
     NODE a[8], av[2], vals[2], e[3], oc, tst, tf[10], mi[2]; int na, i, ci; SD *ts; const BYTE *tsig; DWORD tsigl; NODE tun;
     BYTE h[32]; int alg, ok = 0;
     if (!unauth->ce || (na = kids(b, n, unauth, a, 8)) < 0) return 0;
     for (i = 0; i < na; i++) if (kids(b, n, &a[i], av, 2) == 2 && is_oid(b, &av[0], "2b0601040182370303" "01") && kids(b, n, &av[1], vals, 1) == 1) break;
-    if (i == na) return 0;
+    if (i == na) return legacy_timestamp(b, n, a, na, sig, sigl, when, why);
     if (!(ts = (SD *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(SD)))) return 0;
     if (!sd_parse(b, n, vals[0].s, ts) || kids(b, n, &ts->encap, e, 3) < 2 || e[1].t != 0xa0 || !der_at(b, e[1].ce, e[1].cs, &oc) || oc.t != 0x04) goto out;
     if (!der_at(b, oc.ce, oc.cs, &tst) || kids(b, n, &tst, tf, 10) < 5 || kids(b, n, &tf[2], mi, 2) != 2 || !(alg = dig_alg(b, &mi[0], n))) goto out;
@@ -443,7 +476,8 @@ static DWORD soff(CFBK *c, DWORD s) { return (s + 1) * c->ss; }
 static BYTE *chain_read(CFBK *c, DWORD s, DWORD *len)
 {
     DWORD n = 0, x = s, i; BYTE *p;
-    while (x < ENDCH && x < c->nfat && n < c->nfat) { x = c->fat[x]; n++; }
+    /* build 161: at most 64 MB, so n * ss cannot wrap (a crafted FAT cycle made n = 2^20 with ss 4096 -> 0-byte block) */
+    while (x < ENDCH && x < c->nfat && n < c->nfat) { if (n >= (64UL << 20) / c->ss) return NULL; x = c->fat[x]; n++; }
     if (!n || !(p = (BYTE *)HeapAlloc(GetProcessHeap(), 0, n * c->ss))) return NULL;
     for (i = 0, x = s; i < n; i++, x = c->fat[x]) if (!frd(c->f, soff(c, x), p + i * c->ss, c->ss)) { HeapFree(GetProcessHeap(), 0, p); return NULL; }
     *len = n * c->ss; return p;
@@ -454,10 +488,12 @@ static int cfb_open(FK *f, CFBK *c)
     BYTE h[512]; DWORD nfat, ndif, dif, *secs = NULL, ns = 0, i, l; static const BYTE sigb[8] = { 0xd0,0xcf,0x11,0xe0,0xa1,0xb1,0x1a,0xe1 };
     memset(c, 0, sizeof(*c)); c->f = f;
     if (!frd(f, 0, h, 512) || memcmp(h, sigb, 8)) return 0;
+    /* build 161: only the two sector sizes and the one mini-sector size the format has; FAT and DIF at most 64 MB, so no
+     * size below can wrap (review: nfat 0x100000 x 4096 = 2^32 -> 0-byte block, then 4 KB reads into it) */
+    if ((*(WORD *)(h + 30) != 9 && *(WORD *)(h + 30) != 12) || *(WORD *)(h + 32) != 6) return 0;
     c->ss = 1UL << *(WORD *)(h + 30); c->mss = 1UL << *(WORD *)(h + 32); c->cutoff = *(DWORD *)(h + 56);
-    if (c->ss != 512 && c->ss != 4096) return 0;
     nfat = *(DWORD *)(h + 44); dif = *(DWORD *)(h + 68); ndif = *(DWORD *)(h + 72);
-    if (nfat > 0x100000 || ndif > 0x10000) return 0;
+    if (nfat > (64UL << 20) / c->ss || ndif > (64UL << 20) / c->ss) return 0;
     if (!(secs = (DWORD *)HeapAlloc(GetProcessHeap(), 0, (109 + ndif * (c->ss / 4)) * 4))) return 0;
     memcpy(secs, h + 76, 109 * 4); ns = 109;
     for (i = 0; i < ndif && dif < ENDCH; i++) {
@@ -621,6 +657,7 @@ int kex_ac_verify_file(LPCWSTR path, char *why, void **chain_out)
     hfin(&h, got);
     if (memcmp(got, want, wl)) { lstrcpyA(why, "file digest mismatch (file changed after signing)"); goto out; }
     if (!signer_ok(s, p7 + ind.cs, ind.ce - ind.cs, &ci, &sig, &sigl, &unauth, why)) goto out;
+    g_outer_sd = s;                                        /* build 161: for legacy_timestamp (under g_vlk) */
     if (!timestamp(p7, p7l, &unauth, sig, sigl, when, why)) {
         SYSTEMTIME t; GetSystemTime(&t);
         when[0] = (char)('0' + t.wYear / 1000); when[1] = (char)('0' + t.wYear / 100 % 10); when[2] = (char)('0' + t.wYear / 10 % 10); when[3] = (char)('0' + t.wYear % 10);
@@ -634,6 +671,7 @@ int kex_ac_verify_file(LPCWSTR path, char *why, void **chain_out)
     ok = g_last_ms_root ? 2 : 1;
     if (chain_out) *chain_out = make_chain(&pk);
 out:
+    g_outer_sd = NULL;
     if (s) HeapFree(GetProcessHeap(), 0, s);
     HeapFree(GetProcessHeap(), 0, p7); HeapFree(GetProcessHeap(), 0, ex); cfb_free(&cf);
     CloseHandle(f.h);
@@ -763,3 +801,48 @@ BOOL KEXAPI kex_CertVerifyCertificateChainPolicy(LPCSTR oid, const void *chain, 
     return f(oid, chain, para, status);
 }
 void kex_ac_free_chain(void *c) { free_chain(c); }
+
+/* ================================================================ CryptQueryObject (build 161)
+ * Windows 98's CryptQueryObject reads a file's embedded signature through a view of the WHOLE file, which Windows 98 maps
+ * in the shared arena (0x80000000-0xBFFFFFFF, one block for everything mapped by every process). Measured (probes/cqo.c,
+ * probes/arenafill.c): with the arena's largest free block at 142 MB, CryptQueryObject on the 181 MB netfx_Core.mzz
+ * (a signed cabinet) FAILS, on SetupUtility.exe it still succeeds; without the filler both succeed (Windows 98's and IE6
+ * SP1's CRYPT32 alike). A user's .NET 4.0 setup stopped there after a long session: "netfx_Core.mzz: failed to get
+ * certificate. Error: HRESULT 0x80092009" within one second (hashing it takes 30 s), "Download failed" 0x800B010B.
+ * When Windows' call fails for a file and an embedded signature was asked for, the signature is read here with plain
+ * file reads (PE certificate table, cabinet reserve, MSI DigitalSignature stream - the parsers above) and handed to
+ * Windows' CryptQueryObject as a PKCS #7 blob; the result is reported as embedded, as Windows would have. */
+typedef BOOL (WINAPI *T_CQO)(DWORD, const void *, DWORD, DWORD, DWORD, DWORD *, DWORD *, DWORD *, void **, void **, const void **);
+BOOL KEXAPI kex_CryptQueryObject(DWORD type, const void *obj, DWORD want, DWORD fmts, DWORD flags, DWORD *enc, DWORD *ct, DWORD *ft,
+                                 void **store, void **msg, const void **ctx)
+{
+    T_CQO f = (T_CQO)(void *)kex_sysproc("CRYPT32.DLL", "CryptQueryObject");
+    BOOL ok; DWORD err; char a[MAX_PATH]; FK fk; BYTE *p7 = NULL; DWORD p7l = 0; RANGE r[4]; int nr = 0; CFBK cf;
+    if (!f) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
+    ok = f(type, obj, want, fmts, flags, enc, ct, ft, store, msg, ctx);
+    if (ok || type != 1 /* CERT_QUERY_OBJECT_FILE */ || !(want & (1UL << 10)) /* PKCS7_SIGNED_EMBED */ || !obj ||
+        IsBadStringPtrW((LPCWSTR)obj, MAX_PATH) || !WideCharToMultiByte(CP_ACP, 0, (LPCWSTR)obj, -1, a, MAX_PATH, NULL, NULL))
+        return ok;
+    err = GetLastError();
+    fk.h = CreateFileA(a, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    if (fk.h == INVALID_HANDLE_VALUE) { SetLastError(err); return FALSE; }
+    fk.size = GetFileSize(fk.h, NULL);
+    memset(&cf, 0, sizeof cf);
+    if (!(p7 = pe_sig(&fk, r, &nr, &p7l)) && !(p7 = cab_sig(&fk, r, &nr, &p7l)) && cfb_open(&fk, &cf)) p7 = cfb_stream(&cf, 1, &p7l);
+    cfb_free(&cf);
+    CloseHandle(fk.h);
+    if (p7 && p7l) {
+        struct { DWORD cb; BYTE *pb; } blob; blob.cb = p7l; blob.pb = p7;
+        ok = f(2 /* CERT_QUERY_OBJECT_BLOB */, &blob, 1UL << 8 /* PKCS7_SIGNED */, 2 /* FORMAT_FLAG_BINARY */, flags, enc, ct, ft, store, msg, ctx);
+        if (ok && ct) *ct = 10;                                  /* CERT_QUERY_CONTENT_PKCS7_SIGNED_EMBED */
+        if (ok && ft) *ft = 1;                                   /* CERT_QUERY_FORMAT_BINARY */
+        {   void kex_crashlog_text(const char *s); char line[400];
+            lstrcpyA(line, ok ? "--- CryptQueryObject: Windows could not read the embedded signature, kexnt read it from the file: "
+                              : "--- CryptQueryObject: embedded signature found by kexnt but not accepted: ");
+            lstrcatA(line, a); kex_crashlog_text(line); }
+        HeapFree(GetProcessHeap(), 0, p7);
+        if (ok) return TRUE;
+    }
+    SetLastError(err);
+    return FALSE;
+}

@@ -2404,3 +2404,4 @@ CryptCATAdminRemoveCatalog WINTRUST
 VerQueryValueA VERSION
 RtlUnicodeStringToAnsiString NTDLL
 InitCommonControlsEx COMCTL32
+CryptQueryObject CRYPT32

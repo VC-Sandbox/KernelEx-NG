@@ -467,6 +467,32 @@ fmap.cs, d3dnet.cs + d3dp.c (Direct3D 9 from .NET vs a Windows 98 program).
 Results: WPFSTEP 13/14, WPF 4/5 (window with animation/binding, XAML, layout, fonts), XPS 3/4, CORE20 25/25, WCF 6/6.
 Open: WindowsCodecs (WIC) for RenderTargetBitmap/encoders; LocalPrintServer "parameter is incorrect"; WF.
 
+## Build 161 - signatures of big files when the shared arena is fragmented (.NET 4.0 "Download failed")
+
+User (after a long session): the .NET 4.0 setup ended with "Download failed with error code 0x800B010B"; its log:
+"netfx_Core.mzz: failed to get certificate. Error: HRESULT 0x80092009" within one second (hashing that 181 MB signed
+cabinet takes 30 s). Windows 98's CryptoAPI (CryptQueryObject, and WinVerifyTrust through MSSIP32) maps the WHOLE file
+into the shared arena (0x80000000-0xBFFFFFFF, one address range for every process's mappings). Measured with
+probes/arenafill.c (page-file mappings until the largest free arena block is below 150 MB) and probes/cqo.c: largest
+free block 142 MB -> CryptQueryObject fails on the 181 MB cabinet, succeeds on SetupUtility.exe; unfragmented both
+succeed, with Windows 98's CRYPT32 and with the user's IE6 SP1 CRYPT32 alike (their 4.0 setup also installed in the VM
+without fragmentation). Fixes, all reading with plain ReadFile:
+1. authsha2_ext.c kex_CryptQueryObject: when Windows' call fails for a file and an embedded signature was asked for,
+   the PKCS #7 is read from the PE certificate table / cabinet reserve / MSI DigitalSignature stream and given to
+   Windows' CryptQueryObject as a blob; the result is reported as embedded (content type 10).
+2. kexnt's own Authenticode check (used when WinVerifyTrust fails) read only RFC 3161 timestamps: legacy_timestamp
+   now verifies the classic PKCS #9 counterSignature (signingTime, signer among the outer certificates) - the 2010
+   package's certificate is otherwise "not valid at the signing time".
+3. sig_alg accepts OIW sha1WithRSASignature (1.3.14.3.2.29), used by "Microsoft Code Signing PCA" and "Microsoft
+   Timestamping PCA" (issued by Microsoft Root Authority) - otherwise "no trusted root certificate".
+4. From an independent review of the new path: the MSI (compound file) parser bounds the FAT, DIF and chain sizes
+   (a crafted file could make nfat*ss or n*ss wrap to a 0-byte heap block) and accepts only the standard sector sizes.
+Measured end to end (VM, arena filled to < 150 MB free): build 160 exit 0x800B010B as the user's; build 161 exit 0,
+.NET 4.0 installed ("Authenticode verified by kexnt, Windows said 800b0003", "CryptQueryObject ... kexnt read it from
+the file"). Suites CORE20 24/1 (RSA), NET40 13, WPF 5, WINFORMS 2; kextest 849/0.
+Also seen once in that VM during the .NET 3.5 install: Explorer "fatal exception 0E at 0167:BFF92B9E" and a hung DOS
+box (Winoldap) - not reproduced, cause unknown.
+
 ## Build 160 - stale *\SETUPENGINE.DLL = WINXP rule removed (.NET 4.0 "WIC missing")
 
 Read from the user's own disk image (read-only: qemu-img dd -U, FAT32 reader; nothing booted): every .NET 4.0 setup log

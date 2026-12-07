@@ -57,6 +57,11 @@ Explorer crash diagnosis (EXPLDBG) - independent of KernelEx-NG
   c) The log is appended after each crash. Run EXPLDBG.BAT again after each Windows start.
 
 Build history (most recent first)
+  Build 161 (2026-12-06): fixes ".NET Framework 4.0: Download failed with error code 0x800B010B" (and other setups
+    that check the signature of a very large file). After Windows 98 has been running for a while, its shared memory
+    area is too fragmented to map a 181 MB file, so Windows' signature check failed; KernelEx-NG now checks such
+    signatures by reading the file in small pieces, including the older timestamp format these 2010 packages use.
+
   Build 160 (2026-12-06): fixes ".NET Framework 4.0 setup says WIC is missing although it is installed" on machines that
     had an early KernelEx-NG build: a leftover rule of KernelEx-NG's own setup made the .NET setup engine see Windows XP
     SP2, and under SP2 the setup looks for WIC in a folder Windows 98 does not have. Installing this build removes the
