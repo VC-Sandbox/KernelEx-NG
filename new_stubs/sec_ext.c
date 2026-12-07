@@ -179,3 +179,37 @@ DWORD KEXAPI kex_SetNamedSecurityInfoW(WCHAR *name, DWORD type, DWORD info, PVOI
     if (!WideCharToMultiByte(CP_ACP, 0, name, -1, a, sizeof(a), NULL, NULL)) return ERROR_FILENAME_EXCED_RANGE;
     return kex_SetNamedSecurityInfoA(a, type, info, owner, group, dacl, sacl);
 }
+
+/* build 168: registry key security. Windows 98's registry has no security descriptors; its ADVAPI32 exports
+ * RegSetKeySecurity / RegGetKeySecurity as stubs returning ERROR_CALL_NOT_IMPLEMENTED (120). Measured: the Java Auto
+ * Updater's custom action (in the au.msi of the JRE 8u181/8u513 installers) treats that as a failure -
+ * "Registry::setPermissions(): set security (HKLM\SOFTWARE\JavaSoft\Java Update\Policy\jucheck) error. System error
+ * [120]" (jusched.log) -> "Java Auto Updater -- Installation failed". Answered as for files and named objects
+ * (kex_SetNamedSecurityInfoA): setting succeeds for an open key and changes nothing (every user has full access, as
+ * Windows 98 enforces); reading returns a self-relative descriptor without a DACL (= full access to everyone). */
+typedef LONG (WINAPI *T_RQIK)(HKEY, LPSTR, LPDWORD, LPDWORD, LPDWORD, LPDWORD, LPDWORD, LPDWORD, LPDWORD, LPDWORD, LPDWORD, PFILETIME);
+static LONG key_ok(HKEY k)
+{
+    static T_RQIK q;
+    if (!q) q = (T_RQIK)(void *)kex_sysproc("ADVAPI32.DLL", "RegQueryInfoKeyA");
+    if (!k) return ERROR_INVALID_HANDLE;
+    if (!q) return ERROR_SUCCESS;
+    return q(k, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+}
+LONG KEXAPI kex_RegSetKeySecurity(HKEY k, DWORD info, PSECURITY_DESCRIPTOR sd)
+{
+    if (!sd) return ERROR_INVALID_PARAMETER;
+    return key_ok(k);
+}
+LONG KEXAPI kex_RegGetKeySecurity(HKEY k, DWORD info, PSECURITY_DESCRIPTOR sd, LPDWORD cb)
+{
+    LONG r = key_ok(k); BYTE *p;
+    if (r != ERROR_SUCCESS) return r;
+    if (!cb) return ERROR_INVALID_PARAMETER;
+    if (!sd || *cb < 20) { *cb = 20; return ERROR_INSUFFICIENT_BUFFER; }
+    p = (BYTE *)sd; ZeroMemory(p, 20);
+    p[0] = 1;                                     /* SECURITY_DESCRIPTOR_REVISION */
+    *(WORD *)(p + 2) = 0x8000;                    /* SE_SELF_RELATIVE, no DACL present = full access */
+    *cb = 20;
+    return ERROR_SUCCESS;
+}

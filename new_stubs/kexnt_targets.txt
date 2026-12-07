@@ -2405,3 +2405,16 @@ VerQueryValueA VERSION
 RtlUnicodeStringToAnsiString NTDLL
 InitCommonControlsEx COMCTL32
 CryptQueryObject CRYPT32
+InternetSetCookieExW WININET
+InternetSetCookieExA WININET
+InternetGetCookieExW WININET
+InternetGetCookieExA WININET
+CryptHashData ADVAPI32
+CryptGetHashParam ADVAPI32
+CryptSetHashParam ADVAPI32
+CryptDestroyHash ADVAPI32
+CryptDuplicateHash ADVAPI32
+CryptSignHashA ADVAPI32
+CryptVerifySignatureA ADVAPI32
+RegSetKeySecurity ADVAPI32
+RegGetKeySecurity ADVAPI32

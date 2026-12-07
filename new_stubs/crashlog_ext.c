@@ -751,6 +751,44 @@ void kex_crashlog_memreport(const char *why)
     InterlockedExchange((LONG *)&g_lock, 0);
 }
 
+/* build 168: where kexnt's diagnostic logs (KEXCRASH/KEXTRACE/KEXHANG/KEXPROF/KEXTL) of a program go. Next to the program,
+ * as before - except for programs installed under Program Files: there the logs go to %WINDIR%\KEXLOGS\. Measured:
+ * JRE 8u513's installer.exe (C:\Program Files\Java\jre1.8.0_513) failed once; the MSI rollback removed its files but
+ * KEXCRASH_installer.LOG / KEXTL / KEXPROF stayed, and the next install refused: "INSTALLDIR ... is not empty. It is not
+ * supported by this product" (jusched.log, error 610018). Log files in an application's folder also keep it from being
+ * removed on uninstall. dir receives the folder with a trailing backslash; returns its length (0 = failed). */
+int kex_logdir_for(const char *exe_path, char *dir, int cap)
+{
+    char pf[MAX_PATH], pfs[MAX_PATH]; const char *s, *slash = NULL; HKEY k; DWORD t, n = sizeof(pf); int len, i;
+    for (s = exe_path; *s; s++) if (*s == '\\') slash = s;
+    if (!slash || (int)(slash - exe_path) + 2 > cap) return 0;
+    len = (int)(slash - exe_path) + 1;
+    pf[0] = 0;
+    if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\Microsoft\\Windows\\CurrentVersion", 0, KEY_READ, &k) == ERROR_SUCCESS) {
+        if (RegQueryValueExA(k, "ProgramFilesDir", NULL, &t, (BYTE *)pf, &n) != ERROR_SUCCESS || t != REG_SZ) pf[0] = 0;
+        RegCloseKey(k);
+    }
+    if (pf[0]) {
+        int l1 = lstrlenA(pf), l2; char c; BOOL under = FALSE;
+        while (l1 && pf[l1 - 1] == '\\') pf[--l1] = 0;
+        if (l1 < len && exe_path[l1] == '\\') { c = exe_path[l1]; ((char *)exe_path)[l1] = 0; under = !lstrcmpiA(exe_path, pf); ((char *)exe_path)[l1] = c; }
+        if (!under && GetShortPathNameA(pf, pfs, sizeof(pfs)) && (l2 = lstrlenA(pfs)) < len && exe_path[l2] == '\\') {
+            c = exe_path[l2]; ((char *)exe_path)[l2] = 0; under = !lstrcmpiA(exe_path, pfs); ((char *)exe_path)[l2] = c;
+        }
+        if (under) {
+            int w = (int)GetWindowsDirectoryA(dir, cap - 16);
+            if (w > 0 && w < cap - 16) {
+                if (dir[w - 1] != '\\') dir[w++] = '\\';
+                lstrcpyA(dir + w, "KEXLOGS"); CreateDirectoryA(dir, NULL);
+                if (GetFileAttributesA(dir) != INVALID_FILE_ATTRIBUTES) { lstrcatA(dir, "\\"); return lstrlenA(dir); }
+            }
+        }
+    }
+    for (i = 0; i < len; i++) dir[i] = exe_path[i];
+    dir[len] = 0;
+    return len;
+}
+
 /* Called by the PEB patcher when it prepares an NT 6+ process (once per process). */
 void kex_crashlog_arm(void)
 {
@@ -766,9 +804,12 @@ void kex_crashlog_arm(void)
         while (*q && *q != '.' && n < (int)sizeof(prog) - 1) { char c = *q++; prog[n++] = (c >= 'A' && c <= 'Z') ? (char)(c + 32) : c; }
         prog[n] = 0;
         if (!n) lstrcpyA(prog, "program");
-        lstrcpyA(g_trace_path, g_path);
-        lstrcpyA(slash + 1, "KEXCRASH_"); lstrcatA(slash + 1, prog); lstrcatA(slash + 1, ".LOG");
-        { char *t = g_trace_path + (slash + 1 - g_path); lstrcpyA(t, "KEXTRACE_"); lstrcatA(t, prog); lstrcatA(t, ".LOG"); }
+        {   /* build 168: folder from kex_logdir_for (Program Files -> %WINDIR%\KEXLOGS) */
+            char d[MAX_PATH]; int dl = kex_logdir_for(g_path, d, MAX_PATH - 48);
+            if (!dl) { lstrcpyA(d, g_path); d[slash + 1 - g_path] = 0; }
+            lstrcpyA(g_path, d); lstrcatA(g_path, "KEXCRASH_"); lstrcatA(g_path, prog); lstrcatA(g_path, ".LOG");
+            lstrcpyA(g_trace_path, d); lstrcatA(g_trace_path, "KEXTRACE_"); lstrcatA(g_trace_path, prog); lstrcatA(g_trace_path, ".LOG");
+        }
     }
     GetLocalTime(&t);
     put("##### kexnt build " KEXNG_BUILD_S ", process "); hex(GetCurrentProcessId(), 8); put(" started ");

@@ -846,3 +846,120 @@ BOOL KEXAPI kex_CryptQueryObject(DWORD type, const void *obj, DWORD want, DWORD 
     SetLastError(err);
     return FALSE;
 }
+
+/* ================================================================ build 168: SHA-256 hash objects for CryptoAPI
+ * Windows 98's providers (Base / Enhanced RSA) know MD2/MD4/MD5/SHA-1 only: CryptCreateHash(CALG_SHA_256) fails with
+ * NTE_BAD_ALGID. Measured: JDK 8u181's public-JRE installer (jre.exe, LAUNCHEDFROMJDK) stopped at
+ * DeleteFaultyBaseImage: "CryptCreateHash(32780) failed ... 2148073480" -> wrapper exit 1, no public JRE (jusched.log).
+ * When the provider refuses CALG_SHA_256 for a plain (unkeyed) hash, kex_CryptCreateHash (stubfix_ext.c) hands out a
+ * hash object of kexnt's own (the SHA-256 above). CryptHashData / CryptGetHashParam (HP_ALGID, HP_HASHVAL, HP_HASHSIZE)
+ * / CryptSetHashParam (HP_HASHVAL) / CryptDuplicateHash / CryptDestroyHash answer for such objects as the NT providers
+ * do; signing or verifying with one fails with NTE_BAD_ALGID (the provider cannot do RSA with SHA-256 here). Every
+ * other handle goes to Windows' functions unchanged. */
+#define SWH_N 32
+typedef struct { volatile LONG used; int done; HC c; BYTE dig[32]; } SWH;
+static SWH g_swh[SWH_N];
+static SWH *sw_of(ULONG_PTR h)
+{
+    ULONG_PTR b = (ULONG_PTR)&g_swh[0];
+    if (h < b || h >= (ULONG_PTR)&g_swh[SWH_N] || (h - b) % sizeof(SWH)) return NULL;
+    return ((SWH *)h)->used ? (SWH *)h : NULL;
+}
+int kex_swhash_is(ULONG_PTR h) { return sw_of(h) != NULL; }
+static SWH *sw_new(void) { int i; for (i = 0; i < SWH_N; i++) if (!InterlockedExchange(&g_swh[i].used, 1)) return &g_swh[i]; return NULL; }
+int kex_swhash_create(UINT alg, ULONG_PTR key, ULONG_PTR *out)       /* 1 = made one */
+{
+    SWH *s; static LONG nn;
+    if (alg != 0x800C /* CALG_SHA_256 */ || key || !out || !(s = sw_new())) return 0;
+    s->done = 0; hinit(&s->c, 2); *out = (ULONG_PTR)s;
+    if (InterlockedIncrement(&nn) <= 4) kex_trace("crypt CryptCreateHash CALG_SHA_256 served by kexnt (handle)", (DWORD)*out, 0, 0, 0);
+    return 1;
+}
+#define NTE_BAD_HASH_ 0x80090002UL
+#define NTE_BAD_TYPE_ 0x8009000AUL
+#define NTE_BAD_HASH_STATE_ 0x8009000CUL
+#define NTE_BAD_ALGID_ 0x80090008UL
+typedef BOOL (WINAPI *T_CHD)(ULONG_PTR, const BYTE *, DWORD, DWORD);
+BOOL KEXAPI kex_CryptHashData(ULONG_PTR h, const BYTE *data, DWORD len, DWORD flags)
+{
+    static T_CHD f; SWH *s = sw_of(h);
+    if (s) {
+        if (s->done) { SetLastError(NTE_BAD_HASH_STATE_); return FALSE; }
+        if (len && (!data || IsBadReadPtr(data, len))) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+        hupd(&s->c, data, len); return TRUE;
+    }
+    if (!f) f = (T_CHD)(void *)kex_sysproc("ADVAPI32.DLL", "CryptHashData");
+    if (!f) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
+    return f(h, data, len, flags);
+}
+typedef BOOL (WINAPI *T_CGHP)(ULONG_PTR, DWORD, BYTE *, DWORD *, DWORD);
+BOOL KEXAPI kex_CryptGetHashParam(ULONG_PTR h, DWORD param, BYTE *data, DWORD *len, DWORD flags)
+{
+    static T_CGHP f; SWH *s = sw_of(h);
+    if (s) {
+        DWORD v, need; const BYTE *src;
+        if (!len) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+        if (param == 1 /* HP_ALGID */) { v = 0x800C; src = (const BYTE *)&v; need = 4; }
+        else if (param == 4 /* HP_HASHSIZE */) { v = 32; src = (const BYTE *)&v; need = 4; }
+        else if (param == 2 /* HP_HASHVAL */) { if (!s->done) { hfin(&s->c, s->dig); s->done = 1; } src = s->dig; need = 32; }
+        else { SetLastError(NTE_BAD_TYPE_); return FALSE; }
+        if (!data) { *len = need; return TRUE; }
+        if (*len < need) { *len = need; SetLastError(ERROR_MORE_DATA); return FALSE; }
+        memcpy(data, src, need); *len = need; return TRUE;
+    }
+    if (!f) f = (T_CGHP)(void *)kex_sysproc("ADVAPI32.DLL", "CryptGetHashParam");
+    if (!f) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
+    return f(h, param, data, len, flags);
+}
+typedef BOOL (WINAPI *T_CSHP)(ULONG_PTR, DWORD, const BYTE *, DWORD);
+BOOL KEXAPI kex_CryptSetHashParam(ULONG_PTR h, DWORD param, const BYTE *data, DWORD flags)
+{
+    static T_CSHP f; SWH *s = sw_of(h);
+    if (s) {
+        if (param != 2 /* HP_HASHVAL */ || !data || IsBadReadPtr(data, 32)) { SetLastError(param != 2 ? NTE_BAD_TYPE_ : ERROR_INVALID_PARAMETER); return FALSE; }
+        memcpy(s->dig, data, 32); s->done = 1; return TRUE;
+    }
+    if (!f) f = (T_CSHP)(void *)kex_sysproc("ADVAPI32.DLL", "CryptSetHashParam");
+    if (!f) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
+    return f(h, param, data, flags);
+}
+typedef BOOL (WINAPI *T_CDH)(ULONG_PTR);
+BOOL KEXAPI kex_CryptDestroyHash(ULONG_PTR h)
+{
+    static T_CDH f; SWH *s = sw_of(h);
+    if (s) { InterlockedExchange(&s->used, 0); return TRUE; }
+    if (!f) f = (T_CDH)(void *)kex_sysproc("ADVAPI32.DLL", "CryptDestroyHash");
+    if (!f) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
+    return f(h);
+}
+typedef BOOL (WINAPI *T_CDUP)(ULONG_PTR, DWORD *, DWORD, ULONG_PTR *);
+BOOL KEXAPI kex_CryptDuplicateHash(ULONG_PTR h, DWORD *reserved, DWORD flags, ULONG_PTR *out)
+{
+    static T_CDUP f; SWH *s = sw_of(h), *d;
+    if (s) {
+        if (!out) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+        if (!(d = sw_new())) { SetLastError(ERROR_NOT_ENOUGH_MEMORY); return FALSE; }
+        d->done = s->done; d->c = s->c; memcpy(d->dig, s->dig, 32); *out = (ULONG_PTR)d; return TRUE;
+    }
+    if (!f) f = (T_CDUP)(void *)kex_sysproc("ADVAPI32.DLL", "CryptDuplicateHash");
+    if (!f) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
+    return f(h, reserved, flags, out);
+}
+typedef BOOL (WINAPI *T_CSHA)(ULONG_PTR, DWORD, LPCSTR, DWORD, BYTE *, DWORD *);
+BOOL KEXAPI kex_CryptSignHashA(ULONG_PTR h, DWORD key, LPCSTR desc, DWORD flags, BYTE *sig, DWORD *len)
+{
+    static T_CSHA f;
+    if (sw_of(h)) { SetLastError(NTE_BAD_ALGID_); return FALSE; }
+    if (!f) f = (T_CSHA)(void *)kex_sysproc("ADVAPI32.DLL", "CryptSignHashA");
+    if (!f) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
+    return f(h, key, desc, flags, sig, len);
+}
+typedef BOOL (WINAPI *T_CVSA2)(ULONG_PTR, const BYTE *, DWORD, ULONG_PTR, LPCSTR, DWORD);
+BOOL KEXAPI kex_CryptVerifySignatureA(ULONG_PTR h, const BYTE *sig, DWORD len, ULONG_PTR key, LPCSTR desc, DWORD flags)
+{
+    static T_CVSA2 f;
+    if (sw_of(h)) { SetLastError(NTE_BAD_ALGID_); return FALSE; }
+    if (!f) f = (T_CVSA2)(void *)kex_sysproc("ADVAPI32.DLL", "CryptVerifySignatureA");
+    if (!f) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
+    return f(h, sig, len, key, desc, flags);
+}

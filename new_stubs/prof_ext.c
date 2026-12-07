@@ -436,7 +436,8 @@ void kex_prof_start(const char *exe_path)
     if (!slash || slash - exe_path > MAX_PATH - 72) return;
     for (s = slash + 1; *s && *s != '.' && m < 32; s++) prog[m++] = (*s >= 'A' && *s <= 'Z') ? (char)(*s + 32) : *s;
     prog[m] = 0;
-    lstrcpynA(g_prof_path, exe_path, (int)(slash - exe_path) + 2);
+    {   int kex_logdir_for(const char *exe_path, char *dir, int cap);   /* build 168: crashlog_ext.c */
+        if (!kex_logdir_for(exe_path, g_prof_path, MAX_PATH - 72)) lstrcpynA(g_prof_path, exe_path, (int)(slash - exe_path) + 2); }
     lstrcatA(g_prof_path, "KEXPROF_"); lstrcatA(g_prof_path, prog);
     {   /* build 41: one file per kind of process - Chromium's helpers (--type=crashpad-handler, renderer, gpu-process)
          * run the same chrome.exe; the one that exited last overwrote the main process's profile */

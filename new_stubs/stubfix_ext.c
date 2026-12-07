@@ -292,7 +292,12 @@ BOOL KEXAPI kex_CryptCreateHash(ULONG_PTR prov, UINT alg, ULONG_PTR key, DWORD f
     static T_CCH f; ULONG_PTR e = eph_have(prov);
     if (!f) f = (T_CCH)(void *)kex_sysproc("ADVAPI32.DLL", "CryptCreateHash");
     if (!f) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
-    return f(e ? e : prov, alg, key, flags, hash);
+    if (f(e ? e : prov, alg, key, flags, hash)) return TRUE;
+    {   int kex_swhash_create(UINT alg, ULONG_PTR key, ULONG_PTR *out);   /* build 168: authsha2_ext.c, SHA-256 */
+        DWORD le = GetLastError();
+        if (le == 0x80090008UL /* NTE_BAD_ALGID */ && kex_swhash_create(alg, key, hash)) return TRUE;
+        SetLastError(le); }
+    return FALSE;
 }
 typedef BOOL (WINAPI *T_CGUK)(ULONG_PTR, DWORD, ULONG_PTR *);
 BOOL KEXAPI kex_CryptGetUserKey(ULONG_PTR prov, DWORD spec, ULONG_PTR *key)
@@ -312,6 +317,7 @@ typedef BOOL (WINAPI *T_CVSA)(ULONG_PTR, const BYTE *, DWORD, ULONG_PTR, LPCSTR,
 BOOL KEXAPI kex_CryptVerifySignatureW(ULONG_PTR hash, const BYTE *sig, DWORD len, ULONG_PTR key, LPCWSTR desc, DWORD flags)
 {
     static T_CVSA f; char d[260];
+    { int kex_swhash_is(ULONG_PTR h); if (kex_swhash_is(hash)) { SetLastError(0x80090008UL); return FALSE; } }   /* build 168 */
     if (!f) f = (T_CVSA)(void *)kex_sysproc("ADVAPI32.DLL", "CryptVerifySignatureA");
     if (!f) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
     if (!to_a(desc, d, sizeof(d))) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
@@ -349,6 +355,7 @@ BOOL KEXAPI kex_CryptGetDefaultProviderW(DWORD type, DWORD *res, DWORD flags, LP
 typedef BOOL (WINAPI *T_CSHA)(ULONG_PTR, DWORD, LPCSTR, DWORD, BYTE *, DWORD *);
 BOOL KEXAPI kex_CryptSignHashW(ULONG_PTR hash, DWORD key, LPCWSTR desc, DWORD flags, BYTE *sig, DWORD *len)
 {
+    { int kex_swhash_is(ULONG_PTR h); if (kex_swhash_is(hash)) { SetLastError(0x80090008UL); return FALSE; } }   /* build 168 */
     static T_CSHA f;
     char d[260];
     if (!f) f = (T_CSHA)(void *)kex_sysproc("ADVAPI32.DLL", "CryptSignHashA");
