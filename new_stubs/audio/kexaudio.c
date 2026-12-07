@@ -787,6 +787,8 @@ static HRESULT STDMETHODCALLTYPE rc_getbuffer(IAudioRenderClient *t, UINT32 n, B
     LeaveCriticalSection(&c->cs);
     return hr;
 }
+static volatile float g_sess_vol = 1.0f;          /* the process's audio session (build 157, see below) */
+static volatile LONG g_sess_mute;
 static short to16(float v)
 {
     float s = v * 32768.0f;
@@ -797,7 +799,7 @@ static short to16(float v)
 static HRESULT STDMETHODCALLTYPE rc_release_buffer(IAudioRenderClient *t, UINT32 n, DWORD flags)
 {
     CLIENT *c = ((RENDER *)t)->c; HRESULT hr = S_OK; UINT32 i, j, tail; short *d;
-    float g = c->mute ? 0.0f : c->vol;
+    float g = (c->mute || g_sess_mute) ? 0.0f : c->vol * g_sess_vol;   /* stream volume x session volume (build 157) */
     EnterCriticalSection(&c->cs);
     if (n > c->pending || (!c->pending && n)) hr = K_INVALID_SIZE;
     else if (n) {
@@ -1061,6 +1063,60 @@ static HRESULT STDMETHODCALLTYPE dv_qi(IMMDevice *t, REFIID iid, void **pv)
     if (same_guid(iid, &kIID_IMMEndpoint)) { *pv = ((DEV *)t)->ep; return S_OK; }
     *pv = NULL; return E_NOINTERFACE;
 }
+/* ================================================================== audio sessions (build 157)
+ * IAudioSessionManager(2) with the process's default session: IAudioSessionControl and the session's ISimpleAudioVolume.
+ * Measured (VLC 3.0.24, --verbose=2): "mmdevice error: cannot activate session manager (error 0x80004002)". VLC sets
+ * its 0-100 % volume only through the session's ISimpleAudioVolume (modules/audio_output/mmdevice.c VolumeSet: the
+ * part above 100 % becomes its own software gain), so the slider did nothing below 100 % on Windows 98. The session
+ * volume and mute here apply to every render stream of the process (rc_release_buffer). No session events are sent. */
+static const GUID kIID_IAudioSessionManager  = {0xBFA971F1,0x4D5E,0x40BB,{0x93,0x5E,0x96,0x70,0x39,0xBF,0xBE,0xE4}};
+static const GUID kIID_IAudioSessionManager2 = {0x77AA99A0,0x1BD6,0x484F,{0x8B,0xC7,0x2C,0x65,0x4C,0x9A,0x9B,0x6F}};
+static const GUID kIID_IAudioSessionControl  = {0xF4B1A599,0x7266,0x4319,{0xA8,0xCA,0xE7,0x0A,0xCB,0x11,0xE8,0xCD}};
+static const GUID kIID_IAudioSessionControl2 = {0xBFB7FF88,0x7239,0x4FC9,{0x8F,0xA2,0x07,0xC9,0x50,0xBE,0x9C,0x6D}};
+typedef struct { void **vt; } SESSOBJ;
+static SESSOBJ g_smgr, g_sctl, g_ssv;
+static ULONG STDMETHODCALLTYPE se_addref(void *t) { (void)t; return 2; }      /* static objects */
+static ULONG STDMETHODCALLTYPE se_release(void *t) { (void)t; return 1; }
+static HRESULT STDMETHODCALLTYPE se_qi(void *t, REFIID iid, void **pv)
+{
+    if (!pv) return E_POINTER;
+    *pv = NULL;
+    if (same_guid(iid, &kIID_IUnknown)) { *pv = t; return S_OK; }
+    if (t == &g_smgr && (same_guid(iid, &kIID_IAudioSessionManager) || same_guid(iid, &kIID_IAudioSessionManager2))) { *pv = t; return S_OK; }
+    if (t == &g_sctl && (same_guid(iid, &kIID_IAudioSessionControl) || same_guid(iid, &kIID_IAudioSessionControl2))) { *pv = t; return S_OK; }
+    if (t == &g_ssv && same_guid(iid, &kIID_ISimpleAudioVolume)) { *pv = t; return S_OK; }
+    return E_NOINTERFACE;
+}
+/* IAudioSessionManager(2) */
+static HRESULT STDMETHODCALLTYPE sm_getctl(void *t, LPCGUID g, DWORD f, void **c) { (void)t; (void)g; (void)f; if (!c) return E_POINTER; *c = &g_sctl; return S_OK; }
+static HRESULT STDMETHODCALLTYPE sm_getvol(void *t, LPCGUID g, DWORD f, void **v) { (void)t; (void)g; (void)f; if (!v) return E_POINTER; *v = &g_ssv; return S_OK; }
+static HRESULT STDMETHODCALLTYPE sm_enum(void *t, void **e) { (void)t; if (e) *e = NULL; return E_NOTIMPL; }
+static HRESULT STDMETHODCALLTYPE sm_reg(void *t, void *n) { (void)t; return n ? S_OK : E_POINTER; }
+static HRESULT STDMETHODCALLTYPE sm_regduck(void *t, LPCWSTR id, void *n) { (void)t; (void)id; return n ? S_OK : E_POINTER; }
+static void *g_smgr_vt[] = { (void *)se_qi, (void *)se_addref, (void *)se_release, (void *)sm_getctl, (void *)sm_getvol,
+                             (void *)sm_enum, (void *)sm_reg, (void *)sm_reg, (void *)sm_regduck, (void *)sm_reg };
+/* IAudioSessionControl(2) */
+static HRESULT STDMETHODCALLTYPE sc_state(void *t, DWORD *s) { (void)t; if (!s) return E_POINTER; *s = 1 /* AudioSessionStateActive */; return S_OK; }
+static HRESULT STDMETHODCALLTYPE sc_getstr(void *t, LPWSTR *w) { (void)t; if (!w) return E_POINTER; return (*w = co_wstr(L"")) != NULL ? S_OK : E_OUTOFMEMORY; }
+static HRESULT STDMETHODCALLTYPE sc_setstr(void *t, LPCWSTR w, LPCGUID g) { (void)t; (void)w; (void)g; return S_OK; }
+static HRESULT STDMETHODCALLTYPE sc_getgrp(void *t, GUID *g) { (void)t; if (!g) return E_POINTER; ZeroMemory(g, sizeof(*g)); return S_OK; }
+static HRESULT STDMETHODCALLTYPE sc_setgrp(void *t, LPCGUID g, LPCGUID c) { (void)t; (void)g; (void)c; return S_OK; }
+static HRESULT STDMETHODCALLTYPE sc_reg(void *t, void *e) { (void)t; return e ? S_OK : E_POINTER; }
+static HRESULT STDMETHODCALLTYPE sc_getid(void *t, LPWSTR *w) { return sc_getstr(t, w); }
+static HRESULT STDMETHODCALLTYPE sc_pid(void *t, DWORD *p) { (void)t; if (!p) return E_POINTER; *p = GetCurrentProcessId(); return S_OK; }
+static HRESULT STDMETHODCALLTYPE sc_sys(void *t) { (void)t; return S_FALSE; }
+static HRESULT STDMETHODCALLTYPE sc_duck(void *t, BOOL b) { (void)t; (void)b; return S_OK; }
+static void *g_sctl_vt[] = { (void *)se_qi, (void *)se_addref, (void *)se_release, (void *)sc_state, (void *)sc_getstr, (void *)sc_setstr,
+                             (void *)sc_getstr, (void *)sc_setstr, (void *)sc_getgrp, (void *)sc_setgrp, (void *)sc_reg, (void *)sc_reg,
+                             (void *)sc_getid, (void *)sc_getid, (void *)sc_pid, (void *)sc_sys, (void *)sc_duck };
+/* the session's ISimpleAudioVolume */
+static HRESULT STDMETHODCALLTYPE ss_setvol(void *t, float v, LPCGUID g) { (void)t; (void)g; if (!(v >= 0.0f && v <= 1.0f)) return E_INVALIDARG; g_sess_vol = v; return S_OK; }
+static HRESULT STDMETHODCALLTYPE ss_getvol(void *t, float *v) { (void)t; if (!v) return E_POINTER; *v = g_sess_vol; return S_OK; }
+static HRESULT STDMETHODCALLTYPE ss_setmute(void *t, BOOL m, LPCGUID g) { (void)t; (void)g; InterlockedExchange(&g_sess_mute, m != 0); return S_OK; }
+static HRESULT STDMETHODCALLTYPE ss_getmute(void *t, BOOL *m) { (void)t; if (!m) return E_POINTER; *m = g_sess_mute != 0; return S_OK; }
+static void *g_ssv_vt[] = { (void *)se_qi, (void *)se_addref, (void *)se_release, (void *)ss_setvol, (void *)ss_getvol, (void *)ss_setmute, (void *)ss_getmute };
+static SESSOBJ g_smgr = { g_smgr_vt }, g_sctl = { g_sctl_vt }, g_ssv = { g_ssv_vt };
+
 static HRESULT STDMETHODCALLTYPE dv_activate(IMMDevice *t, REFIID iid, DWORD ctx, PROPVARIANT *params, void **pv)
 {
     BOOL cap = ((DEV *)t)->capture;
@@ -1068,7 +1124,8 @@ static HRESULT STDMETHODCALLTYPE dv_activate(IMMDevice *t, REFIID iid, DWORD ctx
     *pv = NULL;
     if (same_guid(iid, &kIID_IAudioClient)) return new_client(pv, cap ? F_CAPTURE : F_RENDER);
     if (same_guid(iid, &kIID_IAudioEndpointVolume)) { *pv = cap ? &g_epv_c : &g_epv_r; return S_OK; }
-    return E_NOINTERFACE;                                       /* IAudioClient2/3, IDeviceTopology, sessions ... */
+    if (same_guid(iid, &kIID_IAudioSessionManager) || same_guid(iid, &kIID_IAudioSessionManager2)) { *pv = &g_smgr; return S_OK; }   /* build 157 */
+    return E_NOINTERFACE;                                       /* IAudioClient2/3, IDeviceTopology ... */
 }
 static HRESULT STDMETHODCALLTYPE dv_props(IMMDevice *t, DWORD access, IPropertyStore **ps)
 {

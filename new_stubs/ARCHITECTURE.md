@@ -467,6 +467,19 @@ fmap.cs, d3dnet.cs + d3dp.c (Direct3D 9 from .NET vs a Windows 98 program).
 Results: WPFSTEP 13/14, WPF 4/5 (window with animation/binding, XAML, layout, fonts), XPS 3/4, CORE20 25/25, WCF 6/6.
 Open: WindowsCodecs (WIC) for RenderTargetBitmap/encoders; LocalPrintServer "parameter is incorrect"; WF.
 
+## Build 157 - audio session volume (VLC's volume slider)
+
+VLC 3.0.24 (default output "mmdevice" = WASAPI): the volume slider did nothing from 0 to 100 %, only above 100 % it got
+louder. VLC's log (--verbose=2): "mmdevice error: cannot activate session manager (error 0x80004002)". VLC sets 0-100 %
+only through the audio session's ISimpleAudioVolume (IAudioSessionManager::GetSimpleAudioVolume); above 100 % it adds
+its own software gain. audio/kexaudio.c had no session manager. Now IMMDevice::Activate answers IAudioSessionManager and
+IAudioSessionManager2 with the process's default session: IAudioSessionControl(2) (state active, empty names, no events
+sent) and the session's ISimpleAudioVolume; every render stream multiplies its samples by stream volume x session
+volume (mute from either). Measured with QEMU's wavcapture on a 440 Hz tone: 100 % RMS 8485, ten steps down RMS 1411
+(VLC's cubic taper), 0 % RMS 0. kextest 849/0.
+Open: VLC crashes while its Media menu is navigated (LIBQT_PLUGIN.DLL+1fca5a reads through a null pointer returned by
+the call at +1fca55); being investigated.
+
 ## Build 156 - SysLink for modern programs (.NET 4.0 setup's requirement dialog)
 
 The user's .NET 4.0 setup (MSXML 3 present) still ended after its splash screen. Their KEXCRASH_setup.LOG: the setup

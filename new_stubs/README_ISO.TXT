@@ -57,6 +57,9 @@ Explorer crash diagnosis (EXPLDBG) - independent of KernelEx-NG
   c) The log is appended after each crash. Run EXPLDBG.BAT again after each Windows start.
 
 Build history (most recent first)
+  Build 157 (2026-12-06): VLC's volume slider works. VLC (and other programs using Windows' modern audio) set the
+    volume through the "audio session", which KernelEx-NG's audio layer did not have, so 0-100 % sounded the same.
+
   Build 156 (2026-12-06): the .NET Framework 4.0 setup now tells you what is missing. When a requirement was not met,
     it ended right after its splash screen without a word, because its message window uses a "SysLink" control that
     Windows 98 does not have; KernelEx-NG now provides it to modern programs. Most common reason on Windows 98: the
