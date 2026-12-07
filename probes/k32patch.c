@@ -7,7 +7,10 @@
  * or the code address/layout (disappears)? The KERNEL32 bytes are checked first; the write is done in ring 0
  * (temporary IDT gate, like msrtool.c; Windows 9x runs ring 0 with CR0.WP clear). Stays resident (keeps the view).
  *   K32PATCH [variant]  0 = same sequence relocated; 1 = handle read into EDX before the call (no [esp+disp] load
- *                       after call/ret/pushes); 2 = mov eax,[esp+14h] + push eax; 3 = helper inlined (no call/ret)
+ *                       after call/ret/pushes); 2 = mov eax,[esp+14h] + push eax; 3 = helper inlined (no call/ret);
+ *                       9 = only the 16->32 entry's "push dword fs:[0]" (BFF719A3) -> mov eax,fs:[0]; push eax
+ *                           (on Zen 2 this HANGS the host core within seconds: watchdog MCE, host reset - 2 of 2)
+ *                       10 = the same push fs:[0] only relocated into the cave (jmp there and back)
  * Test machines only.
  */
 #define WIN32_LEAN_AND_MEAN
@@ -74,6 +77,25 @@ static int patch_site(DWORD site, BYTE *cave, FILE *f)
     return 1;
 }
 
+/* variant 9: KERNEL32 16->32 entry BFF719A3 "push dword fs:[0]" (64 ff 35 00 00 00 00, followed by 64 89 25 00 00 00 00)
+ * -> jmp cave; nop; nop. Cave: mov eax,fs:[0] ; push eax ; jmp BFF719AA. (EAX is a dead temporary there.) */
+static int patch_fs_push(BYTE *cave, FILE *f)
+{
+    static const BYTE want[14] = { 0x64, 0xff, 0x35, 0, 0, 0, 0, 0x64, 0x89, 0x25, 0, 0, 0, 0 };
+    DWORD site = 0xBFF719A3, i = 0; BYTE *p = (BYTE *)(ULONG_PTR)site, jmp[7];
+    if (memcmp(p, want, 14)) { fprintf(f, "site %08lx: unexpected bytes, not patched\n", site); return 0; }
+    if (g_variant == 10) { memcpy(cave, want, 7); i = 7; }        /* variant 10: the original push fs:[0], only relocated */
+    else {
+        cave[i++] = 0x64; cave[i++] = 0xa1; cave[i++] = 0; cave[i++] = 0; cave[i++] = 0; cave[i++] = 0;   /* mov eax,fs:[0] */
+        cave[i++] = 0x50;                                                                              /* push eax */
+    }
+    cave[i] = 0xE9; *(DWORD *)(cave + i + 1) = (site + 7) - ((DWORD)(ULONG_PTR)cave + i + 5); i += 5;   /* jmp BFF719AA */
+    jmp[0] = 0xE9; *(DWORD *)(jmp + 1) = (DWORD)(ULONG_PTR)cave - (site + 5); jmp[5] = 0x90; jmp[6] = 0x90;
+    if (!ring0_write(site, jmp, 7)) { fprintf(f, "site %08lx: ring-0 write failed\n", site); return 0; }
+    fprintf(f, "site %08lx patched (variant %d: %s): jmp %p\n", site, g_variant, g_variant == 10 ? "push fs:[0] relocated" : "push fs:[0] -> mov eax,fs:[0]; push eax", cave);
+    return 1;
+}
+
 int main(int argc, char **argv)
 {
     HANDLE m = CreateFileMappingA(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, 0x1000, "K32PATCH_CAVE_V1");
@@ -84,8 +106,11 @@ int main(int argc, char **argv)
     if (!f) f = stdout;
     if (!v || (DWORD)(ULONG_PTR)v < 0x80000000u) { fprintf(f, "no shared view (%p)\n", v); return 1; }
     memset(v, 0xCC, 0x1000);
-    patch_site(0xBFF92C03, v + 0x100 + align, f);   /* ResetEvent */
-    patch_site(0xBFF92B93, v + 0x200 + align, f);   /* SetEvent  */
+    if (g_variant == 9 || g_variant == 10) patch_fs_push(v + 0x300, f);
+    else {
+        patch_site(0xBFF92C03, v + 0x100 + align, f);   /* ResetEvent */
+        patch_site(0xBFF92B93, v + 0x200 + align, f);   /* SetEvent  */
+    }
     fclose(f);
     for (;;) Sleep(60000);
 }
