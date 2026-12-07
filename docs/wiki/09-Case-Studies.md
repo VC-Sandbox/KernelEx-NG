@@ -296,3 +296,15 @@ There were two causes, both found from the browser's own error console:
   3. A memory probe: 89 MB of 1 GB swap left.
 - **Cause.** Firefox's memory forced Windows 98 to page out, and paging went at about 130 KB/s through PIO.
 - **Fix (in progress).** VM settings, not KernelEx code: conservative swap use, more RAM, and possibly DMA.
+
+## Dragging a browser window smeared the desktop
+
+Basilisk and Mypal left copies of their window on the desktop when it was dragged; Notepad did not. Turning off the
+browser's off-main-thread compositor (a test setting only) made the smear go away, so the compositor thread was the
+trigger, yet a trace showed every one of its blits going to the right place, and a probe showed Windows invalidating
+and "repainting" the uncovered desktop within a millisecond. The trace held the answer: right after the compositor
+released its window DC, cairo restored its saved clip rectangle on that same handle. Windows 98 shares a handful of
+cached window DCs between all programs and does not reset their clipping when it hands one out, so the next painter -
+often Explorer drawing the desktop - painted through Basilisk's leftover clip while Windows counted the area as done.
+KernelEx-NG now ignores clip and origin changes a thread makes on a cache DC it has already released (build 165).
+
