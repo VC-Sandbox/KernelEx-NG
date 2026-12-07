@@ -185,6 +185,7 @@ static HHOOK fev_my_hook(int which)
  * (NT does), so a blit that lands between the move's copy of the window pixels and the new visible region leaves
  * stale pixels at the window's old edges - the "smearing" on Restore and drag. Such blits now wait for the move. */
 static volatile LONG g_mv_hwnd, g_mv_tick, g_mv_tid;
+static LONG g_gct_armed; static void gct_line(const char *what, DWORD a, DWORD b, DWORD c, DWORD d);   /* GdiCallTrace, below */
 static LRESULT CALLBACK fev_hook(int code, WPARAM wp, LPARAM lp)
 {
     typedef LRESULT (WINAPI *T_CNH)(HHOOK, int, WPARAM, LPARAM);
@@ -196,6 +197,11 @@ static LRESULT CALLBACK fev_hook(int code, WPARAM wp, LPARAM lp)
             InterlockedExchange(&g_mv_tick, (LONG)GetTickCount()); InterlockedExchange(&g_mv_tid, (LONG)GetCurrentThreadId());
             InterlockedExchange(&g_mv_hwnd, (LONG)c[3]);
         } else if (m == WM_WINDOWPOSCHANGED && (LONG)c[3] == g_mv_hwnd) InterlockedExchange(&g_mv_hwnd, 0);
+        if ((m == WM_WINDOWPOSCHANGING || m == WM_WINDOWPOSCHANGED) && c[0] && g_gct_armed > 0) {
+            const WINDOWPOS *p = (const WINDOWPOS *)(ULONG_PTR)c[0]; DWORD le = GetLastError();
+            gct_line(m == WM_WINDOWPOSCHANGING ? "gct MOVE CHANGING (hwnd, flags, x, y)" : "gct MOVE CHANGED (hwnd, flags, x, y)", c[3], p->flags, (DWORD)p->x, (DWORD)p->y);
+            SetLastError(le);
+        }
         if ((m == 0x0201 || m == 0x0202) && c[3]) {          /* build 115: a button message SENT to a window (the legacy child forwards to the frame) */
             static LONG ns2; DWORD le = GetLastError();
             if (InterlockedIncrement(&ns2) <= 300)
@@ -454,6 +460,242 @@ static void drw_note(const char *name, const DWORD *a, int nargs)
     }
 }
 
+/* build 164: KexNG "GdiFailTrace" (DWORD 1): drawing calls that FAILED -> KEXCRASH (first 600, 40 per function): the
+ * call, its first four arguments and GetLastError. Diagnostic only (Basilisk's cairo content path, html5test). */
+static LONG g_gft_on = -1, g_gft_n;
+static const struct { const char *n; DWORD fail; } g_gft[] = {
+    { "ExtTextOutW", 0 }, { "ExtTextOutA", 0 }, { "BitBlt", 0 }, { "StretchBlt", 0 }, { "StretchDIBits", 0 },
+    { "SetDIBitsToDevice", 0 }, { "PatBlt", 0 }, { "SelectClipRgn", 0 }, { "ExtSelectClipRgn", 0 }, { "IntersectClipRect", 0 },
+    { "ExcludeClipRect", 0 }, { "GetClipBox", 0 }, { "SaveDC", 0 }, { "RestoreDC", 0 }, { "SetWorldTransform", 0 },
+    { "ModifyWorldTransform", 0 }, { "GetWorldTransform", 0 }, { "SetGraphicsMode", 0 }, { "CreateDIBSection", 0 },
+    { "CreateCompatibleDC", 0 }, { "CreateCompatibleBitmap", 0 }, { "SelectObject", 0 }, { "ExtCreateRegion", 0 },
+    { "CreateRectRgn", 0 }, { "CombineRgn", 0 }, { "FillRgn", 0 }, { "FillRect", 0 }, { "Polygon", 0 }, { "PolyBezier", 0 },
+    { "GetGlyphOutlineW", GDI_ERROR }, { "GetGlyphIndicesW", GDI_ERROR }, { "GetFontData", GDI_ERROR }, { "SetViewportOrgEx", 0 },
+    { "SetWindowOrgEx", 0 }, { "OffsetViewportOrgEx", 0 }, { "GetDIBits", 0 }, { "SetDIBits", 0 }, { "GetTextMetricsW", 0 },
+    { "GetCharWidthI", 0 }, { "GetCharABCWidthsI", 0 }, { "CreateFontIndirectW", 0 }, { "SetTextAlign", GDI_ERROR },
+    { "SetTextColor", CLR_INVALID }, { "SetBkMode", 0 }, { "SetMapMode", 0 }, { "GetObjectW", 0 }, { "GetObjectA", 0 },
+};
+static LONG g_gft_cnt[sizeof(g_gft) / sizeof(g_gft[0])];
+static void gft_check(const char *name, const DWORD *args, int nargs, DWORD r)
+{
+    int i;
+    if (g_gft_on < 0) {
+        HKEY k; DWORD v = 0, n = sizeof(v);
+        if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\KexNG", 0, KEY_QUERY_VALUE, &k) == ERROR_SUCCESS) {
+            if (RegQueryValueExA(k, "GdiFailTrace", NULL, NULL, (BYTE *)&v, &n) != ERROR_SUCCESS) v = 0;
+            RegCloseKey(k);
+        }
+        g_gft_on = v == 1;
+    }
+    if (g_gft_on != 1) return;
+    for (i = 0; i < (int)(sizeof(g_gft) / sizeof(g_gft[0])); i++) if (!lstrcmpA(name, g_gft[i].n)) break;
+    if (i == (int)(sizeof(g_gft) / sizeof(g_gft[0])) || r != g_gft[i].fail) return;
+    if ((!lstrcmpA(name, "StretchDIBits") || !lstrcmpA(name, "SetDIBitsToDevice")) && nargs >= 9 && args[4] == 0) return;   /* 0 lines asked */
+    if (InterlockedIncrement(&g_gft_cnt[i]) > 40 || InterlockedIncrement(&g_gft_n) > 600) return;
+    {   DWORD le = GetLastError(); char t[96];
+        lstrcpyA(t, "gdifail: "); lstrcatA(t, name); lstrcatA(t, " failed (arg1, arg2, arg3, GetLastError)");
+        kex_crashnote(t, nargs > 0 && args ? args[0] : 0, nargs > 1 && args ? args[1] : 0, nargs > 2 && args ? args[2] : 0, le);
+        if (nargs > 3 && args) kex_crashnote("gdifail:   arg4..arg7", args[3], nargs > 4 ? args[4] : 0, nargs > 5 ? args[5] : 0, nargs > 6 ? args[6] : 0);
+        SetLastError(le);
+    }
+}
+
+/* build 164: KexNG "GdiCallTrace" (DWORD 1): while the file C:\GT.ON exists (looked for every 250 ms), every guarded
+ * GDI32/USER32 call -> C:\GCT_<pid>.LOG (first 300000): name, result, first six arguments; for clip-region calls the region's box and
+ * the DC's clip box afterwards. Diagnostic only (Basilisk content painting). */
+static LONG g_gct_on = -1, g_gct_n, g_gct_armed; static DWORD g_gct_tick; static volatile DWORD g_gct_dcw[8][2];
+static HANDLE g_gct_f = INVALID_HANDLE_VALUE; static volatile LONG g_gct_lk;
+static void gct_put(char *b, int *l, const char *s) { while (*s && *l < 250) b[(*l)++] = *s++; }
+static void gct_hex(char *b, int *l, DWORD v) { int i; for (i = 28; i >= 0; i -= 4) b[(*l)++] = "0123456789abcdef"[(v >> i) & 15]; }
+static void gct_line(const char *what, DWORD a, DWORD b, DWORD c, DWORD d)   /* own file: KEXCRASH stops at 1200 notes */
+{
+    char t[320]; int l = 0; DWORD w;
+    if (g_gct_f == INVALID_HANDLE_VALUE) {
+        char fn[40]; int k = 0; lstrcpyA(fn, "C:\\GCT_"); k = lstrlenA(fn); gct_hex(fn, &k, GetCurrentProcessId()); fn[k] = 0; lstrcatA(fn, ".LOG");
+        g_gct_f = CreateFileA(fn, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_ALWAYS, 0, NULL);
+        if (g_gct_f == INVALID_HANDLE_VALUE) return;
+        SetFilePointer(g_gct_f, 0, NULL, FILE_END);
+    }
+    gct_hex(t, &l, GetTickCount()); t[l++] = ' '; gct_hex(t, &l, GetCurrentThreadId()); t[l++] = ' ';
+    gct_put(t, &l, what); t[l++] = ' '; gct_hex(t, &l, a); t[l++] = ' '; gct_hex(t, &l, b); t[l++] = ' '; gct_hex(t, &l, c); t[l++] = ' '; gct_hex(t, &l, d);
+    t[l++] = '\r'; t[l++] = '\n';
+    while (InterlockedExchange(&g_gct_lk, 1)) Sleep(0);
+    WriteFile(g_gct_f, t, (DWORD)l, &w, NULL);
+    InterlockedExchange(&g_gct_lk, 0);
+}
+/* GdiCallTrace=1 also dumps, for a BitBlt between DIB sections, the source and (after the call) the destination
+ * bitmap as C:\GCTD\<seq>S.BMP / <seq>D.BMP (first 120 dumps; the folder must exist) */
+static LONG g_gct_dumps;
+static void gct_dump(HDC dc, DWORD seq, char tag)
+{
+    typedef HGDIOBJ (WINAPI *T_GCO)(HDC, UINT); typedef int (WINAPI *T_GOA)(HGDIOBJ, int, LPVOID); typedef DWORD (WINAPI *T_GOT)(HGDIOBJ);
+    static T_GCO gco; static T_GOA goa; static T_GOT got; DIBSECTION ds; HGDIOBJ b; char fn[40]; int k; HANDLE f; DWORD w, sz, stride;
+    BITMAPFILEHEADER fh; BITMAPINFOHEADER ih;
+    if (!gco) { gco = (T_GCO)(void *)kex_sysproc("GDI32.DLL", "GetCurrentObject"); goa = (T_GOA)(void *)kex_sysproc("GDI32.DLL", "GetObjectA");
+                got = (T_GOT)(void *)kex_sysproc("GDI32.DLL", "GetObjectType"); }
+    if (!gco || !goa || !got || got(dc) != OBJ_MEMDC) return;
+    b = gco(dc, OBJ_BITMAP); memset(&ds, 0, sizeof(ds));
+    if (!b || goa(b, sizeof(ds), &ds) != sizeof(ds) || !ds.dsBm.bmBits || ds.dsBm.bmBitsPixel != 32) return;
+    stride = (DWORD)ds.dsBm.bmWidthBytes; sz = stride * (DWORD)ds.dsBm.bmHeight;
+    if (IsBadReadPtr(ds.dsBm.bmBits, sz) || InterlockedIncrement(&g_gct_dumps) > 120) return;
+    lstrcpyA(fn, "C:\\GCTD\\"); k = lstrlenA(fn); gct_hex(fn, &k, seq); fn[k++] = tag; fn[k] = 0; lstrcatA(fn, ".BMP");
+    f = CreateFileA(fn, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL); if (f == INVALID_HANDLE_VALUE) return;
+    memset(&fh, 0, sizeof(fh)); memset(&ih, 0, sizeof(ih));
+    fh.bfType = 0x4D42; fh.bfOffBits = sizeof(fh) + sizeof(ih); fh.bfSize = fh.bfOffBits + sz;
+    ih.biSize = sizeof(ih); ih.biWidth = ds.dsBm.bmWidth; ih.biPlanes = 1; ih.biBitCount = 32; ih.biCompression = BI_RGB;
+    ih.biHeight = ds.dsBmih.biHeight < 0 ? -ds.dsBm.bmHeight : ds.dsBm.bmHeight;   /* same row order as the DIB */
+    WriteFile(f, &fh, sizeof(fh), &w, NULL); WriteFile(f, &ih, sizeof(ih), &w, NULL); WriteFile(f, ds.dsBm.bmBits, sz, &w, NULL);
+    CloseHandle(f);
+}
+static void gct_note(const char *name, const DWORD *a, int nargs, DWORD r, DWORD caller)
+{
+    typedef int (WINAPI *T_GRB)(HRGN, LPRECT); typedef int (WINAPI *T_GCB)(HDC, LPRECT);
+    static T_GRB grb; static T_GCB gcb; char t[160]; int i;
+    if (g_gct_on < 0) {
+        HKEY k; DWORD v = 0, n = sizeof(v);
+        if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\KexNG", 0, KEY_QUERY_VALUE, &k) == ERROR_SUCCESS) {
+            if (RegQueryValueExA(k, "GdiCallTrace", NULL, NULL, (BYTE *)&v, &n) != ERROR_SUCCESS) v = 0;
+            RegCloseKey(k);
+        }
+        g_gct_on = v == 1;
+    }
+    if (g_gct_on != 1) return;
+    if (GetTickCount() - g_gct_tick > 250) { g_gct_tick = GetTickCount(); g_gct_armed = GetFileAttributesA("C:\\GT.ON") != INVALID_FILE_ATTRIBUTES; }
+    if (!g_gct_armed || InterlockedIncrement(&g_gct_n) > 300000) return;
+    if (!grb) { grb = (T_GRB)(void *)kex_sysproc("GDI32.DLL", "GetRgnBox"); gcb = (T_GCB)(void *)kex_sysproc("GDI32.DLL", "GetClipBox"); }
+    lstrcpyA(t, "gct "); lstrcatA(t, name); lstrcatA(t, " = (r, a1, a2, a3)");
+    gct_line(t, r, nargs > 0 && a ? a[0] : 0, nargs > 1 && a ? a[1] : 0, nargs > 2 && a ? a[2] : 0);
+    if (nargs > 3 && a) gct_line("gct   a4..a7", a[3], nargs > 4 ? a[4] : 0, nargs > 5 ? a[5] : 0, nargs > 6 ? a[6] : 0);
+    if (nargs > 7 && a) gct_line("gct   a8..a11 / caller", a[7], nargs > 8 ? a[8] : 0, nargs > 9 ? a[9] : 0, caller);
+    {   unsigned short cw = 0; static unsigned short last_cw[8]; static DWORD last_tid[8]; int i, slot = -1;   /* per thread, 8 threads */
+        __asm__ __volatile__("fnstcw %0" : "=m"(cw));
+        for (i = 0; i < 8 && slot < 0; i++) if (last_tid[i] == GetCurrentThreadId()) slot = i;
+        for (i = 0; i < 8 && slot < 0; i++) if (!last_tid[i]) { slot = i; last_tid[i] = GetCurrentThreadId(); last_cw[i] = 0xFFFF; }
+        if (slot >= 0 && last_cw[slot] != cw) { gct_line("gct   FPU control word changed (thread, old, new, caller)", GetCurrentThreadId(), last_cw[slot], cw, caller); last_cw[slot] = cw; }
+    }
+    if (a && nargs == 3 && !lstrcmpA(name, "FillRect")) {
+        const RECT *pr = (const RECT *)(ULONG_PTR)a[1];
+        if (pr && !IsBadReadPtr(pr, sizeof(RECT))) gct_line("gct   FillRect rect l t r b", (DWORD)pr->left, (DWORD)pr->top, (DWORD)pr->right, (DWORD)pr->bottom);
+    }
+    if (a && nargs == 3 && !lstrcmpA(name, "ExtCreateRegion")) {
+        const RGNDATA *d = (const RGNDATA *)(ULONG_PTR)a[2]; DWORD k;
+        if (d && !IsBadReadPtr(d, sizeof(RGNDATAHEADER)) && d->rdh.nCount < 64 && !IsBadReadPtr(d, sizeof(RGNDATAHEADER) + d->rdh.nCount * sizeof(RECT)))
+            for (k = 0; k < d->rdh.nCount; k++) { const RECT *q = (const RECT *)d->Buffer + k; gct_line("gct   region rect l t r b", (DWORD)q->left, (DWORD)q->top, (DWORD)q->right, (DWORD)q->bottom); }
+    }
+    if (a && nargs == 1 && !lstrcmpA(name, "GetDC") && r) {   /* remember which window a GetDC DC belongs to (8 slots) */
+        static LONG k; LONG j = InterlockedIncrement(&k) & 7; g_gct_dcw[j][0] = r; g_gct_dcw[j][1] = a[0];
+    }
+    if (a && ((nargs == 9 && !lstrcmpA(name, "BitBlt")) || (nargs == 13 && !lstrcmpA(name, "StretchDIBits")))) {   /* window DC: its origin vs the window now */
+        typedef HWND (WINAPI *T_WFDC)(HDC); typedef BOOL (WINAPI *T_GDO)(HDC, LPPOINT); typedef BOOL (WINAPI *T_C2S)(HWND, LPPOINT);
+        typedef BOOL (WINAPI *T_GWR)(HWND, LPRECT);
+        static T_WFDC wfdc; static T_GDO gdo; static T_C2S c2s; static T_GWR gwr; HWND w = NULL; POINT o = { 0, 0 }, c = { 0, 0 }; RECT cb, wr; int j;
+        if (!wfdc) { wfdc = (T_WFDC)(void *)kex_sysproc("USER32.DLL", "WindowFromDC"); gdo = (T_GDO)(void *)kex_sysproc("GDI32.DLL", "GetDCOrgEx");
+                     c2s = (T_C2S)(void *)kex_sysproc("USER32.DLL", "ClientToScreen"); gwr = (T_GWR)(void *)kex_sysproc("USER32.DLL", "GetWindowRect"); }
+        for (j = 0; j < 8; j++) if (g_gct_dcw[j][0] == a[0]) w = (HWND)(ULONG_PTR)g_gct_dcw[j][1];
+        if (w && wfdc && gdo && c2s && gwr && gcb) {
+            HWND f = wfdc((HDC)(ULONG_PTR)a[0]); gdo((HDC)(ULONG_PTR)a[0], &o); c2s(w, &c); gcb((HDC)(ULONG_PTR)a[0], &cb); gwr(w, &wr);
+            gct_line(o.x == c.x && o.y == c.y ? "gct   wdc origin x|y<<16 = client origin; WindowFromDC, hwnd" : "gct   wdc origin x|y<<16 STALE vs client origin x|y<<16; WindowFromDC, hwnd",
+                     (DWORD)(o.x & 0xFFFF) | ((DWORD)o.y << 16), (DWORD)(c.x & 0xFFFF) | ((DWORD)c.y << 16), (DWORD)(ULONG_PTR)f, (DWORD)(ULONG_PTR)w);
+            gct_line("gct   wdc clip box l t r b", (DWORD)cb.left, (DWORD)cb.top, (DWORD)cb.right, (DWORD)cb.bottom);
+            gct_line("gct   wdc window rect l t r b", (DWORD)wr.left, (DWORD)wr.top, (DWORD)wr.right, (DWORD)wr.bottom);
+        }
+    }
+    if (a && nargs == 9 && !lstrcmpA(name, "BitBlt")) {
+        DWORD seq = (DWORD)g_gct_n; gct_line("gct   dump seq", seq, 0, 0, 0);
+        gct_dump((HDC)(ULONG_PTR)a[5], seq, 'S'); gct_dump((HDC)(ULONG_PTR)a[0], seq, 'D');
+    }
+    if (a && grb && gcb && (!lstrcmpA(name, "SelectClipRgn") || !lstrcmpA(name, "ExtSelectClipRgn") || !lstrcmpA(name, "ExtCreateRegion") ||
+                            !lstrcmpA(name, "CombineRgn") || !lstrcmpA(name, "IntersectClipRect") || !lstrcmpA(name, "GetClipBox") ||
+                            !lstrcmpA(name, "RestoreDC") || !lstrcmpA(name, "SetViewportOrgEx") || !lstrcmpA(name, "SetWindowOrgEx"))) {
+        RECT rb = { 0, 0, 0, 0 }, cb = { 0, 0, 0, 0 }; int k1 = 0, k2;
+        HRGN h = !lstrcmpA(name, "ExtCreateRegion") ? (HRGN)(ULONG_PTR)r : !lstrcmpA(name, "CombineRgn") ? (HRGN)(ULONG_PTR)a[0] :
+                 (!lstrcmpA(name, "SelectClipRgn") || !lstrcmpA(name, "ExtSelectClipRgn")) ? (HRGN)(ULONG_PTR)a[1] : NULL;
+        HDC dc = (!lstrcmpA(name, "ExtCreateRegion") || !lstrcmpA(name, "CombineRgn")) ? NULL : (HDC)(ULONG_PTR)a[0];
+        if (h) k1 = grb(h, &rb);
+        k2 = dc ? gcb(dc, &cb) : 0;
+        gct_line("gct   region box l|t<<16 r|b<<16 kind, clip box l|t<<16 r|b<<16 kind",
+                      (DWORD)(rb.left & 0xFFFF) | ((DWORD)rb.top << 16), (DWORD)(rb.right & 0xFFFF) | ((DWORD)rb.bottom << 16) , (DWORD)k1 | ((DWORD)k2 << 8),
+                      dc ? ((DWORD)(cb.left & 0xFFFF) | ((DWORD)cb.top << 16)) ^ 0 : 0);
+        if (dc) gct_line("gct   clip box r|b<<16", (DWORD)(cb.right & 0xFFFF) | ((DWORD)cb.bottom << 16), 0, 0, 0);
+    }
+    (void)i;
+}
+
+/* build 164: 16-bit coordinate clamp (see guarded_at) */
+static int r16_out(int v) { return v > 32767 || v < -32767; }
+static int r16(int v) { return v > 32767 ? 32767 : v < -32767 ? -32767 : v; }
+/* 1 = 4 ints at args[0], 2 = 4 ints at args[1], 3 = RECT * at args[0], 4 = RECT * at args[1], 5 = ExtCreateRegion */
+static int rect16_kind(const char *name, int nargs)
+{
+    switch (name[0]) {
+    case 'C': if (nargs == 4 && !lstrcmpA(name, "CreateRectRgn")) return 1;
+              if (nargs == 1 && !lstrcmpA(name, "CreateRectRgnIndirect")) return 3; break;
+    case 'S': if (nargs == 5 && !lstrcmpA(name, "SetRectRgn")) return 2; break;
+    case 'I': if (nargs == 5 && !lstrcmpA(name, "IntersectClipRect")) return 2; break;
+    case 'E': if (nargs == 5 && !lstrcmpA(name, "ExcludeClipRect")) return 2;
+              if (nargs == 3 && !lstrcmpA(name, "ExtCreateRegion")) return 5; break;
+    case 'F': if (nargs == 3 && !lstrcmpA(name, "FillRect")) return 4; break;
+    }
+    return 0;
+}
+
+/* build 165: a cache DC used after ReleaseDC. Windows 98 has a handful of cached window DCs shared by every program
+ * and does not reset a cached DC's clipping when it hands it out again (NT resets the DC state). Cairo (Basilisk / Mypal
+ * compositor thread: WinCompositorWidget::EndRemoteDrawing releases the window DC, then cairo_surface_finish restores
+ * the "initial clip" on the same handle: SelectClipRgn(NULL) + IntersectClipRect(saved clip box), GdiCallTrace
+ * measured) changes the clip of a DC that the next user already owns or will get: Explorer painting the desktop, the
+ * program's own BeginPaint. Their paint is clipped away while Windows counts the area as painted - stale copies of the
+ * window stay on the desktop after a move ("smearing"), parts of the window are never repainted. With off-main-thread
+ * compositing switched off (no release-then-restore) the same drags stay clean. A thread's clip / origin / mode
+ * changes on a cache DC it released are ignored until that handle is handed out again through GetDC, GetDCEx,
+ * GetWindowDC or BeginPaint; CS_OWNDC / CS_CLASSDC windows keep their DC and are not affected. */
+static volatile DWORD g_rel[16][2];   /* released cache DC, releasing thread */
+static volatile LONG g_rel_n;
+static int rel_state_call(const char *n)
+{
+    static const char *const l[] = { "SelectClipRgn", "ExtSelectClipRgn", "IntersectClipRect", "ExcludeClipRect", "OffsetClipRgn",
+        "SetViewportOrgEx", "SetWindowOrgEx", "SetGraphicsMode", "SetMapMode", "RestoreDC", "SetWorldTransform", "ModifyWorldTransform", 0 };
+    int i; for (i = 0; l[i]; i++) if (!lstrcmpA(n, l[i])) return i + 1;
+    return 0;
+}
+static void rel_forget(DWORD dc) { int i; for (i = 0; i < 16; i++) if (g_rel[i][0] == dc) { g_rel[i][0] = 0; g_rel[i][1] = 0; } }
+static void rel_after(const char *name, int nargs, const DWORD *args, DWORD r)
+{
+    if (!args) return;
+    if (r && ((nargs == 1 && !lstrcmpA(name, "GetDC")) || (nargs == 1 && !lstrcmpA(name, "GetWindowDC")) ||
+              (nargs == 3 && !lstrcmpA(name, "GetDCEx")) || (nargs == 2 && !lstrcmpA(name, "BeginPaint")))) { rel_forget(r); return; }
+    if (r && nargs == 2 && args[1] && !lstrcmpA(name, "ReleaseDC")) {
+        typedef DWORD (WINAPI *T_GCL)(HWND, int); static T_GCL gcl; LONG j;
+        if (!gcl) gcl = (T_GCL)(void *)kex_sysproc("USER32.DLL", "GetClassLongA");
+        if (args[0] && (!gcl || (gcl((HWND)(ULONG_PTR)args[0], GCL_STYLE) & (CS_OWNDC | CS_CLASSDC)))) return;
+        rel_forget(args[1]);
+        j = InterlockedIncrement(&g_rel_n) & 15; g_rel[j][1] = GetCurrentThreadId(); g_rel[j][0] = args[1];
+    }
+}
+static int rel_skip(const char *name, int nargs, const DWORD *args, DWORD *r)
+{
+    int i, k; DWORD t = GetCurrentThreadId(); static LONG on = -1;
+    if (!args || nargs < 1 || !g_rel_n || !(k = rel_state_call(name))) return 0;
+    if (on < 0) {                                             /* KexNG "CacheDcGuard" = 0 switches this off (A/B tests) */
+        HKEY hk; DWORD v = 1, n = sizeof(v);
+        if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\KexNG", 0, KEY_QUERY_VALUE, &hk) == ERROR_SUCCESS) {
+            if (RegQueryValueExA(hk, "CacheDcGuard", NULL, NULL, (BYTE *)&v, &n) != ERROR_SUCCESS) v = 1;
+            RegCloseKey(hk);
+        }
+        on = v != 0;
+    }
+    if (!on) return 0;
+    for (i = 0; i < 16; i++) if (g_rel[i][0] == args[0] && g_rel[i][1] == t) break;
+    if (i == 16) return 0;
+    { static LONG nn; if (InterlockedIncrement(&nn) <= 6) {
+        char m[96]; lstrcpyA(m, "gdi: "); lstrcatA(m, name); lstrcatA(m, " on a cache DC after ReleaseDC ignored (DC, a2, a3, thread)");
+        kex_crashnote(m, args[0], nargs > 1 ? args[1] : 0, nargs > 2 ? args[2] : 0, t); } }
+    if ((k == 6 || k == 7) && nargs == 4 && args[3] && !IsBadWritePtr((void *)(ULONG_PTR)args[3], sizeof(POINT))) {
+        ((POINT *)(ULONG_PTR)args[3])->x = 0; ((POINT *)(ULONG_PTR)args[3])->y = 0; }
+    *r = k <= 5 ? SIMPLEREGION : (k == 8 ? GM_COMPATIBLE : (k == 9 ? MM_TEXT : (k >= 11 ? 0 : 1)));
+    return 1;
+}
+
 static DWORD guarded_at(const char *dll, const char *name, FARPROC *cache, int nargs, const DWORD *args, DWORD caller)
 {
     GSAVE s; DWORD r; FARPROC fn = *cache;
@@ -469,6 +711,7 @@ static DWORD guarded_at(const char *dll, const char *name, FARPROC *cache, int n
         }
         SetLastError(le);
     }
+    if (rel_skip(name, nargs, args, &r)) return r;                /* build 165: cache DC after ReleaseDC */
     if (g_pos_on == 1 && args && nargs >= 1 && (!lstrcmpA(name, "BitBlt") || !lstrcmpA(name, "StretchDIBits") || !lstrcmpA(name, "SetDIBitsToDevice")))
         pos_check_dc(name, (HDC)(ULONG_PTR)args[0]);              /* build 132: WinPosTrace */
     { extern volatile LONG kex_glass_pending; void kex_glass_apply_pending(void); if (kex_glass_pending) kex_glass_apply_pending(); }   /* layered_ext.c (build 51) */
@@ -507,6 +750,54 @@ static DWORD guarded_at(const char *dll, const char *name, FARPROC *cache, int n
         !lstrcmpA(name, "StretchDIBits") || !lstrcmpA(name, "SetDIBitsToDevice"))) { DWORD le = GetLastError(); drw_note(name, args, nargs); SetLastError(le); }
     if (g_txt_on < 0) txt_init();
     if (g_txt_on == 1 && args && name[0] == 'E') txt_before(name, args, nargs);   /* build 132: TextTrace */
+    /* build 164: Windows 98 keeps region / rectangle coordinates as 16-bit values and wraps anything outside
+     * -32768..32767 without failing (probe rgnbig.c: a clip rect with bottom 32768 or top -40000 -> empty region, bottom
+     * 65686 -> 150, x 40000 -> -25536); NT keeps 32 bits. Cairo (Basilisk / Pale Moon content painting) builds clip
+     * regions from page-sized rects it does not cut to the surface -> on long pages elements vanished, were cut off at
+     * straight edges or landed at wrapped positions. The coordinates are clamped to +-32767 in a copy: the same result as
+     * NT on every surface Windows 98 can have (all smaller than 32767 pixels). */
+    if (args && nargs >= 1 && name[0] != 'G' && (rect16_kind(name, nargs) > 0)) {
+        int kind = rect16_kind(name, nargs); DWORD a2[8]; RECT rc; char *copy = NULL; int need = 0, i;
+        DWORD le = GetLastError();
+        memcpy(a2, args, (nargs > 8 ? 8 : nargs) * sizeof(DWORD));
+        if (kind == 1 || kind == 2) {                     /* 4 ints at args[0..3] / args[1..4] */
+            int o = kind == 1 ? 0 : 1;
+            for (i = 0; i < 4; i++) if (r16_out((int)args[o + i])) { a2[o + i] = (DWORD)r16((int)args[o + i]); need = 1; }
+        } else if (kind == 3 || kind == 4) {              /* RECT * at args[0] (CreateRectRgnIndirect) / args[1] (FillRect) */
+            const RECT *pr = (const RECT *)(ULONG_PTR)args[kind == 3 ? 0 : 1];
+            if (pr && !IsBadReadPtr(pr, sizeof(RECT)) && (r16_out(pr->left) || r16_out(pr->top) || r16_out(pr->right) || r16_out(pr->bottom))) {
+                rc.left = r16(pr->left); rc.top = r16(pr->top); rc.right = r16(pr->right); rc.bottom = r16(pr->bottom);
+                a2[kind == 3 ? 0 : 1] = (DWORD)(ULONG_PTR)&rc; need = 1;
+            }
+        } else if (kind == 5) {                           /* ExtCreateRegion(xform, size, RGNDATA *) */
+            const RGNDATA *d = (const RGNDATA *)(ULONG_PTR)args[2]; DWORD sz = args[1];
+            if (d && sz >= sizeof(RGNDATAHEADER) && sz < 0x1000000 && !IsBadReadPtr(d, sz) && d->rdh.iType == RDH_RECTANGLES &&
+                sizeof(RGNDATAHEADER) + (DWORD)d->rdh.nCount * sizeof(RECT) <= sz) {
+                const RECT *rs = (const RECT *)d->Buffer; DWORD k;
+                for (k = 0; k < d->rdh.nCount && !need; k++) need = r16_out(rs[k].left) || r16_out(rs[k].top) || r16_out(rs[k].right) || r16_out(rs[k].bottom);
+                need = need || r16_out(d->rdh.rcBound.left) || r16_out(d->rdh.rcBound.top) || r16_out(d->rdh.rcBound.right) || r16_out(d->rdh.rcBound.bottom);
+                if (need && (copy = (char *)HeapAlloc(GetProcessHeap(), 0, sz)) != NULL) {
+                    RGNDATA *c = (RGNDATA *)copy; RECT *cr = (RECT *)c->Buffer; memcpy(copy, d, sz);
+                    for (k = 0; k < c->rdh.nCount; k++) { cr[k].left = r16(cr[k].left); cr[k].top = r16(cr[k].top); cr[k].right = r16(cr[k].right); cr[k].bottom = r16(cr[k].bottom); }
+                    c->rdh.rcBound.left = r16(c->rdh.rcBound.left); c->rdh.rcBound.top = r16(c->rdh.rcBound.top);
+                    c->rdh.rcBound.right = r16(c->rdh.rcBound.right); c->rdh.rcBound.bottom = r16(c->rdh.rcBound.bottom);
+                    a2[2] = (DWORD)(ULONG_PTR)copy;
+                } else need = 0;
+            }
+        }
+        if (need) {
+            static LONG nn;
+            if (InterlockedIncrement(&nn) <= 8) {
+                char t[96]; lstrcpyA(t, "gdi 16-bit: coordinates clamped to +-32767 for "); lstrcatA(t, name); lstrcatA(t, " (a1..a4)");
+                kex_crashnote(t, args[0], nargs > 1 ? args[1] : 0, nargs > 2 ? args[2] : 0, nargs > 3 ? args[3] : 0);
+            }
+            SetLastError(le);
+            r = guarded_at(dll, name, cache, nargs, a2, caller);
+            if (copy) { le = GetLastError(); HeapFree(GetProcessHeap(), 0, copy); SetLastError(le); }
+            return r;
+        }
+        SetLastError(le);
+    }
     /* build 132: ETO_PDY (0x2000, Windows 2000+): lpDx holds an x AND a y advance per glyph. Windows 98 does not know
      * the flag and reads the pairs as x advances - every second glyph got the y value (0) as its advance: Basilisk /
      * Pale Moon drew "7 0 5 0 4 0 ..." -> tab titles in pieces ("Restore   S"), labels without their last character
@@ -564,6 +855,9 @@ static DWORD guarded_at(const char *dll, const char *name, FARPROC *cache, int n
         r = guard_call((void *)fn, nargs, args, &s);
         kex_prof_call(name, __rdtsc() - t0);
     } else r = guard_call((void *)fn, nargs, args, &s);
+    if (args && (name[0] == 'R' || name[0] == 'G' || name[0] == 'B')) rel_after(name, nargs, args, r);   /* build 165 */
+    if (g_gft_on) gft_check(name, args, nargs, r);   /* build 164: GdiFailTrace */
+    if (g_gct_on) { DWORD le = GetLastError(); gct_note(name, args, nargs, r, caller); SetLastError(le); }   /* build 164: GdiCallTrace */
     if (g_txt_on == 1 && args && name[0] == 'G' && name[1] == 'e' && name[3] == 'T') { DWORD le = GetLastError(); txt_after(name, args, nargs, r); SetLastError(le); }
     if (s.seh2 != s.seh) {
         static LONG n3; DWORD le = GetLastError();
