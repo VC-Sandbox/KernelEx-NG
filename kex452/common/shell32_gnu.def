@@ -1,6 +1,0 @@
-; shell32_gnu.def - clang port: SHELL32 entries imported by ordinal (VC6 shell32.lib mapped them).
-; SHGetSpecialFolderPath = ordinal 175 - the only form the Windows 95 shell has (see kexbasen/shell32/SHGetSpecialFolder.c).
-; Listed before -lshell32, so these symbols win. Built with llvm-dlltool -k.
-LIBRARY SHELL32.dll
-EXPORTS
-    SHGetSpecialFolderPath@16 @175 NONAME

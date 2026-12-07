@@ -1,7 +1,0 @@
-; cryptui_gnu.def - clang port: import library for the three cryptui.dll functions kexbasen calls
-; (llvm-mingw ships no libcryptui.a). Built with llvm-dlltool -k.
-LIBRARY cryptui.dll
-EXPORTS
-    CryptUIDlgViewCertificateW@8
-    CryptUIDlgViewCTLW@4
-    CryptUIDlgViewCRLW@4

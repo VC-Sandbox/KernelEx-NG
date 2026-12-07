@@ -1,6 +1,0 @@
-REGEDIT4
-
-; Windows 95 only, optional: SSE95.VXD gives programs SSE (see sse95/sse95.c). Remove the key to turn it off.
-[HKEY_LOCAL_MACHINE\System\CurrentControlSet\Services\VxD\SSE95]
-"StaticVxD"="C:\\WINDOWS\\KERNELEX\\SSE95.VXD"
-

@@ -28,6 +28,3 @@ PROGRESS_*.md
 CLAUDE.md
 probes/*.COM
 
-# clang build output of the KernelEx 4.5.2 port
-kex452/out*/
-kex452/vxd/*.err

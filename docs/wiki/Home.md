@@ -23,7 +23,7 @@ compatibility layer like this yourself, these pages should show you the road, in
 9. [Case studies](09-Case-Studies.md): real bugs, start to finish, showing how each cause was proven.
 10. [Status and limitations](10-Status-and-Limitations.md): what works, what does not, and what never can.
 11. [Doing this yourself](11-Doing-It-Yourself.md): the method, condensed.
-12. [Windows 95 port](12-Windows-95-Port.md): KernelEx 4.5.2 on Windows 95 (branch `win95-port`, in progress).
+12. [Windows 95 port](12-Windows-95-Port.md): KernelEx 4.5.2 on Windows 95 ([KernelEx-95](https://github.com/VC-Sandbox/KernelEx-95)); KernelEx-NG on 95 next (branch `win95-port`).
 
 ## The idea in one paragraph
 
