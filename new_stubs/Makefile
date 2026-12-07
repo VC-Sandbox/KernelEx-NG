@@ -212,6 +212,10 @@ $(B)/synctst.exe: tests/synctst.c | $(B)
 $(B)/xsendtst.exe: tests/xsendtst.c | $(B)
 	$(CC) $(EXE_FLAGS) -o $@ $< -lkernel32 -luser32
 
+# Segment-limit enforcement check (real CPU vs emulator), Zen 2 crash hunt.
+$(B)/segtst.exe: tests/segtst.c | $(B)
+	$(CC) $(EXE_FLAGS) -o $@ $< -lkernel32
+
 # Thread dump on request: KEXDUMP -> KEXHANG_<program>.LOG (hang_ext.c).
 $(B)/kexdump.exe: tests/kexdump.c | $(B)
 	$(CC) $(EXE_FLAGS) -o $@ $< -lkernel32
