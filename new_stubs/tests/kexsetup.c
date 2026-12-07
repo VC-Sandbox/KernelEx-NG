@@ -405,7 +405,13 @@ static const char *g_gecko_exes[] = { "*\\MYPAL.EXE", "*\\PALEMOON.EXE", "*\\BAS
  *   *\SETUPENGINE.DLL = WINXPSP3 (build 124) pinned every version of the setup engine to XP SP3, also .NET 4.8's, whose
  *   Setup.exe then said "not supported on this OS". The setups that load it have rules of their own (DOTNETFX40*.EXE,
  *   VCREDIST_X86.EXE, NDP48*.EXE) and their Setup.exe follows the program that started it. */
-static const char *const g_retired[][2] = { { "*\\SETUPENGINE.DLL", "WINXPSP3" } };
+/* build 160: also *\SETUPENGINE.DLL = WINXP, the value the first build-124 version wrote (default_profile's WINXP) -
+ *   measured on a user's machine (kexsetup.log "rule *\SETUPENGINE.DLL = WINXP (kept)", the name in KexNG\ExeRules):
+ *   SetupEngine.dll then reported Windows XP SP2 to the .NET 4.0 setup (Setup_*.html "Service Pack 2" under an XP SP3
+ *   program rule), whose WICNotFound_x86 blocker applies to SP0-SP2 and reads %windir%\system32\windowscodecs.dll -
+ *   "You must install the 32-bit Windows Imaging Component" with WIC installed. Removed only when it is in ExeRules
+ *   (written by this setup; the KernelEx tab writes exact paths, never this wildcard). */
+static const char *const g_retired[][2] = { { "*\\SETUPENGINE.DLL", "WINXPSP3" }, { "*\\SETUPENGINE.DLL", "WINXP" } };
 /* build 126: Visual C++ 2015-2022 (14.44: bundle condition "VersionNT >= v6.1") needs Windows 7; it then also
  * needs the Universal CRT (SYSTEM\ucrtbase.dll, else it runs wusa.exe for KB2999226, which Windows 98 cannot). */
 /* build 131: Visual C++ v14 14.50+ ("2017-present", 14.52.37029) has the bundle condition "VersionNT >= v6.3"
@@ -491,7 +497,8 @@ static void xul_rule(BOOL add)
                 RegDeleteValueA(k, g_retired[i][0]);
                 memmove(at, at + lstrlenA(g_retired[i][0]) + 1, strlen(at + lstrlenA(g_retired[i][0]) + 1) + 1);
                 LOG("  default rule %s (%s) removed: no longer needed\n", g_retired[i][0], cur);
-            } else LOG("  rule %s = %s (kept)\n", g_retired[i][0], cur);
+            } else if (i + 1 == (int)(sizeof(g_retired) / sizeof(g_retired[0])) || lstrcmpA(g_retired[i + 1][0], g_retired[i][0]))
+                LOG("  rule %s = %s (kept)\n", g_retired[i][0], cur);   /* build 160: after the last entry for this name */
         }
         RegSetValueExA(ng, "ExeRules", 0, REG_SZ, (BYTE *)added, lstrlenA(added) + 1);
         {   /* build 131: KernelEx 4.5's own settings.reg has "*\FIREFOX SETUP *.EXE" = WINXP (for Firefox 3-4 setups).

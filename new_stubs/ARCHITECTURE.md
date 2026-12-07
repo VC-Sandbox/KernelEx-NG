@@ -467,6 +467,20 @@ fmap.cs, d3dnet.cs + d3dp.c (Direct3D 9 from .NET vs a Windows 98 program).
 Results: WPFSTEP 13/14, WPF 4/5 (window with animation/binding, XAML, layout, fonts), XPS 3/4, CORE20 25/25, WCF 6/6.
 Open: WindowsCodecs (WIC) for RenderTargetBitmap/encoders; LocalPrintServer "parameter is incorrect"; WF.
 
+## Build 160 - stale *\SETUPENGINE.DLL = WINXP rule removed (.NET 4.0 "WIC missing")
+
+Read from the user's own disk image (read-only: qemu-img dd -U, FAT32 reader; nothing booted): every .NET 4.0 setup log
+("Microsoft .NET Framework 4 Setup_*.html" in WINDOWS\TEMP) says "OS Version = 5.1.2600 ... Service Pack 2" and the
+WICNotFound_x86 blocker evaluated true, although the package and C:\NET40X\SETUP.EXE have XP SP3 rules and the real WIC
+(WindowsCodecs.dll 716288 bytes) is in SYSTEM. The registry had the module rule *\SETUPENGINE.DLL = WINXP, listed in
+KexNG\ExeRules (written by KEXSETUP), and kexsetup.log said "rule *\SETUPENGINE.DLL = WINXP (kept)": the first build-124
+version wrote WINXP, build 144 retired only the later WINXPSP3 value. A module rule beats the program's profile, so
+SetupEngine.dll (which reads the version and evaluates the blockers) saw XP SP2; under SP0-SP2 the WIC blocker reads
+%windir%\system32\windowscodecs.dll, a folder Windows 98 does not use. KEXSETUP now retires that value too (only when the
+name is in ExeRules). Measured in the VM with the user's two registry values: build 159 "You must install the 32-bit
+Windows Imaging Component"; after installing build 160 ("default rule *\SETUPENGINE.DLL (WINXP) removed") the licence page.
+kextest 849/0.
+
 ## Build 159 - volume changes take effect at once
 
 User: VLC's volume slider (working since build 157) changed the sound only after a long delay. kexaudio applied stream x
