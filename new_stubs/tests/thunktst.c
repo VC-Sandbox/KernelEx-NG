@@ -36,11 +36,13 @@ __asm__(
     "  movl 20(%ebp), %eax\n"
     "  movl %ebp, 28(%eax)\n  movl %esp, 32(%eax)\n"
     "  movl %eax, %fs:0x14\n"
+    "  subl $0x48, %esp\n"        /* 0x40 bytes of caller locals for the callee's frame-relative saves + slack */
     "  movl 12(%ebp), %ecx\n  movl 16(%ebp), %edx\n"
     "1: testl %ecx, %ecx\n  jz 2f\n  pushl -4(%edx,%ecx,4)\n  decl %ecx\n  jmp 1b\n"
     "2: movl %esp, 0(%eax)\n"
     "  movl 8(%ebp), %eax\n"
-    "  movl $0x5EB05EB0, %ebx\n  movl $0x51515151, %esi\n  movl $0xED1ED1ED, %edi\n  movl %esp, %ebp\n"
+    "  movl $0x5EB05EB0, %ebx\n  movl $0x51515151, %esi\n  movl $0xED1ED1ED, %edi\n"
+    "  leal 0x40(%esp), %ebp\n"   /* a real frame: thunk code (QT_Thunk) saves EBX/ESI/EDI/return target at [ebp-4..-24h] */
     "  call *%eax\n"
     "  movl %fs:0x14, %ecx\n"
     "  movl %esp, 4(%ecx)\n  movl %ebx, 8(%ecx)\n  movl %esi, 12(%ecx)\n  movl %edi, 16(%ecx)\n  movl %ebp, 20(%ecx)\n"
@@ -49,7 +51,7 @@ __asm__(
     "  xorl %eax, %eax\n"
     "  movl 0(%ecx), %edx\n  movl 12(%ebp), %ebx\n  leal (%edx,%ebx,4), %edx\n  cmpl 4(%ecx), %edx\n  jne 3f\n"
     "  cmpl $0x5EB05EB0, 8(%ecx)\n  jne 3f\n  cmpl $0x51515151, 12(%ecx)\n  jne 3f\n"
-    "  cmpl $0xED1ED1ED, 16(%ecx)\n  jne 3f\n  movl 0(%ecx), %edx\n  cmpl %edx, 20(%ecx)\n  jne 3f\n"
+    "  cmpl $0xED1ED1ED, 16(%ecx)\n  jne 3f\n  movl 0(%ecx), %edx\n  addl $0x40, %edx\n  cmpl %edx, 20(%ecx)\n  jne 3f\n"
     "  jmp 4f\n"
     "3: movl $1, %eax\n"
     "4: popl %edi\n  popl %esi\n  popl %ebx\n  popl %ebp\n  ret\n");
