@@ -686,7 +686,23 @@ NTSTATUS KEXAPI kex_NtQueryInformationProcess(HANDLE process, ULONG cls, PVOID b
         memset(b, 0, sizeof(*b));
         { DWORD kex_pid_nt(DWORD real); b->exit = STILL_ACTIVE; b->affinity = 1; b->prio = 8; b->pid = kex_pid_nt(pid); }   /* build 131: NT-style id */
         if (self) b->peb = kex_KexGetNtPeb(NULL, NULL, NULL);
-        else b->peb = fpeb_get(pid);                              /* build 131: other processes (see fpeb_table) */
+        else {
+            /* build 168 (W1): Crashpad's handler reads the crashed browser's PEB -> ProcessParameters -> CommandLine and
+             * PEB -> Ldr (crashpad util/win/process_info.cc ReadProcessData). The build-131 record has only ImageBase, so
+             * the snapshot failed (browser ended with 0xFFFF7002 "snapshot failed", no dump). A process kexnt runs in has
+             * its emulated PEB inside its own kexnt.dll - at the same address as ours (kexnt has a fixed image base, as
+             * ntdll on NT). Used when that process's copy really is set up there: its Ldr and ProcessParameters point at
+             * the same kexnt addresses as ours and its ImageBase matches the record. Otherwise (e.g. a child still
+             * suspended before kexnt ran in it) the build-131 record as before. */
+            void kex_peb_layout(PVOID *peb, PVOID *ldr, PVOID *params);   /* peb_ext.c */
+            PVOID own, ldr, prm; BYTE *f = (BYTE *)fpeb_get(pid), rp[0x14]; DWORD n = 0;
+            kex_peb_layout(&own, &ldr, &prm);
+            b->peb = f;
+            if (ReadProcessMemory(process, own, rp, sizeof(rp), &n) && n == sizeof(rp) &&
+                *(PVOID *)(rp + 0x0C) == ldr && *(PVOID *)(rp + 0x10) == prm &&
+                *(DWORD *)(rp + 0x08) && (!f || *(DWORD *)(rp + 0x08) == *(DWORD *)(f + 0x08)))
+                b->peb = own;
+        }
         return STATUS_SUCCESS;
     }
     case 7:                                                       /* ProcessDebugPort */

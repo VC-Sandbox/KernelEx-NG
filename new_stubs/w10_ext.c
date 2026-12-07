@@ -18,6 +18,7 @@
  *     Windows 98's HKLM\Software\Microsoft\Windows\CurrentVersion\Fonts (DirectWrite reads the NT key)
  */
 #include "kexnt_common.h"
+#include <tlhelp32.h>
 
 void kex_trace(const char *what, DWORD a, DWORD b, DWORD c, DWORD d);
 DWORD KEXAPI kex_GetThreadId(HANDLE thread);
@@ -229,7 +230,24 @@ NTSTATUS KEXAPI kex_NtQueryInformationThread(HANDLE h, ULONG cls, PVOID buf, ULO
         ZeroMemory(bi, sizeof(*bi));
         bi->ExitStatus = code == STILL_ACTIVE ? 0x103 : (LONG)code;
         if (tid == GetCurrentThreadId()) { PVOID t; __asm__ volatile("movl %%fs:0x18, %0" : "=r"(t)); bi->Teb = t; }
-        { DWORD kex_pid_nt(DWORD real); bi->Pid = (HANDLE)(ULONG_PTR)kex_pid_nt(GetCurrentProcessId()); }   /* build 131 */
+        else {  /* build 168 (W1): another thread (Crashpad's handler reads each thread's TIB for its stack range): its TIB is
+                 * where its FS selector points (Windows 98 keeps TIBs in the shared arena); NT puts the TEB there too */
+            CONTEXT c; LDT_ENTRY e;
+            c.ContextFlags = CONTEXT_SEGMENTS;
+            if (GetThreadContext(h, &c) && c.SegFs && GetThreadSelectorEntry(h, c.SegFs, &e))
+                bi->Teb = (PVOID)(ULONG_PTR)(e.BaseLow | ((DWORD)e.HighWord.Bytes.BaseMid << 16) | ((DWORD)e.HighWord.Bytes.BaseHi << 24));
+        }
+        {   DWORD kex_pid_nt(DWORD real), owner = GetCurrentProcessId();
+            if (tid != GetCurrentThreadId()) {          /* build 168: the thread's own process, not the caller's */
+                HANDLE s = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0); THREADENTRY32 te;
+                if (s != INVALID_HANDLE_VALUE) {
+                    te.dwSize = sizeof(te);
+                    if (Thread32First(s, &te)) do if (te.th32ThreadID == tid) { owner = te.th32OwnerProcessID; break; } while (Thread32Next(s, &te));
+                    CloseHandle(s);
+                }
+            }
+            bi->Pid = (HANDLE)(ULONG_PTR)kex_pid_nt(owner);   /* build 131: NT-style id */
+        }
         bi->Tid = (HANDLE)(ULONG_PTR)tid;
         bi->Affinity = 1;
         bi->Prio = bi->BasePrio = 8 + GetThreadPriority(h);

@@ -45,6 +45,7 @@ BYTE *kex_k32_object(HANDLE h, int type);      /* chrome_ext.c */
 #define NP_BUF   32768
 #define NP_MQ    256
 #define NP_NAME  120
+#define NP_LATE  2048               /* build 168: reply kept for a client read pending at DisconnectNamedPipe */
 
 #define ST_FREE       0
 #define ST_LISTENING  1     /* server waiting for a client */
@@ -69,6 +70,9 @@ typedef struct {
     DWORD srv_pid, cli_pid;
     DWORD readmode[2];                      /* [0] server, [1] client: PIPE_READMODE_MESSAGE or 0 */
     RING  ring[2];                          /* [0] to server (client writes), [1] to client (server writes) */
+    LONG  cli_rd_pend;                      /* build 168: client reads pending on this connection (sync / Transact) */
+    DWORD late_cgen, late_len;              /* build 168: reply saved at DisconnectNamedPipe for client connection late_cgen */
+    BYTE  late[NP_LATE];
 } NPI;
 
 typedef struct { DWORD magic, version; NPI inst[NP_MAX]; } ARENA;
@@ -117,9 +121,9 @@ static BOOL arena(void)
             ARENA *a = (ARENA *)MapViewOfFile(m, FILE_MAP_ALL_ACCESS, 0, 0, 0);
             if (a) {
                 WaitForSingleObject(g_mtx, INFINITE);
-                if (a->magic != NP_MAGIC || a->version != 4) {   /* a fresh mapping is zero: only an old layout is wiped */
+                if (a->magic != NP_MAGIC || a->version != 5) {   /* a fresh mapping is zero: only an old layout is wiped */
                     if (a->magic || a->version) memset(a, 0, sizeof(*a));
-                    a->magic = NP_MAGIC; a->version = 4;   /* build 127: RING.mt */
+                    a->magic = NP_MAGIC; a->version = 5;   /* build 127: RING.mt; build 168: late reply */
                 }
                 ReleaseMutex(g_mtx);
                 g_ar = a;                    /* mapping handle kept open for the life of the process */
@@ -381,6 +385,41 @@ static DWORD ring_get(RING *r, BYTE *dst, DWORD n, BOOL msg, BOOL *more, BOOL co
 /* ------------------------------------------------------------------ state helpers (lock held) */
 static void inst_reset_data(NPI *p) { memset(p->ring, 0, sizeof(p->ring)); }
 
+/* build 168 (W1): Crashpad's browser pings its handler with TransactNamedPipe; the handler writes the reply and calls
+ * DisconnectNamedPipe at once (exception_handler_server.cc:418-425, 520-531). On NT the client's read is already
+ * pending inside the transceive, so the server's WriteFile completes it and the later disconnect cannot lose the reply.
+ * Here the reply sat in the ring until the client polled, DisconnectNamedPipe wiped it, and the client got
+ * ERROR_PIPE_LISTENING (0x218) - probe npxact.c: 1000 of 1000 pings failed on build 167, and Chrome logged "crash server
+ * failed to launch" (no crash dumps ever). Now a client read that is pending (synchronous ReadFile, or TransactNamedPipe
+ * from before its write) is counted on the instance; DisconnectNamedPipe keeps the first reply message for that client
+ * connection, which the pending read then receives. A disconnected client end gets ERROR_PIPE_NOT_CONNECTED as on NT
+ * (ERROR_PIPE_LISTENING is a server-end state). KexNG\PipeLateReply=0 restores the old behaviour (A/B). */
+static BOOL late_on(void)
+{
+    static LONG on = -1;
+    if (on < 0) {
+        HKEY hk; DWORD v = 1, n = sizeof(v);
+        if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\KexNG", 0, KEY_QUERY_VALUE, &hk) == ERROR_SUCCESS) {
+            if (RegQueryValueExA(hk, "PipeLateReply", NULL, NULL, (BYTE *)&v, &n) != ERROR_SUCCESS) v = 1;
+            RegCloseKey(hk);
+        }
+        on = v != 0;
+    }
+    return on != 0;
+}
+/* the saved reply of client connection cg, if any: copied to buf (consumed). Lock held. */
+static BOOL late_take(NPI *p, DWORD cg, BYTE *buf, DWORD n, DWORD *got, BOOL *more)
+{
+    DWORD k;
+    if (!p->late_len || p->late_cgen != cg) return FALSE;
+    k = p->late_len < n ? p->late_len : n;
+    if (buf && k) memcpy(buf, p->late, k);
+    *more = k < p->late_len;
+    if (*more) { memmove(p->late, p->late + k, p->late_len - k); p->late_len -= k; } else p->late_len = 0;
+    *got = k;
+    return TRUE;
+}
+
 /* Garbage-collect instances whose server end is gone. */
 static void reap(void)
 {
@@ -605,6 +644,7 @@ HANDLE KEXAPI kex_CreateNamedPipeA(LPCSTR path, DWORD open_mode, DWORD pipe_mode
         p->srv_pid = GetCurrentProcessId(); p->cli_pid = 0;
         p->readmode[0] = pipe_mode & PIPE_READMODE_MESSAGE; p->readmode[1] = 0;
         inst_reset_data(p);
+        p->cli_rd_pend = 0; p->late_len = 0;              /* build 168 */
         p->state = ST_LISTENING;
     }
     unlock();
@@ -654,6 +694,12 @@ BOOL KEXAPI kex_DisconnectNamedPipe(HANDLE h)
     if (slot < 0 || side != 0) { unlock(); SetLastError(ERROR_INVALID_HANDLE); return FALSE; }
     {
         NPI *p = &g_ar->inst[slot];
+        if (late_on() && p->state == ST_CONNECTED && p->cli_rd_pend > 0 && p->ring[1].used) {   /* build 168 (W1) */
+            BOOL more;
+            p->late_len = ring_get(&p->ring[1], p->late, NP_LATE, p->readmode[1] != 0, &more, FALSE);
+            p->late_cgen = p->cgen;
+        }
+        p->cli_rd_pend = 0;
         p->cli_obj = 0; p->cli_pid = 0; p->readmode[1] = 0;   /* the client handle stops being a pipe */
         inst_reset_data(p);
         p->state = ST_LISTENING;
@@ -689,6 +735,7 @@ static HANDLE open_client(const char *name, DWORD access, LPSECURITY_ATTRIBUTES 
         }
         drop_aliases((DWORD)obj, i);                      /* build 121: server ends too */
         p->cli_obj = (DWORD)obj; p->cli_pid = GetCurrentProcessId(); p->readmode[1] = 0;
+        p->cli_rd_pend = 0;                               /* build 168: a new connection has no pending reads */
         p->state = ST_CONNECTED;
         unlock();
         changed();
@@ -806,24 +853,43 @@ BOOL KEXAPI kex_PeekNamedPipe(HANDLE h, LPVOID buf, DWORD size, LPDWORD read, LP
 }
 
 /* ------------------------------------------------------------------ read / write on pipe ends */
-static BOOL pipe_read(HANDLE h, int slot, int side, BYTE *buf, DWORD n, LPDWORD out, LPOVERLAPPED ov)
+/* counted: the caller (TransactNamedPipe) already counted this read as pending for client connection cg */
+static BOOL pipe_read(HANDLE h, int slot, int side, BYTE *buf, DWORD n, LPDWORD out, LPOVERLAPPED ov, int counted, DWORD cg)
 {
+    int pend = counted;                       /* build 168: this read counted in cli_rd_pend */
     for (;;) {
-        NPI *p; RING *r; BOOL more;
+        NPI *p; RING *r; BOOL more; DWORD got;
         lock();
         p = &g_ar->inst[slot]; r = &p->ring[side];
+        if (side == 1 && !pend && !ov && late_on() && p->state == ST_CONNECTED) { p->cli_rd_pend++; cg = p->cgen; pend = 1; }
+#define UNPEND() do { if (pend && p->cgen == cg && p->cli_rd_pend > 0) p->cli_rd_pend--; pend = 0; } while (0)
+        if (pend && (p->cgen != cg || p->state != ST_CONNECTED)) {   /* our connection was disconnected */
+            BOOL ok = late_take(p, cg, buf, n, &got, &more);
+            UNPEND(); unlock();
+            if (ok) {
+                static LONG k; if (InterlockedIncrement(&k) <= 10)
+                    kex_crashnote("pipe: reply saved at DisconnectNamedPipe delivered to the pending client read (bytes, slot, connection, more)", got, (DWORD)slot, cg, (DWORD)more);
+                return done_now(h, ov, got, out, more ? S_BUF_OVERFLOW_K : S_OK_K);
+            }
+            if (out) *out = 0;
+            SetLastError(ERROR_PIPE_NOT_CONNECTED); return FALSE;
+        }
         if (r->used) {
-            DWORD got = ring_get(r, buf, n, p->readmode[side] != 0, &more, TRUE);
-            unlock(); changed();
+            got = ring_get(r, buf, n, p->readmode[side] != 0, &more, TRUE);
+            UNPEND(); unlock(); changed();
             return done_now(h, ov, got, out, more ? S_BUF_OVERFLOW_K : S_OK_K);
         }
-        if (p->state == ST_LISTENING) { unlock(); if (out) *out = 0; SetLastError(ERROR_PIPE_LISTENING); return FALSE; }
+        if (p->state == ST_LISTENING) {
+            UNPEND(); unlock(); if (out) *out = 0;
+            SetLastError(side == 1 && late_on() ? ERROR_PIPE_NOT_CONNECTED : ERROR_PIPE_LISTENING); return FALSE;
+        }
         if (p->state != ST_CONNECTED || !alive(p, slot, !side)) {
             if (p->state == ST_CONNECTED) note_broken(p, side);
             if (side == 0 && p->state == ST_CONNECTED) p->state = ST_CLOSING;
-            unlock(); if (out) *out = 0; SetLastError(ERROR_BROKEN_PIPE); return FALSE;
+            UNPEND(); unlock(); if (out) *out = 0; SetLastError(ERROR_BROKEN_PIPE); return FALSE;
         }
-        if (ov) { BOOL r2 = queue_op(OP_READ, slot, side, h, ov, buf, n, 0); unlock(); if (out) *out = 0; return r2; }
+        if (ov) { BOOL r2; UNPEND(); r2 = queue_op(OP_READ, slot, side, h, ov, buf, n, 0); unlock(); if (out) *out = 0; return r2; }
+#undef UNPEND
         unlock();
         nap();
     }
@@ -918,13 +984,22 @@ static BOOL pipe_write(HANDLE h, int slot, int side, const BYTE *buf, DWORD n, L
 BOOL KEXAPI kex_TransactNamedPipe(HANDLE h, LPVOID in, DWORD in_size, LPVOID out, DWORD out_size,
                                   LPDWORD read, LPOVERLAPPED ov)
 {
-    int side, slot; DWORD w; BOOL ok;
+    int side, slot, counted = 0; DWORD w, cg = 0; BOOL ok;
     if (!arena()) { SetLastError(ERROR_INVALID_HANDLE); return FALSE; }
-    lock(); slot = find_end(h, &side); unlock();
+    lock(); slot = find_end(h, &side);
+    if (slot >= 0 && side == 1 && g_ar->inst[slot].readmode[side] && late_on()) {   /* build 168: the read is pending */
+        NPI *p = &g_ar->inst[slot];                                                   /* from before the write (NT) */
+        p->cli_rd_pend++; cg = p->cgen; counted = 1;
+    }
+    unlock();
     if (slot < 0) { SetLastError(ERROR_INVALID_HANDLE); return FALSE; }
     if (!g_ar->inst[slot].readmode[side]) { SetLastError(ERROR_BAD_PIPE); return FALSE; }   /* NT: message read mode required */
-    if (!pipe_write(h, slot, side, (const BYTE *)in, in_size, &w, NULL)) return FALSE;
-    ok = pipe_read(h, slot, side, (BYTE *)out, out_size, read, NULL);      /* synchronous, as Crashpad uses it */
+    if (!pipe_write(h, slot, side, (const BYTE *)in, in_size, &w, NULL)) {
+        if (counted) { DWORD e = GetLastError(); NPI *p = &g_ar->inst[slot];
+            lock(); if (p->cgen == cg && p->cli_rd_pend > 0) p->cli_rd_pend--; unlock(); SetLastError(e); }
+        return FALSE;
+    }
+    ok = pipe_read(h, slot, side, (BYTE *)out, out_size, read, NULL, counted, cg);   /* synchronous, as Crashpad uses it */
     if (ov) {
         DWORD e = ok ? 0 : GetLastError();
         ov->InternalHigh = read ? *read : 0;
@@ -1226,7 +1301,7 @@ BOOL KEXAPI kex_ReadFile(HANDLE h, LPVOID buf, DWORD n, LPDWORD got, LPOVERLAPPE
     if (is_event_handle(h) && arena()) {
         int side, slot;
         lock(); slot = find_end(h, &side); unlock();
-        if (slot >= 0) return pipe_read(h, slot, side, (BYTE *)buf, n, got, ov);
+        if (slot >= 0) return pipe_read(h, slot, side, (BYTE *)buf, n, got, ov, 0, 0);
         SetLastError(ERROR_PIPE_NOT_CONNECTED);          /* a disconnected client end */
         return FALSE;
     }

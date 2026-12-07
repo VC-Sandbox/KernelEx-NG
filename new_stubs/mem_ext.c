@@ -528,7 +528,10 @@ SIZE_T KEXAPI kex_VirtualQueryEx(HANDLE h, LPCVOID a, PMEMORY_BASIC_INFORMATION 
 BOOL KEXAPI kex_ReadProcessMemory(HANDLE h, LPCVOID a, LPVOID buf, SIZE_T n, SIZE_T *done)
 {
     kex_trace("ReadProcessMemory", (DWORD)(ULONG_PTR)h, (DWORD)(ULONG_PTR)a, (DWORD)n, 0);
-    if (kex_peb_active() && ((ULONG_PTR)a >= SYS_ARENA || (ULONG_PTR)a + n > SYS_ARENA || (ULONG_PTR)a + n < (ULONG_PTR)a)) {
+    /* build 168: also NT's never-mapped first 64 KB - on Windows 98 it is the DOS memory every process can read, so
+     * Crashpad read a NULL ProcessParameters pointer of another process as "valid" garbage instead of failing */
+    if (kex_peb_active() && ((ULONG_PTR)a >= SYS_ARENA || (ULONG_PTR)a + n > SYS_ARENA || (ULONG_PTR)a + n < (ULONG_PTR)a ||
+                             ((ULONG_PTR)a < 0x10000 && n))) {
         if (done) *done = 0;
         SetLastError(ERROR_PARTIAL_COPY); return FALSE;
     }

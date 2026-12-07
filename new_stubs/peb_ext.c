@@ -531,6 +531,9 @@ PVOID KEXAPI kex_KexGetNtPeb(PDWORD modules, PDWORD sites, PDWORD unhandled)
     return g_peb;
 }
 
+/* build 168: where the emulated PEB and its Ldr / ProcessParameters blocks are (the same in every process) */
+void kex_peb_layout(PVOID *peb, PVOID *ldr, PVOID *params) { *peb = g_peb; *ldr = g_ldr; *params = g_params; }
+
 BOOL kex_peb_init(void)
 {
     InitializeCriticalSection(&g_patch_cs);
