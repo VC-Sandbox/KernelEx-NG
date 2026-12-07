@@ -467,6 +467,20 @@ fmap.cs, d3dnet.cs + d3dp.c (Direct3D 9 from .NET vs a Windows 98 program).
 Results: WPFSTEP 13/14, WPF 4/5 (window with animation/binding, XAML, layout, fonts), XPS 3/4, CORE20 25/25, WCF 6/6.
 Open: WindowsCodecs (WIC) for RenderTargetBitmap/encoders; LocalPrintServer "parameter is incorrect"; WF.
 
+## Build 162 - web fonts no longer leak into other programs' font lists (Mypal/Basilisk glitches)
+
+Windows 98 has no private fonts: kexnt's AddFontMemResourceEx registers a web font with AddFontResourceA (font_ext.c,
+build 41), visible to every program, and it stayed registered when the browser crashed or was killed (only a clean
+exit removed it). Measured (probes/gdires.c counts "uf..." faces - Gecko's unique web-font names): fresh boot 0, Mypal
+on html5test.co 4, after killing Mypal still 4; the next Mypal session took them for system fonts: every "5" of its tab
+title was drawn with html5test's icon font (an HTML5 shield), toolbar buttons were blank, and html5test's own tests
+stalled (score never shown). Now kexnt records each web font it registers (HKLM\Software\KernelEx\KexNG\WebFonts:
+file -> "owner pid|face", face read from the font's name table) and forgets it on removal; a modern program's font
+enumeration (EnumFontFamilies[Ex]A/W, EnumFontsA/W via gdiguard_ext.c) skips those faces, and its first enumeration
+removes the fonts of processes that no longer exist (RemoveFontResource, delete the file). Measured with build 162: after
+the kill the restarted Mypal removed the 4 leftover fonts (count 0), its UI is correct, and html5test runs to its
+results. Open: html5test's score heading is drawn with the icon font (two web fonts confused) - next.
+
 ## Build 161 - signatures of big files when the shared arena is fragmented (.NET 4.0 "Download failed")
 
 User (after a long session): the .NET 4.0 setup ended with "Download failed with error code 0x800B010B"; its log:

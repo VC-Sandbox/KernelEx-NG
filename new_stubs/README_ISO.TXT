@@ -57,6 +57,11 @@ Explorer crash diagnosis (EXPLDBG) - independent of KernelEx-NG
   c) The log is appended after each crash. Run EXPLDBG.BAT again after each Windows start.
 
 Build history (most recent first)
+  Build 162 (2026-12-06): Mypal / Basilisk (and other Firefox-family browsers): fixes wrong symbols in the browser's own
+    tabs and toolbar (e.g. every "5" drawn as the HTML5 logo, blank toolbar buttons) and pages whose scripts never
+    finished (html5test). Web fonts of a page used to stay installed for the whole Windows session after a browser crash
+    and were then taken for system fonts; now they are hidden from other programs and cleaned up.
+
   Build 161 (2026-12-06): fixes ".NET Framework 4.0: Download failed with error code 0x800B010B" (and other setups
     that check the signature of a very large file). After Windows 98 has been running for a while, its shared memory
     area is too fragmented to map a 181 MB file, so Windows' signature check failed; KernelEx-NG now checks such

@@ -699,6 +699,7 @@ static int g_ix_setcap = -1, g_ix_relcap = -1, g_ix_gmei = -1;
 static int g_ix_bblt = -1, g_ix_sblt = -1;
 static int g_ix_enw = -1, g_ix_gqs = -1, g_ix_liw = -1, g_ix_lia = -1, g_ix_gwdc = -1, g_ix_gdc = -1, g_ix_gdcx = -1;
 static int g_ix_cwa = -2, g_ix_cww, g_ix_setp, g_ix_fwa, g_ix_fww, g_ix_rcw, g_ix_rcxw, g_ix_rca, g_ix_rcxa, g_ix_eds[4];
+static int g_ix_ef[6] = { -1, -1, -1, -1, -1, -1 };   /* build 162: EnumFontFamiliesA/W, ExA/ExW, EnumFontsA/W */
 static void ix_init(void)
 {
     int i;
@@ -724,6 +725,12 @@ static void ix_init(void)
         else if (!lstrcmpA(n, "RegisterClassExW")) g_ix_rcxw = i;
         else if (!lstrcmpA(n, "RegisterClassA")) g_ix_rca = i;
         else if (!lstrcmpA(n, "RegisterClassExA")) g_ix_rcxa = i;
+        else if (!lstrcmpA(n, "EnumFontFamiliesA")) g_ix_ef[0] = i;
+        else if (!lstrcmpA(n, "EnumFontFamiliesW")) g_ix_ef[1] = i;
+        else if (!lstrcmpA(n, "EnumFontFamiliesExA")) g_ix_ef[2] = i;
+        else if (!lstrcmpA(n, "EnumFontFamiliesExW")) g_ix_ef[3] = i;
+        else if (!lstrcmpA(n, "EnumFontsA")) g_ix_ef[4] = i;
+        else if (!lstrcmpA(n, "EnumFontsW")) g_ix_ef[5] = i;
         else if (!lstrcmpA(n, "EnumDisplaySettingsA")) g_ix_eds[0] = i;
         else if (!lstrcmpA(n, "EnumDisplaySettingsW")) g_ix_eds[1] = i;
         else if (!lstrcmpA(n, "EnumDisplaySettingsExA")) g_ix_eds[2] = i;
@@ -858,11 +865,29 @@ static void stat_tick(void)
     InterlockedExchange(&g_st_lock, 0);
 }
 
+/* build 162: font enumeration without the web fonts kexnt registered (font_ext.c). Windows 98 has no private fonts, so
+ * another browser session's (or a crashed one's) web fonts looked like system fonts to Gecko and ended up in its font
+ * fallback (Mypal drew "5" in its tab titles with html5test's logo font). The program's callback sees every other face. */
+int kex_webfont_hidden(const char *face); void kex_webfont_cleanup(void);
+typedef int (CALLBACK *T_EFP)(const void *, const void *, DWORD, LPARAM);
+typedef struct { T_EFP real; LPARAM lp; int wide; } EFCTX;
+static int CALLBACK ef_filter(const void *lf, const void *tm, DWORD type, LPARAM lp)
+{
+    EFCTX *c = (EFCTX *)lp; char face[64];
+    if (lf) {
+        if (c->wide) { const WCHAR *w = (const WCHAR *)((const BYTE *)lf + 28); int i; for (i = 0; i < 31 && w[i]; i++) face[i] = w[i] < 0x80 ? (char)w[i] : '?'; face[i] = 0; }
+        else lstrcpynA(face, (const char *)lf + 28, 32);
+        if (face[0] == 'u' && face[1] == 'f' && kex_webfont_hidden(face)) return 1;   /* skip, keep enumerating */
+    }
+    return c->real(lf, tm, type, c->lp);
+}
+
 DWORD kexg_dispatch(int idx, const DWORD *args)
 {
     const char *n = kexg_names[idx];
     DWORD fixed[12], r, caller = args ? args[-1] : 0;   /* kexg_common: the return address lies just below the arguments */
     DWORD wcfix[12];                                      /* build 158: a WNDCLASS(EX) copy (RegisterClass*, below) */
+    EFCTX efc;                                            /* build 162: font enumeration filter (below) */
     if (idx < 1200) InterlockedIncrement(&g_st_cnt[idx]);
     if (g_ix_cwa == -2) ix_init();
     if ((idx == g_ix_liw || idx == g_ix_lia) && (args[0] & 3)) {   /* build 85: icons of data-file modules (res_ext.c) */
@@ -883,6 +908,13 @@ DWORD kexg_dispatch(int idx, const DWORD *args)
         }
     }
     if (idx == g_ix_gqs && (args[0] & ~0xFFu)) { fixed[0] = args[0] & 0xFFu; args = fixed; }   /* build 63: 98 wake bits only */
+    if (args && (idx == g_ix_ef[0] || idx == g_ix_ef[1] || idx == g_ix_ef[2] || idx == g_ix_ef[3] || idx == g_ix_ef[4] || idx == g_ix_ef[5]) && args[2]) {
+        kex_webfont_cleanup();                            /* build 162: first enumeration - remove fonts of ended processes */
+        efc.real = (T_EFP)(ULONG_PTR)args[2]; efc.lp = (LPARAM)args[3];
+        efc.wide = idx == g_ix_ef[1] || idx == g_ix_ef[3] || idx == g_ix_ef[5];
+        if (args != fixed) { memcpy(fixed, args, (size_t)kexg_nargs[idx] * 4); args = fixed; }
+        fixed[2] = (DWORD)(ULONG_PTR)ef_filter; fixed[3] = (DWORD)(ULONG_PTR)&efc;
+    }
     /* build 158: CS_DROPSHADOW (0x00020000, Windows XP) in a window class's style. Windows 98 refuses the whole
      * registration. Measured (VLC 3.0.24 under KEXDBG): "QApplication::regClass: Registering window class
      * 'Qt5QWindowPopupDropShadowSaveBits' failed", "Failed to create platform window for QWidgetWindow(...
