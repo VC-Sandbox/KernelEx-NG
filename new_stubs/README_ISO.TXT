@@ -57,6 +57,11 @@ Explorer crash diagnosis (EXPLDBG) - independent of KernelEx-NG
   c) The log is appended after each crash. Run EXPLDBG.BAT again after each Windows start.
 
 Build history (most recent first)
+  Build 159 (2026-12-06): volume changes (VLC's slider) are heard at once instead of after a long delay. Note for the
+    .NET Framework 4.0 setup: do not set "Windows XP SP2" on its KernelEx tab - with XP SP2 the setup looks for WIC in a
+    folder Windows 98 does not have and always says "You must install the 32-bit Windows Imaging Component". KernelEx-NG
+    gives the setup "Windows XP SP3" automatically.
+
   Build 158 (2026-12-06): VLC no longer crashes when you open a menu ("invalid page fault in module LIBQT_PLUGIN.DLL").
     Qt 5 programs register their menu windows with a Windows XP drop-shadow style that Windows 98 refuses; KernelEx-NG
     now registers them without the shadow. Other Qt 5 programs with menus or drop-down lists benefit too.

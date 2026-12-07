@@ -377,6 +377,8 @@ static void reap(CLIENT *c)                    /* lock held: finished blocks */
             c->busy[i] = FALSE;
         }
 }
+static volatile float g_sess_vol = 1.0f;          /* the process's audio session (build 157, see below) */
+static volatile LONG g_sess_mute;
 static void feed(CLIENT *c)                    /* lock held */
 {
     int i, inflight = 0; BUS *b = bus();
@@ -390,6 +392,11 @@ static void feed(CLIENT *c)                    /* lock held */
         memcpy(c->blk[i], c->ring + c->head * c->ch, first * c->ch * sizeof(short));
         if (n > first) memcpy(c->blk[i] + first * c->ch, c->ring, (n - first) * c->ch * sizeof(short));
         c->head = (c->head + n) % c->buf; c->count -= n;
+        {   /* build 159: stream volume x the process's session volume (kexaudio sessions, build 157), applied now */
+            float g = (c->mute || g_sess_mute) ? 0.0f : c->vol * g_sess_vol; UINT32 k;
+            if (g <= 0.0f) memset(c->blk[i], 0, n * c->ch * sizeof(short));
+            else if (g < 1.0f) for (k = 0; k < n * c->ch; k++) c->blk[i][k] = (short)(c->blk[i][k] * g);
+        }
         if (b) {                                              /* build 128: what is played also goes to the loopback bus */
             ULONGLONG now = bus_now(b), target = now + (c->submitted - c->played);
             if (!c->wvalid || c->wpos + c->rate / 5 < target || c->wpos > target + c->rate / 5) { c->wpos = target; c->wvalid = TRUE; }
@@ -787,8 +794,6 @@ static HRESULT STDMETHODCALLTYPE rc_getbuffer(IAudioRenderClient *t, UINT32 n, B
     LeaveCriticalSection(&c->cs);
     return hr;
 }
-static volatile float g_sess_vol = 1.0f;          /* the process's audio session (build 157, see below) */
-static volatile LONG g_sess_mute;
 static short to16(float v)
 {
     float s = v * 32768.0f;
@@ -799,16 +804,18 @@ static short to16(float v)
 static HRESULT STDMETHODCALLTYPE rc_release_buffer(IAudioRenderClient *t, UINT32 n, DWORD flags)
 {
     CLIENT *c = ((RENDER *)t)->c; HRESULT hr = S_OK; UINT32 i, j, tail; short *d;
-    float g = (c->mute || g_sess_mute) ? 0.0f : c->vol * g_sess_vol;   /* stream volume x session volume (build 157) */
+    /* build 159: stream x session volume is applied when a block goes to waveOut (feed), not here: the ring holds
+     * everything the program buffered ahead, and VLC keeps it full - a volume change was heard only after that had
+     * played (user: "volume slider is very delayed"). */
     EnterCriticalSection(&c->cs);
     if (n > c->pending || (!c->pending && n)) hr = K_INVALID_SIZE;
     else if (n) {
         tail = (c->head + c->count) % c->buf;
         for (i = 0; i < n; i++) {
             d = c->ring + tail * c->ch;
-            if ((flags & AUDCLNT_BUFFERFLAGS_SILENT) || g == 0.0f) for (j = 0; j < c->ch; j++) d[j] = 0;
-            else if (c->kind == 1) { const float *s = (const float *)(c->stage + i * c->block); for (j = 0; j < c->ch; j++) d[j] = to16(s[j] * g); }
-            else { const short *s = (const short *)(c->stage + i * c->block); for (j = 0; j < c->ch; j++) d[j] = g >= 1.0f ? s[j] : (short)(s[j] * g); }
+            if (flags & AUDCLNT_BUFFERFLAGS_SILENT) for (j = 0; j < c->ch; j++) d[j] = 0;
+            else if (c->kind == 1) { const float *s = (const float *)(c->stage + i * c->block); for (j = 0; j < c->ch; j++) d[j] = to16(s[j]); }
+            else { const short *s = (const short *)(c->stage + i * c->block); for (j = 0; j < c->ch; j++) d[j] = s[j]; }
             if (++tail == c->buf) tail = 0;
         }
         c->count += n;

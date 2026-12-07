@@ -467,6 +467,20 @@ fmap.cs, d3dnet.cs + d3dp.c (Direct3D 9 from .NET vs a Windows 98 program).
 Results: WPFSTEP 13/14, WPF 4/5 (window with animation/binding, XAML, layout, fonts), XPS 3/4, CORE20 25/25, WCF 6/6.
 Open: WindowsCodecs (WIC) for RenderTargetBitmap/encoders; LocalPrintServer "parameter is incorrect"; WF.
 
+## Build 159 - volume changes take effect at once
+
+User: VLC's volume slider (working since build 157) changed the sound only after a long delay. kexaudio applied stream x
+session volume in IAudioRenderClient::ReleaseBuffer, i.e. before the samples entered the stream's ring, which holds
+everything the program buffered ahead (VLC keeps it full). The gain is now applied in feed(), when a block goes to
+waveOut (at most NQ = 4 blocks of 20 ms ahead). Measured (QEMU wavcapture, 440 Hz tone, one Ctrl+Down): the level
+changes 0.20 s after the key press, VLC's own handling included. 7-minute WMA in VLC with 26 volume changes: no crash
+(the user's crash "invalid page fault in KERNEL32.DLL at bff7b9a6" after ~5 min of a WMA, return address in kexnt's
+guard_call, WINMM on the stack, is not reproduced; their KEXCRASH_vlc.LOG is needed). kextest 849/0.
+.NET 4.0 "WIC missing" although WIC is installed: the WICNotFound_x86 blocker applies only when the setup believes it runs
+on XP SP0-SP2 (TargetOS 5.1.0-5.1.2) and then reads %windir%\system32\windowscodecs.dll, a folder Windows 98 does not
+use. Measured: with KernelEx-NG's automatic XP SP3 profile the blocker does not apply even with WindowsCodecs.dll removed.
+The user's Setup.exe ran with "Windows XP SP2" (KernelEx tab) - use XP SP3 or no manual setting.
+
 ## Build 158 - window classes with CS_DROPSHADOW (VLC's menus)
 
 VLC 3.0.24 crashed as soon as a menu opened (user: "VLC caused an invalid page fault in module LIBQT_PLUGIN.DLL"; VLC's
