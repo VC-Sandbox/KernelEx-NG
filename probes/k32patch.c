@@ -6,7 +6,8 @@
  * Purpose: does the impossible #GP(0) at BFF92C0E / BFF92B9E follow the instruction sequence (moves into the cave)
  * or the code address/layout (disappears)? The KERNEL32 bytes are checked first; the write is done in ring 0
  * (temporary IDT gate, like msrtool.c; Windows 9x runs ring 0 with CR0.WP clear). Stays resident (keeps the view).
- *   K32PATCH [align]   align = cave offset within a 64-byte line for the "push [esp+14h]" (default 0x20 - 9)
+ *   K32PATCH [variant]  0 = same sequence relocated; 1 = handle read into EDX before the call (no [esp+disp] load
+ *                       after call/ret/pushes); 2 = mov eax,[esp+14h] + push eax; 3 = helper inlined (no call/ret)
  * Test machines only.
  */
 #define WIN32_LEAN_AND_MEAN
@@ -37,6 +38,7 @@ static int ring0_write(DWORD dst, const void *src, DWORD len)
 }
 
 /* site: address of "call BFF7A2A7" (e8 rel32), followed by 57 68 02 00 00 80 ff 74 24 14, resuming at site+15 */
+static int g_variant;
 static const BYTE expect_tail[10] = { 0x57, 0x68, 0x02, 0x00, 0x00, 0x80, 0xff, 0x74, 0x24, 0x14 };
 
 static int patch_site(DWORD site, BYTE *cave, FILE *f)
@@ -45,12 +47,30 @@ static int patch_site(DWORD site, BYTE *cave, FILE *f)
     if (p[0] != 0xE8 || memcmp(p + 5, expect_tail, 10)) { fprintf(f, "site %08lx: unexpected bytes, not patched\n", site); return 0; }
     target = site + 5 + *(DWORD *)(p + 1);                       /* BFF7A2A7 */
     i = 0;
-    cave[i] = 0xE8; *(DWORD *)(cave + i + 1) = target - ((DWORD)(ULONG_PTR)cave + i + 5); i += 5;   /* call BFF7A2A7 */
-    memcpy(cave + i, expect_tail, 10); i += 10;                                                    /* pushes */
+#define CALL_T() do { cave[i] = 0xE8; *(DWORD *)(cave + i + 1) = target - ((DWORD)(ULONG_PTR)cave + i + 5); i += 5; } while (0)
+#define B(x) (cave[i++] = (BYTE)(x))
+    switch (g_variant) {
+    case 1:   /* handle into EDX before the call; no [esp+disp] load after call/ret/pushes */
+        B(0x8b); B(0x54); B(0x24); B(0x0c);                       /* mov edx,[esp+0Ch] */
+        CALL_T(); B(0x57); B(0x68); B(0x02); B(0); B(0); B(0x80); B(0x52);   /* push edi; push 80000002h; push edx */
+        break;
+    case 2:   /* original order, but mov eax,[esp+14h] + push eax */
+        CALL_T(); B(0x57); B(0x68); B(0x02); B(0); B(0); B(0x80);
+        B(0x8b); B(0x44); B(0x24); B(0x14); B(0x50);             /* mov eax,[esp+14h]; push eax */
+        break;
+    case 3: { /* helper inlined: no call/ret; then the original pushes */
+        BYTE *t = (BYTE *)(ULONG_PTR)target;                      /* a1 <abs32> 8b 08 ff 41 38 c3 */
+        if (t[0] != 0xa1 || t[5] != 0x8b || t[6] != 0x08 || t[7] != 0xff || t[8] != 0x41 || t[9] != 0x38) { fprintf(f, "helper bytes unexpected\n"); return 0; }
+        memcpy(cave + i, t, 10); i += 10;                         /* mov eax,[..]; mov ecx,[eax]; inc dword [ecx+38h] */
+        memcpy(cave + i, expect_tail, 10); i += 10;
+        break; }
+    default:  /* 0: identical sequence, only relocated */
+        CALL_T(); memcpy(cave + i, expect_tail, 10); i += 10;
+    }
     cave[i] = 0xE9; *(DWORD *)(cave + i + 1) = (site + 15) - ((DWORD)(ULONG_PTR)cave + i + 5); i += 5; /* jmp back */
     jmp[0] = 0xE9; *(DWORD *)(jmp + 1) = (DWORD)(ULONG_PTR)cave - (site + 5);
     if (!ring0_write(site, jmp, 5)) { fprintf(f, "site %08lx: ring-0 write failed\n", site); return 0; }
-    fprintf(f, "site %08lx patched: jmp %p (push [esp+14h] now at %p)\n", site, cave, cave + 11);
+    fprintf(f, "site %08lx patched (variant %d): jmp %p\n", site, g_variant, cave);
     return 1;
 }
 
@@ -58,7 +78,8 @@ int main(int argc, char **argv)
 {
     HANDLE m = CreateFileMappingA(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, 0x1000, "K32PATCH_CAVE_V1");
     BYTE *v = m ? MapViewOfFile(m, FILE_MAP_WRITE, 0, 0, 0) : NULL;
-    DWORD align = argc > 1 ? strtoul(argv[1], NULL, 16) : 0x20 - 11;   /* cave offset of the call */
+    DWORD align = 0x20 - 11;                                     /* cave offset of the call */
+    g_variant = argc > 1 ? atoi(argv[1]) : 0;                    /* K32PATCH [0|1|2|3] (see patch_site) */
     FILE *f = fopen("C:\\K32PATCH.TXT", "w");
     if (!f) f = stdout;
     if (!v || (DWORD)(ULONG_PTR)v < 0x80000000u) { fprintf(f, "no shared view (%p)\n", v); return 1; }
