@@ -467,6 +467,20 @@ fmap.cs, d3dnet.cs + d3dp.c (Direct3D 9 from .NET vs a Windows 98 program).
 Results: WPFSTEP 13/14, WPF 4/5 (window with animation/binding, XAML, layout, fonts), XPS 3/4, CORE20 25/25, WCF 6/6.
 Open: WindowsCodecs (WIC) for RenderTargetBitmap/encoders; LocalPrintServer "parameter is incorrect"; WF.
 
+## Build 163 - web fonts Windows 98 registers but cannot find by name (garbled page text)
+
+User's screenshots (Mypal, html5test.co): page text like "+70/ GHlQhV" for "HTML5 defines" - the web font's glyph
+numbers drawn in another face. probes/webfonts.c (faces GDI enumerates vs. the faces kexnt recorded, each checked with
+CreateFont + GetTextFace): of html5test's two web fonts one gave "GDI selects Tahoma - MISMATCH"; it was not enumerated
+although AddFontResource had returned 1. Its OS/2 table declares no code pages (ulCodePageRange1/2 = 0, typical for icon
+and subset fonts); Windows 98 takes a font's character sets from those bits. probes/addfont.c with the same file: as
+served -> Tahoma, with only the Latin-1 bit set -> its own name. font_ext.c now writes such a font with the Latin-1 bit
+(OS/2 checksum recomputed; only kexnt's temp copy) and, after AddFontResource, checks that CreateFont really selects
+the face; if not, the font is removed and AddFontMemResourceEx fails, so the browser falls back to a normal font
+instead of drawing garbage. Measured: both html5test fonts selectable, the page shows "YOUR BROWSER SCORES 447 OUT OF
+588 POINTS", its sections and readable text, scrolling clean. kextest 849/0.
+Not yet investigated: Basilisk repaint problems (overlapping stale content, black drop-down list) from the user.
+
 ## Build 162 - web fonts no longer leak into other programs' font lists (Mypal/Basilisk glitches)
 
 Windows 98 has no private fonts: kexnt's AddFontMemResourceEx registers a web font with AddFontResourceA (font_ext.c,

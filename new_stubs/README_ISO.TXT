@@ -57,6 +57,11 @@ Explorer crash diagnosis (EXPLDBG) - independent of KernelEx-NG
   c) The log is appended after each crash. Run EXPLDBG.BAT again after each Windows start.
 
 Build history (most recent first)
+  Build 163 (2026-12-06): Mypal / Basilisk: fixes garbled page text (letters replaced by other letters or symbols, e.g.
+    on html5test.co). Some web fonts declare no code pages; Windows 98 then installs them but cannot find them by name,
+    and the browser drew text with the wrong font. KernelEx-NG now prepares such fonts for Windows 98, and if a font
+    still cannot be used, the browser falls back to a normal font.
+
   Build 162 (2026-12-06): Mypal / Basilisk (and other Firefox-family browsers): fixes wrong symbols in the browser's own
     tabs and toolbar (e.g. every "5" drawn as the HTML5 logo, blank toolbar buttons) and pages whose scripts never
     finished (html5test). Web fonts of a page used to stay installed for the whole Windows session after a browser crash
