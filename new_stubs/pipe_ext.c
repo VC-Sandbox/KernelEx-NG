@@ -456,6 +456,14 @@ void kex_iocp_done2(HANDLE h, LPOVERLAPPED ov, HANDLE ev, DWORD bytes, DWORD err
 static void complete(OP *o, DWORD status)
 {
     LPOVERLAPPED ov = o->ov; HANDLE ev = ov->hEvent;   /* read everything first: once Internal/the event say done, */
+    if ((status != S_OK_K && status != S_BUF_OVERFLOW_K) || (o->type == OP_READ && !o->done)) {   /* build 168 (W2) */
+        static LONG k; char t[200];
+        if (InterlockedIncrement(&k) <= 40 && g_ar) {
+            lstrcpyA(t, "pipe: queued request ended with an error or 0 bytes (type 1 connect 2 read 3 write, status, bytes, side) ");
+            lstrcpynA(t + lstrlenA(t), g_ar->inst[o->slot].name, 60);
+            kex_crashnote(t, (DWORD)o->type, status, o->done, (DWORD)o->side);
+        }
+    }
     ov->InternalHigh = o->done;                         /* the program may free the OVERLAPPED (build 37) */
     ov->Internal = status;                    /* after InternalHigh: readers poll Internal */
     kex_iocp_done2(o->h, ov, ev, o->done, status_to_err(status), FALSE);   /* completion port packet */
@@ -1295,6 +1303,22 @@ void kex_zero_to_pos(HANDLE h)
 
 /* KernelEx 4.5 ReadFile_fix / WriteFile_fix for ordinary handles: Win98 rejects OVERLAPPED on disk files,
  * so seek to the requested offset, do it synchronously and complete the OVERLAPPED. */
+/* build 168 (W2): an event handle used for ReadFile/WriteFile that is no pipe end (any more) - Mojo then sees its channel
+ * as disconnected. Which handle, which object, and whether any slot still knows that object as an end (state). */
+static void note_not_end(const char *op, HANDLE h)
+{
+    static LONG k; BYTE *obj = kex_k32_object(h, K32_EVENT); int i, st = -1, sd = -1; char t[200];
+    if (InterlockedIncrement(&k) > 30) return;
+    if (obj && g_ar) for (i = 0; i < NP_MAX; i++) {
+        NPI *p = &g_ar->inst[i];
+        if (p->srv_obj == (DWORD)obj) { st = p->state; sd = 0; break; }
+        if (p->cli_obj == (DWORD)obj) { st = p->state; sd = 1; break; }
+    }
+    lstrcpyA(t, "pipe: "); lstrcatA(t, op);
+    lstrcatA(t, " on an event handle that is no pipe end -> ERROR_PIPE_NOT_CONNECTED (handle, object, slot state or -1, side)");
+    kex_crashnote(t, (DWORD)(ULONG_PTR)h, (DWORD)(ULONG_PTR)obj, (DWORD)st, (DWORD)sd);
+}
+
 BOOL KEXAPI kex_ReadFile(HANDLE h, LPVOID buf, DWORD n, LPDWORD got, LPOVERLAPPED ov)
 {
     DWORD le = GetLastError();
@@ -1302,6 +1326,7 @@ BOOL KEXAPI kex_ReadFile(HANDLE h, LPVOID buf, DWORD n, LPDWORD got, LPOVERLAPPE
         int side, slot;
         lock(); slot = find_end(h, &side); unlock();
         if (slot >= 0) return pipe_read(h, slot, side, (BYTE *)buf, n, got, ov, 0, 0);
+        note_not_end("ReadFile", h);
         SetLastError(ERROR_PIPE_NOT_CONNECTED);          /* a disconnected client end */
         return FALSE;
     }
@@ -1345,6 +1370,7 @@ BOOL KEXAPI kex_WriteFile(HANDLE h, LPCVOID buf, DWORD n, LPDWORD put, LPOVERLAP
         int side, slot;
         lock(); slot = find_end(h, &side); unlock();
         if (slot >= 0) return pipe_write(h, slot, side, (const BYTE *)buf, n, put, ov);
+        note_not_end("WriteFile", h);
         SetLastError(ERROR_PIPE_NOT_CONNECTED);
         return FALSE;
     }
