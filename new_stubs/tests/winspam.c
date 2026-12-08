@@ -6,7 +6,8 @@
  *                                       SendMessageTimeout(Shell_TrayWnd, WM_NULL); enumchk: EnumWindows with a callback
  *                                       that calls nothing (lParam + ESP checks, int3 on mismatch); enumnest: the callback
  *                                       makes one nested thunked call (GetClassNameA), ESP-checked; probe: boundary checks
- *                                       recorded in a shared view (see wsprobe). Log C:\WINSPAM.LOG
+ *                                       recorded in a shared view (see wsprobe); cls|txt|rect|pid|kids: the callback calls
+ *                                       only that one function per window. Log C:\WINSPAM.LOG
  */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -106,12 +107,32 @@ __asm__(".text\n.globl _wsprobe\n_wsprobe:\n"
         "  pushl $0x5EA5EA5E\n  pushl $_cbprobe@8\n  call *_g_pEnumWindows\n"
         "  cmpl %esp, %esi\n  je 1f\n  movl %esp, %edx\n  subl %esi, %edx\n  movl $1, %eax\n  call _wsrec\n  movl %esi, %esp\n"
         "1: popl %ebp\n  popl %ebx\n  popl %edi\n  popl %esi\n  ret\n");
+
+/* modes 6-10: the top-level callback calls exactly ONE function on every visible window, to find which part of a
+ * window-list tool's work is needed: 6 GetClassNameA, 7 GetWindowTextA, 8 GetWindowRect, 9 GetWindowThreadProcessId,
+ * 10 EnumChildWindows (with a do-nothing child callback). */
+static BOOL CALLBACK kidnull(HWND h, LPARAM l) { (void)h; (void)l; return TRUE; }
+static BOOL CALLBACK one(HWND h, LPARAM l)
+{
+    char b[256]; RECT r; DWORD pid;
+    if (!IsWindowVisible(h)) return TRUE;
+    switch (g_mode) {
+    case 6: GetClassNameA(h, b, 64); break;
+    case 7: GetWindowTextA(h, b, 256); break;
+    case 8: GetWindowRect(h, &r); break;
+    case 9: GetWindowThreadProcessId(h, &pid); break;
+    case 10: EnumChildWindows(h, kidnull, 0); break;
+    }
+    InterlockedIncrement(&g_calls);
+    return TRUE;
+}
 static DWORD WINAPI spam(LPVOID p)
 {
     (void)p;
     char txt[256]; DWORD r;
     while (!g_stop) {
-        if (g_mode == 5) wsprobe();
+        if (g_mode >= 6) EnumWindows(one, 0);
+        else if (g_mode == 5) wsprobe();
         else if (g_mode == 4) enumnest();
         else if (g_mode == 3) enumchk();
         else if (g_mode == 0) EnumWindows(top, 0);
@@ -126,7 +147,9 @@ int main(int argc, char **argv)
     int secs = argc > 1 ? atoi(argv[1]) : 60, nt = argc > 2 ? atoi(argv[2]) : 1, i; HANDLE h[8]; DWORD tid, t0;
     FILE *log = fopen("C:\\WINSPAM.LOG", "a");
     g_pause = argc > 3 ? strtoul(argv[3], NULL, 10) : 0;
-    g_mode = argc > 4 ? (!strcmp(argv[4], "tray") ? 1 : !strcmp(argv[4], "null") ? 2 : !strcmp(argv[4], "enumchk") ? 3 : !strcmp(argv[4], "enumnest") ? 4 : !strcmp(argv[4], "probe") ? 5 : 0) : 0;
+    g_mode = argc > 4 ? (!strcmp(argv[4], "tray") ? 1 : !strcmp(argv[4], "null") ? 2 : !strcmp(argv[4], "enumchk") ? 3 : !strcmp(argv[4], "enumnest") ? 4 : !strcmp(argv[4], "probe") ? 5 :
+             !strcmp(argv[4], "cls") ? 6 : !strcmp(argv[4], "txt") ? 7 : !strcmp(argv[4], "rect") ? 8 :
+             !strcmp(argv[4], "pid") ? 9 : !strcmp(argv[4], "kids") ? 10 : 0) : 0;
     g_pGetWindowText = (void *)GetProcAddress(GetModuleHandleA("USER32.DLL"), "GetWindowTextA");
     if (g_mode == 5) {
         HANDLE fm = CreateFileMappingA(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, 0x20000, "WSPROBE_V1");
