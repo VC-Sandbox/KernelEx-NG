@@ -408,6 +408,23 @@ BOOL KEXAPI kex_VirtualFree(LPVOID a, SIZE_T n, DWORD type)
     }
     r = VirtualFree(a, n, type);
     if (r && (type & MEM_RELEASE)) res_del((DWORD)(ULONG_PTR)a);          /* build 121 */
+    if (!r && (type & MEM_DECOMMIT) && a && n) {
+        /* build 168: decommitting pages of the calling thread's own stack (the counterpart of kex_VirtualAlloc and
+         * kex_VirtualProtect there): Windows 98 owns its stack pages and refuses; NT decommits. HotSpot 17 decommits
+         * its 16 KB guard zone when a thread ends ("Attempt to deallocate stack guard pages failed" at every thread
+         * exit). The pages stay as they are. */
+        DWORD le = GetLastError(); MEMORY_BASIC_INFORMATION s1, s2; LPCVOID me = __builtin_frame_address(0); NT_TIB *tib;
+        __asm__ __volatile__("movl %%fs:0x18, %0" : "=r"(tib));
+        if (VirtualQuery(a, &s1, sizeof(s1)) && VirtualQuery(me, &s2, sizeof(s2)) && s1.AllocationBase &&
+            s1.AllocationBase == s2.AllocationBase && (BYTE *)a + n <= (BYTE *)tib->StackBase) {
+            static LONG ns;
+            if (InterlockedIncrement(&ns) <= 10) kex_crashnote("VirtualFree MEM_DECOMMIT of the thread's own stack: acknowledged, Windows 98 keeps its stack pages (address, size, state, stack base)",
+                                                              (DWORD)(ULONG_PTR)a, (DWORD)n, s1.State, (DWORD)(ULONG_PTR)s2.AllocationBase);
+            SetLastError(ERROR_SUCCESS);
+            return TRUE;
+        }
+        SetLastError(le);
+    }
     if (!r) kex_trace("  -> FALSE", GetLastError(), 0, 0, 0);
     return r;
 }
@@ -447,7 +464,25 @@ BOOL KEXAPI kex_VirtualProtect(LPVOID a, SIZE_T n, DWORD prot, PDWORD old)
     }
     if (kex_bigsec_owns(a, n)) return kex_bigsec_protect(a, n, p, old ? old : &dummy);   /* see veh_ext.c */
     r = VirtualProtect(a, n, p, old ? old : &dummy);
-    if (!r) kex_trace("  -> FALSE", GetLastError(), 0, 0, 0);
+    if (!r) {
+        /* build 168: pages of the calling thread's own stack that Windows 98 has not committed yet. kex_VirtualAlloc
+         * reports MEM_COMMIT there as done (Windows 98 commits stack pages itself as the stack grows), so protecting
+         * them must not fail either. Measured: HotSpot 17 commits the lowest 16 KB of a new thread's stack and makes
+         * it its guard zone (PAGE_READWRITE | PAGE_GUARD); the refusal ended every JVM with "memory to guard stack
+         * pages" (stackOverflow.cpp:106). The pages stay Windows 98's growing stack: no guard page there. */
+        DWORD le = GetLastError(); MEMORY_BASIC_INFORMATION s1, s2; LPCVOID me = __builtin_frame_address(0);
+        if (a && n && VirtualQuery(a, &s1, sizeof(s1)) && s1.State == MEM_RESERVE && VirtualQuery(me, &s2, sizeof(s2)) &&
+            s1.AllocationBase && s1.AllocationBase == s2.AllocationBase && (BYTE *)a + n <= (BYTE *)s1.BaseAddress + s1.RegionSize) {
+            static LONG ns;
+            if (InterlockedIncrement(&ns) <= 10) kex_crashnote("VirtualProtect of the thread's own uncommitted stack: acknowledged, Windows 98 grows the stack there (address, size, protection, stack base)",
+                                                              (DWORD)(ULONG_PTR)a, (DWORD)n, prot, (DWORD)(ULONG_PTR)s2.AllocationBase);
+            if (old) *old = PAGE_READWRITE;
+            SetLastError(ERROR_SUCCESS);
+            return TRUE;
+        }
+        kex_trace("  -> FALSE", le, 0, 0, 0);
+        SetLastError(le);
+    }
     return r;
 }
 
