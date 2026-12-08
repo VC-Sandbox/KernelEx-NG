@@ -467,6 +467,17 @@ fmap.cs, d3dnet.cs + d3dp.c (Direct3D 9 from .NET vs a Windows 98 program).
 Results: WPFSTEP 13/14, WPF 4/5 (window with animation/binding, XAML, layout, fonts), XPS 3/4, CORE20 25/25, WCF 6/6.
 Open: WindowsCodecs (WIC) for RenderTargetBitmap/encoders; LocalPrintServer "parameter is incorrect"; WF.
 
+## Build 179 - critical sections with NT's static initializer
+
+User report: Basilisk on x.com, "BASILISK caused an invalid page fault in module KEXBASES.DLL at 0167:bfa41cbe".
+KEXCRASH: XUL.DLL+16684e0 calls EnterCriticalSection on a section in xul's data that was never initialized - file
+bytes FF FF FF FF FF FF FF FF 00.. = NT's static initializer (DebugInfo -1, LockCount -1, rest 0), a free lock on NT -
+and then tests a one-time-init flag. KernelEx's EnterCriticalSection (KEXBASES+1c70) checks for Windows 98's type
+byte 4 and raises STATUS_ACCESS_VIOLATION for anything else. ntcs_ext.c: Enter/TryEnter turn a section with exactly
+that pattern into a Windows 98 one (InitializeCriticalSection) at its first use, once, under a spin lock; a KEXCRASH
+note names it. Probe csstatic.c (crashed at KEXBASES+1cbe like Basilisk; now Enter/TryEnter ok, two threads x 200000
+= 400000). kextest 849/0.
+
 ## Build 178 - Winsock error texts; stub list robust against comments (Chromium's network service with NetLog)
 
 1. Makefile: the stub list now ignores a comment after a stubs.txt line (awk strips '#...' before counting fields).

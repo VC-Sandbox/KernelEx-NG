@@ -57,6 +57,8 @@ Explorer crash diagnosis (EXPLDBG) - independent of KernelEx-NG
   c) The log is appended after each crash. Run EXPLDBG.BAT again after each Windows start.
 
 Build history (most recent first)
+  Build 179 (2026-12-08): Basilisk no longer crashes on x.com (Twitter) with "invalid page fault in module KEXBASES.DLL".
+    Some modern programs use a lock that Windows NT lets them use without setting it up first; Windows 98 refused it.
   Build 178 (2026-12-08): programs that ask Windows for the text of a network (Winsock) error now get one, as on
     Windows NT; Chromium's network service no longer stops when network logging (net-export) is on and a host name
     cannot be found.
