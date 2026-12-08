@@ -467,6 +467,13 @@ fmap.cs, d3dnet.cs + d3dp.c (Direct3D 9 from .NET vs a Windows 98 program).
 Results: WPFSTEP 13/14, WPF 4/5 (window with animation/binding, XAML, layout, fonts), XPS 3/4, CORE20 25/25, WCF 6/6.
 Open: WindowsCodecs (WIC) for RenderTargetBitmap/encoders; LocalPrintServer "parameter is incorrect"; WF.
 
+## Build 177 - bcryptprimitives.dll stub back on the CD
+
+Build 173's stubs.txt change put a comment after the fields of the bcryptprimitives line; the Makefile selects stub DLLs
+with awk NF==3, so the stub was neither built nor put in STUBS (35 instead of 36) in builds 173, 175 and 176 - KEXSETUP:
+"cannot copy C:\KEXTEST\bcryptprimitives.dll (error 2)" (found by the Chromium session). The comment is on its own
+line again.
+
 ## Build 176 - KEXMSI: double-clicked .msi packages Windows Installer 2.0 cannot install
 
 User decision: only packages that need it may take a new path; packages that work with Windows 98's Windows Installer 2.0

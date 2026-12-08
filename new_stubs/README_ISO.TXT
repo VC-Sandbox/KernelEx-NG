@@ -57,6 +57,8 @@ Explorer crash diagnosis (EXPLDBG) - independent of KernelEx-NG
   c) The log is appended after each crash. Run EXPLDBG.BAT again after each Windows start.
 
 Build history (most recent first)
+  Build 177 (2026-12-08): repairs builds 173, 175 and 176, whose CD lacked STUBS\bcryptprimitives.dll: KEXSETUP stopped
+    with "ERROR: cannot copy ...\bcryptprimitives.dll (error 2)". Install this build instead of 173, 175 or 176.
   Build 176 (2026-12-08): double-clicking an .msi package now installs packages made for newer Windows too (Java 17,
     Java 21 and other packages for Windows Installer 3 and later, or with "Windows 7 or later" checks): KernelEx-NG's
     small helper KEXMSI decides per package. Packages that Windows 98's own Windows Installer can install still go to
