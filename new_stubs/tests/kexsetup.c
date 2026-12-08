@@ -90,6 +90,38 @@ static BOOL short_path(const char *in, char *out)
     return n && n < MAX_PATH;
 }
 
+/* build 180: drop a pending "NUL=<file>" (delete at next boot) or "<file>=<staged copy>" (replace at next boot) for a
+ * file this install puts in place - /u also schedules KernelEx's own KERNELEX.DLL back (KERNEL~1.NEW). /u schedules
+ * in-use files (KEXNT.DLL, KEXVER.DLL, ...) for deletion; a reinstall before the restart found the same files and
+ * skipped them, and the next boot deleted them - every modern program then failed with CreateProcess error 31
+ * (found by the KEXMSI session, build 176). Returns TRUE when a line was removed. */
+static BOOL wininit_cancel_delete(const char *file)
+{
+    char path[MAX_PATH], sf[MAX_PATH], *buf, *line, *next, *out; long size; FILE *f; int removed = 0;
+    if (!short_path(file, sf)) return FALSE;
+    GetWindowsDirectoryA(path, sizeof(path));
+    join(path, path, "WININIT.INI");
+    if (!(f = fopen(path, "rb"))) return FALSE;
+    fseek(f, 0, SEEK_END); size = ftell(f); fseek(f, 0, SEEK_SET);
+    buf = (char *)calloc(1, size + 1); out = (char *)calloc(1, size + 1);
+    if (!buf || !out || fread(buf, 1, size, f) != (size_t)size) { fclose(f); free(buf); free(out); return FALSE; }
+    fclose(f);
+    for (line = buf; *line; line = next) {
+        size_t len, ll;
+        for (next = line; *next && *next != '\n'; next++) ;
+        if (*next) next++;
+        len = (size_t)(next - line); ll = len;
+        while (ll && (line[ll - 1] == '\n' || line[ll - 1] == '\r')) ll--;
+        if (ll == 4 + strlen(sf) && !_strnicmp(line, "NUL=", 4) && !_strnicmp(line + 4, sf, strlen(sf))) { removed++; continue; }
+        if (ll > strlen(sf) && line[strlen(sf)] == '=' && !_strnicmp(line, sf, strlen(sf))) { removed++; continue; }   /* a pending replacement too */
+        strncat(out, line, len);
+    }
+    if (removed && (f = fopen(path, "wb"))) { fwrite(out, 1, strlen(out), f); fclose(f); }
+    free(buf); free(out);
+    if (removed) LOG("  kept     %s (a deletion/replacement at restart, left by an uninstall, was cancelled)\n", file);
+    return removed != 0;
+}
+
 /* Copy src -> dst; if dst is locked (DLL loaded somewhere) stage it and replace at next boot. */
 /* 8.3 base name? WININIT.INI runs in real-mode DOS before Windows and only knows short names: a long
  * name replaced through it loses its long name (bcryptprimitives.dll became just BCRYPT~1.DLL). */
@@ -240,6 +272,7 @@ static BOOL copy_retry(const char *src, const char *dst)
 static void install_file(const char *src, const char *dst)
 {
     char stage[MAX_PATH], sdst[MAX_PATH], sstage[MAX_PATH];
+    wininit_cancel_delete(dst);                                 /* build 180: an uninstall's pending delete */
     if (same_content(src, dst)) { LOG("  same     %s (already installed)\n", dst); return; }
     make_writable(dst);
     if (copy_retry(src, dst)) { make_writable(dst); LOG("  copied   %s\n", dst); return; }
@@ -1039,7 +1072,10 @@ static void core_heap(BOOL add)
         else if (buf[i] == 0x68 && *(DWORD *)(buf + i + 1) == HEAP_MAX_OLD && !memcmp(buf + i + 5, sig + 5, sizeof(sig) - 5)) { hit = i; hits++; }
         else if (buf[i] == 0x68 && *(DWORD *)(buf + i + 1) == HEAP_MAX_NEW && !memcmp(buf + i + 5, sig + 5, sizeof(sig) - 5)) done++;
     }
-    if (done == 1 && !hits) { LOG("  KernelEx core: shared heap already raised to %lu MB\n", HEAP_MAX_NEW >> 20); free(buf); return; }
+    if (done == 1 && !hits) {
+        wininit_cancel_delete(dll);   /* build 180: a /u before this install (no restart between) queued the original back */
+        LOG("  KernelEx core: shared heap already raised to %lu MB\n", HEAP_MAX_NEW >> 20); free(buf); return;
+    }
     if (hits != 1) {
         LOG("  KernelEx core: 1 MB heap sequence found %ld times - not patched (only KernelEx 4.5.x is known)\n", hits);
         free(buf); return;

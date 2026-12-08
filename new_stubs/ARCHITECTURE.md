@@ -467,6 +467,17 @@ fmap.cs, d3dnet.cs + d3dp.c (Direct3D 9 from .NET vs a Windows 98 program).
 Results: WPFSTEP 13/14, WPF 4/5 (window with animation/binding, XAML, layout, fonts), XPS 3/4, CORE20 25/25, WCF 6/6.
 Open: WindowsCodecs (WIC) for RenderTargetBitmap/encoders; LocalPrintServer "parameter is incorrect"; WF.
 
+## Build 180 - reinstall after /u without a restart
+
+Reported by the KEXMSI session (build 176): KEXSETUP /u schedules in-use files in WININIT.INI - NUL=KEXNT.DLL,
+NUL=KEXVER.DLL, and KERNELEX.DLL=KERNEL~1.NEW (KernelEx's original, 1 MB shared heap); a reinstall before the restart
+found the same files and skipped them, and the next boot deleted KEXNT/KEXVER (every modern program: CreateProcess
+error 31) and put back the 1 MB core (only ~17 of the version profiles fit). kexsetup.c wininit_cancel_delete() removes
+a pending NUL=<file> or <file>=<staged> line for every file install_file() puts in place, and core_heap() does the same
+when KERNELEX.DLL is already patched. Measured: /u -> three lines; reinstall -> [rename] empty, log "kept ... cancelled";
+after reboot KEXNT.DLL/KEXVER.DLL present, kextest 849/0. Still open: /u cannot remove 7 in-use api-ms-win-core DLLs in
+SYSTEM ("cannot delete ... error 5") and does not schedule them.
+
 ## Build 179 - critical sections with NT's static initializer
 
 User report: Basilisk on x.com, "BASILISK caused an invalid page fault in module KEXBASES.DLL at 0167:bfa41cbe".
