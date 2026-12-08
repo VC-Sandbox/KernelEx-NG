@@ -467,6 +467,18 @@ fmap.cs, d3dnet.cs + d3dp.c (Direct3D 9 from .NET vs a Windows 98 program).
 Results: WPFSTEP 13/14, WPF 4/5 (window with animation/binding, XAML, layout, fonts), XPS 3/4, CORE20 25/25, WCF 6/6.
 Open: WindowsCodecs (WIC) for RenderTargetBitmap/encoders; LocalPrintServer "parameter is incorrect"; WF.
 
+## Build 172 - kexaudio: IAudioStreamVolume (sound in Basilisk and Mypal)
+
+User report: Basilisk and Mypal play no sound. Their audio library is cubeb (gkmedias.dll), which takes WASAPI whenever a
+default render endpoint exists (KEXAUDIO.DLL provides it on top of waveOut) and only otherwise falls back to winmm. While
+setting up each output stream it asks IAudioClient::GetService for IAudioStreamVolume; kexaudio answered E_NOINTERFACE,
+and cubeb abandons the stream ("Could not get the IAudioStreamVolume", string in both browsers' gkmedias.dll) - no
+winmm fallback at that point, so silence without an error. The user's VMware VM had a working sound driver (SBPCI.SYS)
+and both browsers had KEXAUDIO.DLL loaded. When the sound stopped was not bisected (on request); the cause above is
+measured: with IAudioStreamVolume (per channel volume, applied with the stream and session volume when blocks go to
+waveOut) Mypal starts its render stream (KEXAUDIO.LOG "Start (flow 0, 44100 Hz 2 ch, float) = 0") and a 20 s test tone
+plays to the end. kexaudio now logs every Start and every GetService for an interface it lacks.
+
 ## Build 171 - shared arena: chrome.dll's pre-read no longer costs 235 MB; memory figures like NT
 
 1. Shared-arena leak (W5). Chromium's browser pre-reads chrome.dll at every start (CreateFileMapping with SEC_IMAGE,

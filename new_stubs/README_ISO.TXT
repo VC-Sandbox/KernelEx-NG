@@ -57,6 +57,10 @@ Explorer crash diagnosis (EXPLDBG) - independent of KernelEx-NG
   c) The log is appended after each crash. Run EXPLDBG.BAT again after each Windows start.
 
 Build history (most recent first)
+  Build 172 (2026-12-08): sound in Basilisk and Mypal again. Their audio code asks Windows' modern audio interface for
+    a per-stream volume control that KernelEx-NG's audio layer did not have, and then played nothing. Programs that
+    play through that interface are now noted in C:\WINDOWS\TEMP\KEXAUDIO.LOG (and anything they ask for that is
+    missing), so a silent program shows why.
   Build 171 (2026-12-08): Chromium-based browsers keep a quarter more shared memory: starting the browser no longer
     loses 235 MB of Windows 98's shared memory area until the next restart (it lost it at every start). Modern programs
     now see the page file and commit figures Windows NT would show (they saw 0). Documented: Windows 98 can commit
