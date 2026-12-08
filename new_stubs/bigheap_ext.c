@@ -81,7 +81,7 @@ static void big_take(int i)   /* removes entry i and releases its memory */
     VirtualFree(p, 0, MEM_RELEASE);
 }
 
-LPVOID KEXAPI kex_HeapAlloc(HANDLE heap, DWORD flags, SIZE_T n)
+static LPVOID big_HeapAlloc(HANDLE heap, DWORD flags, SIZE_T n)
 {
     LPVOID p;
     natives();
@@ -94,7 +94,7 @@ LPVOID KEXAPI kex_HeapAlloc(HANDLE heap, DWORD flags, SIZE_T n)
     return p;
 }
 
-BOOL KEXAPI kex_HeapFree(HANDLE heap, DWORD flags, LPVOID p)
+static BOOL big_HeapFree(HANDLE heap, DWORD flags, LPVOID p)
 {
     int i;
     natives();
@@ -102,7 +102,7 @@ BOOL KEXAPI kex_HeapFree(HANDLE heap, DWORD flags, LPVOID p)
     return p_free(heap, flags, p);
 }
 
-SIZE_T KEXAPI kex_HeapSize(HANDLE heap, DWORD flags, LPCVOID p)
+static SIZE_T big_HeapSize(HANDLE heap, DWORD flags, LPCVOID p)
 {
     int i;
     natives();
@@ -110,7 +110,7 @@ SIZE_T KEXAPI kex_HeapSize(HANDLE heap, DWORD flags, LPCVOID p)
     return p_size(heap, flags, p);
 }
 
-LPVOID KEXAPI kex_HeapReAlloc(HANDLE heap, DWORD flags, LPVOID p, SIZE_T n)
+static LPVOID big_HeapReAlloc(HANDLE heap, DWORD flags, LPVOID p, SIZE_T n)
 {
     int i; LPVOID q;
     natives();
@@ -128,4 +128,67 @@ LPVOID KEXAPI kex_HeapReAlloc(HANDLE heap, DWORD flags, LPVOID p, SIZE_T n)
         if (old != (SIZE_T)-1 && (q = big_alloc(flags, n))) { memcpy(q, p, old < n ? old : n); p_free(heap, 0, p); }
     }
     return q;
+}
+
+/* build 168: 8-byte aligned blocks from the process heap, as NT guarantees (MEMORY_ALLOCATION_ALIGNMENT). Windows 98's
+ * process heap aligns to 4 bytes only (probe heapalign.c: 194 of 256 blocks at 4 mod 8; heaps from HeapCreate - KernelEx's
+ * allocator - are aligned). Measured: Java 21 (BellSoft Liberica 21.0.13, 32-bit) wrote past the end of the heap's committed
+ * memory from its compiler arena (KEXCRASH: block at 04842000 in a 4 MB heap segment committed to 04842000, the arena's
+ * objects at 4 mod 8) and its error reporter then hung the process.
+ * A block of the process heap asked for by a modern program gets 8 bytes more; the program sees the first 8-aligned
+ * address after 4 bytes, and the 4 bytes below it hold a tag with the distance to the real block (4 or 8). A Windows 98
+ * heap block header there always has its top bit set (in use: A0xxxxxx), the tag never does, so blocks from anywhere
+ * else (handed in by other code) are recognised and passed on unchanged. */
+#define AL_TAG     0x4B584100UL                     /* "KXA" + distance */
+#define AL_TAG_MASK 0xFFFFFF00UL
+static int al_dist(LPCVOID q)
+{
+    DWORD t;
+    if (!q || ((ULONG_PTR)q & 7)) return 0;
+    t = ((const DWORD *)q)[-1];
+    if ((t & AL_TAG_MASK) != AL_TAG || ((t & 0xFF) != 4 && (t & 0xFF) != 8)) return 0;
+    return (int)(t & 0xFF);
+}
+static LPVOID al_place(LPVOID p)                    /* p: real block (4-aligned) -> the program's pointer */
+{
+    BYTE *q;
+    if (!p) return NULL;
+    q = (BYTE *)(((ULONG_PTR)p + 8) & ~(ULONG_PTR)7);   /* p+8 when p is 8-aligned, p+4 when it is 4 mod 8 */
+    ((DWORD *)q)[-1] = AL_TAG | (DWORD)(q - (BYTE *)p);
+    return q;
+}
+LPVOID KEXAPI kex_HeapAlloc(HANDLE heap, DWORD flags, SIZE_T n)
+{
+    if (heap != GetProcessHeap() || n > 0x7FFFFFF0UL) return big_HeapAlloc(heap, flags, n);
+    return al_place(big_HeapAlloc(heap, flags, n + 8));
+}
+BOOL KEXAPI kex_HeapFree(HANDLE heap, DWORD flags, LPVOID q)
+{
+    int d;
+    if (heap == GetProcessHeap() && (d = al_dist(q)) != 0) { ((DWORD *)q)[-1] = 0; return big_HeapFree(heap, flags, (BYTE *)q - d); }
+    return big_HeapFree(heap, flags, q);
+}
+SIZE_T KEXAPI kex_HeapSize(HANDLE heap, DWORD flags, LPCVOID q)
+{
+    int d; SIZE_T s;
+    if (heap == GetProcessHeap() && (d = al_dist(q)) != 0) {
+        s = big_HeapSize(heap, flags, (const BYTE *)q - d);
+        return s == (SIZE_T)-1 || s < 8 ? s : s - 8;           /* what the program asked for (rounded as Windows rounds) */
+    }
+    return big_HeapSize(heap, flags, q);
+}
+LPVOID KEXAPI kex_HeapReAlloc(HANDLE heap, DWORD flags, LPVOID q, SIZE_T n)
+{
+    int d; BYTE *p, *p2, *q2; SIZE_T old;
+    if (heap != GetProcessHeap() || !(d = al_dist(q)) || n > 0x7FFFFFF0UL) return big_HeapReAlloc(heap, flags, q, n);
+    p = (BYTE *)q - d;
+    old = big_HeapSize(heap, 0, p);
+    if (!(p2 = (BYTE *)big_HeapReAlloc(heap, flags, p, n + 8))) return NULL;
+    q2 = (BYTE *)(((ULONG_PTR)p2 + 8) & ~(ULONG_PTR)7);
+    if (q2 - p2 != d) {                                        /* moved to a block of the other alignment: shift the data */
+        SIZE_T keep = old == (SIZE_T)-1 || old < 8 ? n : old - 8; if (keep > n) keep = n;
+        memmove(q2, p2 + d, keep);
+    }
+    ((DWORD *)q2)[-1] = AL_TAG | (DWORD)(q2 - p2);
+    return q2;
 }
