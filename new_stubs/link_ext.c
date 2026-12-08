@@ -135,11 +135,19 @@ static LKTAB *tab(void)
 /* The fast path of every hook: is there any link at all? */
 int kex_link_any(void) { LKTAB *t = g_lt ? g_lt : tab(); return t && t->count; }
 
+/* "\\?\C:\x" is "C:\x" and "\\?\UNC\srv\x" is "\\srv\x"; Windows 98 rejects both prefixes (error 123). */
+static int long_prefix(const char *in) { return in && in[0] == '\\' && in[1] == '\\' && in[2] == '?' && in[3] == '\\'; }
 static int full_path(const char *in, char *out)
 {
-    char *fp; DWORD n;
+    char *fp, unc[MAX_PATH]; DWORD n;
     if (!in || !in[0]) return 0;
-    if (in[0] == '\\' && in[1] == '\\' && in[2] == '?' && in[3] == '\\') in += 4;    /* \\?\C:\... */
+    if (long_prefix(in)) {
+        in += 4;
+        if ((in[0] == 'U' || in[0] == 'u') && (in[1] == 'N' || in[1] == 'n') && (in[2] == 'C' || in[2] == 'c') && in[3] == '\\') {
+            if (lstrlenA(in + 3) + 2 > MAX_PATH) return 0;
+            unc[0] = '\\'; lstrcpyA(unc + 1, in + 3); in = unc;
+        }
+    }
     n = GetFullPathNameA(in, MAX_PATH, out, &fp);
     if (!n || n >= MAX_PATH) return 0;
     while (n > 3 && out[n - 1] == '\\') out[--n] = 0;                               /* "dir\" = "dir" */
@@ -152,7 +160,9 @@ static int find_exact(const char *full)
     return -1;
 }
 /* Translate the folders of a path that go through links (not its last part); "follow" also the last part.
- * Returns 1 when out holds a different path. */
+ * Returns 1 when out holds a different path. A "\\?\" name always comes back without the prefix (build 168: HotSpot
+ * 17 checks "\\?\C:\...\lib\modules" with GetFileAttributesExW; with any link recorded the name reached Windows 98's
+ * GetFileAttributesExA unchanged, error 123, and the JVM stopped with "Failed setting boot class path"). */
 static int resolve(const char *in, char *out, int follow)
 {
     char cur[MAX_PATH], nx[MAX_PATH]; int round, i, n, changed = 0;
@@ -174,8 +184,8 @@ static int resolve(const char *in, char *out, int follow)
         if (!hit) break;
     }
     lk_unlock();
-    if (changed) lstrcpyA(out, cur);
-    return changed;
+    if (changed || long_prefix(in)) { lstrcpyA(out, cur); return 1; }
+    return 0;
 }
 static int has_sep(const char *s) { for (; *s; s++) if (*s == '\\' || *s == '/' || *s == ':') return 1; return 0; }
 
