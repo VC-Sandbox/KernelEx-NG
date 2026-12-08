@@ -273,7 +273,7 @@ $(SB)/decor.txt: | $(B)
 $(SB)/stub_dlls.txt: stubs/stubs.txt stubs/gen_stubs.py $(SB)/decor.txt
 	python3 stubs/gen_stubs.py stubs/stubs.txt $(SB)/decor.txt $(SB)
 
-STUB_BASES := $(shell awk '!/^\#/ && NF==3 {print $$1}' stubs/stubs.txt | sort -u)
+STUB_BASES := $(shell awk '{sub(/\#.*/,"")} NF==3 {print $$1}' stubs/stubs.txt | sort -u)   # comments may follow a line
 STUB_DLLS := $(addprefix $(SB)/,$(STUB_BASES))
 
 $(SB)/%: $(SB)/stub_dlls.txt stubs/stub_main.c $(wildcard stubs/*.rc) $(B)/kexnt.dll $(B)/kexnt_crt.o dll_base.py
