@@ -59,6 +59,8 @@
  *                                   | realpath (exact replay of a TCG-captured real path USER -> KRNL386 -> thunk stub ->
  *                                   KERNEL32 entry -> table entry -> ResetEvent prologue -> exit, with the handle passed
  *                                   through a chain of PUSH-from-memory instructions over aliased stack segments)
+ *                                   | cbburst (KERNEL32's 16->32 callback dispatcher: ten push [ebp+xx] loading values
+ *                                   just pushed by 16-bit code through the other segment alias, then a ret 8 callback)
  * Results: C:\ZSTACK.LOG.
  */
 #define WIN32_LEAN_AND_MEAN
@@ -72,7 +74,7 @@ static volatile LONG g_stop, g_iter;
 static FILE *g_log; static CRITICAL_SECTION g_cs;
 static DWORD g_cell[16];                    /* the helper increments g_cell[14] (+38h) through g_pptr -> g_ptr */
 DWORD *g_ptr = g_cell; DWORD **g_pptr = &g_ptr;   /* global: referenced from the asm helper */
-int g_mode;                                 /* 0 full, 1 noss, 2 nopushm, 3 code16, 4 fsentry, 5 fsonly, 6 k32hi, 7 k32lo, 8 k32neg, 9 mix, 10 lret, 11 cli16, 12 sti16, 13 vxd, 14 wake, 15 wakefull, 16 rsb, 17 rebase, 18 k32full, 19 wakek32, 20 xproc, 21 pmapi, 22 retn, 23 leaveret, 24 memfile, 25 edit16, 26 realpath */
+int g_mode;                                 /* 0 full, 1 noss, 2 nopushm, 3 code16, 4 fsentry, 5 fsonly, 6 k32hi, 7 k32lo, 8 k32neg, 9 mix, 10 lret, 11 cli16, 12 sti16, 13 vxd, 14 wake, 15 wakefull, 16 rsb, 17 rebase, 18 k32full, 19 wakek32, 20 xproc, 21 pmapi, 22 retn, 23 leaveret, 24 memfile, 25 edit16, 26 realpath, 27 cbburst */
 
 static void logf_(const char *f, ...)
 {
@@ -238,6 +240,48 @@ __asm__(".text\n.globl _zr_run\n_zr_run:\n"
         "  movl %es, %eax\n  movl %eax, %ds\n  movl %eax, %ss\n  movl %fs:0x14, %esp\n"   /* DS is still the 16-bit alias */
         "  popl %es\n  popl %ds\n  popl %edi\n  popl %esi\n  popl %ebx\n  popl %ebp\n  ret\n");
 
+
+/* mode 27 (cbburst): the KERNEL32 16->32 callback dispatcher (BFF722D2..BFF72317) fed by real 16-bit code: the 16-bit
+ * side pushes ten dwords on its 16-bit stack (alias base with non-zero low 16 bits, KERNEL32's rule) and far-jumps into
+ * 32-bit code that switches to the flat SS (ESP rebuilt from the LDT base + SP), calls the dispatcher copy: push ebp ;
+ * mov ebp,esp ; push edi ; push eax ; push imm ; push fs:[0] ; mov fs:[0],esp ; ten "push [ebp+30h..0Ch]" (each loading
+ * a value the 16-bit code stored through the OTHER segment alias) ; call a stdcall callback ending in "ret 8" ; then
+ * checks ESP == EBP-30h and the saved fs:[0] slot [ebp-10h], restores fs:[0] and returns; back to 16-bit; loop. */
+extern unsigned char z16q_start[], z16q_tgt[], z16q_sel[], z16q_end[];
+__asm__(".text\n.globl _z16q_start\n.globl _z16q_tgt\n.globl _z16q_sel\n.globl _z16q_end\n.code16\n_z16q_start:\n"
+        "  pushl $0x0A0A0A0A\n  pushl $0x09090909\n  pushl $0x08080808\n  pushl $0x07070707\n  pushl $0x06060606\n"
+        "  pushl $0x05050505\n  pushl $0x04040404\n  pushl $0x03030303\n  pushl $0x02020202\n  pushl $0x01010101\n"
+        "  .byte 0x66, 0xEA\n_z16q_tgt: .long 0\n_z16q_sel: .word 0\n"
+        "_z16q_end:\n.code32\n");
+DWORD g_zqlret;
+void zq_run(DWORD alias, DWORD sp16);
+__asm__(".text\n"
+        "_zq_cb:\n  pushl %ebp\n  movl %esp, %ebp\n  movl 8(%ebp), %eax\n  addl 12(%ebp), %eax\n  popl %ebp\n  ret $8\n"
+        "_zq_disp:\n"
+        "  pushl %ebp\n  movl %esp, %ebp\n  pushl %edi\n  pushl %eax\n  pushl $0xbff7186d\n  pushl %fs:0\n  movl %esp, %fs:0\n"
+        "  pushl 0x30(%ebp)\n  pushl 0x2c(%ebp)\n  pushl 0x28(%ebp)\n  pushl 0x24(%ebp)\n  pushl 0x20(%ebp)\n"
+        "  pushl 0x1c(%ebp)\n  pushl 0x18(%ebp)\n  pushl 0x14(%ebp)\n  pushl 0x10(%ebp)\n  pushl 0x0c(%ebp)\n"
+        "  call _zq_cb\n"
+        "  leal -0x30(%ebp), %edx\n  cmpl %esp, %edx\n  je 1f\n  int3\n"
+        "1: movl -0x10(%ebp), %ecx\n  cmpl %fs:0, %esp\n"
+        "  movl %ecx, %fs:0\n"
+        "  cmpl $0x03030303, %eax\n  je 2f\n  int3\n"            /* callback args = the first two 16-bit dwords */
+        "2: movl %ebp, %esp\n  popl %ebp\n  ret\n"
+        ".globl _zq_run\n_zq_run:\n"
+        "  pushl %ebp\n  pushl %ebx\n  pushl %esi\n  pushl %edi\n  pushl %ds\n  pushl %es\n"
+        "  movl %esp, %fs:0x14\n"
+        "  movl 28(%esp), %eax\n  movl 32(%esp), %edx\n  shll $16, %eax\n  movw %dx, %ax\n  pushl %eax\n"
+        "  .byte 0x66, 0x0F, 0xB2, 0x24, 0x24\n"              /* 16-bit alias SS:SP */
+        "  pushl _g_zqlret\n  .byte 0x66, 0xCB\n"             /* lretw into the 16-bit pushes */
+        ".globl _zq_back\n_zq_back:\n"                        /* 32-bit, SS still the 16-bit alias */
+        "  xorl %ecx, %ecx\n  movl %ss, %ecx\n  andb $0xf8, %cl\n  addl _g_zkldt, %ecx\n"
+        "  movb 7(%ecx), %bl\n  movl 1(%ecx), %ecx\n  shrdl $8, %ebx, %ecx\n  movzwl %sp, %ebx\n  addl %ebx, %ecx\n"
+        "  movl %es, %eax\n  movl %eax, %ss\n  movl %ecx, %esp\n"   /* flat SS, ESP = base + SP: same memory */
+        "  subl $4, %esp\n"                                    /* stand-in for the callback thunk's frame: [ebp+8] = 1st dword */
+        "  call _zq_disp\n"
+        "  movl %fs:0x14, %esp\n"
+        "  popl %es\n  popl %ds\n  popl %edi\n  popl %esi\n  popl %ebx\n  popl %ebp\n  ret\n");
+
 static LONG WINAPI crashed(EXCEPTION_POINTERS *e);
 static LONG WINAPI zedit_filter(EXCEPTION_POINTERS *e)
 {
@@ -252,7 +296,7 @@ static LONG WINAPI zedit_filter(EXCEPTION_POINTERS *e)
     return crashed(e);
 }
 DWORD g_far16[2];                            /* offset 0, 16-bit code selector (for ljmp *g_far16) */
-extern unsigned char z16back[], zlback[], zwback[], zk_back[], zr_back[];
+extern unsigned char z16back[], zlback[], zwback[], zk_back[], zr_back[], zq_back[];
 
 /* SEH handler for the frame the fs modes install (never expected to run): ExceptionContinueSearch */
 void zseh(void);
@@ -735,6 +779,13 @@ static DWORD WINAPI worker(LPVOID p)
     }
     if (g_mode == 24) { while (!g_stop) { zmf(); InterlockedIncrement(&g_iter); } return 0; }
     if (g_mode == 23) { while (!g_stop) { zleave(); InterlockedIncrement(&g_iter); } return 0; }
+    if (g_mode == 27) {
+        DWORD b = (esp & 0xFFFFF000u) - 0x8000, a = g_MapLS((LPVOID)(ULONG_PTR)b) >> 16, sp16;
+        if (!a) { logf_("MapLS failed\n"); return 0; }
+        sp16 = (esp - 0x400 - b) & ~3u;
+        while (!g_stop) { zq_run(a, sp16); InterlockedIncrement(&g_iter); }
+        return 0;
+    }
     if (g_mode == 26) {   /* KERNEL32's alias rule: base = (ESP & ~FFFh) - 8000h */
         DWORD b = (esp & 0xFFFFF000u) - 0x8000, a = g_MapLS((LPVOID)(ULONG_PTR)b) >> 16, sp16;
         if (!a) { logf_("MapLS failed\n"); return 0; }
@@ -757,7 +808,7 @@ int main(int argc, char **argv)
 {
     int secs = argc > 1 ? atoi(argv[1]) : 60, nt = argc > 2 ? atoi(argv[2]) : 1, i; HANDLE h[8]; DWORD tid, t0;
     const char *m = argc > 3 ? argv[3] : "full";
-    g_mode = !strcmp(m, "noss") ? 1 : !strcmp(m, "nopushm") ? 2 : !strcmp(m, "code16") ? 3 : !strcmp(m, "fsentry") ? 4 : !strcmp(m, "fsonly") ? 5 : !strcmp(m, "k32hi") ? 6 : !strcmp(m, "k32lo") ? 7 : !strcmp(m, "k32neg") ? 8 : !strcmp(m, "mix") ? 9 : !strcmp(m, "lret") ? 10 : !strcmp(m, "cli16") ? 11 : !strcmp(m, "sti16") ? 12 : !strcmp(m, "vxd") ? 13 : !strcmp(m, "wake") ? 14 : !strcmp(m, "wakefull") ? 15 : !strcmp(m, "rsb") ? 16 : !strcmp(m, "rebase") ? 17 : !strcmp(m, "k32full") ? 18 : !strcmp(m, "wakek32") ? 19 : !strcmp(m, "xproc") ? 20 : !strcmp(m, "xprocb") ? 20 : !strcmp(m, "xpure") ? 20 : !strcmp(m, "xpureb") ? 20 : !strcmp(m, "pmapi") ? 21 : !strcmp(m, "retn") ? 22 : !strcmp(m, "leaveret") ? 23 : !strcmp(m, "memfile") ? 24 : !strcmp(m, "edit16") ? 25 : !strcmp(m, "realpath") ? 26 : 0;
+    g_mode = !strcmp(m, "noss") ? 1 : !strcmp(m, "nopushm") ? 2 : !strcmp(m, "code16") ? 3 : !strcmp(m, "fsentry") ? 4 : !strcmp(m, "fsonly") ? 5 : !strcmp(m, "k32hi") ? 6 : !strcmp(m, "k32lo") ? 7 : !strcmp(m, "k32neg") ? 8 : !strcmp(m, "mix") ? 9 : !strcmp(m, "lret") ? 10 : !strcmp(m, "cli16") ? 11 : !strcmp(m, "sti16") ? 12 : !strcmp(m, "vxd") ? 13 : !strcmp(m, "wake") ? 14 : !strcmp(m, "wakefull") ? 15 : !strcmp(m, "rsb") ? 16 : !strcmp(m, "rebase") ? 17 : !strcmp(m, "k32full") ? 18 : !strcmp(m, "wakek32") ? 19 : !strcmp(m, "xproc") ? 20 : !strcmp(m, "xprocb") ? 20 : !strcmp(m, "xpure") ? 20 : !strcmp(m, "xpureb") ? 20 : !strcmp(m, "pmapi") ? 21 : !strcmp(m, "retn") ? 22 : !strcmp(m, "leaveret") ? 23 : !strcmp(m, "memfile") ? 24 : !strcmp(m, "edit16") ? 25 : !strcmp(m, "realpath") ? 26 : !strcmp(m, "cbburst") ? 27 : 0;
     if (nt < 1) nt = 1;
     if (nt > 8) nt = 8;
     InitializeCriticalSection(&g_cs); SetUnhandledExceptionFilter(crashed);
@@ -793,7 +844,7 @@ int main(int argc, char **argv)
     }                                                  /* pairs */
     logf_("\n##### ZSTACK mode %s, %d thread(s), %d s, MapLS %p\n", m, nt, secs, g_MapLS);
     if (!g_MapLS && g_mode != 1) { logf_("no MapLS\n"); return 1; }
-    if (g_mode == 3 || g_mode == 4 || g_mode == 10 || g_mode == 11 || g_mode == 12 || g_mode == 15 || g_mode == 18 || g_mode == 19 || g_mode == 20 || g_mode == 21 || g_mode == 25 || g_mode == 26) {   /* a 16-bit code segment: MapLS data alias of a code buffer, LDT access byte F2 -> FA */
+    if (g_mode == 3 || g_mode == 4 || g_mode == 10 || g_mode == 11 || g_mode == 12 || g_mode == 15 || g_mode == 18 || g_mode == 19 || g_mode == 20 || g_mode == 21 || g_mode == 25 || g_mode == 26 || g_mode == 27) {   /* a 16-bit code segment: MapLS data alias of a code buffer, LDT access byte F2 -> FA */
         BYTE *code = VirtualAlloc(NULL, 0x1000, MEM_COMMIT, PAGE_EXECUTE_READWRITE);
         struct { WORD limit; DWORD base; } __attribute__((packed)) gdtr; WORD ldtsel, cs32; BYTE *gd, *ld; DWORD sel, ldtbase;
         if (g_mode == 18 || g_mode == 19 || g_mode == 20) memcpy(code, z16k_start, z16k_end - z16k_start);
@@ -803,6 +854,7 @@ int main(int argc, char **argv)
         else if (g_mode == 21) memcpy(code, z16p_start, z16p_end - z16p_start);
         else if (g_mode == 25) memcpy(code, z16e_start, z16e_end - z16e_start);
         else if (g_mode == 26) memcpy(code, z16r_start, z16r_end - z16r_start);
+        else if (g_mode == 27) memcpy(code, z16q_start, z16q_end - z16q_start);
         else memcpy(code, z16_start, z16_end - z16_start);
         __asm__ volatile("movw %%cs, %0" : "=r"(cs32));
         if (g_mode == 10) {
@@ -825,6 +877,9 @@ int main(int argc, char **argv)
         } else if (g_mode == 15) {
             *(DWORD *)(code + (z16_tgt - z16_start)) = (DWORD)(ULONG_PTR)zwback;
             *(WORD *)(code + (z16_sel - z16_start)) = cs32;
+        } else if (g_mode == 27) {
+            *(DWORD *)(code + (z16q_tgt - z16q_start)) = (DWORD)(ULONG_PTR)zq_back;
+            *(WORD *)(code + (z16q_sel - z16q_start)) = cs32;
         } else if (g_mode == 26) {
             *(DWORD *)(code + (z16r_back - z16r_start)) = (DWORD)(ULONG_PTR)zr_back;
             *(WORD *)(code + (z16r_bsel - z16r_start)) = cs32;
@@ -867,6 +922,7 @@ int main(int argc, char **argv)
         ld[5] = (ld[5] & 0xF0) | 0x0A;                         /* execute/read code, same DPL/present */
         g_far16[0] = 0; g_far16[1] = sel; g_lretptr = sel << 16;
         if (g_mode == 25) { g_e16sel = sel; SetUnhandledExceptionFilter(zedit_filter); }
+        if (g_mode == 27) g_zqlret = sel << 16;
         if (g_mode == 26) {
             *(WORD *)(code + (z16r_call1 - z16r_start) + 3) = (WORD)sel;
             *(WORD *)(code + (z16r_call2 - z16r_start) + 3) = (WORD)sel;
