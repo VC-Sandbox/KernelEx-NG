@@ -67,6 +67,8 @@
  *                                   + FT_Prolog's pushes, checked, x64, then the realpath round trip)
  *                                   | w16lock (threads contend for the real Win16Mutex via KERNEL32 _EnterSysLevel/
  *                                   _LeaveSysLevel, then the realpath 16<->32 round trip, checked)
+ *                                   | qt32 (32-bit skeleton of the GetDC victim path: USER32 stub, dispatch, QT_Thunk's
+ *                                   pop [ebp-24h] ... jmp [ebp-24h], stub leave ; ret 4, then push [esi+38h])
  * Results: C:\ZSTACK.LOG.
  */
 #define WIN32_LEAN_AND_MEAN
@@ -80,7 +82,7 @@ static volatile LONG g_stop, g_iter;
 static FILE *g_log; static CRITICAL_SECTION g_cs;
 static DWORD g_cell[16];                    /* the helper increments g_cell[14] (+38h) through g_pptr -> g_ptr */
 DWORD *g_ptr = g_cell; DWORD **g_pptr = &g_ptr;   /* global: referenced from the asm helper */
-int g_mode;                                 /* 0 full, 1 noss, 2 nopushm, 3 code16, 4 fsentry, 5 fsonly, 6 k32hi, 7 k32lo, 8 k32neg, 9 mix, 10 lret, 11 cli16, 12 sti16, 13 vxd, 14 wake, 15 wakefull, 16 rsb, 17 rebase, 18 k32full, 19 wakek32, 20 xproc, 21 pmapi, 22 retn, 23 leaveret, 24 memfile, 25 edit16, 26 realpath, 27 cbburst, 28 ftxchg, 29 ftentry, 30 w16lock */
+int g_mode;                                 /* 0 full, 1 noss, 2 nopushm, 3 code16, 4 fsentry, 5 fsonly, 6 k32hi, 7 k32lo, 8 k32neg, 9 mix, 10 lret, 11 cli16, 12 sti16, 13 vxd, 14 wake, 15 wakefull, 16 rsb, 17 rebase, 18 k32full, 19 wakek32, 20 xproc, 21 pmapi, 22 retn, 23 leaveret, 24 memfile, 25 edit16, 26 realpath, 27 cbburst, 28 ftxchg, 29 ftentry, 30 w16lock, 31 qt32 */
 
 static void logf_(const char *f, ...)
 {
@@ -349,6 +351,38 @@ static void *k32ord(int ord)
 }
 typedef void (WINAPI *SYSLVL)(void *); typedef void (WINAPI *GETW16)(void **);
 static SYSLVL g_enter, g_leave; static void *g_w16;
+
+
+/* mode 31 (qt32): the 32-bit skeleton of the GetDC victim path, captured by pathtrace (USER32 1-argument stub
+ * BFC024A3 -> dispatch BFC0D400 -> QT_Thunk BFF727D9..BFF728B7):
+ *   stub: push ebp ; mov ebp,esp ; push ecx ; sub esp,3Ch ; pushw [ebp+8] ; call [ptr] ; movzx eax,ax ; leave ; ret 4
+ *   dispatch: xor ecx,ecx ; mov cl,[ebp-4] ; mov edx,[table+ecx*4] ; mov eax,qt ; jmp eax
+ *   QT_Thunk: pop [ebp-24h] (its own return address) ; push [glue] ; push edx ; mov [ebp-4/-8/-0Ch],ebx/esi/edi ;
+ *             (16-bit side pops the two pointers and the 2-byte argument: 10 bytes) ;
+ *             mov ebx/esi/edi,[ebp-4/-8/-0Ch] ; jmp [ebp-24h]   - no RET for the CALL that entered it
+ *   caller: push [esi+38h] (COMCTL32 BFE92752) and ESP checks. */
+DWORD g_qtglue = 0x12345678, g_qttab[64], g_qtobj[32];
+void zqt32(void);
+__asm__(".text\n"
+        "_zqt_disp:\n  xorl %ecx, %ecx\n  movb -4(%ebp), %cl\n  movl _g_qttab(,%ecx,4), %edx\n  movl $_zqt_qt, %eax\n  jmp *%eax\n"
+        "_zqt_qt:\n"
+        "  popl -0x24(%ebp)\n  pushl _g_qtglue\n  pushl %edx\n  movl %ebx, -4(%ebp)\n  movl %esi, -8(%ebp)\n  movl %edi, -0xc(%ebp)\n"
+        "  leal 10(%esp), %esp\n"                              /* what the 16-bit side pops: F, G, the 2-byte argument */
+        "  movl $0x1234, %eax\n"
+        "  movl -4(%ebp), %ebx\n  movl -8(%ebp), %esi\n  movl -0xc(%ebp), %edi\n  jmp *-0x24(%ebp)\n"
+        "_zqt_ptr: .long _zqt_disp\n"
+        "_zqt_stub:\n"
+        "  movb $0x36, %cl\n"
+        "  pushl %ebp\n  movl %esp, %ebp\n  pushl %ecx\n  subl $0x3c, %esp\n  pushw 8(%ebp)\n  call *_zqt_ptr\n"
+        "  movzwl %ax, %eax\n  leave\n  ret $4\n"
+        ".globl _zqt32\n_zqt32:\n"
+        "  pushl %ebp\n  pushl %ebx\n  pushl %esi\n  pushl %edi\n  movl $_g_qtobj, %esi\n  movl $0x13572468, 0x38(%esi)\n"
+        "  movl %esp, %ebx\n  movl $64, %edi\n"
+        "1: pushl $0\n  call _zqt_stub\n"
+        "  pushl 0x38(%esi)\n  cmpl $0x13572468, (%esp)\n  jne 9f\n  addl $4, %esp\n"
+        "  cmpl %esp, %ebx\n  jne 9f\n  decl %edi\n  jnz 1b\n"
+        "  popl %edi\n  popl %esi\n  popl %ebx\n  popl %ebp\n  ret\n"
+        "9: int3\n  jmp 9b\n");
 
 static LONG WINAPI crashed(EXCEPTION_POINTERS *e);
 static LONG WINAPI zedit_filter(EXCEPTION_POINTERS *e)
@@ -846,6 +880,7 @@ static DWORD WINAPI worker(LPVOID p)
         return 0;
     }
     if (g_mode == 24) { while (!g_stop) { zmf(); InterlockedIncrement(&g_iter); } return 0; }
+    if (g_mode == 31) { while (!g_stop) { zqt32(); InterlockedIncrement(&g_iter); } return 0; }
     if (g_mode == 23) { while (!g_stop) { zleave(); InterlockedIncrement(&g_iter); } return 0; }
     if (g_mode == 27) {
         DWORD b = (esp & 0xFFFFF000u) - 0x8000, a = g_MapLS((LPVOID)(ULONG_PTR)b) >> 16, sp16;
@@ -881,7 +916,7 @@ int main(int argc, char **argv)
 {
     int secs = argc > 1 ? atoi(argv[1]) : 60, nt = argc > 2 ? atoi(argv[2]) : 1, i; HANDLE h[8]; DWORD tid, t0;
     const char *m = argc > 3 ? argv[3] : "full";
-    g_mode = !strcmp(m, "noss") ? 1 : !strcmp(m, "nopushm") ? 2 : !strcmp(m, "code16") ? 3 : !strcmp(m, "fsentry") ? 4 : !strcmp(m, "fsonly") ? 5 : !strcmp(m, "k32hi") ? 6 : !strcmp(m, "k32lo") ? 7 : !strcmp(m, "k32neg") ? 8 : !strcmp(m, "mix") ? 9 : !strcmp(m, "lret") ? 10 : !strcmp(m, "cli16") ? 11 : !strcmp(m, "sti16") ? 12 : !strcmp(m, "vxd") ? 13 : !strcmp(m, "wake") ? 14 : !strcmp(m, "wakefull") ? 15 : !strcmp(m, "rsb") ? 16 : !strcmp(m, "rebase") ? 17 : !strcmp(m, "k32full") ? 18 : !strcmp(m, "wakek32") ? 19 : !strcmp(m, "xproc") ? 20 : !strcmp(m, "xprocb") ? 20 : !strcmp(m, "xpure") ? 20 : !strcmp(m, "xpureb") ? 20 : !strcmp(m, "pmapi") ? 21 : !strcmp(m, "retn") ? 22 : !strcmp(m, "leaveret") ? 23 : !strcmp(m, "memfile") ? 24 : !strcmp(m, "edit16") ? 25 : !strcmp(m, "realpath") ? 26 : !strcmp(m, "cbburst") ? 27 : !strcmp(m, "ftxchg") ? 28 : !strcmp(m, "ftentry") ? 29 : !strcmp(m, "w16lock") ? 30 : 0;
+    g_mode = !strcmp(m, "noss") ? 1 : !strcmp(m, "nopushm") ? 2 : !strcmp(m, "code16") ? 3 : !strcmp(m, "fsentry") ? 4 : !strcmp(m, "fsonly") ? 5 : !strcmp(m, "k32hi") ? 6 : !strcmp(m, "k32lo") ? 7 : !strcmp(m, "k32neg") ? 8 : !strcmp(m, "mix") ? 9 : !strcmp(m, "lret") ? 10 : !strcmp(m, "cli16") ? 11 : !strcmp(m, "sti16") ? 12 : !strcmp(m, "vxd") ? 13 : !strcmp(m, "wake") ? 14 : !strcmp(m, "wakefull") ? 15 : !strcmp(m, "rsb") ? 16 : !strcmp(m, "rebase") ? 17 : !strcmp(m, "k32full") ? 18 : !strcmp(m, "wakek32") ? 19 : !strcmp(m, "xproc") ? 20 : !strcmp(m, "xprocb") ? 20 : !strcmp(m, "xpure") ? 20 : !strcmp(m, "xpureb") ? 20 : !strcmp(m, "pmapi") ? 21 : !strcmp(m, "retn") ? 22 : !strcmp(m, "leaveret") ? 23 : !strcmp(m, "memfile") ? 24 : !strcmp(m, "edit16") ? 25 : !strcmp(m, "realpath") ? 26 : !strcmp(m, "cbburst") ? 27 : !strcmp(m, "ftxchg") ? 28 : !strcmp(m, "ftentry") ? 29 : !strcmp(m, "w16lock") ? 30 : !strcmp(m, "qt32") ? 31 : 0;
     if (nt < 1) nt = 1;
     if (nt > 8) nt = 8;
     InitializeCriticalSection(&g_cs); SetUnhandledExceptionFilter(crashed);

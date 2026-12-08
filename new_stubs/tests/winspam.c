@@ -177,6 +177,25 @@ static void paintbody(void)
     a[0] = (DWORD)dc; a[1] = (DWORD)wtxt; a[2] = 4; a[3] = (DWORD)&sz; chk(fTE, 4, a);
     a[0] = (DWORD)g_pw; a[1] = (DWORD)&ps; chk(fEP, 2, a);
 }
+
+/* mode 13 (getdc): the COMCTL32 victim path (BFE9274C..52): GetDC(NULL) through USER32's 16-bit thunk (cli/sti in 16-bit
+ * USER, KRNL386 call), then at once "push [esi+38h]" (the instruction that took the impossible #GP), then SelectObject
+ * and ReleaseDC; every API call ESP-checked by chk(). */
+DWORD g_gdobj[32];
+void gdprobe(void *getdc, void *selobj, void *reldc);
+__asm__(".text\n.globl _gdprobe\n_gdprobe:\n"
+        "  pushl %ebp\n  movl %esp, %ebp\n  pushl %esi\n  pushl %edi\n  pushl %ebx\n"
+        "  movl $_g_gdobj, %esi\n  movl $0x13572468, 0x38(%esi)\n  xorl %edi, %edi\n  movl %esp, %ebx\n"
+        "  pushl %edi\n  call *8(%ebp)\n"                       /* GetDC(NULL) */
+        "  pushl 0x38(%esi)\n"                                  /* COMCTL32 BFE92752 */
+        "  cmpl $0x13572468, (%esp)\n  je 1f\n  int3\n"
+        "1: addl $4, %esp\n  cmpl %esp, %ebx\n  je 2f\n  movl %esp, %edx\n  subl %ebx, %edx\n  movl %edx, _g_chklast\n  lock incl _g_chkbad\n  movl %ebx, %esp\n"
+        "2: pushl %eax\n"                                       /* keep the DC */
+        "  pushl $13\n  pushl %eax\n  call *12(%ebp)\n"         /* SelectObject(dc, SYSTEM_FONT-ish handle 13) */
+        "  popl %eax\n"
+        "  pushl %eax\n  pushl $0\n  call *16(%ebp)\n"          /* ReleaseDC(NULL, dc) */
+        "  cmpl %esp, %ebx\n  je 3f\n  movl %esp, %edx\n  subl %ebx, %edx\n  movl %edx, _g_chklast\n  lock incl _g_chkbad\n  movl %ebx, %esp\n"
+        "3: popl %ebx\n  popl %edi\n  popl %esi\n  popl %ebp\n  ret\n");
 static DWORD WINAPI spam(LPVOID p)
 {
     (void)p;
@@ -187,7 +206,11 @@ static DWORD WINAPI spam(LPVOID p)
         g_pw = CreateWindowA("WsPaint", "paint", WS_OVERLAPPED | WS_VISIBLE, 300, 300, 160, 80, NULL, NULL, wc.hInstance, NULL);
     }
     while (!g_stop) {
-        if (g_mode == 11 || g_mode == 12) { MSG msg; paintloop(); while (PeekMessageA(&msg, NULL, 0, 0, PM_REMOVE)) DispatchMessageA(&msg); }
+        if (g_mode == 13) { static void *gd, *so, *rd;
+            if (!gd) { HMODULE u = GetModuleHandleA("USER32.DLL"); gd = GetProcAddress(u, "GetDC"); rd = GetProcAddress(u, "ReleaseDC");
+                       so = GetProcAddress(GetModuleHandleA("GDI32.DLL"), "SelectObject"); }
+            gdprobe(gd, so, rd); InterlockedIncrement(&g_calls); }
+        else if (g_mode == 11 || g_mode == 12) { MSG msg; paintloop(); while (PeekMessageA(&msg, NULL, 0, 0, PM_REMOVE)) DispatchMessageA(&msg); }
         else if (g_mode >= 6) EnumWindows(one, 0);
         else if (g_mode == 5) wsprobe();
         else if (g_mode == 4) enumnest();
@@ -206,7 +229,7 @@ int main(int argc, char **argv)
     g_pause = argc > 3 ? strtoul(argv[3], NULL, 10) : 0;
     g_mode = argc > 4 ? (!strcmp(argv[4], "tray") ? 1 : !strcmp(argv[4], "null") ? 2 : !strcmp(argv[4], "enumchk") ? 3 : !strcmp(argv[4], "enumnest") ? 4 : !strcmp(argv[4], "probe") ? 5 :
              !strcmp(argv[4], "cls") ? 6 : !strcmp(argv[4], "txt") ? 7 : !strcmp(argv[4], "rect") ? 8 :
-             !strcmp(argv[4], "pid") ? 9 : !strcmp(argv[4], "kids") ? 10 : !strcmp(argv[4], "paint") ? 11 : !strcmp(argv[4], "wmpaint") ? 12 : 0) : 0;
+             !strcmp(argv[4], "pid") ? 9 : !strcmp(argv[4], "kids") ? 10 : !strcmp(argv[4], "paint") ? 11 : !strcmp(argv[4], "wmpaint") ? 12 : !strcmp(argv[4], "getdc") ? 13 : 0) : 0;
     g_pGetWindowText = (void *)GetProcAddress(GetModuleHandleA("USER32.DLL"), "GetWindowTextA");
     if (g_mode == 5) {
         HANDLE fm = CreateFileMappingA(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, 0x20000, "WSPROBE_V1");
@@ -230,7 +253,7 @@ int main(int argc, char **argv)
     }
     g_stop = 1; WaitForMultipleObjects(nt, h, TRUE, 5000);
     if (g_view) fprintf(log, "probe: %lu records, %lu rounds, %lu callbacks\n", g_view[1], g_view[2], g_view[3]);
-    if (g_mode == 11 || g_mode == 12) fprintf(log, "paint: %ld paint rounds, %ld ESP errors (last %+ld)\n", g_calls, g_chkbad, g_chklast);
+    if (g_mode >= 11 && g_mode <= 13) fprintf(log, "paint: %ld paint rounds, %ld ESP errors (last %+ld)\n", g_calls, g_chkbad, g_chklast);
     fprintf(log, "result: %ld rounds, %ld windows queried\n", g_rounds, g_calls); fclose(log);
     return 0;
 }
