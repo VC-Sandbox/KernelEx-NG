@@ -65,10 +65,32 @@ Programs built for NT follow it (files, folders, LoadLibrary, CreateProcess, cur
 reparse point. Limits: Explorer, Windows 9x programs and MS-DOS see only the empty folder; uninstalling KernelEx
 leaves the empty folders; at most 64 links.
 
+## Swap file and commit limit
+
+Measured with `probes/commitx.c` (several processes committing memory until it fails), 98 SE in QEMU, build 171:
+
+| RAM given to the VM | Windows 98 sees | Commit limit (RAM + swap) | Largest swap file used |
+|---|---|---|---|
+| 2048 MB | 2047 MB | 4094 MB | 2047 MB |
+| 4096 MB | about 3 GB (2.9 GB free at idle) | 4090 MB | about 1.1 GB |
+
+- The whole system can commit about **4 GB, no matter how much RAM there is**. More RAM only means less swap file is
+  needed: with about 3 GB of RAM the swap file never grows past about 1.1 GB, even with plenty of free disk.
+  A swap file that "stops" at 0.75-1.5 GB on a machine with more than 2 GB of RAM is this limit, not a disk problem.
+- `MinPagingFileSize` above 2 GB in SYSTEM.INI is ignored (the file starts small and grows on demand).
+  The swap file itself can grow to 2047 MB.
+- One process can commit about 2 GB (its own address space); hitting that is not the system limit.
+- When the limit is reached, Windows 98 returns error 8. KernelEx-NG turns it into NT's 1455
+  (ERROR_COMMITMENT_LIMIT) for programs built for NT, and reports the limit as the page file size like NT
+  (`GlobalMemoryStatusEx`, `GetPerformanceInfo`).
+- Advice: a 2 GB VM with a 2 GB swap file (Windows-managed or fixed at 2047 MB) already reaches the full 4 GB.
+  Giving the VM more RAM makes paging rarer and faster, but adds no commit room. Chromium-based browsers usually run out of the
+  shared arena or of a single process's 2 GB before they reach the system limit.
+
 ## Known weak spots
 
 - **Memory.** 2 GB per process, a shared arena for everything shared, and slow paging. Modern browsers are heavy.
-  Give the VM a fixed 2 GB swap file and as much RAM as Windows 98 tolerates.
+  See *Swap file and commit limit* below.
 - **Disk speed in QEMU.** Without DMA, disk I/O is PIO and very slow under load.
 - **Windows 98's 16-bit resource heaps** (USER/GDI "system resources") can run out with very complex UIs.
 - **Timing-dependent behaviour.** Windows 98 schedules differently. Code that "works on NT" by luck may not.

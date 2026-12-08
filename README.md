@@ -79,7 +79,8 @@ This is a moving target; see `docs/wiki/10-Status-and-Limitations.md` and `new_s
 - **AVX hidden from the guest.** Windows 98 cannot save AVX registers, and programs that use AVX will crash:
   - VMware: add `cpuid.1.ecx = "--00:----:----:----:---0:----:----:----"` to the `.vmx` file.
   - QEMU: use `-cpu max,-avx,-avx2,-fma,-f16c`.
-- At least 512 MB RAM (1 GB recommended) and a fixed swap file of about 2000 MB.
+- At least 512 MB RAM (1 GB recommended) and a swap file that can grow to about 2000 MB. Windows 98 can commit about
+  4 GB in total (RAM + swap) whatever the RAM size (see the wiki, *Status and Limitations*).
 
 **Build machine (Linux, or Windows with MSYS2):**
 
