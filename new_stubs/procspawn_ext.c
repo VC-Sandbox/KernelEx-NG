@@ -344,6 +344,14 @@ BOOL kex_handle_facts(HANDLE h, BYTE *type, DWORD *access, BOOL *inherit)
     return TRUE;
 }
 
+/* build 175 (W2): the Windows 98 kernel object behind a handle (NULL if none) - shm_ext.c checks that a handle value it
+ * recorded access for still names the same object (another process may have closed it with DUPLICATE_CLOSE_SOURCE). */
+void *kex_handle_obj(HANDLE h)
+{
+    HTE *e = entry(h);
+    return e ? e->obj : NULL;
+}
+
 BOOL KEXAPI kex_CreateProcessAsUserA(HANDLE tok, LPCSTR app, LPSTR cmd, LPSECURITY_ATTRIBUTES pa, LPSECURITY_ATTRIBUTES ta,
                                      BOOL inherit, DWORD flags, LPVOID env, LPCSTR dir, LPSTARTUPINFOA si,
                                      LPPROCESS_INFORMATION pi)

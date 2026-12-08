@@ -196,7 +196,27 @@ HANDLE KEXAPI kex_CreateFileMappingW(HANDLE file, LPSECURITY_ATTRIBUTES sa, DWOR
 #define K_SECTION_MAP_READ    0x0004
 #define K_SECTION_MAP_EXECUTE 0x0008
 #define K_SECTION_ALL         0x000F001FUL
-typedef struct { HANDLE h; DWORD access; } KSECH;
+/* build 175 (W2): each entry also keeps the kernel object the handle named when it was recorded. Another process can
+ * close a handle here without kexnt seeing it (Chromium's broker takes handles out of a child with
+ * DuplicateHandle(child, h, ..., DUPLICATE_CLOSE_SOURCE)); Windows then reuses the value for the next handle, and a stale
+ * entry gives that one the old access - a writable region then fails Chromium's "is it read-only?" check. An entry whose
+ * object differs is dropped. KexNG\\SechObjCheck=0 = old behaviour (A/B). */
+typedef struct { HANDLE h; DWORD access; void *obj; } KSECH;
+void *kex_handle_obj(HANDLE h);                    /* procspawn_ext.c */
+void kex_crashnote(const char *what, DWORD a, DWORD b, DWORD c, DWORD d);
+static int sech_objcheck(void)
+{
+    static LONG on = -1;
+    if (on < 0) {
+        HKEY hk; DWORD v = 1, n = sizeof(v);
+        if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\KexNG", 0, KEY_QUERY_VALUE, &hk) == ERROR_SUCCESS) {
+            if (RegQueryValueExA(hk, "SechObjCheck", NULL, NULL, (BYTE *)&v, &n) != ERROR_SUCCESS) v = 1;
+            RegCloseKey(hk);
+        }
+        on = v != 0;
+    }
+    return (int)on;
+}
 static KSECH g_sech[512];
 static CRITICAL_SECTION g_sech_cs; static volatile LONG g_sech_init;
 static void sech_lock(void)
@@ -211,10 +231,11 @@ static void sech_set(HANDLE h, DWORD access)
     if (!h) return;
     sech_lock();
     for (i = 0; i < 512; i++) {
-        if (g_sech[i].h == h) { g_sech[i].access = access; LeaveCriticalSection(&g_sech_cs); return; }
+        if (g_sech[i].h == h) { g_sech[i].access = access; g_sech[i].obj = kex_handle_obj(h); LeaveCriticalSection(&g_sech_cs); return; }
         if (!g_sech[i].h && free_slot < 0) free_slot = i;
     }
-    if (free_slot >= 0) { g_sech[free_slot].h = h; g_sech[free_slot].access = access; }
+    if (free_slot >= 0) { g_sech[free_slot].h = h; g_sech[free_slot].access = access; g_sech[free_slot].obj = kex_handle_obj(h); }
+    else { static LONG k; if (InterlockedIncrement(&k) <= 3) kex_crashnote("section access table full: handle not recorded (handle, access, -, -)", (DWORD)(ULONG_PTR)h, access, 0, 0); }
     LeaveCriticalSection(&g_sech_cs);
 }
 static BOOL sech_get(HANDLE h, DWORD *access)
@@ -222,7 +243,16 @@ static BOOL sech_get(HANDLE h, DWORD *access)
     int i; BOOL r = FALSE;
     if (!g_sech_init || !h) return FALSE;
     sech_lock();
-    for (i = 0; i < 512; i++) if (g_sech[i].h == h) { *access = g_sech[i].access; r = TRUE; break; }
+    for (i = 0; i < 512; i++) if (g_sech[i].h == h) {
+        void *o = kex_handle_obj(h);
+        if (o != g_sech[i].obj) {
+            static LONG k; if (InterlockedIncrement(&k) <= 20)
+                kex_crashnote("section access entry is stale: the handle now names another object (handle, recorded access, old object, new object)",
+                              (DWORD)(ULONG_PTR)h, g_sech[i].access, (DWORD)(ULONG_PTR)g_sech[i].obj, (DWORD)(ULONG_PTR)o);
+            if (sech_objcheck()) { g_sech[i].h = NULL; break; }
+        }
+        *access = g_sech[i].access; r = TRUE; break;
+    }
     LeaveCriticalSection(&g_sech_cs);
     return r;
 }
@@ -315,6 +345,9 @@ BOOL KEXAPI kex_DuplicateHandle(HANDLE sp, HANDLE h, HANDLE tp, LPHANDLE out, DW
     known = is_self_process(sp) && (sech_get(h, &granted) || table_section_access(h, &granted));
     want = (opts & DUPLICATE_SAME_ACCESS) ? granted : section_rights(access);
     if (known && !(opts & DUPLICATE_SAME_ACCESS) && ((want & 0xFFFF) & ~(granted & 0xFFFF))) {
+        {   static LONG k; if (InterlockedIncrement(&k) <= 20)   /* build 175 (W2) */
+                kex_crashnote("DuplicateHandle of a section refused: wider access than the handle has, as on NT (handle, granted, wanted, options)",
+                              (DWORD)(ULONG_PTR)h, granted, want, opts); }
         if (opts & DUPLICATE_CLOSE_SOURCE) { kex_section_forget(h); CloseHandle(h); }   /* NT closes it anyway */
         SetLastError(ERROR_ACCESS_DENIED);
         return FALSE;
