@@ -25,6 +25,7 @@
 typedef struct {
     DWORD esp_before, esp_after, ebx, esi, edi, ebp, ret;     /* written by check_call after the call */
     DWORD save_ebp, save_esp;                                  /* check_call's own frame */
+    DWORD cbn, defbad, cbesp[8];  /* +36 callbacks during the call, +40 nested DefWindowProc ESP error, +44 entry ESPs */
 } CSAVE;
 
 /* DWORD check_call(void *fn, int nargs, const DWORD *args, CSAVE *s)  (cdecl)
@@ -126,6 +127,11 @@ static DWORD WINAPI worker(LPVOID p)
                     logf("  BAD %-16s thread %d: ESP moved %ld (should %d)  EBX %08lx ESI %08lx EDI %08lx EBP %08lx  ret %08lx%s%s%s%s%s%s%s%s\n",
                          f->name, k, (long)(s.esp_after - s.esp_before), 4 * f->nargs, s.ebx, s.esi, s.edi, s.ebp, s.ret,
                          m1 ? " EBX:" : "", m1 ? m1 : "", m2 ? " ESI:" : "", m2 ? m2 : "", m3 ? " EDI:" : "", m3 ? m3 : "", m4 ? " EBP:" : "", m4 ? m4 : "");
+                    {   char cb[200]; int q, n2 = 0; DWORD nn = s.cbn < 8 ? s.cbn : 8;
+                        for (q = 0; q < (int)nn; q++) n2 += sprintf(cb + n2, " %+ld", (long)(s.cbesp[q] - s.esp_before));
+                        logf("      callbacks %lu, nested DefWindowProc ESP error %+ld, callback entry ESP - esp_before:%s\n",
+                             s.cbn, (long)s.defbad, cb);
+                    }
                 }
             }
             InterlockedIncrement(&g_calls);
@@ -170,8 +176,16 @@ __asm__(".text\n.globl _mkwp@16\n_mkwp@16:\n"
         "  pushl %ebp\n  movl %esp, %ebp\n  subl $0x40, %esp\n"
         "  movl $0xA1A1A1A1, -4(%ebp)\n  movl $0xB2B2B2B2, -8(%ebp)\n  movl $0xC3C3C3C3, -0xC(%ebp)\n  movl $0xD4D4D4D4, -0x24(%ebp)\n"
         "  movl $0xE5E5E5E5, -0x10(%ebp)\n  movl $0xE6E6E6E6, -0x14(%ebp)\n  movl $0xE7E7E7E7, -0x18(%ebp)\n  movl $0xE8E8E8E8, -0x1C(%ebp)\n"
+        "  movl %fs:0x14, %eax\n  testl %eax, %eax\n  jz 2f\n"     /* record entry ESP in the current check_call's CSAVE */
+        "  movl 36(%eax), %ecx\n  cmpl $8, %ecx\n  jae 1f\n  leal 4(%ebp), %edx\n  movl %edx, 44(%eax,%ecx,4)\n"
+        "1: incl 36(%eax)\n"
+        "2: pushl %edi\n  movl %esp, %edi\n"
         "  pushl 20(%ebp)\n  pushl 16(%ebp)\n  pushl 12(%ebp)\n  pushl 8(%ebp)\n"
         "  call *__imp__DefWindowProcA@16\n"
+        "  cmpl %esp, %edi\n  je 3f\n"                                 /* nested call came back with a wrong ESP */
+        "  movl %fs:0x14, %ecx\n  testl %ecx, %ecx\n  jz 4f\n  movl %esp, %edx\n  subl %edi, %edx\n  movl %edx, 40(%ecx)\n"
+        "4: movl %edi, %esp\n"
+        "3: popl %edi\n"
         "  leave\n  ret $16\n");
 static const char *marker(DWORD v)
 {
