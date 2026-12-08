@@ -467,6 +467,30 @@ fmap.cs, d3dnet.cs + d3dp.c (Direct3D 9 from .NET vs a Windows 98 program).
 Results: WPFSTEP 13/14, WPF 4/5 (window with animation/binding, XAML, layout, fonts), XPS 3/4, CORE20 25/25, WCF 6/6.
 Open: WindowsCodecs (WIC) for RenderTargetBitmap/encoders; LocalPrintServer "parameter is incorrect"; WF.
 
+## Build 175 - Chromium's blank first tab fixed (stale section-access entries)
+
+Symptom: on about 2 of 3 cold starts the first tab stayed white; its renderer ended itself with exit 0 about 9 s after
+start (every Mojo endpoint closed in the same ms after an I/O completion), RenderViewTerminated status 0 gave no sad tab,
+and the next key press hit a freed UI event handler in the browser (CHROME.DLL+c2c3064, EF poison). Measured: b169 8/10,
+all builds before 171 64 %, build 171 67 % (rescored with the corrected harness detector agent98d/blank.py).
+Chrome's NetLog (28 blank vs 14 drawn starts): blank starts fetch the page's HTML, styles, startup script and icons and
+then nothing more.
+Cause: shm_ext.c records the access of every section handle so DuplicateHandle can refuse a wider mask as NT does
+(build of 2026-11-02; Chromium checks that a read-only region really is read-only by asking for FILE_MAP_WRITE). The
+record is keyed by handle value and cleared by this process's own CloseHandle. Chromium's broker takes handles out of a
+child with DuplicateHandle(child, h, ..., DUPLICATE_CLOSE_SOURCE), which closes h in the child without the child's kexnt
+seeing it; Windows 98 reuses the value for the next handle, and the stale record (access 0x20007, map read+write) let a
+later read-only region pass the write test. Chromium rejected that region, ipcz tore down the renderer's link to the
+browser, and the renderer ended. New crash notes showed 24-53 stale entries per 8 starts.
+Fix: each record keeps the Windows 98 kernel object of the handle (procspawn_ext.c kex_handle_obj, from the handle-table
+entry) and is dropped when the handle now names another object. KexNG\SechObjCheck=0 = old behaviour.
+A/B, Wikipedia cold starts: on 0/16 blank, off 7/8. 10-minute run with 12 tabs (Wikipedia, html5test, Hacker News,
+Google, local pages; 384 MB of the shared arena taken; 14 tab switches by key): no blank tab, no browser crash, no
+crash dump; Chrome ended background renderers itself when RAM and swap ran low.
+Per process (W6, same run, 1 Hz samples): about 64 MB commit and 6.6 MB shared arena per Chrome process; at 27 processes
+216 MB of the arena was still free, so on a 2 GB machine RAM and the 4 GB commit limit run out first.
+kextest 849/0.
+
 ## Build 173 - FormatMessageW length (jusched.exe crash), doubled separators after a drive (hs_err path)
 
 - jusched.exe (Java 8u513's update scheduler, NT 6.0 program) faulted ~5 min after every boot in an SSE2 wcslen

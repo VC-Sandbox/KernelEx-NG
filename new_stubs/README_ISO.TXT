@@ -57,6 +57,10 @@ Explorer crash diagnosis (EXPLDBG) - independent of KernelEx-NG
   c) The log is appended after each crash. Run EXPLDBG.BAT again after each Windows start.
 
 Build history (most recent first)
+  Build 175 (2026-12-08): Chromium's first tab no longer stays blank (it did on about 2 of 3 starts), and a key press
+    afterwards no longer closes the browser. KernelEx-NG kept a stale record of a shared-memory handle after Chromium
+    closed it from another process, so a later read-only block looked writable and Chromium dropped the tab's
+    connection. Tested: 16 of 16 cold starts draw the page; a 10-minute session with 12 tabs ran without a crash.
   Build 173 (2026-12-08): Java 8's update scheduler (jusched.exe, "Java Update") no longer shows "This program has
     performed an illegal operation" after Windows starts. Java's crash reports (hs_err_pid*.log) can now be written when
     Java runs from the root of a drive.
