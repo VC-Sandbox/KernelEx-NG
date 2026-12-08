@@ -616,8 +616,14 @@ BOOL KEXAPI kex_QueryMemoryResourceNotification(HANDLE h, PBOOL state)
     if (!state) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
     for (i = 0; i < NMRN; i++) if (h && g_mrn[i].h == h) { type = g_mrn[i].type; break; }
     if (type < 0) { SetLastError(ERROR_INVALID_HANDLE); return FALSE; }
-    ms.dwLength = sizeof(ms); GlobalMemoryStatus(&ms);
-    *state = type == 0 ? ms.dwAvailPhys < (32u << 20) : ms.dwAvailPhys > (96u << 20);
+    {   /* build 170 (W4): the same "available" as kexnt's GlobalMemoryStatusEx (free pages + disk cache above its minimum) */
+        typedef struct { DWORD dwLength, dwMemoryLoad; DWORDLONG tp, ap, tf, af, tv, av, ae; } MSX2;
+        BOOL KEXAPI kex_GlobalMemoryStatusEx(MSX2 *m); MSX2 mx; DWORDLONG avail;
+        mx.dwLength = sizeof(mx);
+        if (kex_GlobalMemoryStatusEx(&mx)) avail = mx.ap;
+        else { ms.dwLength = sizeof(ms); GlobalMemoryStatus(&ms); avail = ms.dwAvailPhys; }
+        *state = type == 0 ? avail < (32u << 20) : avail > (96u << 20);
+    }
     return TRUE;
 }
 HRESULT KEXAPI kex_RegisterApplicationRestart(PCWSTR cmd, DWORD flags) { return S_OK; }

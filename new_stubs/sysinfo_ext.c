@@ -424,6 +424,18 @@ BOOL KEXAPI kex_K32GetPerformanceInfo(PPERFORMANCE_INFORMATION pi, DWORD cb)
     pi->CommitTotal       = (ms.dwTotalPageFile - ms.dwAvailPageFile) / 4096;
     pi->CommitPeak        = pi->CommitTotal;
     pi->SystemCache       = 0;
+    {   /* build 170 (W4): commit figures and available memory as kexnt's GlobalMemoryStatusEx reports them (NT-consistent) */
+        BOOL kex_commit_figures(DWORDLONG total_phys, DWORDLONG *charge, DWORDLONG *limit, DWORDLONG *peak);
+        int kex_memstat_cache(DWORD *cur, DWORD *min);
+        DWORDLONG charge, limit, peak; DWORD cur = 0, mn = 0;
+        if (kex_commit_figures(ms.dwTotalPhys, &charge, &limit, &peak)) {
+            pi->CommitTotal = (SIZE_T)(charge / 4096); pi->CommitLimit = (SIZE_T)(limit / 4096); pi->CommitPeak = (SIZE_T)(peak / 4096);
+        }
+        if (kex_memstat_cache(&cur, &mn)) {
+            pi->SystemCache = cur;
+            if (cur > mn) { pi->PhysicalAvailable += cur - mn; if (pi->PhysicalAvailable > pi->PhysicalTotal) pi->PhysicalAvailable = pi->PhysicalTotal; }
+        }
+    }
     snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
     if (snap != INVALID_HANDLE_VALUE) {
         pe.dwSize = sizeof(pe);
