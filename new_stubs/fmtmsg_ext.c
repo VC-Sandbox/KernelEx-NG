@@ -122,6 +122,106 @@ static BOOL format(const WCHAR *tmpl, DWORD flags, const DWORD *args, FBUF *o)
     return !o->oom;
 }
 
+/* build 176: Windows 98's system message table has no text for Winsock errors (10004-11999): FormatMessage(FROM_SYSTEM)
+ * fails with 317 (probes/fmwsa.c). NT has text for all of them, and Chromium's network service formats a failed host
+ * lookup with FormatMessageW(ALLOCATE_BUFFER | FROM_SYSTEM) and builds a string_view from the buffer without a NULL
+ * check (net/dns/host_resolver_system_task.cc): a NULL buffer is a libc++ hardening assertion -> abort() -> the network
+ * service dies, every request in flight fails (YouTube playback error after ~30 s, NetLog cut off). kexnt supplies its
+ * own short text (description and symbolic name). KexNG\\WsaMessages=0 = old behaviour. */
+static const struct { DWORD code; const WCHAR *text; } g_wsa[] = {
+    { 10004, L"A blocking call was interrupted (WSAEINTR)." },
+    { 10009, L"Bad socket handle (WSAEBADF)." },
+    { 10013, L"Access to the socket was refused (WSAEACCES)." },
+    { 10014, L"Bad address in an argument (WSAEFAULT)." },
+    { 10022, L"Invalid argument (WSAEINVAL)." },
+    { 10024, L"Too many open sockets (WSAEMFILE)." },
+    { 10035, L"The operation would block (WSAEWOULDBLOCK)." },
+    { 10036, L"A blocking operation is in progress (WSAEINPROGRESS)." },
+    { 10037, L"An operation is already in progress (WSAEALREADY)." },
+    { 10038, L"Not a socket (WSAENOTSOCK)." },
+    { 10039, L"Destination address required (WSAEDESTADDRREQ)." },
+    { 10040, L"Message too long (WSAEMSGSIZE)." },
+    { 10041, L"Wrong protocol type for the socket (WSAEPROTOTYPE)." },
+    { 10042, L"Unknown protocol option (WSAENOPROTOOPT)." },
+    { 10043, L"Protocol not supported (WSAEPROTONOSUPPORT)." },
+    { 10044, L"Socket type not supported (WSAESOCKTNOSUPPORT)." },
+    { 10045, L"Operation not supported (WSAEOPNOTSUPP)." },
+    { 10046, L"Protocol family not supported (WSAEPFNOSUPPORT)." },
+    { 10047, L"Address family not supported (WSAEAFNOSUPPORT)." },
+    { 10048, L"Address already in use (WSAEADDRINUSE)." },
+    { 10049, L"Address not available (WSAEADDRNOTAVAIL)." },
+    { 10050, L"Network is down (WSAENETDOWN)." },
+    { 10051, L"Network unreachable (WSAENETUNREACH)." },
+    { 10052, L"Connection reset by the network (WSAENETRESET)." },
+    { 10053, L"Connection aborted (WSAECONNABORTED)." },
+    { 10054, L"Connection reset by the remote host (WSAECONNRESET)." },
+    { 10055, L"No buffer space (WSAENOBUFS)." },
+    { 10056, L"Socket already connected (WSAEISCONN)." },
+    { 10057, L"Socket not connected (WSAENOTCONN)." },
+    { 10058, L"Socket already shut down (WSAESHUTDOWN)." },
+    { 10059, L"Too many references (WSAETOOMANYREFS)." },
+    { 10060, L"Connection timed out (WSAETIMEDOUT)." },
+    { 10061, L"Connection refused (WSAECONNREFUSED)." },
+    { 10062, L"Name loop (WSAELOOP)." },
+    { 10063, L"Name too long (WSAENAMETOOLONG)." },
+    { 10064, L"Host is down (WSAEHOSTDOWN)." },
+    { 10065, L"Host unreachable (WSAEHOSTUNREACH)." },
+    { 10066, L"Directory not empty (WSAENOTEMPTY)." },
+    { 10067, L"Too many processes (WSAEPROCLIM)." },
+    { 10068, L"User quota exceeded (WSAEUSERS)." },
+    { 10069, L"Disk quota exceeded (WSAEDQUOT)." },
+    { 10070, L"Stale handle (WSAESTALE)." },
+    { 10071, L"Item is remote (WSAEREMOTE)." },
+    { 10091, L"Network subsystem not ready (WSASYSNOTREADY)." },
+    { 10092, L"Winsock version not supported (WSAVERNOTSUPPORTED)." },
+    { 10093, L"WSAStartup not called (WSANOTINITIALISED)." },
+    { 10101, L"Graceful shutdown in progress (WSAEDISCON)." },
+    { 10102, L"No more results (WSAENOMORE)." },
+    { 10103, L"Call cancelled (WSAECANCELLED)." },
+    { 10104, L"Invalid procedure table (WSAEINVALIDPROCTABLE)." },
+    { 10105, L"Invalid service provider (WSAEINVALIDPROVIDER)." },
+    { 10106, L"Service provider failed to start (WSAEPROVIDERFAILEDINIT)." },
+    { 10107, L"System call failed (WSASYSCALLFAILURE)." },
+    { 10108, L"Service not found (WSASERVICE_NOT_FOUND)." },
+    { 10109, L"Class type not found (WSATYPE_NOT_FOUND)." },
+    { 10110, L"No more results (WSA_E_NO_MORE)." },
+    { 10111, L"Call cancelled (WSA_E_CANCELLED)." },
+    { 10112, L"Query refused (WSAEREFUSED)." },
+    { 11001, L"Host name not found (WSAHOST_NOT_FOUND)." },
+    { 11002, L"Temporary name server failure, try again (WSATRY_AGAIN)." },
+    { 11003, L"Unrecoverable name server failure (WSANO_RECOVERY)." },
+    { 11004, L"No address of the requested type for this name (WSANO_DATA)." }
+};
+static int wsa_on(void)
+{
+    static LONG on = -1;
+    if (on < 0) {
+        HKEY hk; DWORD v = 1, n = sizeof(v);
+        if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\KexNG", 0, KEY_QUERY_VALUE, &hk) == ERROR_SUCCESS) {
+            if (RegQueryValueExA(hk, "WsaMessages", NULL, NULL, (BYTE *)&v, &n) != ERROR_SUCCESS) v = 1;
+            RegCloseKey(hk);
+        }
+        on = v != 0;
+    }
+    return (int)on;
+}
+static const WCHAR *wsa_text(DWORD flags, DWORD msgid)
+{
+    unsigned i;
+    if (!(flags & FORMAT_MESSAGE_FROM_SYSTEM) || (flags & (FORMAT_MESSAGE_FROM_HMODULE | FORMAT_MESSAGE_FROM_STRING))) return NULL;
+    if (msgid < 10000 || msgid > 11999 || !wsa_on()) return NULL;
+    for (i = 0; i < sizeof(g_wsa) / sizeof(g_wsa[0]); i++) if (g_wsa[i].code == msgid) return g_wsa[i].text;
+    return NULL;
+}
+/* a fetched-like copy (LocalAlloc, CR LF at the end as system messages have) */
+static WCHAR *wsa_copy(const WCHAR *t)
+{
+    DWORD n = lstrlenW(t); WCHAR *r = (WCHAR *)LocalAlloc(LMEM_FIXED, (n + 3) * sizeof(WCHAR));
+    if (!r) return NULL;
+    CopyMemory(r, t, n * sizeof(WCHAR)); r[n] = '\r'; r[n + 1] = '\n'; r[n + 2] = 0;
+    return r;
+}
+
 DWORD KEXAPI kex_FormatMessageW(DWORD flags, LPCVOID src, DWORD msgid, DWORD lang, LPWSTR buf, DWORD size, va_list *args)
 {
     static T_FMW prev;
@@ -135,6 +235,20 @@ DWORD KEXAPI kex_FormatMessageW(DWORD flags, LPCVOID src, DWORD msgid, DWORD lan
          * among the returned count into a space - that took the NUL too, and the next wcslen read past the heap
          * block: "JUSCHED caused an invalid page fault" at every Windows start. */
         DWORD r = prev(flags, src, msgid, lang, buf, size, args);
+        if (!r && wsa_text(flags, msgid)) {                    /* build 176 */
+            WCHAR *t = wsa_copy(wsa_text(flags, msgid)); DWORD n2;
+            if (!t) { SetLastError(ERROR_NOT_ENOUGH_MEMORY); return 0; }
+            n2 = lstrlenW(t);
+            if (flags & FORMAT_MESSAGE_ALLOCATE_BUFFER) {
+                if (!buf || IsBadWritePtr(buf, sizeof(WCHAR *))) { LocalFree(t); SetLastError(ERROR_INVALID_PARAMETER); return 0; }
+                *(WCHAR **)buf = t;
+            } else {
+                if (!buf || n2 + 1 > size) { LocalFree(t); SetLastError(ERROR_INSUFFICIENT_BUFFER); return 0; }
+                CopyMemory(buf, t, (n2 + 1) * sizeof(WCHAR)); LocalFree(t);
+            }
+            SetLastError(le);
+            return n2;
+        }
         if (r && buf && (flags & FORMAT_MESSAGE_ALLOCATE_BUFFER)) {
             const WCHAR *t = *(WCHAR **)buf;
             if (t && !IsBadReadPtr(t + r - 1, sizeof(WCHAR)) && t[r - 1] == 0) r--;
@@ -146,7 +260,10 @@ DWORD KEXAPI kex_FormatMessageW(DWORD flags, LPCVOID src, DWORD msgid, DWORD lan
         if (!tmpl || IsBadStringPtrW(tmpl, 0x7FFF)) { SetLastError(ERROR_INVALID_PARAMETER); return 0; }
     } else {
         DWORD f2 = (flags & ~(FORMAT_MESSAGE_ARGUMENT_ARRAY | 0xFF)) | FORMAT_MESSAGE_IGNORE_INSERTS | FORMAT_MESSAGE_ALLOCATE_BUFFER;
-        if (!prev(f2, src, msgid, lang, (LPWSTR)&fetched, 0, NULL) || !fetched) return 0;
+        if (!prev(f2, src, msgid, lang, (LPWSTR)&fetched, 0, NULL) || !fetched) {
+            const WCHAR *w = wsa_text(flags, msgid);           /* build 176 */
+            if (!w || !(fetched = wsa_copy(w))) return 0;
+        }
         tmpl = fetched;
     }
     if (args) slots = (flags & FORMAT_MESSAGE_ARGUMENT_ARRAY) ? (const DWORD *)args : (const DWORD *)*args;
