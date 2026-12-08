@@ -467,6 +467,13 @@ fmap.cs, d3dnet.cs + d3dp.c (Direct3D 9 from .NET vs a Windows 98 program).
 Results: WPFSTEP 13/14, WPF 4/5 (window with animation/binding, XAML, layout, fonts), XPS 3/4, CORE20 25/25, WCF 6/6.
 Open: WindowsCodecs (WIC) for RenderTargetBitmap/encoders; LocalPrintServer "parameter is incorrect"; WF.
 
+## Build 181 - /u schedules in-use API-set DLLs for deletion
+
+apisets_remove() deleted the SYSTEM api-ms-win-*/stub DLLs with DeleteFileA only; the ones a running modern program had
+loaded stayed ("cannot delete ... error 5", 7 files). Now they get NUL=<short path> in WININIT.INI like remove_file().
+Measured: /u -> 7 "in use -> deleted at restart", no ERROR; after a real restart no api-ms-*.dll left in SYSTEM and
+KEXNT/KEXVER gone; reinstall -> kextest 849/0. (Build 180's reinstall cancel covers these lines too.)
+
 ## Build 180 - reinstall after /u without a restart
 
 Reported by the KEXMSI session (build 176): KEXSETUP /u schedules in-use files in WININIT.INI - NUL=KEXNT.DLL,

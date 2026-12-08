@@ -1374,7 +1374,13 @@ static void apisets_remove(void)
         join(path, g_sysdir, name);
         make_writable(path);
         if (DeleteFileA(path)) n++;
-        else if (GetFileAttributesA(path) != 0xFFFFFFFF) ERR("cannot delete %s (error %lu)\n", path, GetLastError());
+        else if (GetFileAttributesA(path) != 0xFFFFFFFF) {
+            /* build 181: in use (a running modern program loaded it) - delete at the next start, like remove_file();
+             * /u left 7 api-ms-win-core DLLs in SYSTEM with "cannot delete ... (error 5)" */
+            char s[MAX_PATH]; DWORD le = GetLastError();
+            if (short_path(path, s) && wininit_add("NUL", s)) { LOG("  in use   %s -> deleted at restart\n", path); n++; }
+            else ERR("cannot delete %s (error %lu)\n", path, le);
+        }
     }
     fclose(l);
     DeleteFileA(lst);

@@ -57,6 +57,8 @@ Explorer crash diagnosis (EXPLDBG) - independent of KernelEx-NG
   c) The log is appended after each crash. Run EXPLDBG.BAT again after each Windows start.
 
 Build history (most recent first)
+  Build 181 (2026-12-08): uninstalling KernelEx-NG removes everything again: files a running program still has open
+    are now deleted at the next start (7 api-ms-win-core DLLs used to stay in C:\WINDOWS\SYSTEM with "cannot delete").
   Build 180 (2026-12-08): uninstalling KernelEx-NG and installing it again without restarting in between no longer
     breaks it. The uninstall marks files that are in use for deletion at the next start; the new install now cancels
     those marks, so KEXNT.DLL and KEXVER.DLL stay (before, every modern program then failed with "error 31").
