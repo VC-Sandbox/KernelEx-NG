@@ -516,8 +516,12 @@ plays to the end. kexaudio now logs every Start and every GetService for an inte
    hardware breakpoints logged by kexnt's exception handler), hang_ext.c (KexNG\HangDumpChildren=1: KEXDUMP also dumps
    child processes), pipe_ext.c result ring (KexNG\PipeRing bit mask) dumped at exit.
 W2 status: the blank tab (its renderer ends itself with exit 0 after an I/O completion; every Mojo endpoint closes in the
-same ms) is not caused by shared-arena space (24/32 blank with 384 MB taken and 10/16 without, same hour) and comes and
-goes over hours (0/24 in four fresh Windows boots right after). Being traced with Chrome's NetLog (page content).
+same ms) shows on about 2 of 3 cold starts of the 2 GB test VM (129 of 188, steady in every condition: with or without
+the 384 MB arena take, ImgSecChunk on or off, fresh boots, all day). CORRECTED after the release: the release notes said
+"comes and goes over hours" - that came from the harness's blank detector, which called a white page "drawn" when the
+desktop showed beside a smaller Chrome window. Chrome's NetLog of 28 blank vs 14 drawn starts: blank starts fetch the
+page's styles, startup script and icons and then nothing; the page's second script batch and Chrome's own preloaded
+New Tab page (Google fonts, doodle, search warmup) never load - the stall is on the renderer / IPC side, not the page.
 kextest 849/0.
 
 ## Build 170 - Java 17 and Java 21 run (Eclipse Temurin JDK 17.0.17, BellSoft Liberica JRE 21.0.13, 32-bit)

@@ -68,7 +68,7 @@ Build history (most recent first)
     loses 235 MB of Windows 98's shared memory area until the next restart (it lost it at every start). Modern programs
     now see the page file and commit figures Windows NT would show (they saw 0). Documented: Windows 98 can commit
     about 4 GB in total whatever the RAM size, so with more than 2 GB of RAM the swap file never grows past
-    4 GB minus RAM. Still open: the first Chromium tab sometimes stays blank (comes and goes over hours).
+    4 GB minus RAM. Still open: the first Chromium tab often stays blank (about 2 of 3 cold starts on the test VM).
   Build 170 (2026-12-08): Java 17 and Java 21 run: Eclipse Temurin JDK 17 (java, javac) and BellSoft Liberica JRE 21
     start and pass the Java test set (files, network, threads, zip, Swing windows), and their MSI packages accept
     Windows 98 when installed from a modern program. Java 7 and 8 are unchanged and still see Windows 98; Java 9 and
