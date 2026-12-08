@@ -59,11 +59,35 @@ int kex_imgsec_created(HANDLE sec, HANDLE file, DWORD protect)
     return i < NIMG ? 1 : 0;
 }
 
+/* build 170 (W5): in pieces of at most 1 MB. One ReadFile of chrome.dll's 235 MB .text left a 235 MB reservation in
+ * Windows 98's shared arena that stayed after the read, the unmap and the close (probes/preread.c: arena free
+ * 940 -> 704 MB; Chromium pre-reads chrome.dll this way at every browser start) - with SoftGPU's display blocks
+ * that was a quarter of what Chrome has for its shared memory. KexNG\\ImgSecChunk=0 = one read (A/B). */
+static BOOL chunked(void)
+{
+    static LONG on = -1;
+    if (on < 0) {
+        HKEY hk; DWORD v = 1, n = sizeof(v);
+        if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\KexNG", 0, KEY_QUERY_VALUE, &hk) == ERROR_SUCCESS) {
+            if (RegQueryValueExA(hk, "ImgSecChunk", NULL, NULL, (BYTE *)&v, &n) != ERROR_SUCCESS) v = 1;
+            RegCloseKey(hk);
+        }
+        on = v != 0;
+    }
+    return on != 0;
+}
 static BOOL rd(HANDLE f, DWORD off, void *b, DWORD n)
 {
-    DWORD got = 0;
+    DWORD got = 0, piece;
     if (!n) return TRUE;
-    return SetFilePointer(f, (LONG)off, NULL, FILE_BEGIN) != INVALID_SET_FILE_POINTER && ReadFile(f, b, n, &got, NULL) && got == n;
+    if (SetFilePointer(f, (LONG)off, NULL, FILE_BEGIN) == INVALID_SET_FILE_POINTER) return FALSE;
+    if (!chunked()) return ReadFile(f, b, n, &got, NULL) && got == n;
+    while (n) {
+        piece = n < 0x100000 ? n : 0x100000;
+        if (!ReadFile(f, b, piece, &got, NULL) || got != piece) return FALSE;
+        b = (BYTE *)b + piece; n -= piece;
+    }
+    return TRUE;
 }
 
 /* MapViewOfFile(Ex) of a remembered image mapping: the view, or NULL (not ours / failed - error set) */
