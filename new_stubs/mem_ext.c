@@ -200,6 +200,29 @@ DWORD kex_discard_private(LPVOID addr, SIZE_T n)
 }
 DWORD kex_discard_mb(void) { return (DWORD)g_disc_mb; }
 
+/* build 169 (W3): KexNG\CommitLimitError (default on) and the VMM's committed bytes (System Monitor counter) */
+static BOOL commit_limit_on(void)
+{
+    static LONG on = -1;
+    if (on < 0) {
+        HKEY hk; DWORD v = 1, n = sizeof(v);
+        if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\KexNG", 0, KEY_QUERY_VALUE, &hk) == ERROR_SUCCESS) {
+            if (RegQueryValueExA(hk, "CommitLimitError", NULL, NULL, (BYTE *)&v, &n) != ERROR_SUCCESS) v = 1;
+            RegCloseKey(hk);
+        }
+        on = v != 0;
+    }
+    return on != 0;
+}
+static DWORD vmm_commit_mb(void)
+{
+    HKEY k; DWORD v = 0, t, n = sizeof(v);
+    if (RegOpenKeyExA(HKEY_DYN_DATA, "PerfStats\\StatData", 0, KEY_READ, &k) == ERROR_SUCCESS) {
+        RegQueryValueExA(k, "VMM\\cpgCommit", NULL, &t, (BYTE *)&v, &n); RegCloseKey(k);
+    }
+    return v >> 20;
+}
+
 LPVOID KEXAPI kex_VirtualAlloc(LPVOID a, SIZE_T n, DWORD type, DWORD prot)
 {
     LPVOID r; DWORD p = fix_protect(prot);
@@ -337,6 +360,30 @@ LPVOID KEXAPI kex_VirtualAlloc(LPVOID a, SIZE_T n, DWORD type, DWORD prot)
                         }
                     }
                 }
+            }
+        }
+        /* build 169 (W3): Windows 98 answers a commit refused for lack of RAM + swap file with ERROR_NOT_ENOUGH_MEMORY (8),
+         * the same code as a full address space (probes/commitx.c: three processes holding 2 GB each, the second failed
+         * at 4090 MB system commit with 8; a single process at its 2 GB address limit also gets 8). NT says
+         * ERROR_COMMITMENT_LIMIT (1455) for the first - and 32-bit Chromium's PartitionAlloc recovers only from that one
+         * (page_allocator_internals_win.h: retry, then end a background renderer); any other code is a crash. So when a
+         * modern program's MEM_COMMIT fails with 8 although the address space is there - committing inside its own
+         * reservation, or a reservation of the same size succeeds right now - the answer is 1455.
+         * KexNG\CommitLimitError=0 restores Windows 98's code (A/B). */
+        if (kex_peb_active() && (type & MEM_COMMIT) && le == ERROR_NOT_ENOUGH_MEMORY && commit_limit_on()) {
+            BOOL space = FALSE; MEMORY_BASIC_INFORMATION m1, m2;
+            if (a && !(type & MEM_RESERVE))
+                space = VirtualQuery(a, &m1, sizeof(m1)) && VirtualQuery((BYTE *)a + n - 1, &m2, sizeof(m2)) &&
+                        m1.State != MEM_FREE && m2.State != MEM_FREE && m1.AllocationBase && m1.AllocationBase == m2.AllocationBase;
+            else {
+                LPVOID t = VirtualAlloc(a, n, MEM_RESERVE, PAGE_NOACCESS);
+                if (t) { VirtualFree(t, 0, MEM_RELEASE); space = TRUE; }
+            }
+            if (space) {
+                static LONG nc; void kex_crashnote(const char *what, DWORD a, DWORD b, DWORD c, DWORD d);
+                if (InterlockedIncrement(&nc) <= 20) kex_crashnote("VirtualAlloc: commit limit reached (RAM + swap file) - ERROR_COMMITMENT_LIMIT as on NT (address, size, type, VMM commit MB)",
+                                                                  (DWORD)(ULONG_PTR)a, (DWORD)n, type, vmm_commit_mb());
+                SetLastError(1455 /* ERROR_COMMITMENT_LIMIT */); return NULL;
             }
         }
         SetLastError(le);
