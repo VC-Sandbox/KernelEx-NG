@@ -467,6 +467,33 @@ fmap.cs, d3dnet.cs + d3dp.c (Direct3D 9 from .NET vs a Windows 98 program).
 Results: WPFSTEP 13/14, WPF 4/5 (window with animation/binding, XAML, layout, fonts), XPS 3/4, CORE20 25/25, WCF 6/6.
 Open: WindowsCodecs (WIC) for RenderTargetBitmap/encoders; LocalPrintServer "parameter is incorrect"; WF.
 
+## Build 171 - shared arena: chrome.dll's pre-read no longer costs 235 MB; memory figures like NT
+
+1. Shared-arena leak (W5). Chromium's browser pre-reads chrome.dll at every start (CreateFileMapping with SEC_IMAGE,
+   MapViewOfFile, touch, unmap, close). kexnt builds image views itself (imgsec_ext.c: private memory + ReadFile of each
+   section). One ReadFile of chrome.dll's 235 MB .text left a 235 MB reservation in Windows 98's shared arena
+   (0x80000000-0xBFFFFFFF) that stayed after the read, the unmap and the close, until Windows restarted.
+   probes/preread.c: arena free 940 MB -> 704 MB, largest allocation 240832 KB with 0 committed. probes/arenacen.c
+   (census of every arena allocation, by kind) found it at Chrome's peak, and it stays after Chrome exits.
+   imgsec_ext.c now reads in pieces of at most 1 MB: arena free stays 940 MB. KexNG\ImgSecChunk=0 = one read (A/B:
+   704 MB again). In a Chromium run with the 384 MB display-block imitation (arenatake), the arena's low point went from
+   195-213 MB free (largest hole 111-129 MB) to 438 MB (largest 181 MB).
+2. Memory figures (W4). GlobalMemoryStatusEx / GetPerformanceInfo / QueryMemoryResourceNotification for modern programs:
+   page file = commit limit (RAM + swap file maximum: MaxPagingFileSize, else swap + free disk, below 2 GB), available
+   = limit - VMM commit (HKEY_DYN_DATA\PerfStats, in bytes on 98 SE), commit peak tracked (memstat_ext.c
+   kex_commit_figures). Was 0/0 (Windows 98 has no page-file figures). probes/memnt.c: equal to the VMM counters
+   (limit 4094 MB on 2 GB RAM; 4094 vs real 4090 on 4 GB RAM). KexNG\NtMemFigures=0 = old figures.
+3. Commit limit measured (W8, docs only): Windows 98 commits about 4 GB in total whatever the RAM size (probes/commitx.c,
+   several processes): 2 GB RAM -> 4094 MB with a 2047 MB swap file; 4 GB RAM (about 3 GB seen) -> 4090 MB and the swap
+   file never grows past about 1.1 GB. MinPagingFileSize above 2 GB is ignored. Wiki: Status and Limitations.
+4. Diagnostics for Chromium's blank first tab (all off by default): hwbp_ext.c (KexNG\HwBreak "<cmdline part>|MOD+off"
+   hardware breakpoints logged by kexnt's exception handler), hang_ext.c (KexNG\HangDumpChildren=1: KEXDUMP also dumps
+   child processes), pipe_ext.c result ring (KexNG\PipeRing bit mask) dumped at exit.
+W2 status: the blank tab (its renderer ends itself with exit 0 after an I/O completion; every Mojo endpoint closes in the
+same ms) is not caused by shared-arena space (24/32 blank with 384 MB taken and 10/16 without, same hour) and comes and
+goes over hours (0/24 in four fresh Windows boots right after). Being traced with Chrome's NetLog (page content).
+kextest 849/0.
+
 ## Build 170 - Java 17 and Java 21 run (Eclipse Temurin JDK 17.0.17, BellSoft Liberica JRE 21.0.13, 32-bit)
 
 Java 9 and later run only on NT. Each step below was measured on the j98 test VM (clean DMA base + Java 7/8 from
