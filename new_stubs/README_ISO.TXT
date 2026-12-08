@@ -57,6 +57,9 @@ Explorer crash diagnosis (EXPLDBG) - independent of KernelEx-NG
   c) The log is appended after each crash. Run EXPLDBG.BAT again after each Windows start.
 
 Build history (most recent first)
+  Build 173 (2026-12-08): Java 8's update scheduler (jusched.exe, "Java Update") no longer shows "This program has
+    performed an illegal operation" after Windows starts. Java's crash reports (hs_err_pid*.log) can now be written when
+    Java runs from the root of a drive.
   Build 172 (2026-12-08): sound in Basilisk and Mypal again. Their audio code asks Windows' modern audio interface for
     a per-stream volume control that KernelEx-NG's audio layer did not have, and then played nothing. Programs that
     play through that interface are now noted in C:\WINDOWS\TEMP\KEXAUDIO.LOG (and anything they ask for that is

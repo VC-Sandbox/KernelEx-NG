@@ -128,7 +128,19 @@ DWORD KEXAPI kex_FormatMessageW(DWORD flags, LPCVOID src, DWORD msgid, DWORD lan
     WCHAR *tmpl = NULL, *fetched = NULL; FBUF o = { 0 }; const DWORD *slots = NULL; DWORD le = GetLastError(), n;
     if (!prev) prev = (T_FMW)(void *)kex_prev_impl("KERNEL32.DLL", "FormatMessageW");
     if (!prev) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return 0; }
-    if (flags & FORMAT_MESSAGE_IGNORE_INSERTS) return prev(flags, src, msgid, lang, buf, size, args);
+    if (flags & FORMAT_MESSAGE_IGNORE_INSERTS) {
+        /* build 173: the previous implementation counts the terminating NUL in its result when it allocates the buffer
+         * (probe fmsgterm.c: system message 2 -> 45 for 44 characters; with the caller's buffer 44). NT returns the
+         * characters without it. Java 8's update scheduler (jusched.exe, flags 1300h) turns every character below 20h
+         * among the returned count into a space - that took the NUL too, and the next wcslen read past the heap
+         * block: "JUSCHED caused an invalid page fault" at every Windows start. */
+        DWORD r = prev(flags, src, msgid, lang, buf, size, args);
+        if (r && buf && (flags & FORMAT_MESSAGE_ALLOCATE_BUFFER)) {
+            const WCHAR *t = *(WCHAR **)buf;
+            if (t && !IsBadReadPtr(t + r - 1, sizeof(WCHAR)) && t[r - 1] == 0) r--;
+        }
+        return r;
+    }
     if (flags & FORMAT_MESSAGE_FROM_STRING) {
         tmpl = (WCHAR *)src;
         if (!tmpl || IsBadStringPtrW(tmpl, 0x7FFF)) { SetLastError(ERROR_INVALID_PARAMETER); return 0; }

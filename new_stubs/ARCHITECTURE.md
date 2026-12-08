@@ -467,6 +467,20 @@ fmap.cs, d3dnet.cs + d3dp.c (Direct3D 9 from .NET vs a Windows 98 program).
 Results: WPFSTEP 13/14, WPF 4/5 (window with animation/binding, XAML, layout, fonts), XPS 3/4, CORE20 25/25, WCF 6/6.
 Open: WindowsCodecs (WIC) for RenderTargetBitmap/encoders; LocalPrintServer "parameter is incorrect"; WF.
 
+## Build 173 - FormatMessageW length (jusched.exe crash), doubled separators after a drive (hs_err path)
+
+- jusched.exe (Java 8u513's update scheduler, NT 6.0 program) faulted ~5 min after every boot in an SSE2 wcslen
+  (JUSCHED+45379 reading 004C9000, the end of the heap's committed memory) over "The system cannot find the file
+  specified". Its WinErrorHandling.cpp calls FormatMessageW(1300h = ALLOCATE_BUFFER | FROM_SYSTEM | IGNORE_INSERTS)
+  and turns every character below 20h among the RETURNED count into a space. kexnt sends IGNORE_INSERTS calls to the
+  previous implementation, which counts the terminating NUL when it allocates (probe fmsgterm.c: 45 for 44 characters;
+  44 with the caller's buffer) - the NUL became a space. fmtmsg_ext.c now returns NT's count. Verified: probe 44 in
+  all four modes, jusched runs past the old crash time with no exception.
+- HotSpot writes hs_err_pid*.log to <current folder> + "\\" + name: "C:\\hs_err..." in a root folder. NT collapses the
+  doubled separator; Windows 98 fails with error 53. pipe_ext.c create_file_a_kex collapses repeated separators after a
+  drive letter (UNC and \\?\ prefixes untouched). Probe dblsep.c: error 53 -> opened.
+Regression: kextest 849/0, JTest 12/12 on Java 8u513 and 17.
+
 ## Build 172 - kexaudio: IAudioStreamVolume (sound in Basilisk and Mypal)
 
 User report: Basilisk and Mypal play no sound. Their audio library is cubeb (gkmedias.dll), which takes WASAPI whenever a

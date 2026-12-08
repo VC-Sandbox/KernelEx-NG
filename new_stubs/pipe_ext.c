@@ -1117,11 +1117,28 @@ static LPCSTR strip_long_prefix(LPCSTR name, char *buf, int cb)
     return name + 4;
 }
 
+/* build 173: "C:\\name" - doubled separators after a drive letter. NT's path parsing collapses them; Windows 98 fails
+ * with error 53 (network path not found). HotSpot writes its crash report to <current folder> + "\\" + hs_err_pid*.log,
+ * and in the root folder that is "C:\\hs_err_pid....log": the report was never written (KEXCRASH: CreateFileW error 53). */
+static LPCSTR collapse_seps(LPCSTR in, char *buf, int cap)
+{
+    int i, o = 0, dbl = 0;
+    if (!in || !in[0] || in[1] != ':' || !((in[0] | 0x20) >= 'a' && (in[0] | 0x20) <= 'z')) return in;
+    for (i = 2; in[i]; i++) if ((in[i] == '\\' || in[i] == '/') && (in[i + 1] == '\\' || in[i + 1] == '/')) { dbl = 1; break; }
+    if (!dbl || lstrlenA(in) >= cap) return in;
+    for (i = 0; in[i]; i++) {
+        if (i >= 2 && (in[i] == '\\' || in[i] == '/') && o > 0 && (buf[o - 1] == '\\' || buf[o - 1] == '/')) continue;
+        buf[o++] = in[i];
+    }
+    buf[o] = 0;
+    return buf;
+}
 static HANDLE create_file_a_kex(LPCSTR name, DWORD access, DWORD share, LPSECURITY_ATTRIBUTES sa,
                                 DWORD disp, DWORD flags, HANDLE templ)
 {
-    char unc[MAX_PATH * 2], lk[MAX_PATH];
+    char unc[MAX_PATH * 2], lk[MAX_PATH], cs[MAX_PATH * 2];
     name = strip_long_prefix(name, unc, sizeof(unc));
+    name = collapse_seps(name, cs, sizeof(cs));
     {   /* build 149: junctions and symbolic links (link_ext.c): the target, or the link itself with OPEN_REPARSE_POINT */
         LPCSTR kex_link_open_path(LPCSTR name, DWORD flags, char *buf);
         name = kex_link_open_path(name, flags, lk);
