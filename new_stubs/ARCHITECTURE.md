@@ -467,6 +467,23 @@ fmap.cs, d3dnet.cs + d3dp.c (Direct3D 9 from .NET vs a Windows 98 program).
 Results: WPFSTEP 13/14, WPF 4/5 (window with animation/binding, XAML, layout, fonts), XPS 3/4, CORE20 25/25, WCF 6/6.
 Open: WindowsCodecs (WIC) for RenderTargetBitmap/encoders; LocalPrintServer "parameter is incorrect"; WF.
 
+## Build 178 - Winsock error texts; stub list robust against comments (Chromium's network service with NetLog)
+
+1. Makefile: the stub list now ignores a comment after a stubs.txt line (awk strips '#...' before counting fields).
+   Build 177 fixed the missing bcryptprimitives.dll by moving that comment to its own line; this keeps a later trailing
+   comment from hiding a stub again. CD: 36 stubs, KEXSETUP 0 errors.
+2. fmtmsg_ext.c: Windows 98's system message table has no text for Winsock errors 10004-11999 - FormatMessage
+   (FROM_SYSTEM) fails with 317 (probes/fmwsa.c); NT has text for all of them. With NetLog capture on (--log-net-log,
+   chrome://net-export) Chromium formats a failed host lookup with FormatMessageW(ALLOCATE_BUFFER | FROM_SYSTEM) and
+   builds a string_view from the buffer without a NULL check (net/dns/host_resolver_system_task.cc): a libc++
+   hardening assertion -> abort() (CHROME.DLL+712e0f3, the SIGABRT handler) -> the network service died on every failed
+   lookup. kexnt supplies its own short text (description and symbolic name). KexNG\WsaMessages=0 = old. A/B, NetLog on,
+   a name that cannot resolve: off 4 aborts, on 0. Without NetLog Chromium never formats the text (0 aborts either way).
+Also measured (no code change): YouTube plays (AV1 480p + Opus through Media Source; a 25 fps music video 150 s without
+an error); "Big Buck Bunny 60fps 4K" stops with YouTube's "Something went wrong" after ~27 s although every video request
+succeeds - a local Media Source page with the same codecs (AV1 + Opus, separate buffers, appended during playback) plays
+90 s cleanly, so that stop is decided in YouTube's player (heavy frame drops at 60 fps on the test VM are the suspect).
+kextest 849/0.
 ## Build 177 - bcryptprimitives.dll stub back on the CD
 
 Build 173's stubs.txt change put a comment after the fields of the bcryptprimitives line; the Makefile selects stub DLLs

@@ -57,6 +57,9 @@ Explorer crash diagnosis (EXPLDBG) - independent of KernelEx-NG
   c) The log is appended after each crash. Run EXPLDBG.BAT again after each Windows start.
 
 Build history (most recent first)
+  Build 178 (2026-12-08): programs that ask Windows for the text of a network (Winsock) error now get one, as on
+    Windows NT; Chromium's network service no longer stops when network logging (net-export) is on and a host name
+    cannot be found.
   Build 177 (2026-12-08): repairs builds 173, 175 and 176, whose CD lacked STUBS\bcryptprimitives.dll: KEXSETUP stopped
     with "ERROR: cannot copy ...\bcryptprimitives.dll (error 2)". Install this build instead of 173, 175 or 176.
   Build 176 (2026-12-08): double-clicking an .msi package now installs packages made for newer Windows too (Java 17,
