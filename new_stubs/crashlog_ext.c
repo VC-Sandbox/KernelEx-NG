@@ -359,6 +359,29 @@ static void report(PEXCEPTION_POINTERS ep, const char *kind)
     put("  at "); where(addr);
     if (r->ExceptionCode == EXCEPTION_ACCESS_VIOLATION && r->NumberParameters >= 2) {
         put(r->ExceptionInformation[0] ? "  writing " : "  reading "); hex(r->ExceptionInformation[1], 8);
+        {   /* build 168: what the address is - region, allocation, state (1000 commit / 2000 reserve / 10000 free),
+             * protection, and whether that allocation is this thread's stack (TIB StackBase above it) */
+            MEMORY_BASIC_INFORMATION q; DWORD fa = r->ExceptionInformation[1]; NT_TIB *tib;
+            __asm__ __volatile__("movl %%fs:0x18, %0" : "=r"(tib));
+            if (fa != 0xFFFFFFFFUL && fa >= 0x10000 && VirtualQuery((LPCVOID)fa, &q, sizeof(q))) {
+                put("\r\n  address: region "); hex((DWORD)q.BaseAddress, 8); put("+"); hexmin((DWORD)q.RegionSize);
+                put(" allocation "); hex((DWORD)q.AllocationBase, 8); put(" state "); hexmin(q.State);
+                put(" protect "); hexmin(q.Protect);
+                if (q.AllocationBase && (DWORD)q.AllocationBase <= c->Esp && c->Esp < (DWORD)tib->StackBase &&
+                    fa < (DWORD)tib->StackBase) put(" (this thread's stack)");
+                {   /* the allocation's layout: up to 10 regions from its base (base+size state protect) */
+                    MEMORY_BASIC_INFORMATION w; DWORD at = (DWORD)q.AllocationBase; int k;
+                    put("\r\n  allocation layout:");
+                    for (k = 0; k < 10 && at && VirtualQuery((LPCVOID)at, &w, sizeof(w)) && w.AllocationBase == q.AllocationBase; k++) {
+                        put(" "); hex((DWORD)w.BaseAddress, 8); put("+"); hexmin((DWORD)w.RegionSize); put("/"); hexmin(w.State); put("/"); hexmin(w.Protect);
+                        at = (DWORD)w.BaseAddress + (DWORD)w.RegionSize;
+                    }
+                    if (q.AllocationBase && readable(q.AllocationBase, 16)) {
+                        put("\r\n  allocation starts with:"); for (k = 0; k < 4; k++) { put(" "); hex(((DWORD *)q.AllocationBase)[k], 8); }
+                    }
+                }
+            }
+        }
     }
     if (r->ExceptionCode == EXCEPTION_ILLEGAL_INSTRUCTION && readable((void *)addr, 1)) {
         /* build 130: Chrome's Opus voice encoder (celt/x86/pitch_avx.c) chooses AVX2 from CPUID alone; Windows 98
