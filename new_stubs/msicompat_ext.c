@@ -561,6 +561,60 @@ static BOOL convert(const char *src, char *tmp_out, int exact)
  *   MsiInstallProduct / MsiConfigureProductEx / MsiApplyPatch / MsiReinstall: "PATCH=a;b" in the command line.
  * Windows Installer 2.0 then caches and registers the converted copy, so repair and removal (Add/Remove Programs,
  * msiexec) later work on a package it can read. Files that need nothing are passed through untouched. */
+/* build 174: does Windows 98's own Windows Installer handle this package as it is? For KEXMSI.EXE, which KEXSETUP makes
+ * the program of the .msi Open verb: packages that need nothing go to the saved original command (msiexec) unchanged;
+ * the others are installed from KEXMSI (a modern program), where the conversion above applies. Returns 0 = Windows
+ * Installer 2.0 can install it, 1 = version-4 compound file, 2 = asks for Windows Installer > 2.0, 3 = downlevel
+ * "system32" folders, 4 = a LaunchCondition that fails on Windows 98 (VersionNT empty), FFFFFFFF = not a package.
+ * Case 4 is decided by Windows 98's own installer: each LaunchCondition that mentions VersionNT is evaluated in a
+ * session of the package (MsiOpenPackage + MsiEvaluateCondition, no UI) - "VersionNT OR Version9X" packages that run on
+ * Windows 98 stay with msiexec. */
+typedef UINT (WINAPI *T_MOPA)(LPCSTR, DWORD *);
+typedef int (WINAPI *T_MECA)(DWORD, LPCSTR);
+typedef int (WINAPI *T_MSIUI)(int, HWND *);
+static int launch_fails_on_98(const char *path)
+{
+#define MP(t, n) t n = (t)(void *)kex_sysproc("MSI.DLL", #n)
+    MP(T_MODA, MsiOpenDatabaseA); MP(T_MOVA, MsiDatabaseOpenViewA); MP(T_MVE, MsiViewExecute); MP(T_MVF, MsiViewFetch);
+    MP(T_MRGS, MsiRecordGetStringA); MP(T_MCH, MsiCloseHandle); MP(T_MOPA, MsiOpenPackageA); MP(T_MECA, MsiEvaluateConditionA);
+    MP(T_MSIUI, MsiSetInternalUI);
+#undef MP
+    DWORD db = 0, v = 0, rec = 0, inst = 0; int n = 0, i, fails = 0; static char conds[8][512];
+    if (!MsiOpenDatabaseA || !MsiDatabaseOpenViewA || !MsiViewExecute || !MsiViewFetch || !MsiRecordGetStringA || !MsiCloseHandle ||
+        !MsiOpenPackageA || !MsiEvaluateConditionA || !MsiSetInternalUI) return 0;
+    if (MsiOpenDatabaseA(path, (LPCSTR)(ULONG_PTR)0, &db)) return 0;
+    if (!MsiDatabaseOpenViewA(db, "SELECT `Condition` FROM `LaunchCondition`", &v) && !MsiViewExecute(v, 0)) {
+        while (n < 8 && !MsiViewFetch(v, &rec)) {
+            DWORD a = sizeof(conds[0]);
+            if (!MsiRecordGetStringA(rec, 1, conds[n], &a) && has(conds[n], "VersionNT")) n++;
+            MsiCloseHandle(rec);
+        }
+    }
+    if (v) MsiCloseHandle(v);
+    MsiCloseHandle(db);
+    if (!n) return 0;
+    {   int old = MsiSetInternalUI(2 /* INSTALLUILEVEL_NONE */, NULL);
+        if (!MsiOpenPackageA(path, &inst)) {
+            for (i = 0; i < n; i++) if (MsiEvaluateConditionA(inst, conds[i]) == 0 /* MSICONDITION_FALSE */) { fails = 1; msilog("launch condition fails on Windows 98:", conds[i], 0); }
+            MsiCloseHandle(inst);
+        }
+        MsiSetInternalUI(old, NULL);
+    }
+    return fails;
+}
+DWORD KEXAPI kex_KexNG_MsiCheck(LPCSTR path)
+{
+    CFB c; int is_db = 0, why;
+    if (!path || !cfb_open(&c, path)) return 0xFFFFFFFFUL;
+    why = needs_conversion(&c, &is_db);
+    cfb_close(&c);
+    if (is_db != 1) return why ? (DWORD)why : 0xFFFFFFFFUL;                   /* not a database: no package */
+    if (!why && sys32_rows(path, 0)) why = 3;
+    if (!why && launch_fails_on_98(path)) why = 4;
+    msilog(why ? "KEXMSI: modern install for" : "KEXMSI: msiexec for", path, (DWORD)why);
+    return (DWORD)why;
+}
+
 static BOOL conv_a(LPCSTR path, char *out)
 {
     char full[MAX_PATH], *fp;

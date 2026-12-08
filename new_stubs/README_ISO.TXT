@@ -57,6 +57,11 @@ Explorer crash diagnosis (EXPLDBG) - independent of KernelEx-NG
   c) The log is appended after each crash. Run EXPLDBG.BAT again after each Windows start.
 
 Build history (most recent first)
+  Build 176 (2026-12-08): double-clicking an .msi package now installs packages made for newer Windows too (Java 17,
+    Java 21 and other packages for Windows Installer 3 and later, or with "Windows 7 or later" checks): KernelEx-NG's
+    small helper KEXMSI decides per package. Packages that Windows 98's own Windows Installer can install still go to
+    it exactly as before; only the others are installed by KEXMSI, with the normal setup wizard. Each decision is noted
+    in C:\WINDOWS\KEXMSI.LOG. Uninstalling KernelEx-NG puts the original .msi command back.
   Build 175 (2026-12-08): Chromium's first tab no longer stays blank (it did on about 2 of 3 starts), and a key press
     afterwards no longer closes the browser. KernelEx-NG kept a stale record of a shared-memory handle after Chromium
     closed it from another process, so a later read-only block looked writable and Chromium dropped the tab's

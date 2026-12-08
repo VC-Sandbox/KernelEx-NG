@@ -467,6 +467,29 @@ fmap.cs, d3dnet.cs + d3dp.c (Direct3D 9 from .NET vs a Windows 98 program).
 Results: WPFSTEP 13/14, WPF 4/5 (window with animation/binding, XAML, layout, fonts), XPS 3/4, CORE20 25/25, WCF 6/6.
 Open: WindowsCodecs (WIC) for RenderTargetBitmap/encoders; LocalPrintServer "parameter is incorrect"; WF.
 
+## Build 176 - KEXMSI: double-clicked .msi packages Windows Installer 2.0 cannot install
+
+User decision: only packages that need it may take a new path; packages that work with Windows 98's Windows Installer 2.0
+must not be affected. KEXSETUP saves the .msi Open command (HKLM\Software\KernelEx\KexNG MsiOpenCmd, normally
+`"...\msiexec.exe" /i "%1" %*`) and points the verb at `KERNELEX\KEXMSI.EXE "%1"` (only the Open verb; /u restores it
+while it still points at KEXMSI). KEXMSI (tests/kexmsi.c, Windows program built for NT 5.0, rule
+`*\KERNELEX\KEXMSI.EXE = WIN10_21H2`) calls kexnt's new export KexNG_MsiCheck (msicompat_ext.c):
+0 = Windows Installer 2.0 handles it -> the saved command runs unchanged (%1/%L = package, %* = nothing);
+1 version-4 compound file, 2 summary asks for > 2.0, 3 downlevel "system32" folders, 4 a LaunchCondition that FAILS on
+Windows 98 -> KEXMSI installs it itself: MsiSetInternalUI(FULL) + MsiInstallProductW, where msicompat converts it and
+the launch-condition values follow KEXMSI's Windows 10 profile (603, as Windows Installer 5 reports).
+Case 4 is decided by Windows 98's own installer: each LaunchCondition mentioning VersionNT is evaluated in a session of
+the package (MsiOpenPackage + MsiEvaluateCondition, no UI), so "VersionNT OR Version9X" packages stay with msiexec.
+Measured (j98 VM): VC++ 2010 vc_red.msi (version 3) -> "msiexec for" -> Windows 98's MSIEXEC wizard; Temurin JDK 17 and
+Liberica JRE 21 MSIs -> "modern install" (reason 1) -> full wizard (license, scope, feature tree, progress, finish),
+installed, JTest 12/12 on both; cancel path ("interrupted", 1602) quiet; removal through the Uninstall entry (Windows 98's
+msiexec with the converted cached package) "Removal completed successfully" for both; KEXSETUP /u restored the verb,
+deleted KEXMSI.EXE and its value and rule. Temurin's wizard bitmaps stay blank (its images; Liberica's show).
+Regression: kextest 849/0, JTest 12/12 on Java 8u513, 17, 21.
+Found on the way (not changed here): KEXSETUP /u followed by a reinstall WITHOUT a restart loses KEXNT.DLL/KEXVER.DLL:
+/u schedules the in-use files for deletion in WININIT.INI, the reinstall sees "same" files and skips them, the next
+boot deletes them (every modern program then fails with CreateProcess error 31).
+
 ## Build 175 - Chromium's blank first tab fixed (stale section-access entries)
 
 Symptom: on about 2 of 3 cold starts the first tab stayed white; its renderer ended itself with exit 0 about 9 s after

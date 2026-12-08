@@ -160,6 +160,48 @@ static void audio_register(BOOL add, const char *dll)
     }
 }
 
+/* build 174: the .msi Open verb (double-click) -> KEXMSI.EXE, which sends every package Windows 98's Windows Installer 2.0
+ * handles to the original command unchanged and installs only the others itself (tests/kexmsi.c). The original command
+ * is kept in HKLM\Software\KernelEx\KexNG MsiOpenCmd and put back by /u (only while the verb still points at KEXMSI). */
+static void msi_open_verb(BOOL add, const char *exe)
+{
+    char prog[128] = "Msi.Package", key[256], cur[MAX_PATH + 64], saved[MAX_PATH + 64]; DWORD n = sizeof(prog), t; HKEY k, ng;
+    if (RegOpenKeyExA(HKEY_CLASSES_ROOT, ".msi", 0, KEY_READ, &k) == ERROR_SUCCESS) {
+        if (RegQueryValueExA(k, NULL, NULL, &t, (BYTE *)prog, &n) != ERROR_SUCCESS || t != REG_SZ || !prog[0]) lstrcpyA(prog, "Msi.Package");
+        RegCloseKey(k);
+    }
+    sprintf(key, "%s\\shell\\Open\\command", prog);
+    cur[0] = 0; n = sizeof(cur);
+    if (RegOpenKeyExA(HKEY_CLASSES_ROOT, key, 0, KEY_READ, &k) == ERROR_SUCCESS) {
+        if (RegQueryValueExA(k, NULL, NULL, &t, (BYTE *)cur, &n) != ERROR_SUCCESS) cur[0] = 0;
+        RegCloseKey(k);
+    }
+    if (RegCreateKeyA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\KexNG", &ng) != ERROR_SUCCESS) return;
+    if (add) {
+        char cmd[MAX_PATH + 16];
+        if (!cur[0] && GetFileAttributesA(exe) == 0xFFFFFFFF) { RegCloseKey(ng); return; }
+        if (!strstr(cur, "KEXMSI") && !strstr(cur, "kexmsi")) {
+            if (cur[0]) RegSetValueExA(ng, "MsiOpenCmd", 0, REG_SZ, (const BYTE *)cur, (DWORD)strlen(cur) + 1);
+            LOG("  .msi Open verb was: %s\n", cur[0] ? cur : "(none)");
+        }
+        sprintf(cmd, "\"%s\" \"%%1\"", exe);
+        if (RegCreateKeyA(HKEY_CLASSES_ROOT, key, &k) == ERROR_SUCCESS) {
+            RegSetValueExA(k, NULL, 0, REG_SZ, (const BYTE *)cmd, (DWORD)strlen(cmd) + 1); RegCloseKey(k);
+            LOG("  .msi Open verb -> %s (packages Windows Installer 2.0 handles still go to the command above)\n", cmd);
+        }
+    } else if (strstr(cur, "KEXMSI") || strstr(cur, "kexmsi")) {
+        n = sizeof(saved);
+        if (RegQueryValueExA(ng, "MsiOpenCmd", NULL, &t, (BYTE *)saved, &n) != ERROR_SUCCESS || t != REG_SZ || !saved[0])
+            lstrcpyA(saved, "msiexec.exe /i \"%1\"");
+        if (RegCreateKeyA(HKEY_CLASSES_ROOT, key, &k) == ERROR_SUCCESS) {
+            RegSetValueExA(k, NULL, 0, REG_SZ, (const BYTE *)saved, (DWORD)strlen(saved) + 1); RegCloseKey(k);
+            LOG("  .msi Open verb restored: %s\n", saved);
+        }
+        RegDeleteValueA(ng, "MsiOpenCmd");
+    }
+    RegCloseKey(ng);
+}
+
 static void make_writable(const char *path)
 {
     DWORD a = GetFileAttributesA(path);
@@ -435,7 +477,11 @@ static const char *g_gecko_exes[] = { "*\\MYPAL.EXE", "*\\PALEMOON.EXE", "*\\BAS
                                        * msiexec, a Windows 98 program, loads them): the JRE's MSIMaintainJunction creates the
                                        * junction Java\latest\jre-1.8 (kexnt link_ext.c). Modules built for Windows 9x keep
                                        * Windows 98's functions (kexver.c checks the caller). */
-                                      "*\\MSI*.TMP" };   /* build 149: also the api-ms-win-*.dll forwarders beside installer.exe during setup */
+                                      "*\\MSI*.TMP",   /* build 149: also the api-ms-win-*.dll forwarders beside installer.exe during setup */
+                                      /* build 174: KEXMSI.EXE (the .msi Open verb) installs packages made for Windows 7+ /
+                                       * Windows Installer 3+ (Java 17/21: "Windows 7 or later is required"); msicompat's
+                                       * launch-condition values follow this profile */
+                                      "*\\KERNELEX\\KEXMSI.EXE" };
 /* build 144: rules this setup wrote in earlier builds and removes now (only when still the value it wrote):
  *   *\SETUPENGINE.DLL = WINXPSP3 (build 124) pinned every version of the setup engine to XP SP3, also .NET 4.8's, whose
  *   Setup.exe then said "not supported on this OS". The setups that load it have rules of their own (DOTNETFX40*.EXE,
@@ -456,6 +502,7 @@ static const char *const g_retired[][2] = { { "*\\SETUPENGINE.DLL", "WINXPSP3" }
  * Firefox 115 ESR's needs Windows 7, Firefox 116+ (160.0.1 here) Windows 10 - Windows 10 21H2 satisfies all of them. */
 static const char *default_profile(const char *exe)
 {
+    if (!strcmp(exe, "*\\KERNELEX\\KEXMSI.EXE")) return "WIN10_21H2";   /* build 174 */
     if (!strcmp(exe, "*\\VC_REDIST.X86.EXE") || !strncmp(exe, "*\\FIREFOX?", 10) || !strncmp(exe, "*\\K-LITE", 9) || !strncmp(exe, "*\\CHROME", 8)) return "WIN10_21H2";
     if (!strcmp(exe, "*\\PALEMOON-*.EXE") || !strcmp(exe, "*\\BASILISK-*.EXE")) return "WIN7";
     if (!strcmp(exe, "*\\NDP48*.EXE")) return "WIN7";   /* build 144: 6.1.7601 Service Pack 1 */
@@ -1413,6 +1460,10 @@ int main(int argc, char **argv)
         join(path, g_sysdir, "KEXAUDIO.DLL");
         if (GetFileAttributesA(src) == 0xFFFFFFFF) LOG("  kexaudio.dll not next to kexsetup.exe - skipped\n");
         else { install_file(src, path); audio_register(TRUE, path); }
+        srcfile(src, "kexmsi.exe");                 /* build 174: double-clicked .msi packages Windows 98 cannot install */
+        join(path, g_kexdir, "KEXMSI.EXE");
+        if (GetFileAttributesA(src) == 0xFFFFFFFF) LOG("  kexmsi.exe not next to kexsetup.exe - .msi Open verb left alone\n");
+        else { install_file(src, path); msi_open_verb(TRUE, path); }
         /* build 58: KernelEx tab (sheet.dll) with "Report real OS version to websites" for browsers. The
          * KernelEx 4.5.2 original is kept as SHEET.ORG (put back by /u). Explorer holds sheet.dll -> WININIT. */
         srcfile(src, "sheet.dll");
@@ -1484,6 +1535,9 @@ int main(int argc, char **argv)
         join(path, g_kexdir, "KEXALIAS.VXD");
         if (GetFileAttributesA(path) != 0xFFFFFFFF) remove_file(path);
         known_dll(FALSE); xul_rule(FALSE); wpf_software(FALSE); root_cert(FALSE); loader_boot(FALSE); nt_csd(FALSE); nt_curtype(FALSE); nls_casing(FALSE); nt_data_dll(FALSE, "PIDGEN.DLL"); nt_data_dll(FALSE, "HAL.DLL"); shared_mscoree(FALSE);
+        msi_open_verb(FALSE, NULL);
+        join(path, g_kexdir, "KEXMSI.EXE");
+        if (GetFileAttributesA(path) != 0xFFFFFFFF) remove_file(path);
         audio_register(FALSE, NULL);
         join(path, g_sysdir, "KEXAUDIO.DLL");
         if (GetFileAttributesA(path) != 0xFFFFFFFF) remove_file(path);
