@@ -339,6 +339,21 @@ static void edit_core_ini(BOOL add)
  *   VC_REDIST.X86.EXE  Visual C++ 2015-2022 redistributable (WiX Burn)
  *   SETUPENGINE.DLL    Visual Studio 2010 setup engine (Visual C++ 2010, .NET 4.0): a module rule, because its
  *                      Setup.exe runs from a randomly named folder and "SETUP.EXE" would catch every setup */
+/* build 168: Java 9+ launchers and tools (see g_gecko_exes); java.exe / javaw.exe have KernelEx's own rules (kx_def) */
+#define JDK_TOOLS "*\\BIN\\JAR.EXE", "*\\BIN\\JARSIGNER.EXE", "*\\BIN\\JAVAC.EXE", "*\\BIN\\JAVADOC.EXE", "*\\BIN\\JAVAP.EXE", \
+    "*\\BIN\\JCMD.EXE", "*\\BIN\\JCONSOLE.EXE", "*\\BIN\\JDB.EXE", "*\\BIN\\JDEPRSCAN.EXE", "*\\BIN\\JDEPS.EXE", \
+    "*\\BIN\\JFR.EXE", "*\\BIN\\JHSDB.EXE", "*\\BIN\\JIMAGE.EXE", "*\\BIN\\JINFO.EXE", "*\\BIN\\JLINK.EXE", \
+    "*\\BIN\\JMAP.EXE", "*\\BIN\\JMOD.EXE", "*\\BIN\\JPACKAGE.EXE", "*\\BIN\\JPS.EXE", "*\\BIN\\JRUNSCRIPT.EXE", \
+    "*\\BIN\\JSHELL.EXE", "*\\BIN\\JSTACK.EXE", "*\\BIN\\JSTAT.EXE", "*\\BIN\\JSTATD.EXE", "*\\BIN\\JWEBSERVER.EXE", \
+    "*\\BIN\\JAOTC.EXE", "*\\BIN\\JJS.EXE", "*\\BIN\\JABSWITCH.EXE", "*\\BIN\\JACCESS*.EXE", "*\\BIN\\KEYTOOL.EXE", \
+    "*\\BIN\\RMIREGISTRY.EXE", "*\\BIN\\RMIC.EXE", "*\\BIN\\RMID.EXE", "*\\BIN\\SERIALVER.EXE"
+static const char *const g_jdk_tools[] = { JDK_TOOLS };
+static int is_jdk_tool(const char *exe)
+{
+    int i;
+    for (i = 0; i < (int)(sizeof(g_jdk_tools) / sizeof(g_jdk_tools[0])); i++) if (!strcmp(exe, g_jdk_tools[i])) return 1;
+    return 0;
+}
 static const char *g_gecko_exes[] = { "*\\MYPAL.EXE", "*\\PALEMOON.EXE", "*\\BASILISK.EXE", "*\\SERPENT.EXE",
                                       "*\\FIREFOX.EXE", "*\\SEAMONKEY.EXE", "*\\K-MELEON.EXE",
                                       "*\\VCREDIST_X86.EXE", "*\\VC_REDIST.X86.EXE",
@@ -409,6 +424,13 @@ static const char *g_gecko_exes[] = { "*\\MYPAL.EXE", "*\\PALEMOON.EXE", "*\\BAS
                                       "*\\JAVA\\*\\BIN\\RMID.EXE", "*\\JAVA\\*\\BIN\\ORBD.EXE", "*\\JAVA\\*\\BIN\\SERVERTOOL.EXE",
                                       "*\\JAVA\\*\\BIN\\TNAMESERV.EXE", "*\\JAVA\\*\\BIN\\PACK200.EXE", "*\\JAVA\\*\\BIN\\UNPACK200.EXE",
                                       "*\\JAVA\\*\\BIN\\POLICYTOOL.EXE", "*\\JAVA\\*\\BIN\\JABSWITCH.EXE",
+                                      /* build 168: the tools of Java 9 and later, wherever the vendor installs them (Eclipse
+                                       * Adoptium, BellSoft, Oracle's Java\jdk-NN, ...). The same Universal CRT forwarders as
+                                       * 8u2xx: Temurin 17's javac.exe in Default mode stopped at once with a system-modal
+                                       * "api-ms-win-core-kernel32-legacy-l1-1-1: kernel32.dll!VerifyVersionInfoW is not available"
+                                       * (jli.dll's _initialize_onexit_table then NULL; the VM hung in the error box). Tool names
+                                       * only Java uses (kinit/klist/ktab are left out: MIT Kerberos has programs of those names). */
+                                      JDK_TOOLS,
                                       /* build 149: MSI custom actions (Windows Installer 2.0 extracts them to TEMP\MSIxxxx.TMP and
                                        * msiexec, a Windows 98 program, loads them): the JRE's MSIMaintainJunction creates the
                                        * junction Java\latest\jre-1.8 (kexnt link_ext.c). Modules built for Windows 9x keep
@@ -444,6 +466,7 @@ static const char *default_profile(const char *exe)
      * Windows") and the JRE setup then rolls back; it gets XP SP3 (its service is only recorded, svc_ext.c) */
     if (!strcmp(exe, "*\\JAVA\\*\\BIN\\JQS.EXE")) return "WINXPSP3";
     if (!strncmp(exe, "*\\JAVA\\", 7) || !strcmp(exe, "*\\MSI*.TMP")) return "WIN98VER";   /* build 149: Java deployment modules (truthful version) */
+    if (is_jdk_tool(exe)) return "WIN98VER";   /* build 168: Java 9+ tools (kexver.c shows them Windows 8.1, as java.exe) */
     return "WINXP";
 }
 /* build 144: .NET Framework 4.8's WPF draws with Direct3D 9 when it can and then compiles shaders with D3DCompiler_47.dll
@@ -527,7 +550,12 @@ static void xul_rule(BOOL add)
                  * Java 8u2xx+ then stopped at once (its Universal CRT forwarders name VerifyVersionInfoW, hidden in
                  * Default mode). WIN98VER is Default mode + the version API, Windows 98 still reported; a JVM built
                  * for Windows 9x stays a Windows 9x program (gate_ext.c). */
-                { "*\\JAVA.EXE", "DCFG1", "WIN98VER" }, { "*\\JAVAW.EXE", "DCFG1", "WIN98VER" } };
+                { "*\\JAVA.EXE", "DCFG1", "WIN98VER" }, { "*\\JAVAW.EXE", "DCFG1", "WIN98VER" },
+                /* build 168: KernelEx's Default mode for every jvm.dll. Java 9+ JVMs live outside a \JAVA\ folder
+                 * (Eclipse Adoptium, BellSoft, ...), so only this rule matched: Temurin 17's jvm.dll saw Windows 98 and
+                 * stopped ("fatal error: Unknown platform", os_windows.cpp:4017). WIN98VER reports Windows 98 to Java 7/8
+                 * and Windows 8.1 to a Java 9+ launcher's process (kexver.c java9_process). */
+                { "*\\JVM.DLL", "DCFG1", "WIN98VER" } };
             char ret[1024] = ""; DWORD nr = sizeof(ret);
             RegQueryValueExA(ng, "KxRetarget", NULL, &t, (BYTE *)ret, &nr);
             for (i = 0; i < (int)(sizeof(kx_def) / sizeof(kx_def[0])); i++) {

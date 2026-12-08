@@ -240,11 +240,39 @@ static const kex_profile *real98(void)
     }
     return &g_real98;
 }
-static DWORD WINAPI GetVersion_16(void) { return GetVersion(); }
-static BOOL WINAPI GetVersionExA_16(LPOSVERSIONINFOA v) { return GetVersionExA(v); }
+/* build 168: Java 9 and later run only on the NT platform. KEXSETUP gives Java's launchers and tools this profile (right
+ * for Java 7/8, which support Windows 98); Eclipse Temurin JDK 17 then stopped at once: "fatal error: Unknown platform"
+ * (os_windows.cpp:4017, "Windows 4.10" in its error report). When the process's program is a Java 9+ launcher, this
+ * profile answers as Windows 8.1 (profile 4), in every module of that process; Java 7/8 and all other WIN98VER users keep
+ * the real Windows 98. A Java 9+ launcher: jli.dll (the launcher library) beside the program and "..\lib\modules" (the
+ * runtime image of Java 9 and later; Java 7/8 have lib\rt.jar) - java.exe, javaw.exe, javac.exe, jshell.exe, ... of
+ * any vendor. Not Windows 10: the UCRT Temurin 17 ships (ucrtbase 10.0.26100.1742) asks VerifyVersionInfoW(>= 10.0) and
+ * then keeps per-thread data in the Windows 10 TEB at +0xFE8 (code at ucrtbase+a980f/a9821, gate flag set at +7e9ed);
+ * Windows 98's thread block is far shorter -> access violation in every DLL_THREAD_ATTACH (measured: UCRTBASE+a9828
+ * reading TIB+0xFE8). */
+static int java9_process(void)
+{
+    static int v = -1;
+    if (v < 0) {
+        char path[MAX_PATH + 32], *b = path, *p; int dirlen;
+        v = 0;
+        if (!GetModuleFileNameA(NULL, path, MAX_PATH)) return v;
+        for (p = path; *p; p++) if (*p == '\\' || *p == '/' || *p == ':') b = p + 1;
+        dirlen = (int)(b - path);                                       /* "...\bin\" */
+        lstrcpyA(path + dirlen, "jli.dll");
+        if (GetFileAttributesA(path) == INVALID_FILE_ATTRIBUTES) return v;
+        lstrcpyA(path + dirlen, "..\\lib\\modules");
+        {   DWORD a = GetFileAttributesA(path);
+            v = a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY); }
+    }
+    return v;
+}
+static DWORD WINAPI GetVersion_16(void) { return java9_process() ? GetVersion_4() : GetVersion(); }
+static BOOL WINAPI GetVersionExA_16(LPOSVERSIONINFOA v) { return java9_process() ? GetVersionExA_4(v) : GetVersionExA(v); }
 static BOOL WINAPI GetVersionExW_16(LPOSVERSIONINFOW v)
 {
     OSVERSIONINFOEXA a; DWORD size = v ? v->dwOSVersionInfoSize : 0;
+    if (java9_process()) return GetVersionExW_4(v);
     if (size != sizeof(OSVERSIONINFOW) && size != sizeof(OSVERSIONINFOEXW)) { SetLastError(ERROR_INSUFFICIENT_BUFFER); return FALSE; }
     ZeroMemory(&a, sizeof(a)); a.dwOSVersionInfoSize = sizeof(OSVERSIONINFOA);
     if (!GetVersionExA((LPOSVERSIONINFOA)&a)) return FALSE;
@@ -257,13 +285,14 @@ static BOOL WINAPI GetVersionExW_16(LPOSVERSIONINFOW v)
     }
     return TRUE;
 }
-static BOOL WINAPI VerifyVersionInfoA_16(LPOSVERSIONINFOEXA v, DWORD t, ULONGLONG m) { return verify_version_ex(real98(), v, FALSE, t, m); }
-static BOOL WINAPI VerifyVersionInfoW_16(LPOSVERSIONINFOEXW v, DWORD t, ULONGLONG m) { return verify_version_ex(real98(), v, TRUE, t, m); }
+static BOOL WINAPI VerifyVersionInfoA_16(LPOSVERSIONINFOEXA v, DWORD t, ULONGLONG m) { return java9_process() ? VerifyVersionInfoA_4(v, t, m) : verify_version_ex(real98(), v, FALSE, t, m); }
+static BOOL WINAPI VerifyVersionInfoW_16(LPOSVERSIONINFOEXW v, DWORD t, ULONGLONG m) { return java9_process() ? VerifyVersionInfoW_4(v, t, m) : verify_version_ex(real98(), v, TRUE, t, m); }
 static BOOL WINAPI GetProductInfo_16(DWORD a, DWORD b, DWORD c, DWORD d, PDWORD t)
-    { (void)a; (void)b; (void)c; (void)d; if (t) *t = 0; SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
-static NTSTATUS WINAPI RtlGetVersion_16(PVOID v) { return GetVersionExW_16((LPOSVERSIONINFOW)v) ? STATUS_SUCCESS : STATUS_INVALID_PARAMETER; }
+    { if (java9_process()) return GetProductInfo_4(a, b, c, d, t); (void)a; (void)b; (void)c; (void)d; if (t) *t = 0; SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
+static NTSTATUS WINAPI RtlGetVersion_16(PVOID v) { if (java9_process()) return RtlGetVersion_4(v); return GetVersionExW_16((LPOSVERSIONINFOW)v) ? STATUS_SUCCESS : STATUS_INVALID_PARAMETER; }
 static NTSTATUS WINAPI RtlVerifyVersionInfo_16(PVOID v, ULONG t, ULONGLONG m)
 {
+    if (java9_process()) return RtlVerifyVersionInfo_4(v, t, m);
     const OSVERSIONINFOEXW *w = (const OSVERSIONINFOEXW *)v;
     if (!w) return STATUS_INVALID_PARAMETER;
     return verify_version(real98(), w->dwMajorVersion, w->dwMinorVersion, w->dwBuildNumber, w->dwPlatformId,
@@ -271,6 +300,7 @@ static NTSTATUS WINAPI RtlVerifyVersionInfo_16(PVOID v, ULONG t, ULONGLONG m)
 }
 static VOID WINAPI RtlGetNtVersionNumbers_16(PDWORD maj, PDWORD min, PDWORD build)
 {
+    if (java9_process()) { RtlGetNtVersionNumbers_4(maj, min, build); return; }
     const kex_profile *p = real98();
     if (maj) *maj = p->major;
     if (min) *min = p->minor;

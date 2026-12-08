@@ -2422,3 +2422,9 @@ NtSuspendProcess NTDLL
 NtResumeProcess NTDLL
 RtlGetUnloadEventTraceEx NTDLL
 RtlGetUnloadEventTrace NTDLL
+VirtualAllocExNuma KERNEL32
+GetNumaNodeProcessorMask KERNEL32
+GetProcessGroupAffinity KERNEL32
+RaiseFailFastException KERNEL32
+FindFirstStreamW KERNEL32
+FindNextStreamW KERNEL32

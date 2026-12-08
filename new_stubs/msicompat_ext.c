@@ -252,9 +252,31 @@ typedef UINT (WINAPI *T_MDC)(DWORD);
 static int pfx(const char *p, const char *w) { while (*w && *p == *w) { p++; w++; } return !*w; }
 static int idch(char ch) { return (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '_' || ch == '.'; }
 static int cond_subst(const char *in, char *out, int cap, const char *const *val);
+/* build 168: the values follow the Windows version this program is configured to see (its KernelEx profile), as
+ * Windows Installer sets them on that Windows: VersionNT = major*100+minor (Windows Installer 5 reports 603 and build
+ * 9600 on Windows 8.1 and later), ServicePackLevel, WindowsBuild. Measured: Eclipse Temurin JDK 17 (x86 MSI) has
+ * "Windows 7 or later is required" - with the fixed XP SP2 values it failed even for a program set to Windows 10.
+ * A program that sees Windows 98 (or no NT profile) keeps the XP SP2 values of build 125. */
+static void u2a(DWORD x, char *o) { char t[12]; int n = 0, i = 0; do t[n++] = (char)('0' + x % 10); while ((x /= 10) && n < 11); while (n) o[i++] = t[--n]; o[i] = 0; }
+static void nt_values(char *vnt, char *sp, char *bld)
+{
+    typedef BOOL (WINAPI *T_GVXW)(OSVERSIONINFOEXW *);
+    static T_GVXW gv; OSVERSIONINFOEXW v; DWORD n;
+    lstrcpyA(vnt, "501"); lstrcpyA(sp, "2"); lstrcpyA(bld, "2600");
+    if (!gv) {   /* as kex_RtlGetVersion (installer_ext.c): resolved with this process's configuration */
+        HMODULE m = LoadLibraryA("api-ms-win-core-sysinfo-l1-1-0.dll");
+        if (m) gv = (T_GVXW)(void *)GetProcAddress(m, "GetVersionExW");
+    }
+    ZeroMemory(&v, sizeof(v)); v.dwOSVersionInfoSize = sizeof(v);
+    if (!gv || !gv(&v) || v.dwPlatformId != VER_PLATFORM_WIN32_NT || v.dwMajorVersion < 5) return;
+    n = v.dwMajorVersion * 100 + v.dwMinorVersion;
+    if (n > 603) { n = 603; v.dwBuildNumber = 9600; v.wServicePackMajor = 0; }
+    u2a(n, vnt); u2a(v.wServicePackMajor, sp); u2a(v.dwBuildNumber & 0xFFFF, bld);
+}
 static int xp_cond(const char *in, char *out, int cap)
 {
-    static const char *const val[] = { "501", "2", "2600", "\"\"" };
+    static char vnt[12], sp[12], bld[12]; static const char *val[4];
+    if (!val[0]) { nt_values(vnt, sp, bld); val[0] = vnt; val[1] = sp; val[2] = bld; val[3] = "\"\""; }
     return cond_subst(in, out, cap, val);
 }
 static int cond_subst(const char *in, char *out, int cap, const char *const *val)
@@ -300,7 +322,7 @@ static void xp_launch_conditions(const char *path)
         if (!MsiDatabaseOpenViewA(db, "DELETE FROM `LaunchCondition` WHERE `Condition` = ?", &dv)) { MsiViewExecute(dv, r); MsiCloseHandle(dv); }
         MsiRecordSetStringA(r, 1, nc); MsiRecordSetStringA(r, 2, desc[i]);
         if (!MsiDatabaseOpenViewA(db, "INSERT INTO `LaunchCondition` (`Condition`, `Description`) VALUES (?, ?)", &iv)) {
-            if (!MsiViewExecute(iv, r)) { done++; msilog("  launch condition", cond[i], 0); msilog("    as on XP SP2:", nc, 0); }
+            if (!MsiViewExecute(iv, r)) { done++; msilog("  launch condition", cond[i], 0); msilog("    as on the configured Windows:", nc, 0); }
             MsiCloseHandle(iv);
         }
         MsiCloseHandle(r);

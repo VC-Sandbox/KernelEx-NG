@@ -493,3 +493,50 @@ LONG KEXAPI kex_RtlGetVersion(OSVERSIONINFOW *v)
     }
     return 0;
 }
+
+/* build 168: what OpenJDK 17/21 (Eclipse Temurin, BellSoft Liberica, x86) link against. Measured: Temurin 17's
+ * bin\client\jvm.dll "linked to missing export KERNEL32.DLL:VirtualAllocExNuma" -> java.exe exit 6; the import scan of
+ * both packages adds GetNumaNodeProcessorMask (jvm.dll 17/21), GetProcessGroupAffinity + RaiseFailFastException
+ * (jvm.dll 21) and FindFirstStreamW/FindNextStreamW (nio.dll). Answered as Windows answers on a machine with one NUMA
+ * node, one processor group and FAT volumes (no alternate data streams). */
+LPVOID KEXAPI kex_VirtualAllocEx(HANDLE, LPVOID, SIZE_T, DWORD, DWORD);                                   /* mem_ext.c */
+LPVOID KEXAPI kex_VirtualAllocExNuma(HANDLE hp, LPVOID a, SIZE_T n, DWORD type, DWORD prot, DWORD node)
+{
+    if (node != 0 && node != 0xFFFFFFFFUL /* NUMA_NO_PREFERRED_NODE */) { SetLastError(ERROR_INVALID_PARAMETER); return NULL; }
+    return kex_VirtualAllocEx(hp, a, n, type, prot);
+}
+BOOL KEXAPI kex_GetNumaNodeProcessorMask(UCHAR node, PULONGLONG mask)
+{
+    DWORD_PTR pm = 1, sm = 1;
+    if (!mask) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    if (node != 0) { *mask = 0; SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    if (!GetProcessAffinityMask(GetCurrentProcess(), &pm, &sm) || !sm) sm = 1;
+    *mask = (ULONGLONG)sm;
+    return TRUE;
+}
+BOOL KEXAPI kex_GetProcessGroupAffinity(HANDLE hp, PUSHORT count, PUSHORT groups)
+{
+    if (!count) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    if (*count < 1 || !groups) { *count = 1; SetLastError(ERROR_INSUFFICIENT_BUFFER); return FALSE; }
+    *count = 1; groups[0] = 0;
+    return TRUE;
+}
+VOID KEXAPI kex_RaiseFailFastException(PEXCEPTION_RECORD rec, PCONTEXT ctx, DWORD flags)
+{
+    void kex_crashnote(const char *what, DWORD a, DWORD b, DWORD c, DWORD d);
+    DWORD code = rec && !IsBadReadPtr(rec, sizeof(DWORD) * 4) ? rec->ExceptionCode : 0xC0000602UL /* STATUS_FAIL_FAST_EXCEPTION */;
+    kex_crashnote("RaiseFailFastException: process ends at once, as on NT (code, address, flags, caller)", code,
+                  rec && !IsBadReadPtr(rec, sizeof(EXCEPTION_RECORD)) ? (DWORD)(ULONG_PTR)rec->ExceptionAddress : 0, flags,
+                  (DWORD)(ULONG_PTR)__builtin_return_address(0));
+    TerminateProcess(GetCurrentProcess(), code);
+}
+HANDLE KEXAPI kex_FindFirstStreamW(LPCWSTR name, int level, LPVOID data, DWORD flags)
+{
+    char a[MAX_PATH * 2];
+    if (!name || !data || level != 0 /* FindStreamInfoStandard */ || flags) { SetLastError(ERROR_INVALID_PARAMETER); return INVALID_HANDLE_VALUE; }
+    if (!WideCharToMultiByte(CP_ACP, 0, name, -1, a, sizeof(a), NULL, NULL)) { SetLastError(ERROR_FILENAME_EXCED_RANGE); return INVALID_HANDLE_VALUE; }
+    if (GetFileAttributesA(a) == INVALID_FILE_ATTRIBUTES) return INVALID_HANDLE_VALUE;   /* the file's own error */
+    SetLastError(ERROR_HANDLE_EOF);                                                         /* FAT: no named streams */
+    return INVALID_HANDLE_VALUE;
+}
+BOOL KEXAPI kex_FindNextStreamW(HANDLE h, LPVOID data) { SetLastError(ERROR_HANDLE_EOF); return FALSE; }
