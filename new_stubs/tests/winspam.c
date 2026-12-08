@@ -7,7 +7,9 @@
  *                                       that calls nothing (lParam + ESP checks, int3 on mismatch); enumnest: the callback
  *                                       makes one nested thunked call (GetClassNameA), ESP-checked; probe: boundary checks
  *                                       recorded in a shared view (see wsprobe); cls|txt|rect|pid|kids: the callback calls
- *                                       only that one function per window. Log C:\WINSPAM.LOG
+ *                                       only that one function per window; paint: our own window painted with the
+ *                                       flat-thunk paint APIs Explorer uses, each call ESP-checked; wmpaint: the same inside
+ *                                       WM_PAINT (RedrawWindow RDW_UPDATENOW -> USER's 16->32 callback). Log C:\WINSPAM.LOG
  */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -126,12 +128,67 @@ static BOOL CALLBACK one(HWND h, LPARAM l)
     InterlockedIncrement(&g_calls);
     return TRUE;
 }
+
+/* mode 11 (paint): Explorer's flat-thunk work. A window of our own is painted in a loop with the APIs that go to 16-bit
+ * USER/GDI through KERNEL32 FT_Thunk on Windows 98 (measured in Explorer: DrawEdge, FillRect, BeginPaint, EndPaint,
+ * RedrawWindow, GetUpdateRect, ExtTextOutA, GetClipBox, GetTextExtentPointW). Every call goes through chk(), which
+ * compares ESP before/after (stdcall) and counts mismatches (corrected) in g_chkbad. */
+DWORD chk(void *fn, int n, const DWORD *a);   /* returns fn's EAX; ESP error -> g_chkbad++, g_chklast = delta */
+volatile LONG g_chkbad; volatile LONG g_chklast;
+__asm__(".text\n.globl _chk\n_chk:\n"
+        "  pushl %ebp\n  movl %esp, %ebp\n  pushl %esi\n  pushl %edi\n"
+        "  movl 12(%ebp), %ecx\n  movl 16(%ebp), %edx\n"
+        "1: testl %ecx, %ecx\n  jz 2f\n  pushl -4(%edx,%ecx,4)\n  decl %ecx\n  jmp 1b\n"
+        "2: movl 12(%ebp), %ecx\n  leal (%esp,%ecx,4), %esi\n"            /* expected ESP after the stdcall return */
+        "  call *8(%ebp)\n"
+        "  cmpl %esp, %esi\n  je 3f\n  movl %esp, %edi\n  subl %esi, %edi\n  movl %edi, _g_chklast\n  lock incl _g_chkbad\n  movl %esi, %esp\n"
+        "3: popl %edi\n  popl %esi\n  popl %ebp\n  ret\n");
+static HWND g_pw;
+static void paintbody(void);
+static LRESULT CALLBACK pwp(HWND w, UINT m, WPARAM a, LPARAM b)
+{
+    if (m == WM_PAINT && g_mode == 12) { paintbody(); return 0; }   /* nested: inside USER's 16->32 callback */
+    return DefWindowProcA(w, m, a, b);
+}
+static void *fBP, *fEP, *fFR, *fDE, *fGU, *fXT, *fGC, *fTE;
+static void paintloop(void)
+{
+    static void *fRW; DWORD a[8];
+    if (!fBP) {
+        HMODULE u = GetModuleHandleA("USER32.DLL"), g = GetModuleHandleA("GDI32.DLL");
+        fBP = GetProcAddress(u, "BeginPaint"); fEP = GetProcAddress(u, "EndPaint"); fFR = GetProcAddress(u, "FillRect");
+        fDE = GetProcAddress(u, "DrawEdge"); fRW = GetProcAddress(u, "RedrawWindow"); fGU = GetProcAddress(u, "GetUpdateRect");
+        fXT = GetProcAddress(g, "ExtTextOutA"); fGC = GetProcAddress(g, "GetClipBox"); fTE = GetProcAddress(g, "GetTextExtentPointW");
+    }
+    if (g_mode == 12) { a[0] = (DWORD)g_pw; a[1] = 0; a[2] = 0; a[3] = RDW_INVALIDATE | RDW_UPDATENOW; chk(fRW, 4, a); InterlockedIncrement(&g_calls); return; }
+    a[0] = (DWORD)g_pw; a[1] = 0; a[2] = 0; a[3] = RDW_INVALIDATE; chk(fRW, 4, a);
+    paintbody();
+    InterlockedIncrement(&g_calls);
+}
+static void paintbody(void)
+{
+    PAINTSTRUCT ps; RECT r = { 2, 2, 120, 40 }, cr; SIZE sz; HDC dc; DWORD a[8]; static const WCHAR wtxt[] = { 'T','a','s','k',0 };
+    a[0] = (DWORD)g_pw; a[1] = (DWORD)&cr; a[2] = FALSE; chk(fGU, 3, a);
+    a[0] = (DWORD)g_pw; a[1] = (DWORD)&ps; dc = (HDC)chk(fBP, 2, a);
+    a[0] = (DWORD)dc; a[1] = (DWORD)&r; a[2] = (DWORD)GetStockObject(GRAY_BRUSH); chk(fFR, 3, a);
+    a[0] = (DWORD)dc; a[1] = (DWORD)&r; a[2] = EDGE_RAISED; a[3] = BF_RECT; chk(fDE, 4, a);
+    a[0] = (DWORD)dc; a[1] = 4; a[2] = 4; a[3] = ETO_CLIPPED; a[4] = (DWORD)&r; a[5] = (DWORD)"Taskbar"; a[6] = 7; a[7] = 0; chk(fXT, 8, a);
+    a[0] = (DWORD)dc; a[1] = (DWORD)&cr; chk(fGC, 2, a);
+    a[0] = (DWORD)dc; a[1] = (DWORD)wtxt; a[2] = 4; a[3] = (DWORD)&sz; chk(fTE, 4, a);
+    a[0] = (DWORD)g_pw; a[1] = (DWORD)&ps; chk(fEP, 2, a);
+}
 static DWORD WINAPI spam(LPVOID p)
 {
     (void)p;
     char txt[256]; DWORD r;
+    if (g_mode == 11 || g_mode == 12) {
+        WNDCLASSA wc; memset(&wc, 0, sizeof wc); wc.lpfnWndProc = pwp; wc.hInstance = GetModuleHandleA(NULL); wc.lpszClassName = "WsPaint";
+        RegisterClassA(&wc);
+        g_pw = CreateWindowA("WsPaint", "paint", WS_OVERLAPPED | WS_VISIBLE, 300, 300, 160, 80, NULL, NULL, wc.hInstance, NULL);
+    }
     while (!g_stop) {
-        if (g_mode >= 6) EnumWindows(one, 0);
+        if (g_mode == 11 || g_mode == 12) { MSG msg; paintloop(); while (PeekMessageA(&msg, NULL, 0, 0, PM_REMOVE)) DispatchMessageA(&msg); }
+        else if (g_mode >= 6) EnumWindows(one, 0);
         else if (g_mode == 5) wsprobe();
         else if (g_mode == 4) enumnest();
         else if (g_mode == 3) enumchk();
@@ -149,7 +206,7 @@ int main(int argc, char **argv)
     g_pause = argc > 3 ? strtoul(argv[3], NULL, 10) : 0;
     g_mode = argc > 4 ? (!strcmp(argv[4], "tray") ? 1 : !strcmp(argv[4], "null") ? 2 : !strcmp(argv[4], "enumchk") ? 3 : !strcmp(argv[4], "enumnest") ? 4 : !strcmp(argv[4], "probe") ? 5 :
              !strcmp(argv[4], "cls") ? 6 : !strcmp(argv[4], "txt") ? 7 : !strcmp(argv[4], "rect") ? 8 :
-             !strcmp(argv[4], "pid") ? 9 : !strcmp(argv[4], "kids") ? 10 : 0) : 0;
+             !strcmp(argv[4], "pid") ? 9 : !strcmp(argv[4], "kids") ? 10 : !strcmp(argv[4], "paint") ? 11 : !strcmp(argv[4], "wmpaint") ? 12 : 0) : 0;
     g_pGetWindowText = (void *)GetProcAddress(GetModuleHandleA("USER32.DLL"), "GetWindowTextA");
     if (g_mode == 5) {
         HANDLE fm = CreateFileMappingA(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, 0x20000, "WSPROBE_V1");
@@ -173,6 +230,7 @@ int main(int argc, char **argv)
     }
     g_stop = 1; WaitForMultipleObjects(nt, h, TRUE, 5000);
     if (g_view) fprintf(log, "probe: %lu records, %lu rounds, %lu callbacks\n", g_view[1], g_view[2], g_view[3]);
+    if (g_mode == 11 || g_mode == 12) fprintf(log, "paint: %ld paint rounds, %ld ESP errors (last %+ld)\n", g_calls, g_chkbad, g_chklast);
     fprintf(log, "result: %ld rounds, %ld windows queried\n", g_rounds, g_calls); fclose(log);
     return 0;
 }
