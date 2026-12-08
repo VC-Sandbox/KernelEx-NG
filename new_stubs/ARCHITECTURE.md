@@ -467,6 +467,50 @@ fmap.cs, d3dnet.cs + d3dp.c (Direct3D 9 from .NET vs a Windows 98 program).
 Results: WPFSTEP 13/14, WPF 4/5 (window with animation/binding, XAML, layout, fonts), XPS 3/4, CORE20 25/25, WCF 6/6.
 Open: WindowsCodecs (WIC) for RenderTargetBitmap/encoders; LocalPrintServer "parameter is incorrect"; WF.
 
+## Build 170 - Java 17 and Java 21 run (Eclipse Temurin JDK 17.0.17, BellSoft Liberica JRE 21.0.13, 32-bit)
+
+Java 9 and later run only on NT. Each step below was measured on the j98 test VM (clean DMA base + Java 7/8 from
+build 168); the JDK 17 / JRE 21 MSIs were installed with probes/msiinst.c (MsiInstallProductW from a modern process).
+1. MSI launch conditions ("Windows 7 or later is required"): msicompat_ext.c now answers VersionNT / WindowsBuild /
+   ServicePackLevel with the version the installing program is configured to see (capped at 6.3.9600), XP SP2 otherwise.
+2. jvm.dll imports: VirtualAllocExNuma, GetNumaNodeProcessorMask, GetProcessGroupAffinity, RaiseFailFastException,
+   FindFirstStreamW/FindNextStreamW (installer_ext.c; one NUMA node, one processor group, no alternate streams).
+3. "fatal error: Unknown platform" (os_windows.cpp: HotSpot 9+ refuses the 9x platform). kexver.c java9_process: a
+   program with jli.dll beside it and ..\lib\modules (the runtime image only Java 9+ has; Java 7/8 have lib\rt.jar) sees
+   Windows 8.1 in profile WIN98VER, in every module of the process. Not Windows 10: ucrtbase 10.0.26100 then keeps
+   per-thread data at TEB+0xFE8, past the end of Windows 98's thread block. KEXSETUP retargets KernelEx's stock
+   *\JVM.DLL = DCFG1 to WIN98VER; Java 7/8 keep seeing Windows 98.
+4. "Failed setting boot class path": os::stat checks "\\?\C:\...\lib\modules" with GetFileAttributesExW (proven with
+   probes/dbg.c breakpoints: error 123). With any junction recorded (Java 8 creates Java\latest\jre-1.8) link_ext.c's
+   ANSI path handed the prefixed name to Windows 98 unchanged. resolve() now always returns the name without "\\?\"
+   ("\\?\UNC\srv\x" becomes "\\srv\x").
+5. "memory to guard stack pages" (stackOverflow.cpp): HotSpot commits the lowest 16 KB of each thread stack, protects it
+   PAGE_READWRITE|PAGE_GUARD and decommits it when the thread ends. Windows 98 owns its stack pages (kex_VirtualAlloc
+   already reported the commit as done); kex_VirtualProtect and kex_VirtualFree(MEM_DECOMMIT) now acknowledge the
+   calling thread's own stack pages too. Deep recursion still ends in StackOverflowError (JTest).
+6. javac.exe (no rule = Default mode): the JDK's own api-ms-win-core-kernel32-legacy-l1-1-1.dll forwards to
+   VerifyVersionInfoW, which Default mode hides; KernelEx resolves forwarders with the EXE's configuration and stopped
+   with a system-modal "kernel32.dll!VerifyVersionInfoW is not available" (the VM hung in that box). KEXSETUP rules
+   *\BIN\JAVAC.EXE, JAR, JSHELL, KEYTOOL ... = WIN98VER (Java's tool names; kinit/klist/ktab left out because MIT
+   Kerberos uses them). Default mode itself stays unchanged (exposing VerifyVersionInfo there broke MSI 2.0, build 149).
+7. Java 21 crashed intermittently in jvm.dll (compiler arena and AWT): kexnt's crash report (new: region, allocation
+   layout, first bytes of the faulting address) showed a block handed out past the committed end of a Windows 98 heap
+   segment. Windows 98's process heap aligns to 4 bytes (probes/heapalign.c: 194 of 256 blocks at 4 mod 8); NT
+   guarantees 8, and the arena's objects sat at 4 mod 8. bigheap_ext.c: process-heap blocks of modern programs get 8
+   extra bytes; the program sees the first 8-aligned address, and a tag below it (never a valid 98 block header: top bit
+   clear) gives the distance to the real block for HeapFree / HeapSize / HeapReAlloc. probes/heapstr.c: 63 million
+   threaded heap operations without a fault before and after. Java 21: 5 of 5 runs pass after, most runs crashed before.
+Verified on the release ISO: JTest 12/12 (now with a deep-recursion test) on Java 7u80, 8u181 and 8u513 (Windows 98),
+Temurin 17 and Liberica 21 (Windows 8.1, two runs each); javac 17 compiles; kextest 849/0; Mypal 29 and Firefox 52
+load, scroll and benchmark as before (BENCH dom 74-84 / canvas 42-50 ms); Chromium starts (its known blank-tab /
+key-press crash, CHROME.DLL+c2c3064, unchanged).
+Open: jusched.exe (Java 8 Auto Updater) faults at start (JUSCHED+0x45379, an SSE2 pcmpeqw string scan reading past a
+buffer into an unmapped page); HotSpot's error file path "C:\\hs_err_pid*.log" fails with error 53 on 98; double-clicking
+a Java 17/21 MSI still runs Windows 98's msiexec (MSI 2.0, cannot open version-4 compound files) - a modern MSI
+launcher is a user decision; programs that embed Java 9+ through their own EXE (no rule) are not covered; KernelEx's
+jemalloc heaps (HeapCreate) can return tiny blocks at 4 mod 8; other programs that ship the app-local Universal CRT
+forwarders and run in Default mode hit the same VerifyVersionInfoW stop as javac did.
+
 ## Build 169 - Chromium's crash handler writes crash dumps; commit limit answered like NT
 
 Chromium's browser pings its Crashpad handler with TransactNamedPipe; the handler writes the reply and calls
@@ -509,6 +553,30 @@ Findings for W2 (not fixed yet): the "blank first tab" = the tab's renderer ends
 returns) ~5 s after start while its page loads; no pipe error from kexnt precedes it; the page's subresource requests stop
 then; reload does not recover the tab; the next keypress is dispatched to a freed UI event handler in the browser
 (CHROME.DLL+c2c3064, EF poison) - now captured by Crashpad dumps. About half of cold starts show it on the 2 GB test VM.
+## Build 168 (released as part of build 169) - Java 8 installers on a stock Windows 98 SE (Internet Explorer 5)
+
+Re-tested Java 7u80, JDK 8u181 and JRE 8u513 on the clean DMA base (98 SE with Internet Explorer 5, upgraded from
+build ~123): JDK 7 and JDK 8 installed, JRE 8u513 and the JDK's public JRE 8u181 failed (MSI 1722 -> 1603). Build 149
+had passed on a VM with Internet Explorer 6. Causes, each from the installers' own logs:
+1. JRE 8u513: installer.exe loads bin\deploy.dll, "linked to missing export WININET.DLL:InternetSetCookieExW" -
+   Internet Explorer 5's WININET has InternetGet/SetCookieA/W but not the Ex forms. inet_ext.c: InternetSet/
+   GetCookieExA/W on top of the plain functions (flags and P3P header not applied; result 1 = stored); when WININET
+   has the Ex form (Internet Explorer 6), that one is called.
+2. Public JRE from JDK 8u181 (jre.exe LAUNCHEDFROMJDK): "CryptCreateHash(32780) failed ... 0x80090008" in
+   DeleteFaultyBaseImage - Windows 98's providers have no SHA-256. kex_CryptCreateHash hands out a kexnt hash object
+   (the SHA-256 of authsha2_ext.c) when the provider refuses CALG_SHA_256 for an unkeyed hash; CryptHashData,
+   CryptGet/SetHashParam (HP_ALGID, HP_HASHVAL, HP_HASHSIZE), CryptDuplicateHash, CryptDestroyHash serve it, signing/
+   verifying with it fails with NTE_BAD_ALGID; all other handles go to Windows. probes/sha256api.c: "abc" and a 1 MB
+   buffer in pieces match FIPS 180-2 / Python, duplicates too, SHA-1 still from Windows.
+3. Java Auto Updater (au.msi custom action): "Registry::setPermissions() ... error 120" = RegSetKeySecurity is a stub
+   on 98. sec_ext.c: RegSetKeySecurity succeeds for an open key (nothing to apply - 98's registry has no security),
+   RegGetKeySecurity returns a self-relative descriptor without a DACL (full access), like kex_SetNamedSecurityInfo.
+4. After a failed install the MSI rollback removed the JRE's files, but kexnt's KEXCRASH/KEXTL/KEXPROF logs of
+   installer.exe stayed in C:\Program Files\Java\jre1.8.0_513 and the next install refused: "INSTALLDIR ... is not
+   empty" (610018). crashlog_ext.c kex_logdir_for: programs under Program Files (ProgramFilesDir, long or short form)
+   now log to %WINDIR%\KEXLOGS\; all other programs keep their logs next to the program.
+Verified: JRE 8u513 installs with the Java Auto Updater; JDK 8u181 installs its public JRE 8u181; JDK 8u181 removal +
+reinstall; JTest 12/12 on 7u80, 8u181 (JDK's JRE) and 8u513; jusched.exe runs.
 
 ## Build 167 - rotated text drawn rotated (html5test's expander arrows)
 

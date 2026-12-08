@@ -33,7 +33,10 @@ Other test tools:
 
 ## Logs written next to the program
 
-All of these appear only for modern (NT) programs.
+All of these appear only for modern (NT) programs. Programs installed under Program Files write them to
+`C:\WINDOWS\KEXLOGS\` instead (build 168: logs left in an install folder made the next install refuse it).
+For an access violation, `KEXCRASH` also describes the faulting address: its region, the layout of its allocation
+(committed / reserved) and the allocation's first bytes (build 170).
 
 | Log | When | Contents |
 |---|---|---|

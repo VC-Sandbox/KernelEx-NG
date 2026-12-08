@@ -57,11 +57,21 @@ Explorer crash diagnosis (EXPLDBG) - independent of KernelEx-NG
   c) The log is appended after each crash. Run EXPLDBG.BAT again after each Windows start.
 
 Build history (most recent first)
+  Build 170 (2026-12-08): Java 17 and Java 21 run: Eclipse Temurin JDK 17 (java, javac) and BellSoft Liberica JRE 21
+    start and pass the Java test set (files, network, threads, zip, Swing windows), and their MSI packages accept
+    Windows 98 when installed from a modern program. Java 7 and 8 are unchanged and still see Windows 98; Java 9 and
+    later see Windows 8.1, which they require. Modern programs now get 8-byte aligned memory blocks as on Windows NT
+    (Java 21 crashed now and then without this). Known open: Java 8's update scheduler (jusched.exe) crashes at start;
+    double-clicking a Java 17/21 .msi still uses Windows 98's own Windows Installer, which cannot open it.
   Build 169 (2026-12-07): Chromium: its crash handler (Crashpad) now starts - Chromium no longer logs "crash server
     failed to launch", and a crash writes a crash report (C:\<profile>\Crashpad\reports\*.dmp) that names the cause.
     When Windows runs out of memory + swap file, modern programs get the error Windows NT gives (Chromium can then close
     a background tab instead of crashing). Still open: the first tab sometimes stays blank, and a key press then closes
     Chromium - the cause is being measured. Also contains the Java 8 installer work from build 168.
+  Build 168 (2026-12-07, released in build 169): Java 8 on a plain Windows 98 SE (Internet Explorer 5): Java 8 Update
+    513 and the public Java that comes with JDK 8u181 now install (they failed with error 1603), and so does the Java
+    Auto Updater. KernelEx-NG's diagnostic logs of programs installed under Program Files are now written to
+    C:\WINDOWS\KEXLOGS instead of the program's folder (they kept installers from re-using a folder after a failed install).
 
   Build 167 (2026-12-07): Basilisk / Mypal: rotated text and symbols are drawn again (e.g. the small arrows in front of
     html5test's rows). Windows 98 cannot rotate text the way these browsers ask; KernelEx-NG now draws it with a rotated

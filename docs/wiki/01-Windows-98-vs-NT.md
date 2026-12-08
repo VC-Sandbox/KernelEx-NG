@@ -32,6 +32,8 @@ There are four layers of problems, from easy to hard:
    - `LockFileEx` cannot share a lock.
    - Process ids have their top bit set.
    - A file mapping does not see `WriteFile` changes.
+   - The process heap aligns blocks to 4 bytes; NT guarantees 8 (Java 21 overran its heap because of it).
+   - The lowest pages of a thread stack belong to Windows: committing, protecting or decommitting them fails.
 4. **Different data structures.** NT code reads NT internals directly. The typical example is `mov eax, fs:[30h]`
    to get the PEB. On 98, the same instruction gives the process database, with a completely different layout.
    No function call is involved, so no API layer can intercept it.
