@@ -4,7 +4,8 @@
  * thread B plays the taskbar's part and sends A's window cross-thread messages the way the taskbar does when a
  * window appears or disappears (WM_GETTEXT, WM_GETICON via SendMessageTimeout, GetWindowTextA).
  *
- *   XSENDTST secs [mode] [mask]   mode: both (default) | toggle (A only) | send (B only, window kept visible)
+ *   XSENDTST secs [mode] [mask]   mode: both (default) | toggle (A only) | send (B only, window kept visible);
+ *                                 append "tb" (bothtb, toggletb) for a normal window WITH a taskbar button
  *   mask (hex, default F): 1 SendMessageTimeout WM_GETTEXT, 2 SendMessageTimeout WM_GETICON, 4 GetWindowTextA, 8 SendMessageA WM_NULL
  * Counts go to C:\XSENDTST.LOG every 5 s.
  */
@@ -18,6 +19,7 @@ static volatile LONG g_stop, g_toggles, g_sends;
 static unsigned g_mask = 15;
 static HWND g_wnd;
 static HANDLE g_ready;
+static int g_taskbar;   /* "tb" in the mode: a normal window with a taskbar button (Explorer gets shell notifications) */
 static FILE *g_log;
 
 static LRESULT CALLBACK wp(HWND w, UINT m, WPARAM a, LPARAM b) { return DefWindowProcA(w, m, a, b); }
@@ -27,7 +29,7 @@ static DWORD WINAPI thread_a(LPVOID p)
     const char *mode = p; MSG msg; WNDCLASSA wc; int vis = 0;
     memset(&wc, 0, sizeof(wc)); wc.lpfnWndProc = wp; wc.hInstance = GetModuleHandleA(NULL); wc.lpszClassName = "XSendTst";
     RegisterClassA(&wc);
-    g_wnd = CreateWindowExA(WS_EX_TOOLWINDOW, "XSendTst", "xsend target", WS_OVERLAPPED | WS_CAPTION, 200, 200, 120, 80, NULL, NULL, wc.hInstance, NULL);
+    g_wnd = CreateWindowExA(g_taskbar ? WS_EX_APPWINDOW : WS_EX_TOOLWINDOW, "XSendTst", "xsend target", WS_OVERLAPPED | WS_CAPTION, 200, 200, 120, 80, NULL, NULL, wc.hInstance, NULL);
     if (!strcmp(mode, "send")) ShowWindow(g_wnd, SW_SHOWNOACTIVATE);
     SetEvent(g_ready);
     while (!g_stop) {
@@ -57,7 +59,11 @@ static DWORD WINAPI thread_b(LPVOID p)
 int main(int argc, char **argv)
 {
     int secs = argc > 1 ? atoi(argv[1]) : 60; const char *mode = argc > 2 ? argv[2] : "both";
+    static char mbuf[32]; size_t ml;
     if (argc > 3) g_mask = strtoul(argv[3], NULL, 16);   /* which cross-thread calls thread B makes */
+    strncpy(mbuf, mode, sizeof mbuf - 1); ml = strlen(mbuf);
+    if (ml > 2 && !strcmp(mbuf + ml - 2, "tb")) { g_taskbar = 1; mbuf[ml - 2] = 0; }
+    mode = mbuf;
     HANDLE ha, hb = NULL; DWORD tid, t0; SYSTEMTIME t;
     g_log = fopen("C:\\XSENDTST.LOG", "a"); GetLocalTime(&t);
     fprintf(g_log, "\n##### XSENDTST %02d:%02d:%02d mode %s %d s\n", t.wHour, t.wMinute, t.wSecond, mode, secs); fflush(g_log);

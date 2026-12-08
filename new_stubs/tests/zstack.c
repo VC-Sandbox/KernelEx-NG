@@ -41,6 +41,9 @@
  *                                   lretw; one thread)
  *                                   | wakek32 (thread pairs: really sleep/wake through WaitForSingleObject, then one
  *                                   k32full round trip right after each wake-up)
+ *                                   | xproc (the same, but the partner is a second PROCESS - a copy started as
+ *                                   "xprocb" - so every wake-up is a cross-process switch with a CR3 reload)
+ *                                   | xpure (cross-process ping-pong only, no 16-bit round trip)
  * Results: C:\ZSTACK.LOG.
  */
 #define WIN32_LEAN_AND_MEAN
@@ -54,7 +57,7 @@ static volatile LONG g_stop, g_iter;
 static FILE *g_log; static CRITICAL_SECTION g_cs;
 static DWORD g_cell[16];                    /* the helper increments g_cell[14] (+38h) through g_pptr -> g_ptr */
 DWORD *g_ptr = g_cell; DWORD **g_pptr = &g_ptr;   /* global: referenced from the asm helper */
-int g_mode;                                 /* 0 full, 1 noss, 2 nopushm, 3 code16, 4 fsentry, 5 fsonly, 6 k32hi, 7 k32lo, 8 k32neg, 9 mix, 10 lret, 11 cli16, 12 sti16, 13 vxd, 14 wake, 15 wakefull, 16 rsb, 17 rebase, 18 k32full, 19 wakek32 */
+int g_mode;                                 /* 0 full, 1 noss, 2 nopushm, 3 code16, 4 fsentry, 5 fsonly, 6 k32hi, 7 k32lo, 8 k32neg, 9 mix, 10 lret, 11 cli16, 12 sti16, 13 vxd, 14 wake, 15 wakefull, 16 rsb, 17 rebase, 18 k32full, 19 wakek32, 20 xproc */
 
 static void logf_(const char *f, ...)
 {
@@ -310,7 +313,7 @@ __asm__(".text\n.globl _zwake\n_zwake:\n"
         "  cmpl %esp, %ecx\n  je 2f\n  int3\n"
         "2: pushl 32(%esp)\n  call *_g_pSetEvent\n"                   /* SetEvent(other) */
         "  popl %edi\n  popl %esi\n  popl %ebx\n  popl %ebp\n  ret\n");
-static HANDLE g_wev[8]; static volatile LONG g_wslot;
+static HANDLE g_wev[8]; static HANDLE g_xev[2]; static int g_xrole, g_xpure; static volatile LONG g_wslot;
 
 
 /* mode 15 (wakefull): the whole receiving path in one round: wake from WaitForSingleObject (int 30h sleep), 66 lss onto
@@ -464,7 +467,7 @@ static DWORD WINAPI worker(LPVOID p)
     __asm__ volatile("movl %%ss, %0" : "=r"(flatss));
     __asm__ volatile("movl %%esp, %0" : "=r"(esp));
     if ((g_mode == 3 || g_mode == 4 || g_mode == 11 || g_mode == 12) && !g_far16[1]) { logf_("no 16-bit code selector\n"); return 0; }
-    if (g_mode == 9 || g_mode == 10 || g_mode == 13 || g_mode == 14 || g_mode == 15 || g_mode == 16 || g_mode == 17 || g_mode == 18 || g_mode == 19) {   /* the alias needs base = ESP & FFFF0000 with SP well above the pushes: move ESP if needed */
+    if (g_mode == 9 || g_mode == 10 || g_mode == 13 || g_mode == 14 || g_mode == 15 || g_mode == 16 || g_mode == 17 || g_mode == 18 || g_mode == 19 || g_mode == 20) {   /* the alias needs base = ESP & FFFF0000 with SP well above the pushes: move ESP if needed */
         DWORD lo = esp & 0xFFFF;
         if (lo < 0x2000) { volatile char *q = __builtin_alloca(lo + 0x1000); q[0] = 0; __asm__ volatile("movl %%esp, %0" : "=r"(esp)); }
         base = esp & 0xFFFF0000u;
@@ -483,6 +486,15 @@ static DWORD WINAPI worker(LPVOID p)
             if (g_mode == 15) while (!g_stop) { zwfull(alias, flatss, g_wev[me], g_wev[pair]); InterlockedIncrement(&g_iter); }
             while (!g_stop) { zwake(alias, flatss, g_wev[me], g_wev[pair]); InterlockedIncrement(&g_iter); }
             SetEvent(g_wev[pair]); return 0; }
+        if (g_mode == 20) { DWORD r = 7 + g_xrole;    /* cross-process ping-pong: own named event, then the round trip */
+            while (!g_stop) {
+                if (WaitForSingleObject(g_xev[g_xrole], 2000) != WAIT_OBJECT_0) continue;
+                r = r * 1103515245u + 12345; g_zkkey = g_zkkeys[(r >> 16) % 64];
+                if (!g_xpure) zk_run(alias);
+                InterlockedIncrement(&g_iter);
+                SetEvent(g_xev[g_xrole ^ 1]);
+            }
+            SetEvent(g_xev[g_xrole ^ 1]); return 0; }
         if (g_mode == 19) { LONG me = InterlockedIncrement(&g_wslot) - 1, pair = me ^ 1; DWORD r = 1 + me;
             while (!g_stop) {
                 WaitForSingleObject(g_wev[me], INFINITE);
@@ -514,7 +526,7 @@ int main(int argc, char **argv)
 {
     int secs = argc > 1 ? atoi(argv[1]) : 60, nt = argc > 2 ? atoi(argv[2]) : 1, i; HANDLE h[8]; DWORD tid, t0;
     const char *m = argc > 3 ? argv[3] : "full";
-    g_mode = !strcmp(m, "noss") ? 1 : !strcmp(m, "nopushm") ? 2 : !strcmp(m, "code16") ? 3 : !strcmp(m, "fsentry") ? 4 : !strcmp(m, "fsonly") ? 5 : !strcmp(m, "k32hi") ? 6 : !strcmp(m, "k32lo") ? 7 : !strcmp(m, "k32neg") ? 8 : !strcmp(m, "mix") ? 9 : !strcmp(m, "lret") ? 10 : !strcmp(m, "cli16") ? 11 : !strcmp(m, "sti16") ? 12 : !strcmp(m, "vxd") ? 13 : !strcmp(m, "wake") ? 14 : !strcmp(m, "wakefull") ? 15 : !strcmp(m, "rsb") ? 16 : !strcmp(m, "rebase") ? 17 : !strcmp(m, "k32full") ? 18 : !strcmp(m, "wakek32") ? 19 : 0;
+    g_mode = !strcmp(m, "noss") ? 1 : !strcmp(m, "nopushm") ? 2 : !strcmp(m, "code16") ? 3 : !strcmp(m, "fsentry") ? 4 : !strcmp(m, "fsonly") ? 5 : !strcmp(m, "k32hi") ? 6 : !strcmp(m, "k32lo") ? 7 : !strcmp(m, "k32neg") ? 8 : !strcmp(m, "mix") ? 9 : !strcmp(m, "lret") ? 10 : !strcmp(m, "cli16") ? 11 : !strcmp(m, "sti16") ? 12 : !strcmp(m, "vxd") ? 13 : !strcmp(m, "wake") ? 14 : !strcmp(m, "wakefull") ? 15 : !strcmp(m, "rsb") ? 16 : !strcmp(m, "rebase") ? 17 : !strcmp(m, "k32full") ? 18 : !strcmp(m, "wakek32") ? 19 : !strcmp(m, "xproc") ? 20 : !strcmp(m, "xprocb") ? 20 : !strcmp(m, "xpure") ? 20 : !strcmp(m, "xpureb") ? 20 : 0;
     if (nt < 1) nt = 1;
     if (nt > 8) nt = 8;
     InitializeCriticalSection(&g_cs); SetUnhandledExceptionFilter(crashed);
@@ -526,6 +538,18 @@ int main(int argc, char **argv)
     g_pSetEvent = (void *)GetProcAddress(GetModuleHandleA("KERNEL32.DLL"), "SetEvent");
     for (i = 0; i < 8; i++) g_wev[i] = CreateEventA(NULL, FALSE, (i & 1) == 0, NULL);   /* even slot starts */
     if ((g_mode == 14 || g_mode == 15 || g_mode == 17 || g_mode == 19) && (nt & 1)) nt++;
+    if (g_mode == 20) {   /* two PROCESSES: "xproc" starts a copy of itself as "xprocb"; one thread each */
+        char cmd[MAX_PATH + 64], self[MAX_PATH]; STARTUPINFOA si; PROCESS_INFORMATION pi;
+        nt = 1; g_xrole = !strcmp(m, "xprocb") || !strcmp(m, "xpureb"); g_xpure = !strncmp(m, "xpure", 5);
+        g_xev[0] = CreateEventA(NULL, FALSE, FALSE, "ZSTACK_XA"); g_xev[1] = CreateEventA(NULL, FALSE, FALSE, "ZSTACK_XB");
+        if (!g_xrole) {
+            GetModuleFileNameA(NULL, self, sizeof self); sprintf(cmd, "\"%s\" %d 1 %s", self, secs, g_xpure ? "xpureb" : "xprocb");
+            memset(&si, 0, sizeof si); si.cb = sizeof si;
+            if (!CreateProcessA(NULL, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) logf_("xproc: CreateProcess failed\n");
+            Sleep(2000); SetEvent(g_xev[0]);                   /* role A starts the ping-pong */
+        }
+        logf_("xproc: role %c\n", g_xrole ? 'B' : 'A');
+    }
     if (g_mode == 17) {   /* the shared selector: a MapLS alias whose LDT descriptor each thread rebases */
         struct { WORD limit; DWORD base; } __attribute__((packed)) gdtr; WORD ldtsel; BYTE *gd; DWORD ldtbase;
         static char dummy[16];
@@ -538,10 +562,10 @@ int main(int argc, char **argv)
     }                                                  /* pairs */
     logf_("\n##### ZSTACK mode %s, %d thread(s), %d s, MapLS %p\n", m, nt, secs, g_MapLS);
     if (!g_MapLS && g_mode != 1) { logf_("no MapLS\n"); return 1; }
-    if (g_mode == 3 || g_mode == 4 || g_mode == 10 || g_mode == 11 || g_mode == 12 || g_mode == 15 || g_mode == 18 || g_mode == 19) {   /* a 16-bit code segment: MapLS data alias of a code buffer, LDT access byte F2 -> FA */
+    if (g_mode == 3 || g_mode == 4 || g_mode == 10 || g_mode == 11 || g_mode == 12 || g_mode == 15 || g_mode == 18 || g_mode == 19 || g_mode == 20) {   /* a 16-bit code segment: MapLS data alias of a code buffer, LDT access byte F2 -> FA */
         BYTE *code = VirtualAlloc(NULL, 0x1000, MEM_COMMIT, PAGE_EXECUTE_READWRITE);
         struct { WORD limit; DWORD base; } __attribute__((packed)) gdtr; WORD ldtsel, cs32; BYTE *gd, *ld; DWORD sel, ldtbase;
-        if (g_mode == 18 || g_mode == 19) memcpy(code, z16k_start, z16k_end - z16k_start);
+        if (g_mode == 18 || g_mode == 19 || g_mode == 20) memcpy(code, z16k_start, z16k_end - z16k_start);
         else if (g_mode == 10) memcpy(code, z16b_start, z16b_end - z16b_start);
         else if (g_mode == 11) memcpy(code, z16c_start, z16c_end - z16c_start);
         else if (g_mode == 12) memcpy(code, z16d_start, z16d_end - z16d_start);
@@ -550,7 +574,7 @@ int main(int argc, char **argv)
         if (g_mode == 10) {
             *(DWORD *)(code + (z16b_tgt - z16b_start)) = (DWORD)(ULONG_PTR)zlback;
             *(DWORD *)(code + (z16b_cs - z16b_start)) = cs32;
-        } else if (g_mode == 18 || g_mode == 19) {
+        } else if (g_mode == 18 || g_mode == 19 || g_mode == 20) {
             BYTE *lc = code + 9;                                  /* the 9A far call: movw $16,%bp (3) + 2 pushes (3+3) */
             if (lc[0] != 0x9A) { logf_("k32full: far call not at +9 (%02x)\n", lc[0]); return 1; }
             *(WORD *)(lc + 1) = (WORD)(z16k_stub - z16k_start);
@@ -588,8 +612,8 @@ int main(int argc, char **argv)
         if (!sel || IsBadWritePtr(ld, 8) || (ld[5] & 0x18) != 0x10) { logf_("cannot make a code selector\n"); return 1; }
         ld[5] = (ld[5] & 0xF0) | 0x0A;                         /* execute/read code, same DPL/present */
         g_far16[0] = 0; g_far16[1] = sel; g_lretptr = sel << 16;
-        if (g_mode == 18 || g_mode == 19) *(WORD *)(code + 9 + 3) = (WORD)sel;
-        if (g_mode == 19) *(WORD *)(code + 1) = 1;           /* one round per wake-up: the round trip right after it */   /* 9A's selector = our own code selector */
+        if (g_mode == 18 || g_mode == 19 || g_mode == 20) *(WORD *)(code + 9 + 3) = (WORD)sel;
+        if (g_mode == 19 || g_mode == 20) *(WORD *)(code + 1) = 1;           /* one round per wake-up: the round trip right after it */   /* 9A's selector = our own code selector */
     }
     for (i = 0; i < nt; i++) h[i] = CreateThread(NULL, 0x40000, worker, NULL, 0, &tid);
     t0 = GetTickCount();
