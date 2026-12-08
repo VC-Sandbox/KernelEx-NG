@@ -107,6 +107,50 @@ static DWORD status_to_err(DWORD s)
     return ERROR_GEN_FAILURE;
 }
 
+/* build 170 (W2): the last pipe results this process was given (no exceptions, so timing stays as in real use), written
+ * to KEXCRASH when the process ends: what 1 queued request completed (a = type<<8|side, b = NTSTATUS, c = bytes),
+ * 2 read done at once, 3 write done at once (b = NTSTATUS, c = bytes), 4 GetOverlappedResult FALSE (b = error),
+ * 5 ReadFile/WriteFile on a non-pipe event handle, 6 read failed at once, 7 write failed at once (b = error). */
+#define CR_N 64
+static struct { DWORD tick, what, slot, a, b, c; BYTE d[48]; } g_cr[CR_N];
+static volatile LONG g_cr_n;
+static LONG g_cr_mask = -1;            /* KexNG\\PipeRing: bit (1 << what) = record it; default none (diagnostic) */
+static void cr_note2(DWORD what, int slot, DWORD a, DWORD b, DWORD c, const BYTE *data);
+static void cr_note(DWORD what, int slot, DWORD a, DWORD b, DWORD c) { cr_note2(what, slot, a, b, c, NULL); }
+static void cr_note2(DWORD what, int slot, DWORD a, DWORD b, DWORD c, const BYTE *data)
+{
+    LONG i;
+    if (g_cr_mask < 0) {
+        HKEY hk; DWORD v = 0, n = sizeof(v);
+        if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\KexNG", 0, KEY_QUERY_VALUE, &hk) == ERROR_SUCCESS) {
+            if (RegQueryValueExA(hk, "PipeRing", NULL, NULL, (BYTE *)&v, &n) != ERROR_SUCCESS) v = 0;
+            RegCloseKey(hk);
+        }
+        g_cr_mask = (LONG)(v & 0x7FFFFFFF);
+    }
+    if (!(g_cr_mask & (1L << what))) return;
+    i = (InterlockedIncrement(&g_cr_n) - 1) % CR_N;
+    g_cr[i].tick = GetTickCount(); g_cr[i].what = what; g_cr[i].slot = (DWORD)slot; g_cr[i].a = a; g_cr[i].b = b; g_cr[i].c = c;
+    if (data && c && !IsBadReadPtr(data, c < 48 ? c : 48)) memcpy(g_cr[i].d, data, c < 48 ? c : 48); else memset(g_cr[i].d, 0, 48);
+}
+void kex_crashnote(const char *what, DWORD a, DWORD b, DWORD c, DWORD d);
+void kex_pipe_ring_dump(void)
+{
+    LONG n = g_cr_n, i;
+    if (!n) return;
+    kex_crashnote("pipe result ring (last 64, oldest first): tick, what<<16|slot, a, b|c in the next note", (DWORD)n, 0, 0, 0);
+    for (i = n > CR_N ? n - CR_N : 0; i < n; i++) {
+        int k = i % CR_N;
+        kex_crashnote("  pipe ring (tick, what<<16|slot, a, b) ", g_cr[k].tick, (g_cr[k].what << 16) | (g_cr[k].slot & 0xFFFF), g_cr[k].a, g_cr[k].b);
+        if (g_cr[k].c) {
+            const DWORD *w = (const DWORD *)g_cr[k].d;
+            kex_crashnote("    bytes, data words 0-2", g_cr[k].c, w[0], w[1], w[2]);
+            kex_crashnote("    data words 3-6", w[3], w[4], w[5], w[6]);
+            kex_crashnote("    data words 7-10", w[7], w[8], w[9], w[10]);
+        }
+    }
+}
+
 /* ------------------------------------------------------------------ arena */
 static BOOL arena(void)
 {
@@ -445,10 +489,10 @@ typedef struct op {
     BOOL cancel;
 } OP;
 
+static HANDLE g_work, g_thread;
 static OP *g_ops;
 static CRITICAL_SECTION g_ops_cs;
 static BOOL g_ops_cs_ok;
-static HANDLE g_work, g_thread;
 
 void kex_iocp_done(HANDLE h, LPOVERLAPPED ov, DWORD bytes, DWORD err, BOOL immediate);   /* iocp_ext.c */
 static DWORD status_to_err(DWORD s);
@@ -456,6 +500,7 @@ void kex_iocp_done2(HANDLE h, LPOVERLAPPED ov, HANDLE ev, DWORD bytes, DWORD err
 static void complete(OP *o, DWORD status)
 {
     LPOVERLAPPED ov = o->ov; HANDLE ev = ov->hEvent;   /* read everything first: once Internal/the event say done, */
+    cr_note2(1, o->slot, ((DWORD)o->type << 8) | (DWORD)o->side, status, o->done, o->type == OP_READ ? o->buf : NULL);
     if ((status != S_OK_K && status != S_BUF_OVERFLOW_K) || (o->type == OP_READ && !o->done)) {   /* build 168 (W2) */
         static LONG k; char t[200];
         if (InterlockedIncrement(&k) <= 40 && g_ar) {
@@ -885,6 +930,7 @@ static BOOL pipe_read(HANDLE h, int slot, int side, BYTE *buf, DWORD n, LPDWORD 
         if (r->used) {
             got = ring_get(r, buf, n, p->readmode[side] != 0, &more, TRUE);
             UNPEND(); unlock(); changed();
+            cr_note2(2, slot, (DWORD)side | (ov ? 0x100 : 0), more ? S_BUF_OVERFLOW_K : S_OK_K, got, buf);
             return done_now(h, ov, got, out, more ? S_BUF_OVERFLOW_K : S_OK_K);
         }
         if (p->state == ST_LISTENING) {
@@ -894,7 +940,13 @@ static BOOL pipe_read(HANDLE h, int slot, int side, BYTE *buf, DWORD n, LPDWORD 
         if (p->state != ST_CONNECTED || !alive(p, slot, !side)) {
             if (p->state == ST_CONNECTED) note_broken(p, side);
             if (side == 0 && p->state == ST_CONNECTED) p->state = ST_CLOSING;
-            UNPEND(); unlock(); if (out) *out = 0; SetLastError(ERROR_BROKEN_PIPE); return FALSE;
+            {   static LONG k; char t[200];     /* build 170 (W2) */
+                if (InterlockedIncrement(&k) <= 30) {
+                    lstrcpyA(t, "pipe: ReadFile -> ERROR_BROKEN_PIPE (slot state, side, overlapped, -) "); lstrcpynA(t + lstrlenA(t), p->name, 60);
+                    kex_crashnote(t, (DWORD)p->state, (DWORD)side, ov != NULL, 0);
+                }
+            }
+            UNPEND(); unlock(); if (out) *out = 0; cr_note(6, slot, (DWORD)side, ERROR_BROKEN_PIPE, 0); SetLastError(ERROR_BROKEN_PIPE); return FALSE;
         }
         if (ov) { BOOL r2; UNPEND(); r2 = queue_op(OP_READ, slot, side, h, ov, buf, n, 0); unlock(); if (out) *out = 0; return r2; }
 #undef UNPEND
@@ -969,7 +1021,13 @@ static BOOL pipe_write(HANDLE h, int slot, int side, const BYTE *buf, DWORD n, L
         if (p->state != ST_CONNECTED || !alive(p, slot, !side)) {
             DWORD e = p->state == ST_LISTENING ? ERROR_PIPE_LISTENING : ERROR_NO_DATA;
             if (side == 0 && p->state == ST_CONNECTED) p->state = ST_CLOSING;
-            unlock(); if (out) *out = done; SetLastError(e); return FALSE;
+            {   static LONG k; char t[200];     /* build 170 (W2): a write Mojo sees fail = its channel error */
+                if (InterlockedIncrement(&k) <= 30) {
+                    lstrcpyA(t, "pipe: WriteFile failed (error, slot state, side, bytes) "); lstrcpynA(t + lstrlenA(t), p->name, 60);
+                    kex_crashnote(t, e, (DWORD)p->state, (DWORD)side, n);
+                }
+            }
+            unlock(); if (out) *out = done; cr_note(7, slot, (DWORD)side, e, n); SetLastError(e); return FALSE;
         }
         while (done < n) {
             DWORD f = ring_free(r), k = n - done;
@@ -981,6 +1039,7 @@ static BOOL pipe_write(HANDLE h, int slot, int side, const BYTE *buf, DWORD n, L
         if (done == n || n == 0) {
             if (n == 0 && (p->pipe_mode & PIPE_TYPE_MESSAGE) && ring_free(r)) ring_put(r, buf, 0, FALSE);  /* empty message */
             unlock(); changed();
+            cr_note2(3, slot, (DWORD)side | (ov ? 0x100 : 0), S_OK_K, done, buf);
             return done_now(h, ov, done, out, S_OK_K);
         }
         if (ov) { BOOL r2 = queue_op(OP_WRITE, slot, side, h, ov, (BYTE *)buf, n, done); unlock(); changed(); if (out) *out = 0; return r2; }
@@ -1308,6 +1367,7 @@ void kex_zero_to_pos(HANDLE h)
 static void note_not_end(const char *op, HANDLE h)
 {
     static LONG k; BYTE *obj = kex_k32_object(h, K32_EVENT); int i, st = -1, sd = -1; char t[200];
+    cr_note(5, -1, (DWORD)(ULONG_PTR)h, (DWORD)(ULONG_PTR)obj, 0);
     if (InterlockedIncrement(&k) > 30) return;
     if (obj && g_ar) for (i = 0; i < NP_MAX; i++) {
         NPI *p = &g_ar->inst[i];
@@ -1419,11 +1479,12 @@ BOOL KEXAPI kex_GetOverlappedResult(HANDLE h, LPOVERLAPPED ov, LPDWORD n, BOOL w
     if (!is_event_handle(h)) return GetOverlappedResult(h, ov, n, wait);
     if (!ov) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
     while ((st = (DWORD)ov->Internal) == S_PENDING_K) {
-        if (!wait) { SetLastError(ERROR_IO_INCOMPLETE); return FALSE; }
+        if (!wait) { cr_note(4, -1, (DWORD)(ULONG_PTR)ov, ERROR_IO_INCOMPLETE, 0); SetLastError(ERROR_IO_INCOMPLETE); return FALSE; }
         WaitForSingleObject(ov->hEvent ? ov->hEvent : h, 50);
     }
     if (n) *n = (DWORD)ov->InternalHigh;
     if (st == S_OK_K) return TRUE;
+    cr_note(4, -1, (DWORD)(ULONG_PTR)ov, status_to_err(st), (DWORD)ov->InternalHigh);
     SetLastError(status_to_err(st));
     return FALSE;
 }

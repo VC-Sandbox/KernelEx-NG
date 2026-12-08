@@ -866,6 +866,8 @@ static void log_exit(const char *what, DWORD code, DWORD ebp)
     int n;
     kex_prof_report(what);
     if (!g_armed || !g_path[0]) return;
+    { void kex_hwbp_dump(void); kex_hwbp_dump(); }   /* build 170: hwbp_ext.c task rings (KexNG\\HwBreak, diagnostic) */
+    { void kex_pipe_ring_dump(void); kex_pipe_ring_dump(); }   /* build 170: pipe_ext.c result ring */
     kex_spin_acquire((volatile LONG *)&g_lock);
     put("=== "); put(what); put(" exit code "); hex(code, 8); put(" ("); dec(code); put(")  thread ");
     hex(GetCurrentThreadId(), 8); put("  tick "); dec(GetTickCount());

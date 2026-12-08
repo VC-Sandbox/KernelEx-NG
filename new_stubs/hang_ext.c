@@ -442,13 +442,50 @@ static void orphan_arm(void)
     if (th) CloseHandle(th); else CloseHandle(par);
 }
 
+/* build 170 (Chromium plan W2): KexNG\\HangDumpChildren=1 (diagnostic, default off) - helper processes write a thread
+ * dump to KEXHANG_child_<pid>.LOG when KEXDUMP pulses KexNG_ThreadDump (a renderer whose page never appears). */
+static BOOL child_dump_on(void)
+{
+    HKEY hk; DWORD v = 0, n = sizeof(v);
+    if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\KexNG", 0, KEY_QUERY_VALUE, &hk) == ERROR_SUCCESS) {
+        if (RegQueryValueExA(hk, "HangDumpChildren", NULL, NULL, (BYTE *)&v, &n) != ERROR_SUCCESS) v = 0;
+        RegCloseKey(hk);
+    }
+    return v != 0;
+}
+static DWORD WINAPI child_dump_watch(LPVOID p)
+{
+    HANDLE ev = CreateEventA(NULL, TRUE, FALSE, "KexNG_ThreadDump"); int k = 300;
+    (void)p;
+    if (!ev) return 0;
+    for (;;) { WaitForSingleObject(ev, INFINITE); hang_dump(k++); Sleep(1500); }
+    return 0;
+}
+
 /* crashlog_ext.c kex_crashlog_arm, on the thread that prepares the program (the main thread) */
 void kex_hang_arm(const char *crash_log_path)
 {
     const char *cl = GetCommandLineA(), *s, *slash = NULL; int i;
     DWORD tid; HANDLE h;
     if (!cl || !crash_log_path || InterlockedExchange(&g_hang_on, 1)) return;
-    for (s = cl; *s; s++) if (s[0] == '-' && s[1] == '-' && s[2] == 't' && s[3] == 'y' && s[4] == 'p' && s[5] == 'e' && s[6] == '=') { orphan_arm(); return; }
+    for (s = cl; *s; s++) if (s[0] == '-' && s[1] == '-' && s[2] == 't' && s[3] == 'y' && s[4] == 'p' && s[5] == 'e' && s[6] == '=') {
+        orphan_arm();
+        if (child_dump_on()) {                       /* build 170: KexNG\\HangDumpChildren=1 - helpers answer KEXDUMP too */
+            static const char hx[] = "0123456789abcdef"; char id[9]; DWORD pid = GetCurrentProcessId(); int k;
+            for (s = crash_log_path; *s; s++) if (*s == '\\') slash = s;
+            if (!slash || lstrlenA(crash_log_path) >= MAX_PATH - 24) return;
+            for (i = 0; crash_log_path + i <= slash; i++) g_hpath[i] = crash_log_path[i];
+            g_hpath[i] = 0;
+            for (k = 0; k < 8; k++) id[k] = hx[(pid >> (28 - 4 * k)) & 15];
+            id[8] = 0;
+            lstrcatA(g_hpath, "KEXHANG_child_"); lstrcatA(g_hpath, id); lstrcatA(g_hpath, ".LOG");
+            DeleteFileA(g_hpath);
+            add_self();
+            h = CreateThread(NULL, 0x10000, child_dump_watch, NULL, 0, &tid);
+            if (h) CloseHandle(h);
+        }
+        return;
+    }
     for (s = crash_log_path; *s; s++) if (*s == '\\') slash = s;
     if (!slash || lstrlenA(crash_log_path) >= MAX_PATH - 4) return;
     for (i = 0; crash_log_path + i <= slash; i++) g_hpath[i] = crash_log_path[i];
