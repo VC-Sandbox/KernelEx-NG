@@ -467,6 +467,49 @@ fmap.cs, d3dnet.cs + d3dp.c (Direct3D 9 from .NET vs a Windows 98 program).
 Results: WPFSTEP 13/14, WPF 4/5 (window with animation/binding, XAML, layout, fonts), XPS 3/4, CORE20 25/25, WCF 6/6.
 Open: WindowsCodecs (WIC) for RenderTargetBitmap/encoders; LocalPrintServer "parameter is incorrect"; WF.
 
+## Build 169 - Chromium's crash handler writes crash dumps; commit limit answered like NT
+
+Chromium's browser pings its Crashpad handler with TransactNamedPipe; the handler writes the reply and calls
+DisconnectNamedPipe at once (crashpad exception_handler_server.cc). kexnt's TransactNamedPipe was a write plus a separately
+polled read, and DisconnectNamedPipe wiped both rings, so the reply was gone before the client looked: ERROR_PIPE_LISTENING
+(0x218), "crash server failed to launch", and every later fatal event ended without a dump. probes/npxact.c (Crashpad's
+pattern, 1000 rounds, two processes): build 167 1000/1000 failed with 0x218; now 1000/1000 ok.
+1. pipe_ext.c: a client read that is pending (synchronous ReadFile, or TransactNamedPipe counted from before its write, as
+   NT's transceive) is counted on the instance (cli_rd_pend). DisconnectNamedPipe keeps the first reply message for that
+   client connection (late reply, NP_LATE 2 KB per instance, arena layout version 5); the pending read gets it. A
+   disconnected client end gets ERROR_PIPE_NOT_CONNECTED (NT) instead of the server-side ERROR_PIPE_LISTENING.
+   KexNG\PipeLateReply=0 restores the old behaviour (A/B: 1000/1000 fail again).
+2. With the handler running, the first browser crash crashed the HANDLER: crashpad's nt_internals.cc resolves
+   NtSuspendProcess with GET_FUNCTION_REQUIRED and called NULL (on 98 address 0 is DOS memory, EIP 7). ntproc_ext.c adds
+   NtSuspendProcess / NtResumeProcess (every thread of the process via Toolhelp + OpenThread, never the caller) and
+   RtlGetUnloadEventTraceEx / RtlGetUnloadEventTrace (an empty trace at kexnt addresses, same in every process).
+3. The snapshot then failed (browser ended with 0xFFFF7002 "snapshot failed"). probes/cpsnap.c walks the handler's steps:
+   - NtQueryInformationProcess(ProcessBasicInformation) of another kexnt process now returns that process's real
+     emulated PEB (kexnt.dll has the same address everywhere; used only when ReadProcessMemory confirms its Ldr and
+     ProcessParameters point at kexnt's blocks and ImageBase matches), so ProcessParameters/CommandLine/Ldr (95 modules)
+     read correctly; the build-131 ImageBase-only record stays for children kexnt has not started in yet.
+   - NtQueryInformationThread(ThreadBasicInformation) of another thread: TebBaseAddress = base of its FS selector (98
+     TIB, stack range read correctly), UniqueProcessId = the thread's own process (was the caller's).
+   - ReadProcessMemory by NT programs fails for NT's never-mapped first 64 KB (98 DOS memory read as "valid" garbage).
+Result: a browser crash now gives a valid minidump (exception record, 47 threads with stacks, 89 modules) and the browser
+ends with the exception code, as on NT. kextest 849/0.
+Also new probes: memfig.c (1 Hz memory timeline: RAM, page file, VMM commit/swap/locked/free, shared arena), arenatake.c
+(reserve N MB of the shared arena like SoftGPU/VMware display blocks).
+4. Commit limit (W3): Windows 98 answers a commit beyond RAM + swap file with ERROR_NOT_ENOUGH_MEMORY (8), the same code as
+   a full address space (probes/commitx.c: second process failed at 4090 MB system commit with 8). NT says
+   ERROR_COMMITMENT_LIMIT (1455), the only code 32-bit Chromium's PartitionAlloc recovers from (it ends a background
+   renderer instead of crashing). mem_ext.c: a modern program's MEM_COMMIT that fails with 8 although the address space is
+   there (inside its own reservation, or a same-size reservation succeeds now) returns 1455. KexNG\CommitLimitError=0 =
+   old code. Measured: kexnt probe at the limit 1455 (off: 8); past the end of a reservation still 8. The swap file
+   grew to Windows 98's 2047 MB maximum without stopping earlier (56 GB free disk).
+Also included: the unreleased build-168 work from the main line (Java 8 installers on a stock Windows 98 SE).
+Diagnostics: pipe_ext.c notes queued pipe requests that end with an error or 0 bytes and ReadFile/WriteFile on event
+handles that are no pipe end.
+Findings for W2 (not fixed yet): the "blank first tab" = the tab's renderer ends itself (exit 0, its own main loop
+returns) ~5 s after start while its page loads; no pipe error from kexnt precedes it; the page's subresource requests stop
+then; reload does not recover the tab; the next keypress is dispatched to a freed UI event handler in the browser
+(CHROME.DLL+c2c3064, EF poison) - now captured by Crashpad dumps. About half of cold starts show it on the 2 GB test VM.
+
 ## Build 167 - rotated text drawn rotated (html5test's expander arrows)
 
 After build 166 the page painted, but rotated glyphs were missing (html5test's ▸ expanders). Windows 98 GDI cannot rotate

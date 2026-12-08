@@ -57,6 +57,12 @@ Explorer crash diagnosis (EXPLDBG) - independent of KernelEx-NG
   c) The log is appended after each crash. Run EXPLDBG.BAT again after each Windows start.
 
 Build history (most recent first)
+  Build 169 (2026-12-07): Chromium: its crash handler (Crashpad) now starts - Chromium no longer logs "crash server
+    failed to launch", and a crash writes a crash report (C:\<profile>\Crashpad\reports\*.dmp) that names the cause.
+    When Windows runs out of memory + swap file, modern programs get the error Windows NT gives (Chromium can then close
+    a background tab instead of crashing). Still open: the first tab sometimes stays blank, and a key press then closes
+    Chromium - the cause is being measured. Also contains the Java 8 installer work from build 168.
+
   Build 167 (2026-12-07): Basilisk / Mypal: rotated text and symbols are drawn again (e.g. the small arrows in front of
     html5test's rows). Windows 98 cannot rotate text the way these browsers ask; KernelEx-NG now draws it with a rotated
     font instead.
