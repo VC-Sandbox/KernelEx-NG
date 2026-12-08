@@ -53,6 +53,7 @@ static const GUID kIID_IAudioRenderClient = {0xF294ACFC,0x3146,0x4483,{0xA7,0xBF
 static const GUID kIID_IAudioCaptureClient= {0xC8ADBD64,0xE71E,0x48A0,{0xA4,0xDE,0x18,0x5C,0x39,0x5C,0xD3,0x17}};
 static const GUID kIID_IAudioClock        = {0xCD63314F,0x3FBA,0x4A1B,{0x81,0x2C,0xEF,0x96,0x35,0x87,0x28,0xE7}};
 static const GUID kIID_ISimpleAudioVolume = {0x87CE5498,0x68D6,0x44E5,{0x92,0x15,0x6D,0xA4,0x7E,0xF8,0x83,0xD8}};
+static const GUID kIID_IAudioStreamVolume = {0x93014887,0x242D,0x4068,{0x8A,0x15,0xCF,0x5E,0x93,0xB9,0x0F,0xE3}};
 static const GUID kIID_IAudioEndpointVolume={0x5CDF2C82,0x841E,0x4546,{0x97,0x22,0x0C,0xF7,0x40,0x78,0x22,0x9A}};
 static const GUID kIID_IActivateOp        = {0x72A22D78,0xCDE4,0x431D,{0xB8,0xCC,0x84,0x3A,0x71,0x19,0x9B,0x6D}};
 static const GUID kIID_IAgileObject       = {0x94EA2B94,0xE9CC,0x49E0,{0xC0,0xFF,0xEE,0x64,0xCA,0x8F,0x5B,0x90}};
@@ -334,9 +335,10 @@ typedef struct { IAudioRenderClientVtbl *vt; CLIENT *c; } RENDER;
 typedef struct { IAudioCaptureClientVtbl *vt; CLIENT *c; } CAPT;
 typedef struct { IAudioClockVtbl *vt; CLIENT *c; } CLOCK;
 typedef struct { ISimpleAudioVolumeVtbl *vt; CLIENT *c; } SVOL;
+typedef struct { IAudioStreamVolumeVtbl *vt; CLIENT *c; } STVOL;
 struct CLIENT {
     IAudioClientVtbl *vt;
-    RENDER render; CAPT capt; CLOCK clock; SVOL svol;
+    RENDER render; CAPT capt; CLOCK clock; SVOL svol; STVOL stvol;
     volatile LONG ref;
     CRITICAL_SECTION cs;
     int flow;                                  /* F_RENDER / F_CAPTURE / F_LOOPBACK */
@@ -345,6 +347,7 @@ struct CLIENT {
     int kind; UINT32 ch, rate, block;          /* client format */
     UINT32 buf, period;                        /* frames */
     float vol; BOOL mute;                      /* ISimpleAudioVolume */
+    float chvol[2];                            /* IAudioStreamVolume (build 170), per channel */
     /* render */
     short *ring; UINT32 head, count;           /* ring of 16-bit frames (ch samples each) */
     BYTE *stage; UINT32 pending;               /* GetBuffer area, frames handed out */
@@ -364,7 +367,7 @@ struct CLIENT {
     DWORD last_blk, fill_t, st_fill;           /* capture: tick of the last waveIn block, of the last silence fill */
 };
 static IAudioClientVtbl g_client_vt; static IAudioRenderClientVtbl g_render_vt; static IAudioClockVtbl g_clock_vt;
-static IAudioCaptureClientVtbl g_capt_vt; static ISimpleAudioVolumeVtbl g_svol_vt;
+static IAudioCaptureClientVtbl g_capt_vt; static ISimpleAudioVolumeVtbl g_svol_vt; static IAudioStreamVolumeVtbl g_stvol_vt;
 
 /* ---- render engine */
 static void reap(CLIENT *c)                    /* lock held: finished blocks */
@@ -394,8 +397,11 @@ static void feed(CLIENT *c)                    /* lock held */
         c->head = (c->head + n) % c->buf; c->count -= n;
         {   /* build 159: stream volume x the process's session volume (kexaudio sessions, build 157), applied now */
             float g = (c->mute || g_sess_mute) ? 0.0f : c->vol * g_sess_vol; UINT32 k;
-            if (g <= 0.0f) memset(c->blk[i], 0, n * c->ch * sizeof(short));
-            else if (g < 1.0f) for (k = 0; k < n * c->ch; k++) c->blk[i][k] = (short)(c->blk[i][k] * g);
+            float g0 = g * c->chvol[0], g1 = g * c->chvol[c->ch > 1 ? 1 : 0];   /* build 170: x IAudioStreamVolume */
+            if (g0 <= 0.0f && g1 <= 0.0f) memset(c->blk[i], 0, n * c->ch * sizeof(short));
+            else if (c->ch == 2 && (g0 < 1.0f || g1 < 1.0f))
+                for (k = 0; k < n * 2; k += 2) { c->blk[i][k] = (short)(c->blk[i][k] * g0); c->blk[i][k + 1] = (short)(c->blk[i][k + 1] * g1); }
+            else if (c->ch != 2 && g0 < 1.0f) for (k = 0; k < n * c->ch; k++) c->blk[i][k] = (short)(c->blk[i][k] * g0);
         }
         if (b) {                                              /* build 128: what is played also goes to the loopback bus */
             ULONGLONG now = bus_now(b), target = now + (c->submitted - c->played);
@@ -715,7 +721,7 @@ static HRESULT STDMETHODCALLTYPE cl_start(IAudioClient *t)
         SetEvent(c->wev);
     }
     LeaveCriticalSection(&c->cs);
-    if (c->flow != F_RENDER) alog("Start (flow %d) = %08lx", c->flow, hr);
+    alog("Start (flow %d, %lu Hz %lu ch, %s) = %08lx", c->flow, c->rate, c->ch, c->kind == 1 ? "float" : "16-bit", hr);   /* build 172: render too (which programs really play) */
     return hr;
 }
 static HRESULT STDMETHODCALLTYPE cl_stop(IAudioClient *t)
@@ -769,6 +775,8 @@ static HRESULT STDMETHODCALLTYPE cl_service(IAudioClient *t, REFIID iid, void **
     if (same_guid(iid, &kIID_IAudioCaptureClient)) { if (c->flow == F_RENDER) return K_WRONG_TYPE; *pv = &c->capt; InterlockedIncrement(&c->ref); return S_OK; }
     if (same_guid(iid, &kIID_IAudioClock)) { *pv = &c->clock; InterlockedIncrement(&c->ref); return S_OK; }
     if (same_guid(iid, &kIID_ISimpleAudioVolume)) { *pv = &c->svol; InterlockedIncrement(&c->ref); return S_OK; }
+    if (same_guid(iid, &kIID_IAudioStreamVolume)) { *pv = &c->stvol; InterlockedIncrement(&c->ref); return S_OK; }
+    alog("GetService: no %08lx-%04x-%04x (flow %d)", iid->Data1, iid->Data2, iid->Data3, c->flow);
     return E_NOINTERFACE;
 }
 
@@ -944,6 +952,51 @@ static HRESULT STDMETHODCALLTYPE sv_getvol(ISimpleAudioVolume *t, float *v) { if
 static HRESULT STDMETHODCALLTYPE sv_setmute(ISimpleAudioVolume *t, BOOL m, LPCGUID ctx) { (void)ctx; ((SVOL *)t)->c->mute = m != 0; return S_OK; }
 static HRESULT STDMETHODCALLTYPE sv_getmute(ISimpleAudioVolume *t, BOOL *m) { if (!m) return E_POINTER; *m = ((SVOL *)t)->c->mute; return S_OK; }
 
+/* IAudioStreamVolume (build 170): per-channel volume of one stream. Mozilla's audio library (cubeb, gkmedias.dll in
+ * Basilisk and Mypal) asks GetService for it when it sets up every WASAPI output stream and gives up without it - those
+ * browsers played no sound (user report, 2026-12-08). Applied with the stream and session volume as blocks go out. */
+static HRESULT STDMETHODCALLTYPE asv_qi(IAudioStreamVolume *t, REFIID iid, void **pv)
+{
+    STVOL *k = (STVOL *)t;
+    if (!pv) return E_POINTER;
+    if (same_guid(iid, &kIID_IUnknown) || same_guid(iid, &kIID_IAudioStreamVolume)) { *pv = t; InterlockedIncrement(&k->c->ref); return S_OK; }
+    *pv = NULL; return E_NOINTERFACE;
+}
+static ULONG STDMETHODCALLTYPE asv_addref(IAudioStreamVolume *t) { return cl_addref((IAudioClient *)((STVOL *)t)->c); }
+static ULONG STDMETHODCALLTYPE asv_release(IAudioStreamVolume *t) { return cl_release((IAudioClient *)((STVOL *)t)->c); }
+static HRESULT STDMETHODCALLTYPE asv_count(IAudioStreamVolume *t, UINT32 *n) { if (!n) return E_POINTER; *n = ((STVOL *)t)->c->ch; return S_OK; }
+static HRESULT STDMETHODCALLTYPE asv_setch(IAudioStreamVolume *t, UINT32 i, const float v)
+{
+    CLIENT *c = ((STVOL *)t)->c;
+    if (i >= c->ch || i >= 2 || !(v >= 0.0f && v <= 1.0f)) return E_INVALIDARG;
+    c->chvol[i] = v; return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE asv_getch(IAudioStreamVolume *t, UINT32 i, float *v)
+{
+    CLIENT *c = ((STVOL *)t)->c;
+    if (!v) return E_POINTER;
+    if (i >= c->ch || i >= 2) return E_INVALIDARG;
+    *v = c->chvol[i]; return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE asv_setall(IAudioStreamVolume *t, UINT32 n, const float *v)
+{
+    CLIENT *c = ((STVOL *)t)->c; UINT32 i;
+    if (!v) return E_POINTER;
+    if (n != c->ch || n > 2) return E_INVALIDARG;
+    for (i = 0; i < n; i++) if (!(v[i] >= 0.0f && v[i] <= 1.0f)) return E_INVALIDARG;
+    for (i = 0; i < n; i++) c->chvol[i] = v[i];
+    return S_OK;
+}
+static HRESULT STDMETHODCALLTYPE asv_getall(IAudioStreamVolume *t, UINT32 n, float *v)
+{
+    CLIENT *c = ((STVOL *)t)->c; UINT32 i;
+    if (!v) return E_POINTER;
+    if (n != c->ch || n > 2) return E_INVALIDARG;
+    for (i = 0; i < n; i++) v[i] = c->chvol[i];
+    return S_OK;
+}
+static IAudioStreamVolumeVtbl g_stvol_vt = { asv_qi, asv_addref, asv_release, asv_count, asv_setch, asv_getch, asv_setall, asv_getall };
+
 static IAudioClientVtbl g_client_vt = {
     cl_qi, cl_addref, cl_release, cl_init, cl_bufsize, cl_latency, cl_padding, cl_supported, cl_mixformat, cl_period,
     cl_start, cl_stop, cl_reset, cl_setevent, cl_service };
@@ -957,7 +1010,8 @@ static HRESULT new_client(void **pv, int flow)
     CLIENT *c = (CLIENT *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(CLIENT));
     if (!c) return E_OUTOFMEMORY;
     c->vt = &g_client_vt; c->render.vt = &g_render_vt; c->render.c = c; c->clock.vt = &g_clock_vt; c->clock.c = c;
-    c->capt.vt = &g_capt_vt; c->capt.c = c; c->svol.vt = &g_svol_vt; c->svol.c = c;
+    c->capt.vt = &g_capt_vt; c->capt.c = c; c->svol.vt = &g_svol_vt; c->svol.c = c; c->stvol.vt = &g_stvol_vt; c->stvol.c = c;
+    c->chvol[0] = c->chvol[1] = 1.0f;
     c->ref = 1; c->flow = flow; c->vol = 1.0f;
     InitializeCriticalSection(&c->cs);
     *pv = c;
