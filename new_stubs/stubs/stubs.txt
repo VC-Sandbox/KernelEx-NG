@@ -67,7 +67,7 @@ propsys.dll InitPropVariantFromStringVector hr:80004001
 propsys.dll PSCreateMemoryPropertyStore hr:80004001:2
 propsys.dll PSGetPropertyKeyFromName hr:80004001
 propsys.dll VariantCompare val:0
-bcryptprimitives.dll ProcessPrng custom
+bcryptprimitives.dll ProcessPrng@8 custom   # size given: newer MinGW import libraries no longer list it
 bcrypt.dll BCryptOpenAlgorithmProvider custom
 bcrypt.dll BCryptCloseAlgorithmProvider custom
 bcrypt.dll BCryptGenRandom custom
