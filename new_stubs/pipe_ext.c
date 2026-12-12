@@ -38,7 +38,8 @@
 #include "kexnt_common.h"
 #include <string.h>
 
-BYTE *kex_k32_object(HANDLE h, int type);      /* chrome_ext.c */
+BYTE *kex_k32_object(HANDLE h, int type);
+DWORD kex_k32_object_why(HANDLE h, int type);   /* chrome_ext.c, diagnostics */
 #define K32_EVENT 2
 
 #define NP_MAX   96                 /* build 62: was 48 (Chrome's audio sync sockets add pipes per stream) */
@@ -660,7 +661,7 @@ HANDLE KEXAPI kex_CreateNamedPipeA(LPCSTR path, DWORD open_mode, DWORD pipe_mode
                                    DWORD out_size, DWORD in_size, DWORD timeout, LPSECURITY_ATTRIBUTES sa)
 {
     char name[NP_NAME], ev[24]; int i, same = 0, slot = -1; HANDLE h; SECURITY_ATTRIBUTES s98;
-    BYTE *obj;
+    BYTE *obj; DWORD le;
     if (!pipe_name_a(path, name)) return np_fail(ERROR_INVALID_NAME, path, __LINE__);
     if (!max_inst || (max_inst > 255 && max_inst != PIPE_UNLIMITED_INSTANCES) ||
         (!(pipe_mode & PIPE_TYPE_MESSAGE) && (pipe_mode & PIPE_READMODE_MESSAGE))) {
@@ -683,10 +684,12 @@ HANDLE KEXAPI kex_CreateNamedPipeA(LPCSTR path, DWORD open_mode, DWORD pipe_mode
         end_name(ev, slot, p->gen, 0);
         s98.nLength = sizeof(s98); s98.lpSecurityDescriptor = NULL; s98.bInheritHandle = sa ? sa->bInheritHandle : FALSE;
         h = CreateEventA(&s98, TRUE, FALSE, ev);
+        le = GetLastError();                              /* 183 = the end's event name already existed */
         if (!h || !(obj = kex_k32_object(h, K32_EVENT))) {
-            DWORD le = GetLastError();
+            DWORD why = h ? kex_k32_object_why(h, K32_EVENT) : 0;
             if (h) CloseHandle(h);
-            unlock(); kex_crashnote("  CreateEvent / object lookup for the pipe end failed (handle, error)", (DWORD)(ULONG_PTR)h, le, 0, 0);
+            unlock(); kex_crashnote("  CreateEvent / object lookup for the pipe end failed (handle, CreateEvent error, why: 2 refused 3 unreadable 1xx type, slot)",
+                                    (DWORD)(ULONG_PTR)h, le, why, (DWORD)slot);
             return np_fail(ERROR_NOT_ENOUGH_MEMORY, name, __LINE__);
         }
         drop_aliases((DWORD)obj, slot);                   /* a recycled event address must not alias (build 121: server ends too) */
@@ -765,7 +768,7 @@ BOOL KEXAPI kex_DisconnectNamedPipe(HANDLE h)
 /* ------------------------------------------------------------------ client side */
 static HANDLE open_client(const char *name, DWORD access, LPSECURITY_ATTRIBUTES sa)
 {
-    int i, found = 0; char ev[24]; SECURITY_ATTRIBUTES s98; HANDLE h; BYTE *obj;
+    int i, found = 0; char ev[24]; SECURITY_ATTRIBUTES s98; HANDLE h; BYTE *obj; DWORD le;
     if (!arena()) { SetLastError(ERROR_FILE_NOT_FOUND); return INVALID_HANDLE_VALUE; }
     lock();
     reap();
@@ -778,12 +781,13 @@ static HANDLE open_client(const char *name, DWORD access, LPSECURITY_ATTRIBUTES 
         end_name(ev, i, p->cgen, 1);
         s98.nLength = sizeof(s98); s98.lpSecurityDescriptor = NULL; s98.bInheritHandle = sa ? sa->bInheritHandle : FALSE;
         h = CreateEventA(&s98, TRUE, FALSE, ev);
+        le = GetLastError();
         if (!h || !(obj = kex_k32_object(h, K32_EVENT))) {
-            DWORD le = GetLastError(); int used = 0, q;   /* build 83: browser FATAL platform_channel.cc:112 came from here */
-            for (q = 0; q < NP_MAX; q++) if (g_ar->inst[q].state != ST_FREE) used++;
+            DWORD why = h ? kex_k32_object_why(h, K32_EVENT) : 0;   /* build 83: browser FATAL platform_channel.cc:112 came from here */
             if (h) CloseHandle(h);
             unlock();
-            kex_crashnote("pipe client end: CreateEvent / object lookup failed (handle, error, slots in use, slot)", (DWORD)(ULONG_PTR)h, le, (DWORD)used, (DWORD)i);
+            kex_crashnote("pipe client end: CreateEvent / object lookup failed (handle, CreateEvent error, why: 2 refused 3 unreadable 1xx type, slot)",
+                          (DWORD)(ULONG_PTR)h, le, why, (DWORD)i);
             SetLastError(ERROR_NOT_ENOUGH_MEMORY); return INVALID_HANDLE_VALUE;
         }
         drop_aliases((DWORD)obj, i);                      /* build 121: server ends too */

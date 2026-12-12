@@ -13,6 +13,10 @@
  *                                mode 6: as 2, the filter only returns EXCEPTION_CONTINUE_SEARCH (no TerminateProcess)
  *                                mode 7: as 6 after SetErrorMode(SEM_NOGPFAULTERRORBOX)
  *                                mode 8: as 2, the filter returns EXCEPTION_EXECUTE_HANDLER
+ *                                mode 9: a second thread holds the DLL's SRW lock exclusively (never releases);
+ *                                        DllMain(PROCESS_DETACH) acquires it exclusively (Chromium hang, 2026-12-12)
+ *                                mode s: as 9, DllMain acquires it shared
+ *                                        (modes 9/s need the SRW lock API: the subsystem 6.0 build under kexnt)
  *                                mode 0: plain ExitProcess, nothing in DllMain (control)
  * The helper DLL's name is DLLNAME (default EXITDETD.DLL; a running stuck probe keeps the old one locked).
  * The log shows how far it got; the harness checks afterwards whether the process is still listed. */
@@ -33,6 +37,7 @@ static void lg(const char *s)
 }
 
 #ifdef DLL
+__declspec(dllexport) SRWLOCK exitdet_srw = SRWLOCK_INIT;
 BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID rsv)
 {
     char m[8] = "0";
@@ -41,6 +46,8 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID rsv)
     GetEnvironmentVariableA("EXITDET_MODE", m, sizeof m);
     { char b[96]; wsprintfA(b, "dll: process detach, mode %s, lpReserved %p", m, rsv); lg(b); }
     if (m[0] == '1') { lg("dll: TerminateProcess(self, 0x77)"); TerminateProcess(GetCurrentProcess(), 0x77); lg("dll: TerminateProcess returned"); }
+    if (m[0] == '9') { lg("dll: AcquireSRWLockExclusive (held by the killed thread)"); AcquireSRWLockExclusive(&exitdet_srw); lg("dll: got the lock"); }
+    if (m[0] == 's') { lg("dll: AcquireSRWLockShared (held by the killed thread)"); AcquireSRWLockShared(&exitdet_srw); lg("dll: got the lock shared"); }
     if (m[0] == '5') { lg("dll: ExitThread(0x77)"); ExitThread(0x77); }
     if ((m[0] >= '2' && m[0] <= '4') || (m[0] >= '6' && m[0] <= '8')) { lg("dll: faulting"); *(volatile DWORD *)0 = 0x356; lg("dll: after fault"); }
     return TRUE;
@@ -59,12 +66,19 @@ static LONG WINAPI filt(PEXCEPTION_POINTERS ep)
     return EXCEPTION_CONTINUE_SEARCH;
 }
 static DWORD WINAPI waiter(LPVOID p) { (void)p; Sleep(INFINITE); return 0; }
+static DWORD WINAPI holder(LPVOID p) { AcquireSRWLockExclusive((PSRWLOCK)p); lg("exe: holder thread owns the SRW lock"); Sleep(INFINITE); return 0; }
 int main(int argc, char **argv)  /* built with -mwindows: no console (Winoldap) involved */
 {
     if (argc < 3) return 1;
     SetEnvironmentVariableA("EXITDET_LOG", argv[1]); SetEnvironmentVariableA("EXITDET_MODE", argv[2]);
     DeleteFileA(argv[1]);
-    if (!LoadLibraryA(DLLNAME)) { lg("exe: LoadLibrary failed"); return 2; }
+    HMODULE d = LoadLibraryA(DLLNAME);
+    if (!d) { lg("exe: LoadLibrary failed"); return 2; }
+    if (argv[2][0] == '9' || argv[2][0] == 's') {
+        PSRWLOCK l = (PSRWLOCK)(void *)GetProcAddress(d, "exitdet_srw");
+        if (!l) { lg("exe: no exitdet_srw export"); return 2; }
+        CloseHandle(CreateThread(NULL, 0, holder, l, 0, NULL)); Sleep(500);
+    }
     if (argv[2][0] == '7') SetErrorMode(SEM_NOGPFAULTERRORBOX);
     SetUnhandledExceptionFilter(filt);
     if (argv[2][0] == '3') CloseHandle(CreateThread(NULL, 0, waiter, NULL, 0, NULL));

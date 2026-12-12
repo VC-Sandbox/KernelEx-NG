@@ -77,6 +77,18 @@ int kex_process_alive(HANDLE ph)
 
 /* For pipe_ext.c: K32 object of a handle (type-checked), or NULL. */
 BYTE *kex_k32_object(HANDLE h, int type) { return k32_object(h, type); }
+/* Diagnostics only (pipe_ext.c failure notes): why k32_object(h, type) gave NULL. 1 = not Windows 98 / no lookup routine,
+ * 2 = Windows' lookup refused the handle for that type, 3 = object not readable, 0x100 + type byte = another object type. */
+DWORD kex_k32_object_why(HANDLE h, int type)
+{
+    GHO gho = kex_is_win9x() ? find_get_handle_object() : NULL;
+    BYTE *o = gho ? (BYTE *)gho(h, K32_HANDLETYPE(type), 0) : NULL;
+    if (!gho) return 1;
+    if (!o) return 2;
+    if (!IsBadWritePtr(o, 4)) __atomic_fetch_sub((volatile WORD *)(o + 2), (WORD)1, __ATOMIC_SEQ_CST);
+    if (IsBadReadPtr(o, 0x40)) return 3;
+    return o[0] == type ? 0 : 0x100 + o[0];
+}
 
 static BYTE *cur_tdb(void) { BYTE *t; __asm__ volatile("movl %%fs:0x18, %0" : "=r"(t)); return t - 8; }
 static BYTE *cur_pdb(void) { BYTE *p; __asm__ volatile("movl %%fs:0x30, %0" : "=r"(p)); return p; }
