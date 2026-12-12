@@ -53,7 +53,7 @@ The full story of how each part works, and why it was built that way, is in the 
 
 | Program | State |
 |---|---|
-| Chromium / Chrome 159 (32-bit), Discord in the browser | Starts and browses; Discord runs and voice connects (needs AVX hidden); with SoftGPU OpenGL use `--disable-gpu` or SoftGPU's Mesa 25.1 build (Mesa 23.1 can abort it) |
+| Chromium / Chrome 159 (32-bit), Discord in the browser | Starts and browses; Discord runs and voice connects (needs AVX hidden); with SoftGPU OpenGL use `--disable-gpu` or SoftGPU's Mesa 25.1 build (Mesa 23.1 can abort it); keep `--disable-component-update` (or use `--component-updater=disable-background-downloads`): the component updater needs an NT-only part of the thread block |
 | Mypal 29 | Works |
 | Pale Moon 35 | Installs, starts, loads pages; address bar, bookmarks and history work |
 | Firefox 115 ESR | Starts, draws its UI, address bar works, loads HTTPS pages (slow under QEMU PIO disk) |

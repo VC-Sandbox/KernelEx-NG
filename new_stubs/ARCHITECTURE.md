@@ -467,6 +467,33 @@ fmap.cs, d3dnet.cs + d3dp.c (Direct3D 9 from .NET vs a Windows 98 program).
 Results: WPFSTEP 13/14, WPF 4/5 (window with animation/binding, XAML, layout, fonts), XPS 3/4, CORE20 25/25, WCF 6/6.
 Open: WindowsCodecs (WIC) for RenderTargetBitmap/encoders; LocalPrintServer "parameter is incorrect"; WF.
 
+## Build 187 - Processes that hang while exiting; pipe ends with error 8; Chromium's component updater
+
+- SRW lock wanted by the last thread of an exiting process (sync_ext.c srw_exiting_alone): Windows 98's ExitProcess
+  ends every other thread first, then runs DLL_PROCESS_DETACH; a detach that acquired an SRW lock held by one of the
+  ended threads parked forever (Chromium browser/renderer, acquire from CHROME.DLL+71a4151). With PDB+20h terminating
+  and PDB+2Ch (threads) = 1 the lock is taken over and detach goes on (NT never waits on a lock abandoned at exit).
+  KexNG\SrwExitTake=0 = old. probes/exitdet.c modes 9 (exclusive) / s (shared): hang with 0, exit with 1.
+- CreateThread in a terminating process (yield_ext.c kex_CreateThread): Windows 98 creates the thread but never runs
+  it; a detach waiting for it hangs (Chromium renderer ended by the browser stayed with 2 threads waiting in
+  chrome.dll). Refused like NT (STATUS_PROCESS_IS_TERMINATING -> error 5) with a crash-log note.
+  KexNG\ExitNoNewThreads=0 = old. exitdet.c mode c: hang with 0, exit with 1.
+- Kernel object lookup (chrome_ext.c k32_object): 40h readable bytes were required for every type; an event object at
+  the end of the committed kernel heap failed although Windows' lookup returned it, so a pipe end (98 event) could not
+  be created: CreateNamedPipe / client open error 8 -> Chromium browser FATAL platform_channel.cc:71. Process and
+  thread databases keep 40h, every other type needs the 4-byte header. KexNG\K32ObjCheck40=1 = old.
+  probes/pipeev.c (4000 pipes while the kernel heap grows): 248 failures old, 0 new. pipe_ext.c failure notes now give
+  the CreateEvent error and why the lookup failed.
+- Not fixable in kexnt: Chromium's component updater (without --disable-component-update) dies ~80 s after start at
+  delivery_optimization_downloader_win.cc:489 CHECK GetComApartmentTypeForThread() == MTA. base/win/com_init_util.cc
+  reads NT's TEB->ReservedForOle directly (CHROME.DLL+ad55bd3: mov eax,fs:[18h]; mov eax,[eax+0F80h]); on 98 TIB+0F80h
+  is other kernel-heap memory (probes/teb0f80.c: 0, stray pointers, uncommitted pages; never changed by COM). No API
+  is involved and the memory is not kexnt's; rewriting chrome.dll would be browser patching. The BITS fallback has the
+  same CHECK. Users: keep --disable-component-update, or --component-updater=disable-background-downloads (plain URL
+  fetcher: components download and install, 8-minute runs without a crash).
+Results (VM 98d, Chromium 159): component-updater runs with disable-background-downloads 4 x 8 min, recorded-flag runs
+2 x 10 min (12+ processes): no crash, nothing left after closing; kextest 853/0.
+
 ## Build 186 - TLS 1.2/1.3 for modern programs (KEXSCHAN.DLL), a real WinHTTP, select() after WSAEventSelect
 
 Windows 98's SChannel speaks SSL 3.0/TLS 1.0, so programs written for Windows 7-11 that use SSPI (WinHTTP, .NET
