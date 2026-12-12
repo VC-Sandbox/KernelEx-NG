@@ -35,3 +35,4 @@ EXPORTS
     KexSchanIsPackageW = KexSchanIsPackageW@4
     KexSchanOwnsHandle = KexSchanOwnsHandle@4
     KexSchanVerifyResult = KexSchanVerifyResult@8
+    KexSchanCheckSignature = KexSchanCheckSignature@16

@@ -2486,3 +2486,4 @@ QuerySecurityPackageInfoW SECUR32,SECURITY,SSPICLI
 QuerySecurityPackageInfoA SECUR32,SECURITY,SSPICLI
 InitSecurityInterfaceW SECUR32,SECURITY,SSPICLI
 InitSecurityInterfaceA SECUR32,SECURITY,SSPICLI
+CertGetCertificateChain CRYPT32

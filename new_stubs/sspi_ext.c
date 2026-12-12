@@ -15,6 +15,7 @@
 #define SECURITY_WIN32
 #define _NO_KSECDD_IMPORT_
 #include <sspi.h>
+#include <wincrypt.h>
 #include "schannel/kexschan.h"
 
 void kex_trace(const char *what, DWORD a, DWORD b, DWORD c, DWORD d);
@@ -302,4 +303,42 @@ PVOID KEXAPI kex_InitSecurityInterfaceA(void)
         InterlockedExchange((LONG *)&g_ta.dwVersion, SECURITY_SUPPORT_PROVIDER_INTERFACE_VERSION_2);
     }
     return &g_ta;
+}
+
+/* ---------------------------------------------------------------------------------------------- certificate chains */
+/* Windows 98's CRYPT32 builds the chain of a current server certificate (the roots KEXSETUP added are found) but marks
+ * every element CERT_TRUST_IS_NOT_SIGNATURE_VALID: it cannot verify ECDSA or SHA-256 signatures. .NET's SslStream (and
+ * any program that checks a TLS server itself) then refuses every site ("RemoteCertificateChainErrors", probes/dotnet/
+ * tls48.cs: www.google.com -> NotSignatureValid on all three elements). For modern programs such elements are checked
+ * again with KEXSCHAN (mbedTLS) against the next element's key (a self-signed root against its own); only when that
+ * signature really verifies is the flag cleared, here and in the simple chain / chain status when no element keeps it.
+ * Every other result of Windows 98's chain engine (trust, time, usage, revocation) stays as it is. */
+typedef BOOL (WINAPI *T_GCC)(HCERTCHAINENGINE, PCCERT_CONTEXT, LPFILETIME, HCERTSTORE, PCERT_CHAIN_PARA, DWORD, LPVOID, PCCERT_CHAIN_CONTEXT *);
+typedef BOOL (WINAPI *T_CSIG)(const BYTE *, DWORD, const BYTE *, DWORD);
+BOOL KEXAPI kex_CertGetCertificateChain(HCERTCHAINENGINE eng, PCCERT_CONTEXT cert, LPFILETIME t, HCERTSTORE store,
+                                        PCERT_CHAIN_PARA para, DWORD flags, LPVOID res, PCCERT_CHAIN_CONTEXT *out)
+{
+    static T_GCC f; T_CSIG chk; PCERT_CHAIN_CONTEXT cc; DWORD i, j, fixed = 0, left = 0;
+    if (!f) f = (T_GCC)(void *)kex_sysproc("CRYPT32.DLL", "CertGetCertificateChain");
+    if (!f) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
+    if (!f(eng, cert, t, store, para, flags, res, out)) return FALSE;
+    cc = (PCERT_CHAIN_CONTEXT)*out;
+    if (!cc || !(cc->TrustStatus.dwErrorStatus & CERT_TRUST_IS_NOT_SIGNATURE_VALID) || !(chk = (T_CSIG)(void *)ks("KexSchanCheckSignature")))
+        return TRUE;
+    for (i = 0; i < cc->cChain; i++) {
+        PCERT_SIMPLE_CHAIN sc = cc->rgpChain[i]; DWORD keep = 0;
+        if (!sc) continue;
+        for (j = 0; j < sc->cElement; j++) {
+            PCERT_CHAIN_ELEMENT el = sc->rgpElement[j]; PCCERT_CONTEXT is;
+            if (!el || !(el->TrustStatus.dwErrorStatus & CERT_TRUST_IS_NOT_SIGNATURE_VALID)) continue;
+            is = j + 1 < sc->cElement ? sc->rgpElement[j + 1]->pCertContext : el->pCertContext;   /* last: self-signed root */
+            if (is && chk(el->pCertContext->pbCertEncoded, el->pCertContext->cbCertEncoded, is->pbCertEncoded, is->cbCertEncoded)) {
+                el->TrustStatus.dwErrorStatus &= ~CERT_TRUST_IS_NOT_SIGNATURE_VALID; fixed++;
+            } else keep = 1;
+        }
+        if (!keep) sc->TrustStatus.dwErrorStatus &= ~CERT_TRUST_IS_NOT_SIGNATURE_VALID; else left++;
+    }
+    if (!left) cc->TrustStatus.dwErrorStatus &= ~CERT_TRUST_IS_NOT_SIGNATURE_VALID;
+    kex_trace("sspi: chain signatures checked again (fixed, chains still bad, chain error)", fixed, left, cc->TrustStatus.dwErrorStatus, 0);
+    return TRUE;
 }

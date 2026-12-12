@@ -524,3 +524,20 @@ int ks_revocation(unsigned char *const *ders, const size_t *lens, int n, int whi
     if (any_none) return KS_REV_NONE;
     return KS_REV_GOOD;
 }
+
+/* ------------------------------------------------------------------------------------------------ chain signatures */
+/* KernelEx-NG private (kexnt's CertGetCertificateChain): does issuer's key sign cert? Windows 98's CRYPT32 cannot verify
+ * ECDSA or SHA-256 signatures and marks such chain elements CERT_TRUST_IS_NOT_SIGNATURE_VALID. */
+BOOL WINAPI KexSchanCheckSignature(const BYTE *cert, DWORD clen, const BYTE *issuer, DWORD ilen)
+{
+    mbedtls_x509_crt c, i; BOOL ok = FALSE;
+    mbedtls_x509_crt_init(&c); mbedtls_x509_crt_init(&i);
+    if (cert && issuer && !mbedtls_x509_crt_parse_der(&c, cert, clen) && !mbedtls_x509_crt_parse_der(&i, issuer, ilen) &&
+        c.issuer_raw.len == i.subject_raw.len && !memcmp(c.issuer_raw.p, i.subject_raw.p, c.issuer_raw.len)) {
+        unsigned char hash[64]; const mbedtls_md_info_t *mi = mbedtls_md_info_from_type(c.sig_md);
+        if (mi && !mbedtls_md(mi, c.tbs.p, c.tbs.len, hash))
+            ok = mbedtls_pk_verify_ext(c.sig_pk, c.sig_opts, &i.pk, c.sig_md, hash, mbedtls_md_get_size(mi), c.sig.p, c.sig.len) == 0;
+    }
+    mbedtls_x509_crt_free(&c); mbedtls_x509_crt_free(&i);
+    return ok;
+}

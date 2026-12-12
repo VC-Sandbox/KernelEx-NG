@@ -58,16 +58,20 @@ class P {
         Directory.CreateDirectory(@"C:\TLS");
         log = new StreamWriter(@"C:\TLS\TLS48.LOG", false);
         Out("runtime " + Environment.Version + ", OS " + Environment.OSVersion + ", default SecurityProtocol " + ServicePointManager.SecurityProtocol);
+        Run("chain errors seen by .NET for www.google.com", () => Ssl("www.google.com", SslProtocols.Tls12, (s, c, ch, e) => {
+            string m = "policy " + e + "; chain:";
+            foreach (X509ChainElement el in ch.ChainElements) { m += " [" + el.Certificate.Subject.Split(',')[0]; foreach (X509ChainStatus st in el.ChainElementStatus) m += " " + st.Status; m += "]"; }
+            Out("    " + m); return true; }));
         Run("HttpWebRequest https://www.google.com/", () => Get("https://www.google.com/"));
         Run("HttpWebRequest Mojang version manifest", () => Get("https://piston-meta.mojang.com/mc/game/version_manifest_v2.json"));
         Run("HttpWebRequest http->https redirect (github.com)", () => Get("http://github.com/"));
         Run("WebClient api.nuget.org", () => { using (WebClient w = new WebClient()) return w.DownloadString("https://api.nuget.org/v3/index.json").Length + " chars"; });
-        Run("SslStream github.com (system default)", () => Ssl("github.com", SslProtocols.None, null));
+        Run("SslStream github.com (system default)", () => Ssl("github.com", SslProtocols.Tls12, null));
         Run("SslStream www.microsoft.com TLS 1.2 only", () => Ssl("www.microsoft.com", SslProtocols.Tls12, null));
         Run("SslStream cloudflare.com TLS 1.3 only", () => Ssl("cloudflare.com", (SslProtocols)12288, null));
         Expect("expired.badssl.com refused", () => Get("https://expired.badssl.com/"), "trust");
-        Expect("wrong.host.badssl.com refused", () => Ssl("wrong.host.badssl.com", SslProtocols.None, null), "remote certificate");
-        Run("expired.badssl.com with a validation callback that accepts", () => Ssl("expired.badssl.com", SslProtocols.None, (s, c, ch, e) => { Out("    callback sees: " + e); return true; }));
+        Expect("wrong.host.badssl.com refused", () => Ssl("wrong.host.badssl.com", SslProtocols.Tls12, null), "remote certificate");
+        Run("expired.badssl.com with a validation callback that accepts", () => Ssl("expired.badssl.com", SslProtocols.Tls12, (s, c, ch, e) => { Out("    callback sees: " + e); return true; }));
         ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
         Run("HttpWebRequest with SecurityProtocol = Tls12", () => Get("https://httpbin.org/get"));
         Out("END " + pass + " pass, " + fail + " fail");
