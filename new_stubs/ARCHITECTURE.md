@@ -467,6 +467,25 @@ fmap.cs, d3dnet.cs + d3dp.c (Direct3D 9 from .NET vs a Windows 98 program).
 Results: WPFSTEP 13/14, WPF 4/5 (window with animation/binding, XAML, layout, fonts), XPS 3/4, CORE20 25/25, WCF 6/6.
 Open: WindowsCodecs (WIC) for RenderTargetBitmap/encoders; LocalPrintServer "parameter is incorrect"; WF.
 
+## Build 183 - Minecraft launchers: root certificates, redirected standard handles, ReadFileEx on pipes
+
+Tested: Prism Launcher 7.2 Legacy (Qt 5.15 + OpenSSL 1.1), ATLauncher 3.4 (Java 8 starter), Mojang's Minecraft.exe.
+- Imports (commit 01d6d1d): IPHLPAPI ConvertInterface*, NetShareEnum, touch/message-filter/UpdateLayeredWindowIndirect,
+  SHELL32 known-folder IDLists/NotifyIconGetRect/SHGetImageList, UxTheme stubs, MSVCRT _stat64; NCRYPT
+  NCryptVerifySignature/NCryptTranslateHandle stubs (Java 8 sunmscapi.dll).
+- Roots: Windows 98's ROOT store ends ~2001, Qt/OpenSSL reading it: "issuer certificate of a locally looked up
+  certificate could not be found". KEXSETUP adds certs/cacert.pem (curl's extract of Mozilla's list, MPL 2.0; on the CD
+  as SYSTEM\CACERT.PEM) through CRYPT32; SHA-1 thumbprints of the added ones go to <KernelEx>\ROOTSADD.LST, /u deletes
+  exactly those. Measured: 113 added, 0 refused.
+- Standard handles: Win98 CreateProcess blanks a STARTF_USESTDHANDLES slot that holds a kexnt pipe end (an event; it is
+  still inherited under the same value) and SetStdHandle refuses it (5) - probes qpipe.c/qpchild.c. kexnt's
+  CreateProcessA/W start such a child suspended and leave the values in mapping "KXSTD<pid>"; kexnt in the child keeps
+  them (g_std) and answers GetStdHandle/SetStdHandle for those slots (pipe_ext.c). 9x children are not affected.
+- ReadFileEx/WriteFileEx on pipe ends (Qt 5.15 QWindowsPipeReader): Win98's fail (5). Now an overlapped request on an
+  internal OVERLAPPED; a waiter thread copies the result and QueueUserAPC's the completion routine to the caller's thread;
+  CancelIoEx maps the program's OVERLAPPED. Result: Prism lists Java 7/8/11/17/21; HTTPS news, version list, ATLauncher
+  packs load. Open: Mojang's bootstrap uses WinHTTP (stub here) and waits forever; needs WinHTTP + TLS 1.2. kextest 849/0.
+
 ## Build 182 - VerifyVersionInfo in Default mode for NT-built modules
 
 Default mode hid VerifyVersionInfoA/W ("=none"); a program shipping Microsoft's app-local UCRT stops at

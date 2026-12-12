@@ -205,13 +205,15 @@ static void note_child_w(LPCWSTR app, LPCWSTR cmd, LPPROCESS_INFORMATION pi)
     kex_fpeb_note_child(pi->dwProcessId, pi->hProcess, e);
 }
 
+BOOL kex_std_pipes(BOOL inherit, DWORD flags_si, HANDLE in, HANDLE out, HANDLE err);   /* pipe_ext.c (build 183) */
+void kex_std_pass(HANDLE proc, DWORD pid, HANDLE in, HANDLE out, HANDLE err);
 BOOL KEXAPI kex_CreateProcessW(LPCWSTR app, LPWSTR cmd, LPSECURITY_ATTRIBUTES pa, LPSECURITY_ATTRIBUTES ta,
                                BOOL inherit, DWORD flags, LPVOID env, LPCWSTR dir, LPSTARTUPINFOW si,
                                LPPROCESS_INFORMATION pi)
 {
     static T_CPW cp;
     STARTUPINFOW s; char *aenv = NULL; BOOL r; DWORD e;
-    const HANDLE *keep = NULL; int nkeep = 0, hidden = 0; BOOL narrowed = FALSE; WCHAR *mcmd = NULL;
+    const HANDLE *keep = NULL; int nkeep = 0, hidden = 0; BOOL narrowed = FALSE, stdp; WCHAR *mcmd = NULL;
     WCHAR lk_ab[MAX_PATH], lk_db[MAX_PATH];
     if (!cp) cp = (T_CPW)(void *)kex_prev_impl("KERNEL32.DLL", "CreateProcessW");
     if (!cp) { SetLastError(ERROR_PROC_NOT_FOUND); return FALSE; }
@@ -245,8 +247,10 @@ BOOL KEXAPI kex_CreateProcessW(LPCWSTR app, LPWSTR cmd, LPSECURITY_ATTRIBUTES pa
         EnterCriticalSection(&g_launch_cs);
         hidden = narrow_inherit(keep, nkeep);
     }
-    r = cp(app, cmd, pa, ta, inherit, flags, env, dir, &s, pi);
+    stdp = kex_std_pipes(inherit, s.dwFlags, s.hStdInput, s.hStdOutput, s.hStdError);   /* build 183 */
+    r = cp(app, cmd, pa, ta, inherit, stdp ? flags | CREATE_SUSPENDED : flags, env, dir, &s, pi);
     e = GetLastError();
+    if (r && stdp) { kex_std_pass(pi->hProcess, pi->dwProcessId, s.hStdInput, s.hStdOutput, s.hStdError); if (!(flags & CREATE_SUSPENDED)) ResumeThread(pi->hThread); }
     if (narrowed) {
         static LONG k;
         restore_inherit(hidden);
@@ -319,8 +323,10 @@ BOOL KEXAPI kex_CreateProcessA(LPCSTR app, LPSTR cmd, LPSECURITY_ATTRIBUTES pa, 
     {   /* build 149: program and working folder through junctions / symbolic links (link_ext.c) */
         char *kex_link_proc_a(LPCSTR, LPCSTR, LPCSTR, char *, char *, LPCSTR *, LPCSTR *); char *lc;
         if ((lc = kex_link_proc_a(app, cmd, dir, lk_ab, lk_db, &app, &dir)) != NULL) { if (mcmd) HeapFree(GetProcessHeap(), 0, mcmd); cmd = mcmd = lc; } }
-    r = cp(app, cmd, pa, ta, inherit, flags, env, dir, &s, pi);
-    e = GetLastError();
+    {   BOOL stdp = kex_std_pipes(inherit, s.dwFlags, s.hStdInput, s.hStdOutput, s.hStdError);   /* build 183 */
+        r = cp(app, cmd, pa, ta, inherit, stdp ? flags | CREATE_SUSPENDED : flags, env, dir, &s, pi);
+        e = GetLastError();
+        if (r && stdp) { kex_std_pass(pi->hProcess, pi->dwProcessId, s.hStdInput, s.hStdOutput, s.hStdError); if (!(flags & CREATE_SUSPENDED)) ResumeThread(pi->hThread); } }
     if (r && pi) { DWORD kex_pid_nt(DWORD); char x[MAX_PATH]; exe_of(app, cmd, x, sizeof(x)); kex_fpeb_note_child(pi->dwProcessId, pi->hProcess, x); pi->dwProcessId = kex_pid_nt(pi->dwProcessId); }   /* build 131 */
     if (aenv) HeapFree(GetProcessHeap(), 0, aenv);
     if (mcmd) HeapFree(GetProcessHeap(), 0, mcmd);

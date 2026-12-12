@@ -57,6 +57,12 @@ Explorer crash diagnosis (EXPLDBG) - independent of KernelEx-NG
   c) The log is appended after each crash. Run EXPLDBG.BAT again after each Windows start.
 
 Build history (most recent first)
+  Build 183 (2026-12-11): Minecraft launchers. Prism Launcher 7.2 Legacy and ATLauncher start, find the installed
+    Java versions and download over HTTPS (a Microsoft account is still needed to play). Setup now adds today's
+    trusted root certificates (Mozilla's list, 113 roots) so programs that check HTTPS against the Windows store
+    recognise current websites; uninstalling removes exactly the ones it added. Programs started with their output
+    redirected (Qt's QProcess and others) now receive that output. Mojang's own Minecraft launcher does not work yet
+    (it needs WinHTTP with TLS 1.2).
   Build 182 (2026-12-11): programs that bring Microsoft's C runtime along (ucrtbase.dll and api-ms-win-*.dll beside the
     program) start without a KernelEx setting. They stopped at once with "kernel32.dll!VerifyVersionInfoW is not
     available" (a box that could hang Windows). Windows 98 programs are unaffected: they still do not see the function.

@@ -2449,3 +2449,8 @@ SHCreateItemFromIDList SHELL32
 SHGetImageList SHELL32,SHELL32@727
 # build 183: ATLauncher starter (MinGW)
 _stat64 MSVCRT
+# build 183: Qt 5.15 QProcess pipes (Prism Launcher Java detection)
+ReadFileEx KERNEL32
+WriteFileEx KERNEL32
+GetStdHandle KERNEL32
+SetStdHandle KERNEL32

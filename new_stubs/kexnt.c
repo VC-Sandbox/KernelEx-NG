@@ -66,6 +66,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
         if (kex_gate_decide() != 2) return TRUE;   /* build 89: a Windows 9x program - kexnt stays out of it */
         { void kex_loaderfix_ensure(void); kex_loaderfix_ensure(); }   /* build 132: NT 5+ DLLs without relocations movable (veh_ext.c) */
         kex_full_init();
+        { void kex_std_adopt(void); kex_std_adopt(); }   /* build 183: our pipe ends as stdin/stdout/stderr (pipe_ext.c) */
         {   /* build 132: .NET programs - kexnt's fault fixes (teb_tls_fix) and the crash log (otherwise armed only by the
              * NT 6+ module patcher, which never runs for them) */
             int kex_gate_is_clr(void); void kex_veh_ensure(void); void kex_crashlog_arm(void);

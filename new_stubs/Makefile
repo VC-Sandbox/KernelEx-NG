@@ -343,6 +343,7 @@ iso: all stubs
 	printf '@echo off\r\nkextest stress\r\n' > $(B)/iso/TESTS/STRESS.BAT
 	[ -z "$(WIN10_DLLS)" ] || { mkdir -p $(B)/iso/WIN10 && for f in DWrite TextShaping ucrtbase; do [ ! -f $(WIN10_DLLS)/$$f.dll ] || cp $(WIN10_DLLS)/$$f.dll $(B)/iso/WIN10/; done; cp $(WIN10_DLLS)/ucrtbase.dll $(B)/iso/TESTS/; }   # Windows 10 DLLs supplied by the builder (KEXSETUP installs them) - private test CD only
 	sed 's/$$/\r/' README_ISO.TXT > $(B)/iso/README.TXT
+	cp certs/cacert.pem $(B)/iso/SYSTEM/CACERT.PEM   # Mozilla root list via curl (MPL 2.0) - KEXSETUP adds it to the ROOT store
 	[ -z "$(ISO_NOTES)" ] || sed 's/$$/\r/' $(ISO_NOTES) >> $(B)/iso/README.TXT   # optional extra test notes for a test CD
 	if command -v xorriso >/dev/null; then xorriso -as mkisofs -J -r -V KEXNG -o $(B)/kexng.iso $(B)/iso; \
 	elif command -v genisoimage >/dev/null; then genisoimage -quiet -J -r -V KEXNG -o $(B)/kexng.iso $(B)/iso; \

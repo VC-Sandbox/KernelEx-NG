@@ -1406,6 +1406,84 @@ typedef void *(WINAPI *T_CCC)(DWORD, const BYTE *, DWORD);
 typedef void *(WINAPI *T_CFC)(void *, DWORD, DWORD, DWORD, const void *, void *);
 typedef BOOL (WINAPI *T_CDC)(void *);
 typedef BOOL (WINAPI *T_CFR)(void *);
+
+/* build 183: today's public root certificates. Windows 98's trusted roots are from 1999-2001; programs that check HTTPS
+ * servers against the Windows store found no issuer for any current site - Prism Launcher (Qt 5 + OpenSSL, which
+ * reads the ROOT store): "The issuer certificate of a locally looked up certificate could not be found", every
+ * download failed. The CD carries Mozilla's root list as published by the curl project (SYSTEM\CACERT.PEM, MPL 2.0,
+ * see certs/cacert.pem); each certificate is added to the local machine's ROOT store, and the SHA-1 thumbprints of
+ * the ones this setup added are kept in <KernelEx>\ROOTSADD.LST so that /u removes exactly those. */
+static int b64v(int ch)
+{
+    if (ch >= 'A' && ch <= 'Z') return ch - 'A';
+    if (ch >= 'a' && ch <= 'z') return ch - 'a' + 26;
+    if (ch >= '0' && ch <= '9') return ch - '0' + 52;
+    return ch == '+' ? 62 : ch == '/' ? 63 : -1;
+}
+static DWORD b64dec(const char *s, const char *e, BYTE *out, DWORD cap)
+{
+    DWORD n = 0, acc = 0; int bits = 0, v;
+    for (; s < e; s++) {
+        if ((v = b64v((unsigned char)*s)) < 0) continue;     /* line breaks, '=' padding */
+        acc = (acc << 6) | (DWORD)v; bits += 6;
+        if (bits >= 8) { bits -= 8; if (n < cap) out[n++] = (BYTE)(acc >> bits); }
+    }
+    return n;
+}
+typedef BOOL (WINAPI *T_CGP)(void *, DWORD, void *, DWORD *);
+typedef struct { DWORD cb; BYTE *pb; } KX_BLOB;
+static void mozilla_roots(HMODULE c, void *st, BOOL add)
+{
+    char lst[MAX_PATH], pem[MAX_PATH]; FILE *f; int added = 0, had = 0, bad = 0;
+    T_CAE cae = (T_CAE)GetProcAddress(c, "CertAddEncodedCertificateToStore");
+    T_CGP cgp = (T_CGP)GetProcAddress(c, "CertGetCertificateContextProperty");
+    T_CFR cfr = (T_CFR)GetProcAddress(c, "CertFreeCertificateContext");
+    T_CFC cfc = (T_CFC)GetProcAddress(c, "CertFindCertificateInStore");
+    T_CDC cdc = (T_CDC)GetProcAddress(c, "CertDeleteCertificateFromStore");
+    join(lst, g_kexdir, "ROOTSADD.LST");
+    if (!add) {
+        char line[64]; int removed = 0;
+        if (!(f = fopen(lst, "r"))) return;
+        while (fgets(line, sizeof(line), f)) {
+            BYTE h[20]; KX_BLOB b; void *ctx; int i;
+            for (i = 0; i < 20; i++) {                         /* hex pairs (msvcrt 6 has no %hhx) */
+                int hi = line[2 * i], lo = hi ? line[2 * i + 1] : 0;
+                hi = hi >= 'a' ? hi - 'a' + 10 : hi - '0'; lo = lo >= 'a' ? lo - 'a' + 10 : lo - '0';
+                if (hi < 0 || hi > 15 || lo < 0 || lo > 15) break;
+                h[i] = (BYTE)(hi * 16 + lo);
+            }
+            if (i != 20 || !cfc || !cdc) continue;
+            b.cb = 20; b.pb = h;
+            if ((ctx = cfc(st, 1, 0, 0x00010000UL /* CERT_FIND_SHA1_HASH */, &b, NULL)) && cdc(ctx)) removed++;
+        }
+        fclose(f); DeleteFileA(lst);
+        LOG("  %d root certificate(s) added by setup removed\n", removed);
+        return;
+    }
+    if (!srcfile(pem, "CACERT.PEM") || !(f = fopen(pem, "rb"))) { LOG("  CACERT.PEM not on the CD - current root certificates not added\n"); return; }
+    {
+        long sz; char *buf, *p, *b, *e; FILE *o = fopen(lst, "a");
+        fseek(f, 0, SEEK_END); sz = ftell(f); fseek(f, 0, SEEK_SET);
+        if (!(buf = (char *)calloc(1, sz + 1)) || fread(buf, 1, sz, f) != (size_t)sz) { fclose(f); free(buf); if (o) fclose(o); return; }
+        fclose(f);
+        for (p = buf; (b = strstr(p, "-----BEGIN CERTIFICATE-----")) && (e = strstr(b, "-----END CERTIFICATE-----")); p = e + 25) {
+            BYTE der[8192]; DWORD n = b64dec(b + 27, e, der, sizeof(der)); void *ctx = NULL;
+            if (n < 64 || n >= sizeof(der)) { bad++; continue; }
+            if (cae(st, 1 /* X509_ASN_ENCODING */, der, n, 1 /* CERT_STORE_ADD_NEW */, &ctx)) {
+                BYTE h[20]; DWORD hl = sizeof(h); int i;
+                added++;
+                if (o && cgp && cgp(ctx, 3 /* CERT_SHA1_HASH_PROP_ID */, h, &hl) && hl == 20) {
+                    for (i = 0; i < 20; i++) fprintf(o, "%02x", h[i]);
+                    fprintf(o, "\n");
+                }
+                if (cfr) cfr(ctx);
+            } else if (GetLastError() == 0x80092005UL /* CRYPT_E_EXISTS */) had++;
+            else bad++;
+        }
+        free(buf); if (o) fclose(o);
+    }
+    LOG("  current root certificates (Mozilla list): %d added, %d already trusted, %d not accepted\n", added, had, bad);
+}
 static void root_cert(BOOL add)
 {
     HMODULE c = LoadLibraryA("CRYPT32.DLL"); T_COS cos; T_CAE cae; T_CCS ccs; void *st; HKEY ng; DWORD v = 0, cb = sizeof(v), t;
@@ -1442,6 +1520,7 @@ static void root_cert(BOOL add)
         }
     }
     if (ng) RegCloseKey(ng);
+    mozilla_roots(c, st, add);
     ccs(st, 0);
 }
 

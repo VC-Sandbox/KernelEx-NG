@@ -1518,6 +1518,118 @@ static int cancel_ops(HANDLE h, LPOVERLAPPED ov)
     return n;
 }
 
+/* build 183: ReadFileEx / WriteFileEx on our pipe ends. Qt 5.15 (QWindowsPipeReader/Writer, so QProcess) reads child
+ * output only this way: ReadFileEx + an alertable wait. Win98's own ReadFileEx on the event handle that is our pipe end
+ * fails with ERROR_ACCESS_DENIED (probe qpipe.c), Qt took that as end of output, and Prism Launcher got empty stdout from
+ * every Java it checked ("No versions are currently available"). Now the request runs as an overlapped read/write on an
+ * OVERLAPPED of our own; a waiter thread sees it finish, copies the result into the program's OVERLAPPED and queues the
+ * completion routine to the calling thread (QueueUserAPC), which runs it in its next alertable wait, as on NT. */
+typedef struct exr {
+    struct exr *next;
+    OVERLAPPED in;                              /* ours: the event the worker signals */
+    LPOVERLAPPED user; LPOVERLAPPED_COMPLETION_ROUTINE cr;
+    HANDLE h, thr;
+} EXR;
+static EXR *g_exr;                              /* pending, guarded by g_exr_cs */
+static CRITICAL_SECTION g_exr_cs;
+static HANDLE g_exr_wake;
+static volatile LONG g_exr_init;
+
+static VOID CALLBACK exr_apc(ULONG_PTR p)
+{
+    EXR *e = (EXR *)p; DWORD st = (DWORD)e->in.Internal, n = (DWORD)e->in.InternalHigh;
+    LPOVERLAPPED_COMPLETION_ROUTINE cr = e->cr; LPOVERLAPPED u = e->user;
+    CloseHandle(e->in.hEvent); CloseHandle(e->thr);
+    HeapFree(GetProcessHeap(), 0, e);
+    cr(st == S_OK_K ? 0 : status_to_err(st), n, u);
+}
+
+static DWORD WINAPI exr_waiter(LPVOID unused)
+{
+    for (;;) {
+        HANDLE w[MAXIMUM_WAIT_OBJECTS]; int n = 1; EXR **pp, *e, *done = NULL;
+        w[0] = g_exr_wake;
+        EnterCriticalSection(&g_exr_cs);
+        for (pp = &g_exr; (e = *pp) != NULL; ) {
+            if (WaitForSingleObject(e->in.hEvent, 0) == WAIT_OBJECT_0 && (DWORD)e->in.Internal != S_PENDING_K) {
+                *pp = e->next; e->next = done; done = e;
+            } else {
+                if (n < MAXIMUM_WAIT_OBJECTS) w[n++] = e->in.hEvent;
+                pp = &e->next;
+            }
+        }
+        LeaveCriticalSection(&g_exr_cs);
+        while (done) {
+            e = done; done = e->next;
+            e->user->InternalHigh = e->in.InternalHigh; e->user->Internal = e->in.Internal;
+            if (!QueueUserAPC(exr_apc, e->thr, (ULONG_PTR)e)) {   /* the thread is gone: nobody can run the routine */
+                CloseHandle(e->in.hEvent); CloseHandle(e->thr); HeapFree(GetProcessHeap(), 0, e);
+            }
+        }
+        WaitForMultipleObjects(n, w, FALSE, n == MAXIMUM_WAIT_OBJECTS ? 20 : INFINITE);
+    }
+    return 0;
+}
+
+static BOOL pipe_io_ex(BOOL wr, HANDLE h, LPVOID buf, DWORD n, LPOVERLAPPED ov, LPOVERLAPPED_COMPLETION_ROUTINE cr)
+{
+    EXR *e; BOOL r; DWORD err;
+    if (!ov || !cr) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    if (!g_exr_init) {
+        kex_spin_acquire((volatile LONG *)&g_init_lock);
+        if (!g_exr_init) {
+            DWORD tid;
+            InitializeCriticalSection(&g_exr_cs);
+            g_exr_wake = CreateEventA(NULL, FALSE, FALSE, NULL);
+            CloseHandle(CreateThread(NULL, 0x10000, exr_waiter, NULL, 0, &tid));
+            g_exr_init = 1;
+        }
+        InterlockedExchange((LONG *)&g_init_lock, 0);
+    }
+    if (!(e = (EXR *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(EXR)))) { SetLastError(ERROR_NOT_ENOUGH_MEMORY); return FALSE; }
+    e->user = ov; e->cr = cr; e->h = h;
+    e->in.Offset = ov->Offset; e->in.OffsetHigh = ov->OffsetHigh;
+    e->in.hEvent = CreateEventA(NULL, TRUE, FALSE, NULL);
+    if (!e->in.hEvent || !DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &e->thr, 0, FALSE, DUPLICATE_SAME_ACCESS)) {
+        err = GetLastError(); if (e->in.hEvent) CloseHandle(e->in.hEvent); HeapFree(GetProcessHeap(), 0, e); SetLastError(err); return FALSE;
+    }
+    ov->Internal = S_PENDING_K; ov->InternalHigh = 0;
+    r = wr ? kex_WriteFile(h, buf, n, NULL, &e->in) : kex_ReadFile(h, buf, n, NULL, &e->in);
+    err = GetLastError();
+    if (!r && err != ERROR_IO_PENDING && err != ERROR_MORE_DATA) {   /* failed at once: no completion routine (NT) */
+        ov->Internal = e->in.Internal;
+        CloseHandle(e->in.hEvent); CloseHandle(e->thr); HeapFree(GetProcessHeap(), 0, e);
+        SetLastError(err); return FALSE;
+    }
+    EnterCriticalSection(&g_exr_cs);
+    e->next = g_exr; g_exr = e;
+    LeaveCriticalSection(&g_exr_cs);
+    SetEvent(g_exr_wake);
+    SetLastError(ERROR_SUCCESS);
+    return TRUE;
+}
+
+BOOL KEXAPI kex_ReadFileEx(HANDLE h, LPVOID buf, DWORD n, LPOVERLAPPED ov, LPOVERLAPPED_COMPLETION_ROUTINE cr)
+{
+    if (is_event_handle(h) && arena()) return pipe_io_ex(FALSE, h, buf, n, ov, cr);
+    return ReadFileEx(h, buf, n, ov, cr);
+}
+BOOL KEXAPI kex_WriteFileEx(HANDLE h, LPCVOID buf, DWORD n, LPOVERLAPPED ov, LPOVERLAPPED_COMPLETION_ROUTINE cr)
+{
+    if (is_event_handle(h) && arena()) return pipe_io_ex(TRUE, h, (LPVOID)buf, n, ov, cr);
+    return WriteFileEx(h, buf, n, ov, cr);
+}
+/* the request of ours behind a program's ReadFileEx/WriteFileEx OVERLAPPED, for CancelIoEx */
+static LPOVERLAPPED exr_inner(HANDLE h, LPOVERLAPPED ov)
+{
+    EXR *e; LPOVERLAPPED in = NULL;
+    if (!g_exr_init || !ov) return NULL;
+    EnterCriticalSection(&g_exr_cs);
+    for (e = g_exr; e; e = e->next) if (e->h == h && e->user == ov) { in = &e->in; break; }
+    LeaveCriticalSection(&g_exr_cs);
+    return in;
+}
+
 BOOL KEXAPI kex_CancelIo(HANDLE h)
 {
     if (is_event_handle(h)) { cancel_ops(h, NULL); return TRUE; }
@@ -1527,7 +1639,8 @@ BOOL KEXAPI kex_CancelIo(HANDLE h)
 BOOL KEXAPI kex_CancelIoEx(HANDLE h, LPOVERLAPPED ov)
 {
     if (is_event_handle(h)) {
-        if (cancel_ops(h, ov)) return TRUE;
+        LPOVERLAPPED in = exr_inner(h, ov);
+        if (cancel_ops(h, in ? in : ov)) return TRUE;
         SetLastError(ERROR_NOT_FOUND); return FALSE;
     }
     return CancelIo(h);                          /* 9x: no per-request cancel; cancel all on h */
@@ -1610,3 +1723,87 @@ void kex_pipe_close_end(int slot, int side, DWORD gen)
     if (gone) changed();
 }
 
+
+/* build 183: our pipe ends as a child's standard handles. Windows 98's CreateProcess passes STARTF_USESTDHANDLES handles
+ * only when they are files, pipes or consoles of its own; our pipe end (an event) is inherited under the same value, but
+ * the child's stdin/stdout/stderr slot is set to INVALID_HANDLE_VALUE, and SetStdHandle refuses an event (error 5) (probes qpipe.c + qpchild.c: child stdout ffffffff,
+ * the inherited 0x24 valid). Qt's QProcess, so Prism Launcher's Java check, got no output from any child. The parent
+ * starts such a child suspended and leaves the three values in a small named mapping "KXSTD<pid>"; kexnt in the child
+ * (only programs kexnt runs in; 9x programs are not touched) keeps them before the program starts and answers
+ * GetStdHandle / SetStdHandle for those slots. The mapping handle duplicated into the child keeps it alive until then; the child closes that copy. */
+typedef struct { DWORD magic; HANDLE std[3]; HANDLE self; } KXSTD;
+static HANDLE g_std[3];                         /* our pipe ends as stdin/stdout/stderr of this process */
+#define KXSTD_MAGIC 0x4454534BUL
+DWORD kex_pid_nt(DWORD real);
+static void std_name(char *t, DWORD pid)
+{
+    static const char hx[] = "0123456789ABCDEF"; int i;
+    lstrcpyA(t, "KXSTD"); pid = kex_pid_nt(pid);
+    for (i = 0; i < 8; i++) t[5 + i] = hx[(pid >> (28 - 4 * i)) & 15];
+    t[13] = 0;
+}
+static BOOL is_pipe_end(HANDLE h)
+{
+    int side, slot;
+    if (!h || h == INVALID_HANDLE_VALUE || !is_event_handle(h) || !arena()) return FALSE;
+    lock(); slot = find_end(h, &side); unlock();
+    return slot >= 0;
+}
+/* before CreateProcess: does this start pass one of our pipe ends as a standard handle? */
+BOOL kex_std_pipes(BOOL inherit, DWORD flags_si, HANDLE in, HANDLE out, HANDLE err)
+{
+    if (!inherit || !(flags_si & STARTF_USESTDHANDLES)) return FALSE;
+    return is_pipe_end(in) || is_pipe_end(out) || is_pipe_end(err);
+}
+/* after CreateProcess (child still suspended; pid = the id Windows 98 gave it) */
+void kex_std_pass(HANDLE proc, DWORD pid, HANDLE in, HANDLE out, HANDLE err)
+{
+    char nm[16]; HANDLE m; KXSTD *v;
+    std_name(nm, pid);
+    if (!(m = CreateFileMappingA(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, sizeof(KXSTD), nm))) return;
+    if ((v = (KXSTD *)MapViewOfFile(m, FILE_MAP_WRITE, 0, 0, sizeof(KXSTD))) != NULL) {
+        v->std[0] = is_pipe_end(in) ? in : NULL;
+        v->std[1] = is_pipe_end(out) ? out : NULL;
+        v->std[2] = is_pipe_end(err) ? err : NULL;
+        if (!DuplicateHandle(GetCurrentProcess(), m, proc, &v->self, 0, FALSE, DUPLICATE_SAME_ACCESS)) v->self = NULL;
+        v->magic = KXSTD_MAGIC;
+        kex_crashnote("child gets pipe ends as standard handles (child, stdin, stdout, stderr)", kex_pid_nt(pid), (DWORD)(ULONG_PTR)v->std[0], (DWORD)(ULONG_PTR)v->std[1], (DWORD)(ULONG_PTR)v->std[2]);
+        UnmapViewOfFile(v);
+    }
+    CloseHandle(m);
+}
+/* in the child, at kexnt start-up */
+void kex_std_adopt(void)
+{
+    char nm[16]; HANDLE m; KXSTD *v;
+    std_name(nm, GetCurrentProcessId());
+    if (!(m = OpenFileMappingA(FILE_MAP_WRITE, FALSE, nm))) return;
+    if ((v = (KXSTD *)MapViewOfFile(m, FILE_MAP_WRITE, 0, 0, sizeof(KXSTD))) != NULL) {
+        if (v->magic == KXSTD_MAGIC) {
+            int i; HANDLE self = v->self;
+            for (i = 0; i < 3; i++) if (v->std[i]) g_std[i] = v->std[i];   /* Windows 98's SetStdHandle refuses events (5) */
+            v->magic = 0;
+            UnmapViewOfFile(v);
+            if (self) CloseHandle(self);
+        } else UnmapViewOfFile(v);
+    }
+    CloseHandle(m);
+}
+
+static int std_index(DWORD n)
+{
+    return n == STD_INPUT_HANDLE ? 0 : n == STD_OUTPUT_HANDLE ? 1 : n == STD_ERROR_HANDLE ? 2 : -1;
+}
+HANDLE KEXAPI kex_GetStdHandle(DWORD n)
+{
+    int i = std_index(n);
+    if (i >= 0 && g_std[i]) return g_std[i];
+    return GetStdHandle(n);
+}
+BOOL KEXAPI kex_SetStdHandle(DWORD n, HANDLE h)
+{
+    int i = std_index(n);
+    if (i >= 0 && is_pipe_end(h)) { g_std[i] = h; return TRUE; }
+    if (i >= 0) g_std[i] = NULL;
+    return SetStdHandle(n, h);
+}

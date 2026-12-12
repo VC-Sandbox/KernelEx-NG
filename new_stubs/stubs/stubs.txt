@@ -150,6 +150,9 @@ ncrypt.dll NCryptSetProperty val:0x80090026
 ncrypt.dll NCryptExportKey val:0x80090026
 ncrypt.dll NCryptImportKey val:0x80090029:5
 ncrypt.dll NCryptSignHash val:0x80090026
+# build 183: Java 8u513 sunmscapi.dll (SunMSCAPI, the Windows certificate store provider) imports these too
+ncrypt.dll NCryptVerifySignature val:0x80090029
+ncrypt.dll NCryptTranslateHandle val:0x80090029:1,2
 ncrypt.dll NCryptIsAlgSupported val:0x80090029
 ncrypt.dll NCryptCreateClaim val:0x80090029
 uiautomationcore.dll UiaHostProviderFromHwnd hr:80004001:2
