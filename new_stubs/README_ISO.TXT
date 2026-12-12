@@ -57,6 +57,9 @@ Explorer crash diagnosis (EXPLDBG) - independent of KernelEx-NG
   c) The log is appended after each crash. Run EXPLDBG.BAT again after each Windows start.
 
 Build history (most recent first)
+  Build 185 (2026-12-12): a program that crashes while it is already closing now ends. Before, Chromium-based
+    browsers could stay in memory after such a crash (seen when the SoftGPU OpenGL driver aborted them), could not be
+    ended from Task Manager's Close Program box and kept Windows from shutting down.
   Build 184 (2026-12-11): programs that run Java 9 or later inside their own program file (made with jpackage and
     similar launchers, with the Java runtime in a folder of their own) start: Java no longer stops with "Unknown
     platform". SetDllDirectory works for modern programs. Small memory blocks from a program's own heaps are

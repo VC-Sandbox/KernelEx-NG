@@ -467,6 +467,22 @@ fmap.cs, d3dnet.cs + d3dp.c (Direct3D 9 from .NET vs a Windows 98 program).
 Results: WPFSTEP 13/14, WPF 4/5 (window with animation/binding, XAML, layout, fonts), XPS 3/4, CORE20 25/25, WCF 6/6.
 Open: WindowsCodecs (WIC) for RenderTargetBitmap/encoders; LocalPrintServer "parameter is incorrect"; WF.
 
+## Build 185 - TerminateProcess(self) while the process is already exiting
+
+- Windows 98 answers TerminateProcess(self) and ExitThread with an access violation once the process is inside
+  ExitProcess (PDB98 Flags +0x20, fTerminating 0x10000000). Chromium after an abort() (seen with SoftGPU's Mesa 23.1
+  llvmpipe: LLVM 18 "Instruction Combining did not reach a fixpoint" is fatal there): ExitProcess(3) -> chrome.dll's
+  DLL_PROCESS_DETACH faults on purpose -> crashpad's unhandled-exception filter -> TerminateProcess(self, 0xFFFF7001)
+  -> access violation -> filter again, forever. The process keeps one thread, TerminateProcess from another process
+  returns TRUE without ending it, Windows cannot shut down, and its console (WINOLDAP) breaks every DOS box.
+- probes/exitdet.c (modes 1-8): the same on plain 98 (4.0 EXE, no kexnt) and under kexnt; ExitThread does the same;
+  a filter that just returns (CONTINUE_SEARCH or EXECUTE_HANDLER) lets Windows finish the ExitProcess.
+- kex_TerminateProcess (crashlog_ext.c): for the own process with fTerminating set it returns TRUE (error mode gets
+  SEM_NOGPFAULTERRORBOX: the program asked to end, as on NT there is no fault box) and writes a crash-log note.
+  KexNG\TermSelfExiting=0 = old behaviour.
+Results: probe modes 1-3 end (switch 0: the loop again); Chromium with the user's GPU switches and Mesa 23.1 aborts in
+Mesa, exits, and Windows restarts in 18 s (before: hung until reset); kextest 849/0.
+
 ## Build 184 - Java 9+ inside a program's own EXE, SetDllDirectory, aligned tiny heap blocks
 
 - Embedded Java: a launcher that loads <app>\runtime\bin\server\jvm.dll and calls JNI_CreateJavaVM (jpackage, exe4j,

@@ -6,7 +6,7 @@ State at build 131–132. For the per-build details, see `new_stubs/ARCHITECTURE
 
 | Program | State |
 |---|---|
-| Chromium/Chrome 159 (ia32) | starts, browses, downloads, file dialogs, translucent menus; Discord web works and voice connects (AVX must be hidden); child processes and IPC work; Crashpad starts and writes crash dumps (build 169); first tab no longer stays blank (build 175); a 10-minute 12-tab session runs without a crash; still needs `--no-sandbox` |
+| Chromium/Chrome 159 (ia32) | starts, browses, downloads, file dialogs, translucent menus; Discord web works and voice connects (AVX must be hidden); child processes and IPC work; Crashpad starts and writes crash dumps (build 169); first tab no longer stays blank (build 175); a 10-minute 12-tab session runs without a crash; a browser that crashes while closing now ends instead of blocking the Windows shutdown (build 185); with SoftGPU's OpenGL (`--use-gl=angle`), SoftGPU's Mesa 23.1 build can abort the browser when it opens a New Tab page - use `--disable-gpu` or SoftGPU's Mesa 25.1 build; still needs `--no-sandbox` |
 | Mypal 29 | works (address bar, history, web fonts); window drags no longer smear (build 165) |
 | Firefox 52.9 ESR | installs; browser start was crashing (older notes) |
 | Firefox 115 ESR | installs, starts, address bar and popups work, loads HTTPS pages |
