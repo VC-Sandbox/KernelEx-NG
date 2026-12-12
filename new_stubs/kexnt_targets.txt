@@ -1725,6 +1725,14 @@ CryptGetDefaultProviderW ADVAPI32
 DuplicateHandle KERNEL32
 OpenFileMappingA KERNEL32
 OpenFileMappingW KERNEL32
+OpenEventA KERNEL32
+OpenEventW KERNEL32
+OpenMutexA KERNEL32
+OpenMutexW KERNEL32
+OpenSemaphoreA KERNEL32
+OpenSemaphoreW KERNEL32
+OpenWaitableTimerA KERNEL32
+OpenWaitableTimerW KERNEL32
 
 # shm_ext.c (2026-11-02): view tracing (9x returns one address per section)
 MapViewOfFile KERNEL32
@@ -2267,6 +2275,11 @@ I_RpcExceptionFilter RPCRT4
 RpcAsyncInitializeHandle RPCRT4
 RpcAsyncCompleteCall RPCRT4
 NdrAsyncClientCall RPCRT4
+NdrClientCall2 RPCRT4
+NdrServerCall2 RPCRT4
+RpcImpersonateClient RPCRT4
+RpcRevertToSelf RPCRT4
+RpcRevertToSelfEx RPCRT4
 CryptGenKey ADVAPI32
 CryptImportKey ADVAPI32
 CryptCreateHash ADVAPI32

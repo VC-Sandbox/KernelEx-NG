@@ -304,6 +304,7 @@ HANDLE KEXAPI kex_OpenFileMappingA(DWORD access, BOOL inherit, LPCSTR name)
 {
     HANDLE h = OpenFileMappingA(access, inherit, strip_ns(name));
     if (h) sech_set(h, section_rights(access));
+    else if (name && name[0] && GetLastError() == ERROR_INVALID_NAME) SetLastError(ERROR_FILE_NOT_FOUND);   /* NT (w10_ext.c) */
     return h;
 }
 HANDLE KEXAPI kex_OpenFileMappingW(DWORD access, BOOL inherit, LPCWSTR name)

@@ -127,7 +127,6 @@ DefFrameProcA 20
 DefFrameProcW 20
 DefMDIChildProcA 16
 DefMDIChildProcW 16
-DefWindowProcA 16
 DeferWindowPos 32
 DeleteMenu 12
 DestroyAcceleratorTable 4
@@ -539,7 +538,6 @@ SetWindowLongW 12
 SetWindowPlacement 8
 SetWindowPos 28
 SetWindowTextA 8
-SetWindowTextW 8
 SetWindowWord 12
 SetWindowsHookA 8
 SetWindowsHookExA 16

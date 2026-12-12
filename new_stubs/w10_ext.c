@@ -21,6 +21,7 @@
 #include <tlhelp32.h>
 
 void kex_trace(const char *what, DWORD a, DWORD b, DWORD c, DWORD d);
+FARPROC kex_prev_impl(const char *dll, const char *name);   /* gdiguard_ext.c */
 DWORD KEXAPI kex_GetThreadId(HANDLE thread);
 
 /* ---------------------------------------------------------------- named objects */
@@ -55,6 +56,31 @@ HANDLE KEXAPI kex_CreateEventExW(LPSECURITY_ATTRIBUTES sa, LPCWSTR name, DWORD f
 { char n[MAX_PATH]; (void)access; return CreateEventA(sa, (flags & 1) != 0, (flags & 2) != 0, ns_name(name, n, sizeof(n))); }
 HANDLE KEXAPI kex_CreateEventExA(LPSECURITY_ATTRIBUTES sa, LPCSTR name, DWORD flags, DWORD access)
 { char n[MAX_PATH]; (void)access; return CreateEventA(sa, (flags & 1) != 0, (flags & 2) != 0, ns_nameA(name, n, sizeof(n))); }
+
+/* Opening a named object that does not exist: Windows 98 fails with ERROR_INVALID_NAME (123) for every name,
+ * Windows NT with ERROR_FILE_NOT_FOUND (2) (probes/gobjname.c, also for a Windows 98 program, so it is the system's
+ * answer). Office 2007 setup waits for OSE's "Global\OfficeSourceEngineRunning" event this way and gave up with
+ * 0x8007007B. An empty name stays 123, as on NT. */
+static HANDLE nt_notfound(HANDLE h, int named)
+{
+    if (!h && named && GetLastError() == ERROR_INVALID_NAME) SetLastError(ERROR_FILE_NOT_FOUND);
+    return h;
+}
+#define OPEN_NT(fn, CH, ch)                                                                           \
+HANDLE KEXAPI kex_##fn(DWORD access, BOOL inherit, const CH *name)                                     \
+{                                                                                                      \
+    typedef HANDLE (WINAPI *T)(DWORD, BOOL, const CH *); static T prev;                                \
+    if (!prev && !(prev = (T)(void *)kex_prev_impl("KERNEL32.DLL", #fn))) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return NULL; } \
+    return nt_notfound(prev(access, inherit, name), name && name[0]);                                  \
+}
+OPEN_NT(OpenEventA, char, c)
+OPEN_NT(OpenEventW, WCHAR, w)
+OPEN_NT(OpenMutexA, char, c)
+OPEN_NT(OpenMutexW, WCHAR, w)
+OPEN_NT(OpenSemaphoreA, char, c)
+OPEN_NT(OpenSemaphoreW, WCHAR, w)
+OPEN_NT(OpenWaitableTimerA, char, c)
+OPEN_NT(OpenWaitableTimerW, WCHAR, w)
 
 /* ---------------------------------------------------------------- thread-pool timers */
 typedef VOID (CALLBACK *T_TIMERCB)(PVOID inst, PVOID ctx, PVOID timer);

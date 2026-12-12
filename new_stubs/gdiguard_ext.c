@@ -1127,7 +1127,37 @@ DWORD KEXAPI kex_MsgWaitForMultipleObjectsEx(DWORD n, const HANDLE *h, DWORD ms,
     return r;
 }
 UG(LRESULT, SendMessageW, 4, (HWND w, UINT m, WPARAM wp, LPARAM lp), D(w), m, wp, lp)
-UG(LRESULT, DefWindowProcW, 4, (HWND w, UINT m, WPARAM wp, LPARAM lp), D(w), m, wp, lp)
+/* build 185: WM_SETTEXT answered as NT does. Windows 98's DefWindowProc returns 0 for it (the 16-bit USER behaviour), and
+ * KernelEx's Unicode layer passes that on, so SetWindowTextW returned FALSE although the title was set (probe swtext.c:
+ * every window class). Office 2007's setup checks it - "Error: Failed to set window title to: 2007 Microsoft Office
+ * system. ErrorCode: 0", return code 30015. NT's DefWindowProc returns TRUE once the text is stored. Modern programs
+ * only (kexnt); Windows 9x programs keep Windows 98's answer. */
+static FARPROC c_DefWindowProcW, c_DefWindowProcA, c_SetWindowTextW, c_GetWindowTextW;
+LRESULT KEXAPI kex_DefWindowProcW(HWND w, UINT m, WPARAM wp, LPARAM lp)
+{
+    DWORD a[5] = { D(w), m, wp, lp };
+    LRESULT r = (LRESULT)guarded_in("USER32.DLL", "DefWindowProcW", &c_DefWindowProcW, 4, a);
+    return m == WM_SETTEXT ? TRUE : r;
+}
+LRESULT KEXAPI kex_DefWindowProcA(HWND w, UINT m, WPARAM wp, LPARAM lp)
+{
+    DWORD a[5] = { D(w), m, wp, lp };
+    LRESULT r = (LRESULT)guarded_in("USER32.DLL", "DefWindowProcA", &c_DefWindowProcA, 4, a);
+    return m == WM_SETTEXT ? TRUE : r;
+}
+/* the system's own window classes (buttons, statics, ...) answer WM_SETTEXT through Windows 98's DefWindowProc too:
+ * FALSE from Windows while the window now holds the new text counts as success */
+BOOL KEXAPI kex_SetWindowTextW(HWND w, LPCWSTR s)
+{
+    DWORD a[3] = { D(w), D(s) }; BOOL r; DWORD le;
+    r = (BOOL)guarded_in("USER32.DLL", "SetWindowTextW", &c_SetWindowTextW, 2, a);
+    if (r || !w || !s) return r;
+    le = GetLastError();
+    {   WCHAR buf[256]; int n = lstrlenW(s); DWORD g[4] = { D(w), D(buf), 256 };
+        if (n < 255 && (int)guarded_in("USER32.DLL", "GetWindowTextW", &c_GetWindowTextW, 3, g) == n && !lstrcmpW(buf, s)) return TRUE; }
+    SetLastError(le);
+    return r;
+}
 UG(LRESULT, CallWindowProcW, 5, (WNDPROC f, HWND w, UINT m, WPARAM wp, LPARAM lp), D(f), D(w), m, wp, lp)
 UG(BOOL, PostMessageW, 4, (HWND w, UINT m, WPARAM wp, LPARAM lp), D(w), m, wp, lp)
 

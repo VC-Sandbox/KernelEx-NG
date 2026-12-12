@@ -152,5 +152,6 @@ _aligned_free kex_c_aligned_free
 _vscwprintf kex_c_vscwprintf
 _wtof kex_c_wtof
 NdrAsyncClientCall kex_c_NdrAsyncClientCall
+NdrClientCall2 kex_c_NdrClientCall2
 _strtoui64 kex_c__strtoui64
 _stat64 kex_c__stat64
