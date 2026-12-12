@@ -4,12 +4,15 @@
 #define __WINE_WINE_DEBUG_H
 #include <windef.h>
 #include <guiddef.h>
+/* Messages are written only when %WINDIR%\GDIPDBG.TXT exists when the DLL first logs (kx_dbg in kx/kxcompat.c). */
+int kx_dbg_on(void);
+void kx_dbg(const char *lvl, const char *fn, int line, const char *fmt, ...);
 #define WINE_DEFAULT_DEBUG_CHANNEL(ch)
 #define WINE_DECLARE_DEBUG_CHANNEL(ch)
-#define TRACE(...) do { } while (0)
-#define WARN(...)  do { } while (0)
-#define FIXME(...) do { } while (0)
-#define ERR(...)   do { } while (0)
+#define TRACE(...) do { if (kx_dbg_on()) kx_dbg("trace", __func__, __LINE__, __VA_ARGS__); } while (0)
+#define WARN(...)  do { if (kx_dbg_on()) kx_dbg("warn", __func__, __LINE__, __VA_ARGS__); } while (0)
+#define FIXME(...) do { if (kx_dbg_on()) kx_dbg("fixme", __func__, __LINE__, __VA_ARGS__); } while (0)
+#define ERR(...)   do { if (kx_dbg_on()) kx_dbg("err", __func__, __LINE__, __VA_ARGS__); } while (0)
 #define TRACE_(ch) TRACE
 #define WARN_(ch)  WARN
 #define FIXME_(ch) FIXME

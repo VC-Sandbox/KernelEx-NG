@@ -50,3 +50,59 @@ BOOL WINAPI kx_GetFileSizeEx(HANDLE h, PLARGE_INTEGER sz)
 /* KernelEx-NG's DLLs carry a ".buildid" section: KEXSETUP and kexnt's loader (loader_ext.c gdiplus_pick) tell them
  * from Microsoft's GDI+ by it */
 __attribute__((section(".buildid"), used)) static const char kx_buildid[] = "KernelEx-NG gdiplus (Wine 9.0)";
+
+/* Wine's TRACE/WARN/FIXME/ERR (include/wine/debug.h): appended to %WINDIR%\GDIPDBG.TXT when that file exists. */
+#include <stdio.h>
+#include <stdarg.h>
+static volatile LONG kx_dbg_state = -1;
+static char kx_dbg_path[MAX_PATH];
+int kx_dbg_on(void)
+{
+    if (kx_dbg_state < 0) {
+        UINT n = GetWindowsDirectoryA(kx_dbg_path, MAX_PATH - 16);
+        if (n && kx_dbg_path[n - 1] != '\\') kx_dbg_path[n++] = '\\';
+        lstrcpyA(kx_dbg_path + n, "GDIPDBG.TXT");
+        kx_dbg_state = GetFileAttributesA(kx_dbg_path) != INVALID_FILE_ATTRIBUTES;
+    }
+    return kx_dbg_state;
+}
+void kx_dbg(const char *lvl, const char *fn, int line, const char *fmt, ...)
+{
+    char buf[1024]; int n; va_list ap; HANDLE h; DWORD w;
+    n = _snprintf(buf, sizeof(buf) - 2, "%lx %s %s:%d ", GetCurrentThreadId(), lvl, fn, line);
+    if (n < 0) n = 0;
+    va_start(ap, fmt); _vsnprintf(buf + n, sizeof(buf) - 2 - n, fmt, ap); va_end(ap);
+    buf[sizeof(buf) - 2] = 0; n = lstrlenA(buf);
+    if (!n || buf[n - 1] != '\n') buf[n++] = '\n';
+    h = CreateFileA(kx_dbg_path, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_ALWAYS, 0, NULL);
+    if (h == INVALID_HANDLE_VALUE) return;
+    SetFilePointer(h, 0, NULL, FILE_END); WriteFile(h, buf, n, &w, NULL); CloseHandle(h);
+}
+
+/* PolyDraw: Windows 95/98/Me's GDI32 does not support it, and Wine's gdiplus builds every path and region with it.
+ * The real one is tried first; when it fails the figure is drawn with MoveToEx/LineTo/PolyBezierTo/CloseFigure,
+ * which 98 supports inside BeginPath/EndPath and outside it. */
+#undef PolyDraw
+BOOL WINAPI kx_PolyDraw(HDC hdc, const POINT *pt, const BYTE *types, int n)
+{
+    static LONG noted;
+    int i;
+    if (PolyDraw(hdc, pt, types, n)) return TRUE;
+    if (!InterlockedExchange(&noted, 1) && kx_dbg_on())
+        kx_dbg("note", "kx_PolyDraw", __LINE__, "system PolyDraw failed (error %lu): using MoveTo/LineTo/PolyBezierTo",
+               GetLastError());
+    for (i = 0; i < n; i++) {                    /* same validation as NT: a bezier needs three points */
+        BYTE t = types[i] & ~PT_CLOSEFIGURE;
+        if (t == PT_BEZIERTO) { if (i + 2 >= n || (types[i + 1] & ~PT_CLOSEFIGURE) != PT_BEZIERTO ||
+                                    (types[i + 2] & ~PT_CLOSEFIGURE) != PT_BEZIERTO) return FALSE; i += 2; }
+        else if (t != PT_MOVETO && t != PT_LINETO) return FALSE;
+    }
+    for (i = 0; i < n; i++) {
+        BYTE t = types[i] & ~PT_CLOSEFIGURE;
+        if (t == PT_MOVETO) MoveToEx(hdc, pt[i].x, pt[i].y, NULL);
+        else if (t == PT_LINETO) LineTo(hdc, pt[i].x, pt[i].y);
+        else { PolyBezierTo(hdc, pt + i, 3); i += 2; }
+        if (types[i] & PT_CLOSEFIGURE) CloseFigure(hdc);
+    }
+    return TRUE;
+}

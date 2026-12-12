@@ -65,6 +65,7 @@ BOOL WINAPI DllMain(HINSTANCE hinst, DWORD reason, LPVOID reserved)
     {
     case DLL_PROCESS_ATTACH:
         DisableThreadLibraryCalls( hinst );
+        { void kx_font_cs_init(void); kx_font_cs_init(); }   /* KernelEx-NG: see font.c */
         init_generic_string_formats();
         break;
 

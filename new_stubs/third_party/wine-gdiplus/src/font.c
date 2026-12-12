@@ -117,14 +117,10 @@ typedef struct
 
 static GpFontCollection installedFontCollection = {0};
 
+/* KernelEx-NG: Windows 98 keeps critical sections in its own internal format, so Wine's statically initialised (NT
+ * layout) font_cs must be set up by InitializeCriticalSection (kx_font_cs_init, called from DllMain). */
 static CRITICAL_SECTION font_cs;
-static CRITICAL_SECTION_DEBUG critsect_debug =
-{
-    0, 0, &font_cs,
-    { &critsect_debug.ProcessLocksList, &critsect_debug.ProcessLocksList },
-      0, 0, { (DWORD_PTR)(__FILE__ ": font_cs") }
-};
-static CRITICAL_SECTION font_cs = { &critsect_debug, -1, 0, 0, 0, 0 };
+void kx_font_cs_init(void) { InitializeCriticalSection(&font_cs); }
 
 /*******************************************************************************
  * GdipCreateFont [GDIPLUS.@]
@@ -1667,6 +1663,7 @@ GpStatus WINGDIPAPI GdipNewInstalledFontCollection(
         return InvalidParameter;
 
     EnterCriticalSection( &font_cs );
+    TRACE("font_cs entered\n");
     if (installedFontCollection.count == 0)
     {
         struct add_font_param param;

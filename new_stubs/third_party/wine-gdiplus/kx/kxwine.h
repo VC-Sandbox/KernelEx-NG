@@ -25,3 +25,8 @@ BOOL kx_GetTransform(HDC hdc, DWORD which, XFORM *x);
 BOOL WINAPI kx_GetFileSizeEx(HANDLE h, PLARGE_INTEGER sz);
 #define GetFileSizeEx kx_GetFileSizeEx
 #endif
+#ifndef KXWINE_TAIL3
+#define KXWINE_TAIL3
+BOOL WINAPI kx_PolyDraw(HDC hdc, const POINT *pt, const BYTE *types, int n);
+#define PolyDraw kx_PolyDraw
+#endif
