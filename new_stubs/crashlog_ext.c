@@ -913,6 +913,21 @@ VOID KEXAPI kex_ExitProcess(UINT code)
     ExitProcess(code);
 }
 
+/* KexNG\TermSelfExiting=0: TerminateProcess(self) during ExitProcess goes to Windows as before (A/B) */
+void kex_crashnote(const char *what, DWORD a, DWORD b, DWORD c, DWORD d);
+static int term_self_exiting(void)
+{
+    static LONG on = -1;
+    if (on < 0) {
+        HKEY hk; DWORD v = 1, n = sizeof(v);
+        if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\KexNG", 0, KEY_QUERY_VALUE, &hk) == ERROR_SUCCESS) {
+            if (RegQueryValueExA(hk, "TermSelfExiting", NULL, NULL, (BYTE *)&v, &n) != ERROR_SUCCESS) v = 1;
+            RegCloseKey(hk);
+        }
+        on = v != 0;
+    }
+    return (int)on;
+}
 BOOL KEXAPI kex_TerminateProcess(HANDLE h, UINT code)
 {
     BYTE *pdb; __asm__ volatile("movl %%fs:0x30, %0" : "=r"(pdb));
@@ -921,6 +936,21 @@ BOOL KEXAPI kex_TerminateProcess(HANDLE h, UINT code)
         { void kex_msicompat_exit(void); kex_msicompat_exit(); }    /* build 125 */
         log_exit("TerminateProcess(self)", code, (DWORD)__builtin_frame_address(0));
         { void kex_job_process_exit(void); kex_job_process_exit(); }   /* job_ext.c */
+        if (pdb && (*(DWORD *)(pdb + 0x20) & 0x10000000UL) && term_self_exiting()) {
+            /* the process is already inside ExitProcess (fTerminating). Windows 98 then answers
+             * TerminateProcess(self) - and ExitThread - with an access violation instead of ending the process; a
+             * crash filter that calls it (Chromium's crashpad after a DLL faulted in its process detach) runs again
+             * and again, the process never ends, can't be ended from outside and blocks the Windows shutdown
+             * (probes/exitdet.c, modes 1-5, same with and without kexnt). On NT the call ends the process. Here it
+             * returns, so the filter returns and Windows finishes the ExitProcess already under way (modes 7/8:
+             * the process ends). The program asked to end, so a fault still pending ends it without the
+             * "illegal operation" box, as on NT (mode 2 otherwise shows the box first). */
+            SetErrorMode(SetErrorMode(0) | SEM_NOGPFAULTERRORBOX);
+            kex_crashnote("TerminateProcess(self) while the process is already exiting: returned, ExitProcess finishes (code, frame)",
+                          code, (DWORD)__builtin_frame_address(0), 0, 0);
+            SetLastError(0);
+            return TRUE;
+        }
         return TerminateProcess(h, code);
     }
     {   /* build 121: the Web Store tabs that died with "out of memory" right after the browser closed their channel -
