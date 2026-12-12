@@ -17,6 +17,8 @@
  *                                        DllMain(PROCESS_DETACH) acquires it exclusively (Chromium hang, 2026-12-12)
  *                                mode s: as 9, DllMain acquires it shared
  *                                        (modes 9/s need the SRW lock API: the subsystem 6.0 build under kexnt)
+ *                                mode c: DllMain(PROCESS_DETACH) creates a thread that waits on an event no one sets,
+ *                                        then waits for that thread (NT: CreateThread fails while exiting)
  *                                mode 0: plain ExitProcess, nothing in DllMain (control)
  * The helper DLL's name is DLLNAME (default EXITDETD.DLL; a running stuck probe keeps the old one locked).
  * The log shows how far it got; the harness checks afterwards whether the process is still listed. */
@@ -38,6 +40,7 @@ static void lg(const char *s)
 
 #ifdef DLL
 __declspec(dllexport) SRWLOCK exitdet_srw = SRWLOCK_INIT;
+static DWORD WINAPI late(LPVOID p) { lg("dll: late thread runs"); WaitForSingleObject((HANDLE)p, INFINITE); return 0; }
 BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID rsv)
 {
     char m[8] = "0";
@@ -48,6 +51,12 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID rsv)
     if (m[0] == '1') { lg("dll: TerminateProcess(self, 0x77)"); TerminateProcess(GetCurrentProcess(), 0x77); lg("dll: TerminateProcess returned"); }
     if (m[0] == '9') { lg("dll: AcquireSRWLockExclusive (held by the killed thread)"); AcquireSRWLockExclusive(&exitdet_srw); lg("dll: got the lock"); }
     if (m[0] == 's') { lg("dll: AcquireSRWLockShared (held by the killed thread)"); AcquireSRWLockShared(&exitdet_srw); lg("dll: got the lock shared"); }
+    if (m[0] == 'c') {
+        HANDLE ev = CreateEventA(NULL, TRUE, FALSE, NULL), t; char b[96];
+        t = CreateThread(NULL, 0, late, ev, 0, NULL);
+        wsprintfA(b, "dll: CreateThread during exit -> %08lx, error %lu", (DWORD)(ULONG_PTR)t, t ? 0UL : GetLastError()); lg(b);
+        if (t) { lg("dll: waiting for the late thread"); WaitForSingleObject(t, INFINITE); lg("dll: late thread ended"); }
+    }
     if (m[0] == '5') { lg("dll: ExitThread(0x77)"); ExitThread(0x77); }
     if ((m[0] >= '2' && m[0] <= '4') || (m[0] >= '6' && m[0] <= '8')) { lg("dll: faulting"); *(volatile DWORD *)0 = 0x356; lg("dll: after fault"); }
     return TRUE;

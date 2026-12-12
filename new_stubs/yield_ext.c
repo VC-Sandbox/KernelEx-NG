@@ -45,6 +45,28 @@ HANDLE KEXAPI kex_CreateThread(LPSECURITY_ATTRIBUTES sa, SIZE_T stack, LPTHREAD_
     static T_CT prev; HANDLE h;
     if (!prev) prev = (T_CT)(void *)kex_prev_impl("KERNEL32.DLL", "CreateThread");
     if (!prev || (void *)prev == (void *)kex_CreateThread) prev = (T_CT)(void *)kex_sysproc("KERNEL32.DLL", "CreateThread");
+    {   /* 2026-12-12: a thread created while the process is already exiting (PDB+20h terminating flag, i.e. inside
+         * ExitProcess / after TerminateProcess). NT refuses it (STATUS_PROCESS_IS_TERMINATING = error 5); Windows 98
+         * starts it, and Chromium renderers then stayed with 2 threads waiting on each other in chrome.dll after the
+         * browser had ended them (VM 98d run k1). KexNG\ExitNoNewThreads=0: start it as 98 does (A/B). */
+        static LONG on = -1, noted; BYTE *pdb;
+        __asm__ volatile("movl %%fs:0x30, %0" : "=r"(pdb));
+        if (pdb && !IsBadReadPtr(pdb, 0x30) && (*(volatile DWORD *)(pdb + 0x20) & 0x10000000UL)) {
+            if (on < 0) {
+                HKEY hk; DWORD v = 1, n = sizeof(v);
+                if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\KexNG", 0, KEY_QUERY_VALUE, &hk) == ERROR_SUCCESS) {
+                    if (RegQueryValueExA(hk, "ExitNoNewThreads", NULL, NULL, (BYTE *)&v, &n) != ERROR_SUCCESS) v = 1;
+                    RegCloseKey(hk);
+                }
+                on = v != 0;
+            }
+            if (InterlockedIncrement(&noted) <= 8)
+                kex_crashnote(on ? "CreateThread while the process is exiting: refused like NT (start address, caller, threads, 1)"
+                                 : "CreateThread while the process is exiting: started (switch off) (start address, caller, threads, 0)",
+                              (DWORD)(ULONG_PTR)fn, (DWORD)(ULONG_PTR)__builtin_return_address(0), *(volatile WORD *)(pdb + 0x2C), (DWORD)on);
+            if (on) { if (tid) *tid = 0; SetLastError(ERROR_ACCESS_DENIED); return NULL; }
+        }
+    }
     h = prev(sa, stack, fn, arg, flags, tid);
     if (!h) {
         static LONG n; DWORD le = GetLastError();
