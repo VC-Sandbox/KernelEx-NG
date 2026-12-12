@@ -397,7 +397,7 @@ BOOL KEXAPI kex_TransmitFile(SOCKET s, HANDLE fh, DWORD n, DWORD per, LPOVERLAPP
 /* select: the sets hold the program's SOCKET values; Windows gets the real ones and the answer is mapped back */
 static void fs_in(fd_set *d, const fd_set *s) { u_int i; d->fd_count = s->fd_count; for (i = 0; i < s->fd_count && i < FD_SETSIZE; i++) d->fd_array[i] = kex_sock_real(s->fd_array[i]); }
 static void fs_out(fd_set *d, const fd_set *s) { u_int i; d->fd_count = s->fd_count; for (i = 0; i < s->fd_count && i < FD_SETSIZE; i++) d->fd_array[i] = user_of(s->fd_array[i]); }
-/* ---------------------------------------------------------------- select() after WSAEventSelect (build 184)
+/* ---------------------------------------------------------------- select() after WSAEventSelect (build 186)
  * Windows 98 shares one readiness record between WSAEventSelect and select(): once WSAEnumNetworkEvents has reported
  * FD_WRITE/FD_CONNECT (or FD_READ), select() never again reports that socket writable (readable), although the
  * connection is up (data is waiting, the peer has closed). probes/evsel.c: connect -> curl's round (WSAEventSelect

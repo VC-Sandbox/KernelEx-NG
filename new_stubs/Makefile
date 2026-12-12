@@ -240,7 +240,7 @@ $(B)/kexnotls.dll: tests/kexnotls.c | $(B)
 $(B)/kexaudio.dll: audio/kexaudio.c audio/kexaudio.def | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -Wl,--image-base,0x6C000000 -o $@ audio/kexaudio.c audio/kexaudio.def -lwinmm -lole32 -luser32 $(LIBS)
 
-# KEXSCHAN.DLL (build 184): TLS 1.2/1.3 SSPI security package for modern programs (schannel/kexschan.c), TLS by
+# KEXSCHAN.DLL (build 186): TLS 1.2/1.3 SSPI security package for modern programs (schannel/kexschan.c), TLS by
 # mbedTLS 3.6 (Apache-2.0, third_party/mbedtls, configuration schannel/kexschan_config.h: no SSE/AES-NI).
 MBED := third_party/mbedtls
 MBB  := $(B)/mbedtls
@@ -295,7 +295,7 @@ $(SB)/decor.txt: | $(B)
 
 $(SB)/stub_dlls.txt: stubs/stubs.txt stubs/gen_stubs.py $(SB)/decor.txt
 	python3 stubs/gen_stubs.py stubs/stubs.txt $(SB)/decor.txt $(SB)
-	echo "winhttp.dll winhttp" >> $@   # build 184: the real WinHTTP (winhttp/), installed like a stub DLL
+	echo "winhttp.dll winhttp" >> $@   # build 186: the real WinHTTP (winhttp/), installed like a stub DLL
 
 STUB_BASES := $(shell awk '{sub(/\#.*/,"")} NF==3 {print $$1}' stubs/stubs.txt | sort -u)   # comments may follow a line
 STUB_DLLS := $(addprefix $(SB)/,$(STUB_BASES)) $(SB)/winhttp.dll
@@ -308,7 +308,7 @@ $(SB)/%: $(SB)/stub_dlls.txt stubs/stub_main.c $(wildcard stubs/*.rc) $(B)/kexnt
 	  stubs/stub_main.c $(SB)/$$b.gen.c $$( [ -f stubs/$$b.c ] && echo stubs/$$b.c ) $(SB)/$$b.def $(B)/kexnt_crt.o $$res \
 	  $(B)/libkexnt.a -lkernel32 -ladvapi32 -lole32 -lgdi32 -luser32 $(LIBGCC)
 
-# WINHTTP.DLL (build 184): WinHTTP over Winsock + KEXSCHAN's SChannel interface (winhttp/winhttp.c). Replaces the
+# WINHTTP.DLL (build 186): WinHTTP over Winsock + KEXSCHAN's SChannel interface (winhttp/winhttp.c). Replaces the
 # stub that failed every call; KEXSETUP installs it from STUBS like the stub DLLs (only where no winhttp.dll is, or
 # over an earlier KernelEx-NG one).
 $(SB)/winhttp.dll: winhttp/winhttp.c winhttp/winhttp.def schannel/kexschan.h | $(SB)/stub_dlls.txt

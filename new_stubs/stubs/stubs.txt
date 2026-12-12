@@ -285,7 +285,7 @@ loadperf.dll UnloadPerfCounterTextStringsW@8 val:50
 loadperf.dll LoadPerfCounterTextStringsA@8 val:50
 loadperf.dll UnloadPerfCounterTextStringsA@8 val:50
 
-# build 184: NT's SSPI DLL names (.NET's System.Net imports SSPI from security.dll). Modern programs get kexnt's
+# build 186: NT's SSPI DLL names (.NET's System.Net imports SSPI from security.dll). Modern programs get kexnt's
 # SSPI router (sspi_ext.c) through these names; the stubs only answer if KernelEx-NG routing is off.
 security.dll AcquireCredentialsHandleW hr:80090302
 security.dll AcquireCredentialsHandleA hr:80090302

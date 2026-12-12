@@ -1,4 +1,4 @@
-/* sspi_ext.c - SSPI router for modern programs (build 184): the TLS security package comes from KEXSCHAN.DLL.
+/* sspi_ext.c - SSPI router for modern programs (build 186): the TLS security package comes from KEXSCHAN.DLL.
  *
  * Windows 98's SECUR32.DLL has only the ANSI SSPI calls and its SChannel speaks SSL 3.0 / TLS 1.0. For modern programs
  * (kexnt gate MODERN) the SSPI names of SECUR32, SECURITY (NT's forwarder DLL; .NET's System.Net imports SSPI from

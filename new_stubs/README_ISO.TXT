@@ -57,6 +57,15 @@ Explorer crash diagnosis (EXPLDBG) - independent of KernelEx-NG
   c) The log is appended after each crash. Run EXPLDBG.BAT again after each Windows start.
 
 Build history (most recent first)
+  Build 186 (2026-12-12): modern HTTPS for programs written for Windows 7-11. KEXSCHAN.DLL is a TLS 1.2 / 1.3
+    security package with the interface of Windows' SChannel (made with the open-source Mbed TLS); programs that use
+    Windows' own TLS (SSPI: WinHTTP, .NET's HttpWebRequest/SslStream, curl's schannel version, ...) now reach today's
+    websites, check certificates against the root certificates Setup added, and check revocation (OCSP/CRL) when they
+    ask for it. Windows 98 programs (Internet Explorer, Outlook Express) keep Windows 98's own SChannel unchanged.
+    WINHTTP.DLL is now a real WinHTTP (it used to fail every call). Mojang's Minecraft.exe now downloads and starts
+    Minecraft Launcher (its Java launcher; logging in to play still needs a Microsoft account). Also fixed: programs
+    that wait for network events and then ask select() (curl, Mojang's launcher) no longer wait forever; curl 8 no
+    longer crashes on its first HTTPS transfer.
   Build 185 (2026-12-12): a program that crashes while it is already closing now ends. Before, Chromium-based
     browsers could stay in memory after such a crash (seen when the SoftGPU OpenGL driver aborted them), could not be
     ended from Task Manager's Close Program box and kept Windows from shutting down.

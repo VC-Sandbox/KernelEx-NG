@@ -605,7 +605,7 @@ int KEXAPI kex_WSAEventSelect(SOCKET s, HANDLE ev, long mask)
     if (!f) f = (T_WES)ws("WSAEventSelect");
     on = ws_t_enter(&c, "WSAEventSelect", (DWORD)s, (DWORD)(ULONG_PTR)ev, (DWORD)mask, 0); t0 = GetTickCount();
     r = f(kex_sock_real(s), ev, mask); e = r ? WS_ERR() : 0;
-    if (!r) kex_evsel_note(kex_sock_real(s), mask);          /* select() after WSAEventSelect (sock_ext.c, build 184) */
+    if (!r) kex_evsel_note(kex_sock_real(s), mask);          /* select() after WSAEventSelect (sock_ext.c, build 186) */
     ws_t_leave(on, "WSAEventSelect", (DWORD)r, (DWORD)e, t0, 0);
     if (r) WS_SETERR(e);
     return r;
@@ -824,7 +824,7 @@ int KEXAPI kex_WSAPoll(WSAPOLLFD_K *fds, ULONG n, INT timeout)
         ex->fd_array[ex->fd_count++] = s;
     }
     if (timeout >= 0) { tv.tv_sec = timeout / 1000; tv.tv_usec = (timeout % 1000) * 1000; }
-    r = kex_select_real(rd->fd_count ? rd : NULL, wr->fd_count ? wr : NULL, ex, timeout >= 0 ? &tv : NULL);   /* build 184 */
+    r = kex_select_real(rd->fd_count ? rd : NULL, wr->fd_count ? wr : NULL, ex, timeout >= 0 ? &tv : NULL);   /* build 186 */
     if (r == SOCKET_ERROR) { HeapFree(GetProcessHeap(), 0, rd); return SOCKET_ERROR; }
     for (i = 0; i < n; i++) {
         SOCKET s = kex_sock_real(fds[i].fd); u_int j;

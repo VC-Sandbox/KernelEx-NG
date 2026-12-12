@@ -33,7 +33,10 @@ Windows 10 API level. It plugs into KernelEx as an extra *API library* (`kexnt.d
   - named pipes, completion ports and job objects
   - shared memory with NT rules, and the thread-pool APIs
 - **API-set DLLs** (`api-ms-win-*.dll`), generated from the real Windows 10 API-set tables.
-- **Stub DLLs** for Windows libraries that do not exist on 98 (`dwmapi`, `bcrypt`, `winhttp`, `avrt`, ...). Each
+- **Modern TLS for modern programs**: `KEXSCHAN.DLL`, a TLS 1.2/1.3 security package with SChannel's interface (Mbed TLS
+  inside), used by programs that call Windows' SSPI (.NET, curl's schannel build, WinHTTP); and a real `winhttp.dll`.
+  Windows 98 programs keep Windows 98's own SChannel.
+- **Stub DLLs** for Windows libraries that do not exist on 98 (`dwmapi`, `bcrypt`, `avrt`, ...). Each
   does the safe, documented "not available" thing, or a small real implementation.
 - **Version profiles** (Windows 7 … Windows 11 / Server 2025) that you choose per program on the KernelEx tab.
 - **Fixes for KernelEx 4.5 behaviour** that modern programs trip over. Examples: shared file locks for SQLite,
@@ -62,7 +65,9 @@ The full story of how each part works, and why it was built that way, is in the 
 | .NET Framework 4.8 | Installs with Microsoft's offline installer (signatures verified, SHA-256 included) and runs the same programs |
 | Java 7, Java 8u181, Java 8u513 (builds 149, 168) | Install from Oracle's offline setups; files, NIO, threads, sockets, HTTP, processes and AWT/Swing run |
 | Java 11 and 17 (Eclipse Temurin JDK), Java 21 (BellSoft Liberica JRE), 32-bit (build 170; 11 tested with 182) | Run: java, javac, the same test set incl. Swing; their MSIs install by double-click (build 176, KEXMSI); programs that run Java 9+ inside their own EXE (jpackage-style, build 184) |
-| Prism Launcher 7.2 Legacy, ATLauncher (build 183) | Start, find Java, download over HTTPS; playing needs a Microsoft account. Mojang's launcher: not yet (WinHTTP/TLS 1.2) |
+| Prism Launcher 7.2 Legacy, ATLauncher (build 183) | Start, find Java, download over HTTPS; playing needs a Microsoft account |
+| Mojang's Minecraft.exe (build 186) | Downloads its 32-bit Java runtime and launcher over TLS 1.2 and starts Minecraft Launcher 1.6.93 (Java); logging in needs a Mojang account, which Microsoft has retired |
+| HTTPS through Windows' own TLS (build 186) | .NET 4.8 HttpWebRequest/WebClient/SslStream (TLS 1.2 and 1.3), curl 8.24 with Schannel (incl. its default revocation check), WinHTTP programs |
 
 This is a moving target; see `docs/wiki/10-Status-and-Limitations.md` and `new_stubs/ARCHITECTURE.md` for the current state.
 

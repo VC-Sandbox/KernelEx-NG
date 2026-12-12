@@ -1,4 +1,4 @@
-/* WINHTTP.DLL for Windows 98 SE (KernelEx-NG, build 184) - written from Microsoft's public WinHTTP documentation;
+/* WINHTTP.DLL for Windows 98 SE (KernelEx-NG, build 186) - written from Microsoft's public WinHTTP documentation;
  * no Microsoft code. Replaces the earlier stub that failed every call.
  *
  * Layered like Windows 7-11: HTTP/1.1 over Winsock, TLS through the SChannel interface of KEXSCHAN.DLL (TLS 1.2/1.3,

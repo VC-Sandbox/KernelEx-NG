@@ -467,6 +467,67 @@ fmap.cs, d3dnet.cs + d3dp.c (Direct3D 9 from .NET vs a Windows 98 program).
 Results: WPFSTEP 13/14, WPF 4/5 (window with animation/binding, XAML, layout, fonts), XPS 3/4, CORE20 25/25, WCF 6/6.
 Open: WindowsCodecs (WIC) for RenderTargetBitmap/encoders; LocalPrintServer "parameter is incorrect"; WF.
 
+## Build 186 - TLS 1.2/1.3 for modern programs (KEXSCHAN.DLL), a real WinHTTP, select() after WSAEventSelect
+
+Windows 98's SChannel speaks SSL 3.0/TLS 1.0, so programs written for Windows 7-11 that use SSPI (WinHTTP, .NET
+SslStream/HttpWebRequest, libcurl's schannel backend, ...) could not reach today's servers. Porting Windows 7's
+SChannel was rejected (it runs inside LSASS through kernel calls 98 lacks, and would mean shipping Microsoft DLLs).
+- **KEXSCHAN.DLL** (`schannel/kexschan.c`, SYSTEM): an SSPI security package with the SChannel interface - names
+  "Microsoft Unified Security Protocol Provider" / "Schannel" / "Default TLS SSP", AcquireCredentialsHandle (SCHANNEL_CRED
+  v1-4 and SCH_CREDENTIALS v5, grbitEnabledProtocols / grbitDisabledProtocols), InitializeSecurityContext (SNI, ALPN
+  from SECBUFFER_APPLICATION_PROTOCOLS, SECBUFFER_EXTRA / SECBUFFER_MISSING, ISC_REQ_ALLOCATE_MEMORY, ISC_RET flags =
+  the request as SChannel answers - curl compares them), EncryptMessage/DecryptMessage (one record per call, in place),
+  QueryContextAttributes (STREAM_SIZES, CONNECTION_INFO, CIPHER_INFO, KEY_INFO, REMOTE_CERT_CONTEXT with the chain in
+  its store, APPLICATION_PROTOCOL, ISSUER_LIST_EX, SIZES, PACKAGE_INFO), ApplyControlToken(SCHANNEL_SHUTDOWN) ->
+  close_notify, FreeContextBuffer (buffers tagged 'KXSB'), InitSecurityInterfaceA/W tables. TLS by mbedTLS 3.6.8 LTS
+  (Apache-2.0, `third_party/mbedtls`, config `schannel/kexschan_config.h`: client only, TLS 1.2 + 1.3, ECDHE/DHE/RSA,
+  AES-GCM/CCM/CBC, ChaCha20-Poly1305, no SSE/AES-NI). Entropy CryptGenRandom; gmtime/time/vsnprintf_s glue for 98's
+  MSVCRT. Only whole TLS records reach mbedTLS, so SEC_E_INCOMPLETE_MESSAGE never leaves half a record inside it.
+- **Certificates**: the chain is verified against the ROOT store read through CRYPT32 (KEXSETUP's Mozilla roots),
+  host name checked; SChannel's errors (SEC_E_UNTRUSTED_ROOT, _CERT_EXPIRED, _WRONG_PRINCIPAL, _CERT_WRONG_USAGE);
+  SCH_CRED_MANUAL_CRED_VALIDATION / ISC_REQ_MANUAL_CRED_VALIDATION leave it to the caller; SCH_CRED_NO_SERVERNAME_CHECK.
+  The ROOT list is re-read when the store's count changes (an old list is never freed: contexts may point at it).
+- **Revocation** (`schannel/revoke.c`; SCH_CRED_REVOCATION_CHECK_END_CERT/_CHAIN/_CHAIN_EXCLUDE_ROOT, libcurl's
+  default): OCSP (POST, SHA-1 CertID; response signed by the issuer or a delegated OCSP-signing certificate it issued;
+  serial, thisUpdate/nextUpdate checked) else the CRL of the CRL distribution point (own DER reader: mbedTLS refuses
+  every CRL with a critical extension, and Let's Encrypt / Google partitioned CRLs mark the Issuing Distribution Point
+  critical; the IDP URL and user/CA scope are honoured; signature by the issuer, nextUpdate). Cached per process.
+  CRYPT_E_REVOKED / CRYPT_E_REVOCATION_OFFLINE / CRYPT_E_NO_REVOCATION_CHECK, the last two ignorable with
+  SCH_CRED_IGNORE_REVOCATION_OFFLINE / SCH_CRED_IGNORE_NO_REVOCATION_CHECK. Trust anchors are not revocation-checked.
+- **Routing** (`sspi_ext.c`): kexnt publishes the SSPI names under SECUR32, SECURITY and SSPICLI (new stub DLLs
+  security.dll/sspicli.dll so .NET's `security.dll` P/Invokes load). TLS package names and handles with dwUpper 'KXSL'
+  go to KEXSCHAN (loaded from SYSTEM by full path); everything else to Windows 98's SECUR32 (ANSI; EncryptMessage ->
+  SealMessage). Windows 98 programs keep Windows 98's SChannel (gate): proven with TLSPROBE built as subsystem 4.0 ->
+  InitSecurityInterfaceA = SECUR32's own table.
+- **WinHTTP** (`winhttp/winhttp.c`, replaces the stub that failed every call; installed from STUBS): sessions /
+  connections / requests, sync and async (worker thread per request, status callbacks in WinHTTP's order), keep-alive
+  pool per session, chunked / Content-Length / until-close bodies, redirects (policy + limit, 303/POST->GET), cookies,
+  Basic auth, IE manual proxy for DEFAULT_PROXY/AUTOMATIC_PROXY, named proxies, CONNECT tunnels, bypass lists,
+  SECURE_FAILURE flags and SECURITY_FLAG_IGNORE_* (KexSchanVerifyResult), CrackUrl/CreateUrl/time functions.
+  WPAD/PAC answered as "not found"; no NTLM/Negotiate/Digest, HTTP/2, WebSockets, decompression, client certificates.
+- **select() after WSAEventSelect** (`sock_ext.c`; probes/evsel.c): Windows 98's select() never again reports a socket
+  writable (readable) once WSAEnumNetworkEvents reported FD_WRITE/FD_CONNECT (FD_READ) - connect done, FIONREAD 301,
+  peer closed: select() still 0. libcurl does that round and then asks select() whether the connect finished: Mojang's
+  Minecraft.exe (libcurl 7.71.1) connected and waited forever. For sockets that went through WSAEventSelect,
+  select()/WSAPoll now also look at FIONREAD / recv(MSG_PEEK) (non-blocking only) / getpeername / SO_ERROR. Events stay
+  98's (fresh data after a drain is signaled: mode 7, 12 MB in 1.2 s). New WS2_32 ordinal routes select (18),
+  closesocket (3), ioctlsocket (10) - Microsoft-built programs import WS2_32 by number.
+- **CertGetCertificateChain** (`sspi_ext.c`): Windows 98's chain engine builds a current server chain but marks every
+  element CERT_TRUST_IS_NOT_SIGNATURE_VALID (no ECDSA, no SHA-256), so .NET's SslStream refused every site. For modern
+  programs such elements are verified again by KEXSCHAN (KexSchanCheckSignature) against the next element's key (a root
+  against itself); the flag is cleared only when the signature verifies. Everything else the engine found stays.
+- **InitializeCriticalSectionEx** refused flag bits outside the documented five; NT refuses only reserved top-byte bits.
+  libcurl 8 passes 1 -> lock never initialised -> KernelEx's critical-section check faulted (curl 8.24 crashed).
+Results: TLSPROBE (TLS 1.3 + ALPN h2: Google, GitHub, Microsoft, Cloudflare, Mojang, Wikipedia, NuGet; TLS 1.2 only;
+badssl expired/self-signed/untrusted/wrong-host = SChannel codes; 7-byte feeding; ANSI); WHTTP sync + async (chunked,
+281 KB, http->https, 3 redirects, keep-alive, POST, cookies, Basic, proxy CONNECT/absolute URI/bypass, SECURE_FAILURE
+0x8/0x20, ignore flags); curl 8.24.0 (Schannel only, llvm-mingw UCRT) default revocation mode on 7 sites, revoked.badssl
+= CRYPT_E_REVOKED; Mojang Minecraft.exe downloads jre-x86 + launcher.jar (197 files, 8 TLS connections, 72 s) and
+Minecraft Launcher 1.6.93 (Java) opens. .NET 4.8 (run2, offline installer on this build) tls48.cs 12/12:
+HttpWebRequest, WebClient, SslStream TLS 1.2 and 1.3, redirects, expired/wrong-host refused, accepting callback; .NET 4
+suites CORE20/NET35/NET40/SOCKIOCP/WCF/WINFORMS/WPF/XPS unchanged (all pass). kextest 853/0 (849 + the new
+security.dll/sspicli.dll stub checks). Windows 98 programs: TLSPROBE built as subsystem 4.0 gets SECUR32's own table.
+
 ## Build 185 - TerminateProcess(self) while the process is already exiting
 
 - Windows 98 answers TerminateProcess(self) and ExitThread with an access violation once the process is inside

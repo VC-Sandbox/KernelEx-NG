@@ -2455,7 +2455,7 @@ SetDllDirectoryW KERNEL32
 GetDllDirectoryA KERNEL32
 GetDllDirectoryW KERNEL32
 
-# ---- SSPI router (sspi_ext.c, build 184): TLS package -> KEXSCHAN.DLL, rest -> Windows 98 SECUR32 ----
+# ---- SSPI router (sspi_ext.c, build 186): TLS package -> KEXSCHAN.DLL, rest -> Windows 98 SECUR32 ----
 AcquireCredentialsHandleW SECUR32,SECURITY,SSPICLI
 AcquireCredentialsHandleA SECUR32,SECURITY,SSPICLI
 FreeCredentialsHandle SECUR32,SECURITY,SSPICLI
