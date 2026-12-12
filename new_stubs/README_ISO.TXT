@@ -57,12 +57,16 @@ Explorer crash diagnosis (EXPLDBG) - independent of KernelEx-NG
   c) The log is appended after each crash. Run EXPLDBG.BAT again after each Windows start.
 
 Build history (most recent first)
+  Build 188 (2026-12-12): Chromium's component updater works. Chromium reads a part of the Windows NT thread block
+    that Windows 98 does not have when it checks how a thread uses COM; the browser then stopped about 80-100 seconds
+    after start (also while a video played) unless it was started with --disable-component-update. KernelEx now
+    answers that check itself, the way Windows NT would, without changing the browser's code. The first start of a new
+    Chrome version looks the check up in the background (about a minute); later starts use what was found.
   Build 187 (2026-12-12): more Chromium fixes. A browser or tab process that hung while closing (it stayed in
     memory, could not be ended and kept Windows from shutting down) now ends. The browser no longer dies now and then
     with "Not enough storage" while it opens a connection to one of its own processes. Chromium's component updater
     cannot work on Windows 98 (it reads a part of the Windows NT thread block that Windows 98 does not have, and stops
-    the browser about 80 seconds after start): keep --disable-component-update, or use
-    --component-updater=disable-background-downloads to keep component updates.
+    the browser about 80 seconds after start): fixed in build 188.
   Build 186 (2026-12-12): modern HTTPS for programs written for Windows 7-11. KEXSCHAN.DLL is a TLS 1.2 / 1.3
     security package with the interface of Windows' SChannel (made with the open-source Mbed TLS); programs that use
     Windows' own TLS (SSPI: WinHTTP, .NET's HttpWebRequest/SslStream, curl's schannel version, ...) now reach today's

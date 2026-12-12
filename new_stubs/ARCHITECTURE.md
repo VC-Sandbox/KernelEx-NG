@@ -467,6 +467,27 @@ fmap.cs, d3dnet.cs + d3dp.c (Direct3D 9 from .NET vs a Windows 98 program).
 Results: WPFSTEP 13/14, WPF 4/5 (window with animation/binding, XAML, layout, fonts), XPS 3/4, CORE20 25/25, WCF 6/6.
 Open: WindowsCodecs (WIC) for RenderTargetBitmap/encoders; LocalPrintServer "parameter is incorrect"; WF.
 
+## Build 188 - Chromium's COM apartment check answered by kexnt (component updater)
+
+- base::win::GetComApartmentTypeForThread (base/win/com_init_util.cc) reads NT's TEB->ReservedForOle itself
+  (CHROME.DLL+ad55bd0: mov eax,fs:[18h]; mov eax,[eax+0F80h]; ...; mov ecx,[eax+0Ch]). On 98 TIB+0F80h is other
+  kernel-heap memory (probes/teb0f80.c), so the component updater's CheckIsMta (delivery optimization / BITS downloaders)
+  failed its CHECK or faulted reading [garbage+0Ch]: the browser died ~80-100 s after start without
+  --disable-component-update (the user's "crash on YouTube" was this, at CHROME.DLL+ad55be3 reading 00000010).
+- tebole_ext.c (approved by the project owner): no program code is written. Modules of 32 MB or more that load through
+  kexnt's LoadLibrary are looked up in HKLM\Software\KernelEx\KexNG\TebOle ("<TimeDateStamp>_<SizeOfImage>" =
+  REG_BINARY RVAs, 0 = none); on a miss a below-normal thread reads the module FILE once for the byte pattern
+  (chrome.dll 285 MB: 58 s in VM 98d) and stores the result. With a site: DR3 = the function, execute breakpoint, in
+  every thread (existing ones once by a helper thread: suspend, Get/SetThreadContext, resume; new ones in
+  kex_CreateThread, created suspended and armed before they run). The vectored handler answers with kex_com_apartment
+  (kex_CoGetApartmentType: STA/MAINSTA 1, explicit MTA 2, implicit MTA or no COM 0 - NT's NULL OleTlsData) and returns
+  to the caller. The bytes at a cached RVA are compared before use.
+- Why not a code patch: Windows 98's VirtualProtect blue-screened on chrome.dll's .text (fatal exception 0D,
+  KERNEL32+13DB), and kex_bigsec_protect's VMM page bits do not make module pages writable.
+- KexNG\TebOleRedirect=0 turns it off. A/B (Chromium 159, no --disable-component-update): on = 6 min, no crash, check
+  answered MTA (caller CHROME.DLL+97585e7), components installed; off = CHECK at ~90 s. Recorded-flag run 10 min with
+  the breakpoint in 32 processes: no crash; kextest 853/0. Conflicts: a debugger or the HwBreak diagnostic using DR3.
+
 ## Build 187 - Processes that hang while exiting; pipe ends with error 8; Chromium's component updater
 
 - SRW lock wanted by the last thread of an exiting process (sync_ext.c srw_exiting_alone): Windows 98's ExitProcess
@@ -484,7 +505,7 @@ Open: WindowsCodecs (WIC) for RenderTargetBitmap/encoders; LocalPrintServer "par
   thread databases keep 40h, every other type needs the 4-byte header. KexNG\K32ObjCheck40=1 = old.
   probes/pipeev.c (4000 pipes while the kernel heap grows): 248 failures old, 0 new. pipe_ext.c failure notes now give
   the CreateEvent error and why the lookup failed.
-- Not fixable in kexnt: Chromium's component updater (without --disable-component-update) dies ~80 s after start at
+- (Answered in build 188, see there.) Chromium's component updater (without --disable-component-update) dies ~80 s after start at
   delivery_optimization_downloader_win.cc:489 CHECK GetComApartmentTypeForThread() == MTA. base/win/com_init_util.cc
   reads NT's TEB->ReservedForOle directly (CHROME.DLL+ad55bd3: mov eax,fs:[18h]; mov eax,[eax+0F80h]); on 98 TIB+0F80h
   is other kernel-heap memory (probes/teb0f80.c: 0, stray pointers, uncommitted pages; never changed by COM). No API
