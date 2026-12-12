@@ -304,6 +304,8 @@ BOOL kex_sock_axresult(LPWSAOVERLAPPED ov, LPDWORD n, BOOL *ok)
     return TRUE;
 }
 
+static void evs_nb(SOCKET real, LONG nb);   /* select() after WSAEventSelect, below */
+static void evs_forget(SOCKET real);
 /* ---------------------------------------------------------------- the socket calls .NET makes */
 #define FWD(name, T) static T f; if (!f) f = (T)wsf(name); if (!f) { wsset(WSANOTINITIALISED); return SOCKET_ERROR; }
 typedef SOCKET (WSAAPI *T_ACC2)(SOCKET, struct sockaddr *, int *);
@@ -317,6 +319,7 @@ int KEXAPI kex_closesocket(SOCKET s)
 {
     FWD("closesocket", T_CLS)
     {   SOCKET real = map_take(s); int r;
+        evs_forget(s); if (real) evs_forget(real);
         if (clr()) kex_iocp_close((HANDLE)s);
         if (!real) return f(s);
         r = f(real); f(s);                               /* the accepted connection, then the program's placeholder */
@@ -338,7 +341,13 @@ int KEXAPI kex_setsockopt(SOCKET s, int lv, int nm, const char *v, int l)
     return f(kex_sock_real(s), lv, nm, v, l);
 }
 typedef int (WSAAPI *T_IOC)(SOCKET, long, u_long *);
-int KEXAPI kex_ioctlsocket(SOCKET s, long c, u_long *a) { FWD("ioctlsocket", T_IOC) return f(kex_sock_real(s), c, a); }
+int KEXAPI kex_ioctlsocket(SOCKET s, long c, u_long *a)
+{
+    FWD("ioctlsocket", T_IOC)
+    {   SOCKET real = kex_sock_real(s); int r = f(real, c, a);
+        if (!r && c == (long)FIONBIO && a) evs_nb(real, *a != 0);   /* select() after WSAEventSelect: peek only if non-blocking */
+        return r; }
+}
 typedef int (WSAAPI *T_RCV)(SOCKET, char *, int, int);
 int KEXAPI kex_recv(SOCKET s, char *b, int n, int fl) { FWD("recv", T_RCV) return f(kex_sock_real(s), b, n, fl); }
 typedef int (WSAAPI *T_SND)(SOCKET, const char *, int, int);
@@ -388,16 +397,141 @@ BOOL KEXAPI kex_TransmitFile(SOCKET s, HANDLE fh, DWORD n, DWORD per, LPOVERLAPP
 /* select: the sets hold the program's SOCKET values; Windows gets the real ones and the answer is mapped back */
 static void fs_in(fd_set *d, const fd_set *s) { u_int i; d->fd_count = s->fd_count; for (i = 0; i < s->fd_count && i < FD_SETSIZE; i++) d->fd_array[i] = kex_sock_real(s->fd_array[i]); }
 static void fs_out(fd_set *d, const fd_set *s) { u_int i; d->fd_count = s->fd_count; for (i = 0; i < s->fd_count && i < FD_SETSIZE; i++) d->fd_array[i] = user_of(s->fd_array[i]); }
-int KEXAPI kex_select(int nfds, fd_set *rd, fd_set *wr, fd_set *ex, const struct timeval *tv)
+/* ---------------------------------------------------------------- select() after WSAEventSelect (build 184)
+ * Windows 98 shares one readiness record between WSAEventSelect and select(): once WSAEnumNetworkEvents has reported
+ * FD_WRITE/FD_CONNECT (or FD_READ), select() never again reports that socket writable (readable), although the
+ * connection is up (data is waiting, the peer has closed). probes/evsel.c: connect -> curl's round (WSAEventSelect
+ * FD_WRITE|FD_CONNECT|FD_CLOSE, wait, WSAEnumNetworkEvents, WSAEventSelect(s, ev, 0)) -> select() 0 for 6 s while
+ * select() alone reports it writable at once; after FD_READ, select() 0 with FIONREAD 301; after the peer closed,
+ * select() 0 with recv(MSG_PEEK) 0. NT's select() reports the socket's real state. libcurl does exactly that round
+ * and then asks select() whether the connect finished, so Mojang's Minecraft.exe (libcurl 7.71.1) connected and then
+ * waited forever without sending its ClientHello. The events themselves keep working (fresh data after a drain is
+ * signaled: probes/evsel.c mode 7, 12 MB in 1.2 s, no timeouts).
+ * So for a socket that has been through WSAEventSelect, select()/WSAPoll also look at its state directly: readable =
+ * data waiting (FIONREAD) or the peer closed/reset it (recv MSG_PEEK, only while the socket is non-blocking, which
+ * WSAEventSelect makes it); writable = connected (getpeername) or a datagram socket; exception = the connect failed
+ * (SO_ERROR). Other sockets and Windows 98 programs (gate) see Windows 98's select() unchanged. */
+#define NEVS 256
+static struct { SOCKET s; LONG nb; } g_evs[NEVS];
+static volatile LONG g_nevs, g_evslk;
+static int evs_find(SOCKET s) { int i; for (i = 0; i < NEVS; i++) if (g_evs[i].s == s) return i; return -1; }
+void kex_evsel_note(SOCKET real, long mask)
 {
-    static T_SEL f; fd_set r2, w2, e2; int r;
+    int i;
+    if (!mask || real == INVALID_SOCKET) return;
+    kex_spin_acquire(&g_evslk);
+    if ((i = evs_find(real)) < 0 && (i = evs_find(0)) >= 0) { g_evs[i].s = real; InterlockedIncrement((LONG *)&g_nevs); }
+    if (i >= 0) g_evs[i].nb = 1;                        /* WSAEventSelect makes the socket non-blocking */
+    InterlockedExchange((LONG *)&g_evslk, 0);
+}
+static void evs_nb(SOCKET real, LONG nb)
+{
+    int i;
+    if (!g_nevs) return;
+    kex_spin_acquire(&g_evslk);
+    if ((i = evs_find(real)) >= 0) g_evs[i].nb = nb;
+    InterlockedExchange((LONG *)&g_evslk, 0);
+}
+static void evs_forget(SOCKET real)
+{
+    int i;
+    if (!g_nevs) return;
+    kex_spin_acquire(&g_evslk);
+    if ((i = evs_find(real)) >= 0) { g_evs[i].s = 0; g_evs[i].nb = 0; InterlockedDecrement((LONG *)&g_nevs); }
+    InterlockedExchange((LONG *)&g_evslk, 0);
+}
+static int evs_state(SOCKET s, LONG *nb)
+{
+    int i, r = 0;
+    if (!g_nevs) return 0;
+    kex_spin_acquire(&g_evslk);
+    if ((i = evs_find(s)) >= 0) { r = 1; *nb = g_evs[i].nb; }
+    InterlockedExchange((LONG *)&g_evslk, 0);
+    return r;
+}
+static int fs_has(const fd_set *f, SOCKET s) { u_int i; if (f) for (i = 0; i < f->fd_count; i++) if (f->fd_array[i] == s) return 1; return 0; }
+static void fs_add(fd_set *f, SOCKET s) { if (f && !fs_has(f, s) && f->fd_count < FD_SETSIZE) f->fd_array[f->fd_count++] = s; }
+typedef int (WSAAPI *T_IOC2)(SOCKET, long, u_long *);
+typedef int (WSAAPI *T_RCV2)(SOCKET, char *, int, int);
+typedef int (WSAAPI *T_GSO2)(SOCKET, int, int, char *, int *);
+typedef int (WSAAPI *T_PEER2)(SOCKET, struct sockaddr *, int *);
+/* what NT's select() would say about a socket that went through WSAEventSelect: 1 readable, 2 writable, 4 exception */
+static int evs_ready(SOCKET s, int want)
+{
+    static T_IOC2 ioc; static T_RCV2 rcv; static T_GSO2 gso; static T_PEER2 peer;
+    LONG nb = 0; int r = 0, e = wserr();
+    struct sockaddr_in pa; int pl = sizeof(pa), connected;
+    if (!evs_state(s, &nb)) return 0;
+    if (!ioc) { ioc = (T_IOC2)wsf("ioctlsocket"); rcv = (T_RCV2)wsf("recv"); gso = (T_GSO2)wsf("getsockopt"); peer = (T_PEER2)wsf("getpeername"); }
+    if (!ioc || !rcv || !gso || !peer) return 0;
+    connected = peer(s, (struct sockaddr *)&pa, &pl) == 0;
+    if (want & 1) {
+        u_long av = 0;
+        if (ioc(s, FIONREAD, &av) == 0 && av > 0) r |= 1;
+        else if (connected && nb) {
+            char c; int k = rcv(s, &c, 1, MSG_PEEK);
+            if (k == 0 || (k < 0 && wserr() != WSAEWOULDBLOCK && wserr() != WSAENOTCONN)) r |= 1;   /* closed / reset */
+        }
+    }
+    if (want & 2) {
+        int t = 0, tl = sizeof(t);
+        if (connected) r |= 2;
+        else if (gso(s, SOL_SOCKET, SO_TYPE, (char *)&t, &tl) == 0 && t == SOCK_DGRAM) r |= 2;
+    }
+    if ((want & 4) && !connected) {
+        int so = 0, sl = sizeof(so);
+        if (gso(s, SOL_SOCKET, SO_ERROR, (char *)&so, &sl) == 0 && so) r |= 4;
+    }
+    wsset(e);
+    return r;
+}
+static int any_evs(const fd_set *a, const fd_set *b, const fd_set *c)
+{
+    u_int i; LONG nb;
+    const fd_set *f[3]; int k;
+    if (!g_nevs) return 0;
+    f[0] = a; f[1] = b; f[2] = c;
+    for (k = 0; k < 3; k++) if (f[k]) for (i = 0; i < f[k]->fd_count; i++) if (evs_state(f[k]->fd_array[i], &nb)) return 1;
+    return 0;
+}
+/* select() on Windows' own SOCKET values, with the WSAEventSelect correction above (also used by WSAPoll, ws_ext.c) */
+int kex_select_real(fd_set *rd, fd_set *wr, fd_set *ex, const struct timeval *tv)
+{
+    static T_SEL f; fd_set *o; DWORD t0 = GetTickCount(), lim = INFINITE; int first = 1;
     if (!f) f = (T_SEL)wsf("select");
     if (!f) { wsset(WSANOTINITIALISED); return SOCKET_ERROR; }
-    if (!g_nmap) return f(nfds, rd, wr, ex, tv);
+    if (!any_evs(rd, wr, ex)) return f(0, rd, wr, ex, tv);
+    if (tv) lim = (DWORD)tv->tv_sec * 1000 + (DWORD)tv->tv_usec / 1000;
+    if (!(o = (fd_set *)HeapAlloc(GetProcessHeap(), 0, 3 * sizeof(fd_set)))) return f(0, rd, wr, ex, tv);
+    if (rd) o[0] = *rd;
+    if (wr) o[1] = *wr;
+    if (ex) o[2] = *ex;
+    for (;;) {
+        DWORD el = GetTickCount() - t0, slice = first ? 0 : (lim == INFINITE || lim - el > 20 ? 20 : lim - el);
+        struct timeval st; int r, n = 0; u_int i;
+        st.tv_sec = 0; st.tv_usec = slice * 1000;
+        if (rd) *rd = o[0];
+        if (wr) *wr = o[1];
+        if (ex) *ex = o[2];
+        r = f(0, rd, wr, ex, &st);
+        if (r < 0) { HeapFree(GetProcessHeap(), 0, o); return r; }
+        for (i = 0; rd && i < o[0].fd_count; i++) if (evs_ready(o[0].fd_array[i], 1)) fs_add(rd, o[0].fd_array[i]);
+        for (i = 0; wr && i < o[1].fd_count; i++) if (evs_ready(o[1].fd_array[i], 2)) fs_add(wr, o[1].fd_array[i]);
+        for (i = 0; ex && i < o[2].fd_count; i++) if (evs_ready(o[2].fd_array[i], 4)) fs_add(ex, o[2].fd_array[i]);
+        n = (rd ? (int)rd->fd_count : 0) + (wr ? (int)wr->fd_count : 0) + (ex ? (int)ex->fd_count : 0);
+        first = 0;
+        if (n > 0 || (lim != INFINITE && GetTickCount() - t0 >= lim)) { HeapFree(GetProcessHeap(), 0, o); return n; }
+    }
+}
+int KEXAPI kex_select(int nfds, fd_set *rd, fd_set *wr, fd_set *ex, const struct timeval *tv)
+{
+    fd_set r2, w2, e2; int r;
+    if (!g_nmap) return kex_select_real(rd, wr, ex, tv);
     if (rd) fs_in(&r2, rd);
     if (wr) fs_in(&w2, wr);
     if (ex) fs_in(&e2, ex);
-    r = f(nfds, rd ? &r2 : NULL, wr ? &w2 : NULL, ex ? &e2 : NULL, tv);
+    r = kex_select_real(rd ? &r2 : NULL, wr ? &w2 : NULL, ex ? &e2 : NULL, tv);
     if (r >= 0) { if (rd) fs_out(rd, &r2); if (wr) fs_out(wr, &w2); if (ex) fs_out(ex, &e2); }
+    (void)nfds;
     return r;
 }

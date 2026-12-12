@@ -597,12 +597,15 @@ BOOL KEXAPI kex_WSAGetOverlappedResult(SOCKET s, LPWSAOVERLAPPED ov, LPDWORD n, 
     if (!r) WS_SETERR(e);
     return r;
 }
+void kex_evsel_note(SOCKET real, long mask);   /* sock_ext.c */
+int kex_select_real(fd_set *rd, fd_set *wr, fd_set *ex, const struct timeval *tv);
 int KEXAPI kex_WSAEventSelect(SOCKET s, HANDLE ev, long mask)
 {
     static T_WES f; static volatile LONG c; int on, r, e; DWORD t0 = GetTickCount();
     if (!f) f = (T_WES)ws("WSAEventSelect");
     on = ws_t_enter(&c, "WSAEventSelect", (DWORD)s, (DWORD)(ULONG_PTR)ev, (DWORD)mask, 0); t0 = GetTickCount();
     r = f(kex_sock_real(s), ev, mask); e = r ? WS_ERR() : 0;
+    if (!r) kex_evsel_note(kex_sock_real(s), mask);          /* select() after WSAEventSelect (sock_ext.c, build 184) */
     ws_t_leave(on, "WSAEventSelect", (DWORD)r, (DWORD)e, t0, 0);
     if (r) WS_SETERR(e);
     return r;
@@ -821,7 +824,7 @@ int KEXAPI kex_WSAPoll(WSAPOLLFD_K *fds, ULONG n, INT timeout)
         ex->fd_array[ex->fd_count++] = s;
     }
     if (timeout >= 0) { tv.tv_sec = timeout / 1000; tv.tv_usec = (timeout % 1000) * 1000; }
-    r = sel(0, rd->fd_count ? rd : NULL, wr->fd_count ? wr : NULL, ex, timeout >= 0 ? &tv : NULL);
+    r = kex_select_real(rd->fd_count ? rd : NULL, wr->fd_count ? wr : NULL, ex, timeout >= 0 ? &tv : NULL);   /* build 184 */
     if (r == SOCKET_ERROR) { HeapFree(GetProcessHeap(), 0, rd); return SOCKET_ERROR; }
     for (i = 0; i < n; i++) {
         SOCKET s = kex_sock_real(fds[i].fd); u_int j;
