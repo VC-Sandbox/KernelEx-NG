@@ -1368,12 +1368,15 @@ static void apisets_remove(void)
     while (fgets(name, sizeof(name), l)) {
         char *nl = strpbrk(name, "\r\n");
         if (nl) *nl = 0;
-        if (!strnicmp(name, "stub:", 5)) memmove(name, name + 5, strlen(name + 5) + 1);   /* our stub DLLs */
+        int ours = 0;
+        if (!strnicmp(name, "stub:", 5)) { memmove(name, name + 5, strlen(name + 5) + 1); ours = 1; }  /* our stub DLLs */
         else if (!strnicmp(name, "w10:", 4)) { memmove(name, name + 4, strlen(name + 4) + 1);  /* Windows 10 drop-ins we copied */
             if (!stricmp(name, "DWrite.dll")) apiset_known(name, FALSE); }                     /* build 131 */
         else if (strnicmp(name, "api-ms-win-", 11) && strnicmp(name, "ext-ms-win-", 11)) continue;  /* never delete anything else */
         else apiset_known(name, FALSE);                                                       /* build 126 */
         join(path, g_sysdir, name);
+        /* build 188: a Microsoft DLL the user put over one of ours (the GDI+ redistributable's gdiplus.dll) stays */
+        if (ours && is_microsoft_dll(path)) { LOG("  kept     %s (Microsoft's own, not ours)\n", path); continue; }
         make_writable(path);
         if (DeleteFileA(path)) n++;
         else if (GetFileAttributesA(path) != 0xFFFFFFFF) {

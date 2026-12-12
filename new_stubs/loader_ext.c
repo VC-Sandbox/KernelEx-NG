@@ -164,7 +164,8 @@ static void note_runtime_load(const char *name, DWORD flags)
     kex_crashlog_arm(); kex_veh_ensure();
     kex_crashnote("CLR: runtime loaded by a native host - handled as a .NET process from now on (flags, -, -, -)", flags, 0, 0, 0);
 }
-/* build 153: Microsoft's GDI+ when one is installed. KEXSETUP puts a small GDI+ of ours (stubs/gdiplus.c: PNG/BMP for
+/* build 153: Microsoft's GDI+ when one is installed. KEXSETUP puts a GDI+ of ours (build 188: Wine's, third_party/wine-gdiplus;
+ * before: stubs/gdiplus.c, PNG/BMP only, for
  * WiX Burn's setup UI) into SYSTEM where Windows 98 has none. The .NET 2.0 part of the .NET 3.5 SP1 setup installs
  * Microsoft's own GDI+ only into its Framework folder (v2.0.50727\gdiplus.dll) and .NET 2.0 loads it from there, but
  * .NET 4.x's System.Drawing loads "gdiplus.dll" from the system path - our small one: WinForms on 4.0/4.8 failed
@@ -196,7 +197,7 @@ static LPCSTR gdiplus_pick(LPCSTR name, char *out)
     lstrcpyA(out, dir); lstrcatA(out, "\\Microsoft.NET\\Framework\\v2.0.50727\\gdiplus.dll");
     if (GetFileAttributesA(out) == INVALID_FILE_ATTRIBUTES || file_has_marker(out, ".buildid")) return name;
     {   static LONG once; void kex_crashnote(const char *what, DWORD a, DWORD b, DWORD c, DWORD d);
-        if (!InterlockedExchange(&once, 1)) kex_crashnote("gdiplus.dll: Microsoft's GDI+ from the .NET 2.0 folder instead of KernelEx-NG's small one (-, -, -, -)", 0, 0, 0, 0); }
+        if (!InterlockedExchange(&once, 1)) kex_crashnote("gdiplus.dll: Microsoft's GDI+ from the .NET 2.0 folder instead of KernelEx-NG's own (-, -, -, -)", 0, 0, 0, 0); }
     return out;
 }
 

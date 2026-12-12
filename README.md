@@ -36,6 +36,10 @@ Windows 10 API level. It plugs into KernelEx as an extra *API library* (`kexnt.d
 - **Modern TLS for modern programs**: `KEXSCHAN.DLL`, a TLS 1.2/1.3 security package with SChannel's interface (Mbed TLS
   inside), used by programs that call Windows' SSPI (.NET, curl's schannel build, WinHTTP); and a real `winhttp.dll`.
   Windows 98 programs keep Windows 98's own SChannel.
+- **GDI+** (`gdiplus.dll`): Wine's GDI+ (LGPL, `new_stubs/third_party/wine-gdiplus`), installed where Windows has
+  none. Microsoft's own GDI+ is the reference and the better choice where available: install Microsoft's GDI+
+  redistributable for Windows 98 (or copy `gdiplus.dll` from Windows XP to `C:\WINDOWS\SYSTEM`). KEXSETUP never
+  replaces it and its uninstall never deletes it. Without Microsoft's Windows Imaging Component only PNG and BMP load.
 - **Stub DLLs** for Windows libraries that do not exist on 98 (`dwmapi`, `bcrypt`, `avrt`, ...). Each
   does the safe, documented "not available" thing, or a small real implementation.
 - **Version profiles** (Windows 7 … Windows 11 / Server 2025) that you choose per program on the KernelEx tab.
