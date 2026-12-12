@@ -40,13 +40,13 @@ export APISET_TABLES
 APISETS := $(shell awk '!/^\#/ && NF==3 {print $$1}' $(APISET_TABLES) | sort -u)
 APISET_DLLS := $(addprefix $(B)/,$(addsuffix .dll,$(APISETS)))
 
-KEXNT_SRCS := kexnt.c chrome_ext.c ntreg_ext.c shm_ext.c sec_ext.c crashlog_ext.c pipe_ext.c sysdll_ext.c ntdll_ext.c kernel32_ext.c sync_ext.c fls_ext.c sysinfo_ext.c locale_ext.c peb_ext.c veh_ext.c loader_ext.c tls_ext.c reloc_ext.c mem_ext.c lockfile_ext.c dirhandle_ext.c ws_ext.c font_ext.c gdiguard_ext.c guard_gen.c prof_ext.c w10_ext.c msvcrt_ext.c proctime_ext.c nttoken_ext.c filever_ext.c secsid_ext.c stubfix_ext.c procspawn_ext.c knowndll_ext.c iocp_ext.c spi_ext.c dpapi_ext.c fview_ext.c wait_ext.c layered_ext.c hang_ext.c fpath_ext.c realos_ext.c filedlg_ext.c memstat_ext.c yield_ext.c res_ext.c gate_ext.c job_ext.c laa_ext.c installer_ext.c msicompat_ext.c fmtmsg_ext.c uini_ext.c actctx_ext.c net_ext.c inet_ext.c ntldr_ext.c manifest_ext.c ntcrt_ext.c tpwork_ext.c gecko115_ext.c ntfacade_ext.c pid_ext.c assoc_ext.c taskdlg_ext.c fwdload_pic.c imgsec_ext.c ntcs_ext.c lsa_ext.c setupapi_ext.c env_ext.c climg_ext.c slip_ext.c sock_ext.c spool_ext.c rpc_ext.c nt61_ext.c bigheap_ext.c ver98_ext.c authsha2_ext.c sharedel_ext.c svc_ext.c cryptstr_ext.c link_ext.c ntupd_ext.c wintrust_ext.c ntproc_ext.c hwbp_ext.c kexnt_crt.c
+KEXNT_SRCS := kexnt.c chrome_ext.c ntreg_ext.c shm_ext.c sec_ext.c crashlog_ext.c pipe_ext.c sysdll_ext.c ntdll_ext.c kernel32_ext.c sync_ext.c fls_ext.c sysinfo_ext.c locale_ext.c peb_ext.c veh_ext.c loader_ext.c tls_ext.c reloc_ext.c mem_ext.c lockfile_ext.c dirhandle_ext.c ws_ext.c font_ext.c gdiguard_ext.c guard_gen.c prof_ext.c w10_ext.c msvcrt_ext.c proctime_ext.c nttoken_ext.c filever_ext.c secsid_ext.c stubfix_ext.c procspawn_ext.c knowndll_ext.c iocp_ext.c spi_ext.c dpapi_ext.c fview_ext.c wait_ext.c layered_ext.c hang_ext.c fpath_ext.c realos_ext.c filedlg_ext.c memstat_ext.c yield_ext.c res_ext.c gate_ext.c sspi_ext.c job_ext.c laa_ext.c installer_ext.c msicompat_ext.c fmtmsg_ext.c uini_ext.c actctx_ext.c net_ext.c inet_ext.c ntldr_ext.c manifest_ext.c ntcrt_ext.c tpwork_ext.c gecko115_ext.c ntfacade_ext.c pid_ext.c assoc_ext.c taskdlg_ext.c fwdload_pic.c imgsec_ext.c ntcs_ext.c lsa_ext.c setupapi_ext.c env_ext.c climg_ext.c slip_ext.c sock_ext.c spool_ext.c rpc_ext.c nt61_ext.c bigheap_ext.c ver98_ext.c authsha2_ext.c sharedel_ext.c svc_ext.c cryptstr_ext.c link_ext.c ntupd_ext.c wintrust_ext.c ntproc_ext.c hwbp_ext.c kexnt_crt.c
 KEXNT_OBJS := $(addprefix $(B)/,$(KEXNT_SRCS:.c=.o))
 HDRS := $(wildcard *.h)
 # Win98 SE reference DLLs (extracted from the CD CABs) used by "make verify".
 WIN98_DLLS ?= $(HOME)/cd98
 
-all: $(B)/kexnt.dll $(B)/kexver.dll $(APISET_DLLS) $(STUB_DLLS) $(B)/kextest.exe $(B)/vertest.exe $(B)/kexcfg.exe $(B)/kexroute.exe $(B)/kexsetup.exe $(B)/kexmsi.exe $(B)/ucrtload.exe $(B)/kexdbg.exe $(B)/keximp.exe $(B)/kxlegacy.exe $(B)/kexdump.exe $(B)/chrvar.exe $(B)/thunktst.exe $(B)/sheet.dll $(B)/psapi.dll $(B)/userenv.dll $(B)/pidgen.dll $(B)/hal.dll $(B)/uxtheme.dll $(B)/wtsapi32.dll $(B)/kextls.dll $(B)/kexnotls.dll $(B)/sqltest.exe $(B)/kexaudio.dll $(UCRTTEST)
+all: $(B)/kexnt.dll $(B)/kexver.dll $(APISET_DLLS) $(STUB_DLLS) $(B)/kextest.exe $(B)/vertest.exe $(B)/kexcfg.exe $(B)/kexroute.exe $(B)/kexsetup.exe $(B)/kexmsi.exe $(B)/ucrtload.exe $(B)/kexdbg.exe $(B)/keximp.exe $(B)/kxlegacy.exe $(B)/kexdump.exe $(B)/chrvar.exe $(B)/thunktst.exe $(B)/sheet.dll $(B)/psapi.dll $(B)/userenv.dll $(B)/pidgen.dll $(B)/hal.dll $(B)/uxtheme.dll $(B)/wtsapi32.dll $(B)/kextls.dll $(B)/kexnotls.dll $(B)/sqltest.exe $(B)/kexaudio.dll $(B)/kexschan.dll $(UCRTTEST)
 
 $(B):
 	mkdir -p $@
@@ -240,6 +240,26 @@ $(B)/kexnotls.dll: tests/kexnotls.c | $(B)
 $(B)/kexaudio.dll: audio/kexaudio.c audio/kexaudio.def | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -Wl,--image-base,0x6C000000 -o $@ audio/kexaudio.c audio/kexaudio.def -lwinmm -lole32 -luser32 $(LIBS)
 
+# KEXSCHAN.DLL (build 184): TLS 1.2/1.3 SSPI security package for modern programs (schannel/kexschan.c), TLS by
+# mbedTLS 3.6 (Apache-2.0, third_party/mbedtls, configuration schannel/kexschan_config.h: no SSE/AES-NI).
+MBED := third_party/mbedtls
+MBB  := $(B)/mbedtls
+MBED_OBJS := $(addprefix $(MBB)/,$(notdir $(patsubst %.c,%.o,$(wildcard $(MBED)/library/*.c))))
+MBED_CFLAGS := -O2 -march=i686 -mno-sse -mno-mmx -D__USE_MINGW_ANSI_STDIO=0 -std=gnu99 -fno-stack-protector \
+           -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -I$(MBED)/include -Ischannel \
+           '-DMBEDTLS_CONFIG_FILE="kexschan_config.h"'
+$(MBB):
+	mkdir -p $@
+$(MBB)/%.o: $(MBED)/library/%.c schannel/kexschan_config.h schannel/threading_alt.h | $(MBB)
+	$(CC) $(MBED_CFLAGS) -D_WIN32_WINNT=0x0501 -w -c $< -o $@
+$(MBB)/kexschan.o: schannel/kexschan.c schannel/kexschan.h schannel/kexschan_int.h schannel/kexschan_config.h | $(MBB)
+	$(CC) $(MBED_CFLAGS) -D_WIN32_WINNT=0x0A00 -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers -c $< -o $@
+$(MBB)/revoke.o: schannel/revoke.c schannel/kexschan_int.h schannel/kexschan_config.h | $(MBB)
+	$(CC) $(MBED_CFLAGS) -D_WIN32_WINNT=0x0501 -Wall -Wextra -Wno-unused-parameter -c $< -o $@
+$(B)/kexschan.dll: $(MBB)/kexschan.o $(MBB)/revoke.o $(MBED_OBJS) schannel/kexschan.def
+	$(CC) $(LDFLAGS) -Wl,--gc-sections -Wl,--image-base,0x6B000000 -o $@ $(MBB)/kexschan.o $(MBB)/revoke.o $(MBED_OBJS) \
+	  schannel/kexschan.def -lcrypt32 -lws2_32 $(LIBS)
+
 # Installs kexnt.dll into an existing KernelEx (core.ini contents=, KnownDLLs, api-ms DLLs).
 $(B)/kexsetup.exe: tests/kexsetup.c tests/msroot2001.h tests/msroot2010.h tests/msroot2011.h tests/verisigng5.h kexng_build.h | $(B)
 	$(CC) $(EXE_FLAGS) -o $@ $< -ladvapi32 -lkernel32
@@ -275,9 +295,10 @@ $(SB)/decor.txt: | $(B)
 
 $(SB)/stub_dlls.txt: stubs/stubs.txt stubs/gen_stubs.py $(SB)/decor.txt
 	python3 stubs/gen_stubs.py stubs/stubs.txt $(SB)/decor.txt $(SB)
+	echo "winhttp.dll winhttp" >> $@   # build 184: the real WinHTTP (winhttp/), installed like a stub DLL
 
 STUB_BASES := $(shell awk '{sub(/\#.*/,"")} NF==3 {print $$1}' stubs/stubs.txt | sort -u)   # comments may follow a line
-STUB_DLLS := $(addprefix $(SB)/,$(STUB_BASES))
+STUB_DLLS := $(addprefix $(SB)/,$(STUB_BASES)) $(SB)/winhttp.dll
 
 $(SB)/%: $(SB)/stub_dlls.txt stubs/stub_main.c $(wildcard stubs/*.rc) $(B)/kexnt.dll $(B)/kexnt_crt.o dll_base.py
 	b=$$(basename $* | sed 's/\.[^.]*$$//' | tr A-Z a-z); res=; \
@@ -286,6 +307,13 @@ $(SB)/%: $(SB)/stub_dlls.txt stubs/stub_main.c $(wildcard stubs/*.rc) $(B)/kexnt
 	  -Wl,--image-base,$$(python3 dll_base.py $$b $(SMALL_DLL_NAMES)) -o $@ \
 	  stubs/stub_main.c $(SB)/$$b.gen.c $$( [ -f stubs/$$b.c ] && echo stubs/$$b.c ) $(SB)/$$b.def $(B)/kexnt_crt.o $$res \
 	  $(B)/libkexnt.a -lkernel32 -ladvapi32 -lole32 -lgdi32 -luser32 $(LIBGCC)
+
+# WINHTTP.DLL (build 184): WinHTTP over Winsock + KEXSCHAN's SChannel interface (winhttp/winhttp.c). Replaces the
+# stub that failed every call; KEXSETUP installs it from STUBS like the stub DLLs (only where no winhttp.dll is, or
+# over an earlier KernelEx-NG one).
+$(SB)/winhttp.dll: winhttp/winhttp.c winhttp/winhttp.def schannel/kexschan.h | $(SB)/stub_dlls.txt
+	$(CC) $(CFLAGS) -Wno-missing-field-initializers -Wno-sign-compare -D_WIN32_WINNT=0x0A00 -c winhttp/winhttp.c -o $(SB)/winhttp.o
+	$(CC) $(LDFLAGS) -Wl,--image-base,0x6B800000 -o $@ $(SB)/winhttp.o winhttp/winhttp.def -lws2_32 $(LIBS)
 
 stubs: $(STUB_DLLS)
 .PHONY: stubs
@@ -326,7 +354,7 @@ iso: all stubs
 	# build 150: one folder per kind of file; KEXSETUP.EXE and README.TXT stay in the root
 	rm -rf $(B)/iso && mkdir -p $(B)/iso/SYSTEM $(B)/iso/APISETS $(B)/iso/STUBS $(B)/iso/TOOLS $(B)/iso/TESTS
 	cp $(B)/kexsetup.exe $(B)/iso/KEXSETUP.EXE
-	cp $(B)/kexnt.dll $(B)/kexver.dll $(B)/kexaudio.dll $(B)/kexmsi.exe $(B)/sheet.dll $(B)/psapi.dll $(B)/uxtheme.dll $(B)/wtsapi32.dll $(B)/userenv.dll $(B)/pidgen.dll $(B)/hal.dll $(B)/iso/SYSTEM/
+	cp $(B)/kexnt.dll $(B)/kexver.dll $(B)/kexaudio.dll $(B)/kexschan.dll $(B)/kexmsi.exe $(B)/sheet.dll $(B)/psapi.dll $(B)/uxtheme.dll $(B)/wtsapi32.dll $(B)/userenv.dll $(B)/pidgen.dll $(B)/hal.dll $(B)/iso/SYSTEM/
 	cp vxd_alias/kexalias.vxd $(B)/iso/SYSTEM/KEXALIAS.VXD
 	python3 -I gen_l_intl.py $(B)/iso/SYSTEM/L_INTL.NLS   # NT casing table from Unicode data (.NET 2.0-3.5 runtime)
 	cp $(APISET_DLLS) $(B)/iso/APISETS/
