@@ -23,6 +23,8 @@
 #define LOG_OFF   0x1000           /* ring buffer: header 64 bytes, then 1024 entries of 48 bytes */
 #define ENTRIES   1024
 #define ENTRY_SZ  48
+#define FLAT_OFF  (LOG_OFF + 64 + ENTRIES * ENTRY_SZ)   /* 0xD040: sticky first-200 flat ring-3 faults */
+#define FLAT_MAX  200
 
 /* Stub template. Two copies are made (one per vector); the placeholders 0x11111111 (log base, absolute),
  * 0x22222222 (address of the dword holding the original handler offset) and 0x33 (vector number) are patched. */
@@ -52,6 +54,16 @@ __asm__(".text\n.globl _stub_start\n.globl _stub_end\n_stub_start:\n"
         "  movl %esp, %ss:36(%edi)\n"                  /* ring-0 ESP at the stub (after pushal) */
         "  movl 12(%esp), %eax\n  movl %eax, %ss:40(%edi)\n"    /* EBP at fault time (pushal slot) */
         "  rdtsc\n  movl %eax, %ss:44(%edi)\n"         /* TSC low (Pentium+) */
+        /* sticky copy: the first FLAT_MAX faults from flat ring-3 code (CS 0167) are also kept at FLAT_OFF (never
+         * overwritten; header +20 = count), so an early fault survives a ring full of 16-bit #GP noise */
+        "  cmpw $0x167, 40(%esp)\n  jne 5f\n"
+        "  movl %ss:20(%ebx), %ecx\n  cmpl $200, %ecx\n  jae 5f\n"
+        "  incl %ss:20(%ebx)\n"
+        "  imull $48, %ecx, %ecx\n"
+        "  leal 0xC040(%ebx,%ecx), %esi\n"
+        "  xorl %ecx, %ecx\n"
+        "6: movl %ss:(%edi,%ecx,4), %eax\n  movl %eax, %ss:(%esi,%ecx,4)\n  incl %ecx\n  cmpl $12, %ecx\n  jb 6b\n"
+        "5:\n"
         /* retry mode (header dword +4 = 1): #GP(0) from flat 32-bit ring-3 code (CS 0167) is retried by returning to
          * the faulting instruction, at most twice in a row for the same EIP (+8 last EIP, +12 run length); the
          * entry's vector field gets bit 8 set when retried. Genuine faults reach Windows on the third try. */
@@ -92,6 +104,13 @@ int main(int argc, char **argv)
             WORD *s = (WORD *)(e + 6);
             printf("%5lu vec %02lx err %08lx %04lx:%08lx efl %08lx %04lx:%08lx ds %04x es %04x fs %04x gs %04x ebp %08lx tsc %08lx\n",
                    i, e[8], e[0], e[2] & 0xffff, e[1], e[3], e[5] & 0xffff, e[4], s[0], s[1], s[2], s[3], e[10], e[11]);
+        }
+        n = *(DWORD *)(v + LOG_OFF + 20);
+        printf("flat ring-3 (first %d kept): %lu\n", FLAT_MAX, n);
+        for (i = 0; i < n && i < FLAT_MAX; i++) {
+            DWORD *e = (DWORD *)(v + FLAT_OFF + i * ENTRY_SZ);
+            printf("F%3lu vec %02lx err %08lx %04lx:%08lx %04lx:%08lx tsc %08lx\n",
+                   i, e[8], e[0], e[2] & 0xffff, e[1], e[5] & 0xffff, e[4], e[11]);
         }
         return 0;
     }
