@@ -94,6 +94,118 @@ BOOL KEXAPI kex_ConvertStringSecurityDescriptorToSecurityDescriptorA(LPCSTR s, U
 BOOL KEXAPI kex_ConvertStringSecurityDescriptorToSecurityDescriptorW(LPCWSTR s, ULONG rev, PSECURITY_DESCRIPTOR *out, PULONG len)
 { return sddl_sd(s != NULL, rev, out, len); }
 
+/* ---------------------------------------------------------------- security descriptor -> SDDL (build 189)
+ * Windows 98's ADVAPI32 has only a stub (error 120). Chromium writes its object security as SDDL first
+ * (base::win::SecurityDescriptor::ToSddl) and reads it back: with the stub the string was empty, Google Chrome's
+ * updater got an all-zero SECURITY_ATTRIBUTES (nLength 0), which Windows 98's CreateMutex refuses (error 87,
+ * probes/gmutex.c) -> "Failed to acquire setup mutex", updater error 75075. Written from the descriptor itself
+ * (absolute or self-relative): O:, G:, D: with the ACCESS_ALLOWED / ACCESS_DENIED entries, SIDs as S-1-...; a NULL
+ * DACL is "D:NO_ACCESS_CONTROL". Other ACE types and the SACL are left out (Windows 98 has neither).
+ * KexNG\NoSddlWrite=1: Windows 98's stub as before (A/B). No wsprintf: kexnt imports no USER32. */
+static const BYTE *sd_part(const BYTE *sd, int which)          /* 0 owner, 1 group, 2 dacl */
+{
+    WORD ctl = *(const WORD *)(sd + 2);
+    if (which == 2 && !(ctl & 0x0004)) return (const BYTE *)-1; /* no SE_DACL_PRESENT */
+    if (ctl & 0x8000) {                                          /* SE_SELF_RELATIVE: offsets */
+        DWORD off = *(const DWORD *)(sd + (which == 0 ? 4 : which == 1 ? 8 : 16));
+        return off ? sd + off : NULL;
+    }
+    return *(const BYTE *const *)(sd + (which == 0 ? 4 : which == 1 ? 8 : 16));   /* SECURITY_DESCRIPTOR (32-bit) */
+}
+static int put_s(char *o, int at, int cap, const char *s) { while (*s) { if (at < cap - 1) o[at] = *s; at++; s++; } return at; }
+static int put_num(char *o, int at, int cap, ULONGLONG v, int hex)
+{
+    char t[24]; int i = 0;
+    do { int d = (int)(v % (hex ? 16 : 10)); t[i++] = (char)(d < 10 ? '0' + d : 'a' + d - 10); v /= (hex ? 16 : 10); } while (v);
+    if (hex) at = put_s(o, at, cap, "0x");
+    while (i) { if (at < cap - 1) o[at] = t[i - 1]; at++; i--; }
+    return at;
+}
+static int put_sid(char *o, int at, int cap, const BYTE *sid)
+{
+    int i; ULONGLONG auth = 0;
+    if (IsBadReadPtr(sid, 8) || sid[0] != 1 || sid[1] > 15 || IsBadReadPtr(sid, 8 + 4 * sid[1])) return -1;
+    for (i = 2; i < 8; i++) auth = (auth << 8) | sid[i];
+    at = put_s(o, at, cap, "S-1-"); at = put_num(o, at, cap, auth, 0);
+    for (i = 0; i < sid[1]; i++) { at = put_s(o, at, cap, "-"); at = put_num(o, at, cap, *(const DWORD *)(sid + 8 + 4 * i), 0); }
+    return at;
+}
+static BOOL sd_sddl(PSECURITY_DESCRIPTOR psd, DWORD rev, DWORD info, char **out, PULONG len)
+{
+    const BYTE *sd = (const BYTE *)psd, *p; char *o; int at = 0, cap = 4096;
+    if (!sd || !out || IsBadReadPtr(sd, 20)) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    if (rev != 1) { SetLastError(ERROR_UNKNOWN_REVISION); return FALSE; }
+    if (sd[0] != 1) { SetLastError(ERROR_INVALID_SECURITY_DESCR); return FALSE; }
+    if (!(o = (char *)LocalAlloc(LMEM_FIXED | LMEM_ZEROINIT, cap))) { SetLastError(ERROR_NOT_ENOUGH_MEMORY); return FALSE; }
+    if ((info & 1) && (p = sd_part(sd, 0))) { at = put_s(o, at, cap, "O:"); if ((at = put_sid(o, at, cap, p)) < 0) goto bad; }
+    if ((info & 2) && (p = sd_part(sd, 1))) { at = put_s(o, at, cap, "G:"); if ((at = put_sid(o, at, cap, p)) < 0) goto bad; }
+    if ((info & 4) && (p = sd_part(sd, 2)) != (const BYTE *)-1) {
+        WORD ctl = *(const WORD *)(sd + 2);
+        at = put_s(o, at, cap, "D:");
+        if (ctl & 0x1000) at = put_s(o, at, cap, "P");                     /* SE_DACL_PROTECTED */
+        if (ctl & 0x0400) at = put_s(o, at, cap, "AI");                    /* SE_DACL_AUTO_INHERITED */
+        if (!p) at = put_s(o, at, cap, "NO_ACCESS_CONTROL");
+        else {
+            WORD n, i; const BYTE *ace;
+            if (IsBadReadPtr(p, 8)) goto bad;
+            n = *(const WORD *)(p + 4); ace = p + 8;
+            for (i = 0; i < n; i++) {
+                WORD sz;
+                if (IsBadReadPtr(ace, 8) || (sz = *(const WORD *)(ace + 2)) < 8) goto bad;
+                if (ace[0] == 0 || ace[0] == 1) {                              /* ACCESS_ALLOWED / ACCESS_DENIED */
+                    BYTE f = ace[1];
+                    at = put_s(o, at, cap, ace[0] ? "(D;" : "(A;");
+                    if (f & 0x02) at = put_s(o, at, cap, "CI");
+                    if (f & 0x01) at = put_s(o, at, cap, "OI");
+                    if (f & 0x04) at = put_s(o, at, cap, "NP");
+                    if (f & 0x08) at = put_s(o, at, cap, "IO");
+                    if (f & 0x10) at = put_s(o, at, cap, "ID");
+                    at = put_s(o, at, cap, ";"); at = put_num(o, at, cap, *(const DWORD *)(ace + 4), 1); at = put_s(o, at, cap, ";;;");
+                    if ((at = put_sid(o, at, cap, ace + 8)) < 0) goto bad;
+                    at = put_s(o, at, cap, ")");
+                }
+                ace += sz;
+            }
+        }
+    }
+    if (at >= cap) goto bad;
+    o[at] = 0; *out = o; if (len) *len = (ULONG)at + 1;
+    return TRUE;
+bad:
+    LocalFree(o); SetLastError(ERROR_INVALID_SECURITY_DESCR); return FALSE;
+}
+static int sd2s_off(void)
+{
+    static LONG off = -1;
+    if (off < 0) {
+        HKEY hk; DWORD v = 0, n = sizeof(v);
+        if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\KexNG", 0, KEY_QUERY_VALUE, &hk) == ERROR_SUCCESS) {
+            if (RegQueryValueExA(hk, "NoSddlWrite", NULL, NULL, (BYTE *)&v, &n) != ERROR_SUCCESS) v = 0;
+            RegCloseKey(hk);
+        }
+        off = v != 0;
+    }
+    return (int)off;
+}
+BOOL KEXAPI kex_ConvertSecurityDescriptorToStringSecurityDescriptorA(PSECURITY_DESCRIPTOR sd, DWORD rev, DWORD info, LPSTR *out, PULONG len)
+{
+    if (sd2s_off()) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
+    return sd_sddl(sd, rev, info, out, len);
+}
+BOOL KEXAPI kex_ConvertSecurityDescriptorToStringSecurityDescriptorW(PSECURITY_DESCRIPTOR sd, DWORD rev, DWORD info, LPWSTR *out, PULONG len)
+{
+    char *a; WCHAR *w; int n; ULONG l;
+    if (sd2s_off()) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
+    if (!out) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    if (!sd_sddl(sd, rev, info, &a, &l)) return FALSE;
+    n = MultiByteToWideChar(CP_ACP, 0, a, -1, NULL, 0);
+    if (!(w = (WCHAR *)LocalAlloc(LMEM_FIXED, n * sizeof(WCHAR)))) { LocalFree(a); SetLastError(ERROR_NOT_ENOUGH_MEMORY); return FALSE; }
+    MultiByteToWideChar(CP_ACP, 0, a, -1, w, n);
+    LocalFree(a);
+    *out = w; if (len) *len = (ULONG)n;
+    return TRUE;
+}
+
 /* ---------------------------------------------------------------- CryptoAPI wide-string entry points */
 typedef BOOL (WINAPI *T_CACA)(ULONG_PTR *, LPCSTR, LPCSTR, DWORD, DWORD);
 BOOL KEXAPI kex_CryptAcquireContextA(ULONG_PTR *prov, LPCSTR container, LPCSTR provider, DWORD type, DWORD flags);

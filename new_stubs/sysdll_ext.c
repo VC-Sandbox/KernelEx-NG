@@ -351,6 +351,65 @@ HRESULT KEXAPI kex_CoGetApartmentType(int *type, int *qual)
     if (SUCCEEDED(h)) cu();
     return S_OK;
 }
+/* build 189: CoIncrementMTAUsage / CoDecrementMTAUsage (Windows 8+). Google Chrome's updater (updater.exe from
+ * ChromeStandaloneSetup) imports CoIncrementMTAUsage statically: without it Windows 98 could not start it
+ * (CreateProcess error 31, "RUN_SETUP_FAILED_COULD_NOT_CREATE_PROCESS"; KEXIMP: ole32.dll!CoIncrementMTAUsage missing).
+ * As on Windows 8, the multithreaded apartment is kept alive while any cookie is out: one helper thread holds
+ * CoInitializeEx(MULTITHREADED) until the last cookie is given back. */
+static volatile LONG g_mta_users, g_mta_lock;
+static HANDLE g_mta_stop, g_mta_thread;
+static DWORD WINAPI mta_keeper(LPVOID ready)
+{
+    typedef HRESULT (WINAPI *T_CIE)(LPVOID, DWORD); typedef void (WINAPI *T_CU)(void);
+    T_CIE cie = (T_CIE)(void *)kex_sysproc("OLE32.DLL", "CoInitializeEx");
+    T_CU cu = (T_CU)(void *)kex_sysproc("OLE32.DLL", "CoUninitialize");
+    HRESULT h = cie ? cie(NULL, 0 /* COINIT_MULTITHREADED */) : HR_FAIL;
+    SetEvent((HANDLE)ready);
+    WaitForSingleObject(g_mta_stop, INFINITE);
+    if (SUCCEEDED(h) && cu) cu();
+    return 0;
+}
+HRESULT KEXAPI kex_CoIncrementMTAUsage(void **cookie)
+{
+    HRESULT hr = S_OK;
+    if (!cookie) return HR_INVALIDARG;
+    *cookie = NULL;
+    kex_spin_acquire(&g_mta_lock);
+    if (g_mta_users == 0) {
+        HANDLE ready = CreateEventA(NULL, TRUE, FALSE, NULL); DWORD tid;
+        if (!g_mta_stop) g_mta_stop = CreateEventA(NULL, TRUE, FALSE, NULL);
+        else ResetEvent(g_mta_stop);
+        g_mta_thread = (ready && g_mta_stop) ? CreateThread(NULL, 0, mta_keeper, ready, 0, &tid) : NULL;   /* 98: tid must not be NULL */
+        if (g_mta_thread) WaitForSingleObject(ready, 10000);
+        else hr = HR_OUTOFMEMORY;
+        if (ready) CloseHandle(ready);
+    }
+    if (hr == S_OK) { g_mta_users++; *cookie = (void *)(ULONG_PTR)(0x4D544100UL | (g_mta_users & 0xFF)); }   /* any non-NULL token */
+    InterlockedExchange(&g_mta_lock, 0);
+    return hr;
+}
+HRESULT KEXAPI kex_CoDecrementMTAUsage(void *cookie)
+{
+    HANDLE t = NULL;
+    if (!cookie) return HR_INVALIDARG;
+    kex_spin_acquire(&g_mta_lock);
+    if (g_mta_users > 0 && --g_mta_users == 0) { t = g_mta_thread; g_mta_thread = NULL; SetEvent(g_mta_stop); }
+    InterlockedExchange(&g_mta_lock, 0);
+    if (t) CloseHandle(t);                       /* not waited for: the caller may hold the loader lock */
+    return S_OK;
+}
+/* build 189: URLMON CreateURLMonikerEx (IE 7+). Google Chrome's setup.exe imports it statically: Windows 98 (IE 6 urlmon)
+ * could not start it (CreateProcess error 31, KEXIMP: urlmon.dll!CreateURLMonikerEx missing). The flags only pick
+ * IE 7's URI parsing (URL_MK_LEGACY / URL_MK_UNIFORM); IE 6's CreateURLMoniker has the one parser there is. */
+HRESULT KEXAPI kex_CreateURLMonikerEx(void *ctx, LPCWSTR url, void **out, DWORD flags)
+{
+    typedef HRESULT (WINAPI *T_CUM)(void *, LPCWSTR, void **);
+    static T_CUM cum;
+    (void)flags;
+    if (!cum) cum = (T_CUM)(void *)kex_sysproc("URLMON.DLL", "CreateURLMoniker");
+    if (!cum) { if (out) *out = NULL; return HR_NOTIMPL; }
+    return cum(ctx, url, out);
+}
 HRESULT KEXAPI kex_RoGetAgileReference(int opts, REFIID riid, void *unk, void **out)
 {
     if (out) *out = NULL;

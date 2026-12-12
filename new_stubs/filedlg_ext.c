@@ -639,6 +639,54 @@ static HRESULT dialog_new(int save, const GUID *riid, void **out)
     return hr;
 }
 
+/* build 189: CLSID_GlobalOptions / IGlobalOptions (COM's process-wide options, Windows XP SP2+). Google Chrome's updater
+ * stops at CHECK(SUCCEEDED(DisableCOMExceptionHandling())) (chrome/updater/updater.cc, util/win_util.cc) when the class
+ * is missing: CoCreateInstance -> REGDB_E_CLASSNOTREG on Windows 98. One process-wide object: Set records the value and
+ * Query returns it (defaults as on Windows: 0 for every property). Windows 98's COM has no such switches, so nothing
+ * else changes: its own exception handling stays as it is. KexNG\NoGlobalOptions=1: class not registered (A/B). */
+static const GUID CLSID_GlobalOptions_ = { 0x0000034B, 0, 0, { 0xC0, 0, 0, 0, 0, 0, 0, 0x46 } };
+static const GUID IID_IGlobalOptions_ = { 0x0000015B, 0, 0, { 0xC0, 0, 0, 0, 0, 0, 0, 0x46 } };
+typedef struct { void **vt; } GOpt;
+static ULONG_PTR g_gopt_val[8];
+static void *g_gopt_vt[5];
+static GOpt g_gopt = { g_gopt_vt };
+static HRESULT WINAPI gopt_qi(GOpt *t, const GUID *riid, void **out)
+{
+    if (!out) return E_INVALIDARG_;
+    if (riid && (same(riid, &IID_IUnknown_) || same(riid, &IID_IGlobalOptions_))) { *out = t; return S_OK; }
+    *out = NULL; return E_NOINTERFACE_;
+}
+static ULONG WINAPI gopt_addref(GOpt *t) { (void)t; return 2; }        /* static object, lives as long as the process */
+static ULONG WINAPI gopt_release(GOpt *t) { (void)t; return 1; }
+static HRESULT WINAPI gopt_set(GOpt *t, DWORD prop, ULONG_PTR val)
+{
+    (void)t;
+    if (prop < 1 || prop >= 8) return E_INVALIDARG_;
+    g_gopt_val[prop] = val;
+    { static LONG n; if (InterlockedIncrement(&n) <= 10) kex_crashnote("IGlobalOptions::Set by kexnt (property, value; recorded only)", prop, (DWORD)val, 0, 0); }
+    return S_OK;
+}
+static HRESULT WINAPI gopt_query(GOpt *t, DWORD prop, ULONG_PTR *val)
+{
+    (void)t;
+    if (!val) return E_INVALIDARG_;
+    if (prop < 1 || prop >= 8) return E_INVALIDARG_;
+    *val = g_gopt_val[prop]; return S_OK;
+}
+static int gopt_off(void)
+{
+    static LONG off = -1;
+    if (off < 0) {
+        HKEY hk; DWORD v = 0, n = sizeof(v);
+        if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\KexNG", 0, KEY_QUERY_VALUE, &hk) == ERROR_SUCCESS) {
+            if (RegQueryValueExA(hk, "NoGlobalOptions", NULL, NULL, (BYTE *)&v, &n) != ERROR_SUCCESS) v = 0;
+            RegCloseKey(hk);
+        }
+        off = v != 0;
+    }
+    return (int)off;
+}
+
 typedef HRESULT (WINAPI *T_CCI)(const GUID *, void *, DWORD, const GUID *, void **);
 extern const GUID kex_CLSID_ApplicationAssociationRegistration;   /* assoc_ext.c */
 HRESULT kex_assocreg_new(const GUID *riid, void **out);
@@ -667,6 +715,17 @@ HRESULT KEXAPI kex_CoCreateInstance(const GUID *clsid, void *outer, DWORD ctx, c
         if (prev2 && (void *)prev2 != (void *)kex_CoCreateInstance &&
             SUCCEEDED(hr = prev2(clsid, NULL, ctx, &IID_IUnknown_, (void **)&real)) && real)
             return kex_shelllink_wrap(real, riid, out);
+    }
+    if (same(clsid, &CLSID_GlobalOptions_) && !gopt_off()) {             /* build 189: see gopt_set */
+        if (!out) return E_INVALIDARG_;
+        *out = NULL;
+        if (outer) return (HRESULT)0x80040110L;
+        if (!g_gopt_vt[0]) {
+            g_gopt_vt[1] = (void *)gopt_addref; g_gopt_vt[2] = (void *)gopt_release;
+            g_gopt_vt[3] = (void *)gopt_set; g_gopt_vt[4] = (void *)gopt_query;
+            g_gopt_vt[0] = (void *)gopt_qi;
+        }
+        return gopt_qi(&g_gopt, riid, out);
     }
     if (same(clsid, &kex_CLSID_ApplicationAssociationRegistration)) {   /* build 132: assoc_ext.c */
         if (!out) return E_INVALIDARG_;

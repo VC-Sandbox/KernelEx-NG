@@ -48,6 +48,25 @@ static BOOL nt_default(const char *name, char *out)
     if (name_eq(name, "ProgramFiles")) return reg_dir("ProgramFilesDir", out);
     if (name_eq(name, "CommonProgramFiles")) return reg_dir("CommonFilesDir", out);
     if (name_eq(name, "PROCESSOR_ARCHITECTURE")) { lstrcpyA(out, "x86"); return TRUE; }
+    /* build 189: LOCALAPPDATA / APPDATA (every NT 5+ user environment). Google Chrome takes its profile folder from
+     * LOCALAPPDATA and falls back to the TEMP folder without it (chrome/install_static/user_data_dir.cc): its
+     * crash handler then could not create "...\TEMP\Google\Chrome\User Data\Crashpad" (CreateDirectoryW error 3) and
+     * the browser stopped at a CHECK. The shell folders Windows 98 reports (CSIDL_LOCAL_APPDATA / CSIDL_APPDATA,
+     * kexnt's SHGetFolderPath). KexNG\NoAppDataEnv=1: not answered (A/B). */
+    if (name_eq(name, "LOCALAPPDATA") || name_eq(name, "APPDATA")) {
+        HRESULT KEXAPI kex_SHGetFolderPathA(HWND w, int csidl, HANDLE tok, DWORD flags, LPSTR path);
+        static LONG off = -1;
+        if (off < 0) {
+            HKEY hk; DWORD v = 0, n = sizeof(v);
+            if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\KexNG", 0, KEY_QUERY_VALUE, &hk) == ERROR_SUCCESS) {
+                if (RegQueryValueExA(hk, "NoAppDataEnv", NULL, NULL, (BYTE *)&v, &n) != ERROR_SUCCESS) v = 0;
+                RegCloseKey(hk);
+            }
+            off = v != 0;
+        }
+        if (off) return FALSE;
+        return kex_SHGetFolderPathA(NULL, name_eq(name, "APPDATA") ? 0x1A : 0x1C, NULL, 0, out) == S_OK && out[0];
+    }
     return FALSE;
 }
 

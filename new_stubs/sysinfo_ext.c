@@ -223,6 +223,23 @@ BOOL KEXAPI kex_GetFirmwareType(PFIRMWARE_TYPE t)
     return TRUE;
 }
 
+/* build 189: GetSystemFirmwareTable / EnumSystemFirmwareTables (Vista+). Google Chrome's chrome.dll imports
+ * GetSystemFirmwareTable statically ("linked to missing export KERNEL32.DLL:GetSystemFirmwareTable", Chrome did not
+ * start). Windows 98 gives programs no way to the SMBIOS / ACPI tables, so there is no table: 0 and
+ * ERROR_NOT_SUPPORTED (what callers get on Windows when a provider has nothing; Chromium then goes without). */
+UINT KEXAPI kex_GetSystemFirmwareTable(DWORD provider, DWORD id, PVOID buf, DWORD size)
+{
+    (void)provider; (void)id; (void)buf; (void)size;
+    SetLastError(ERROR_NOT_SUPPORTED);
+    return 0;
+}
+UINT KEXAPI kex_EnumSystemFirmwareTables(DWORD provider, PVOID buf, DWORD size)
+{
+    (void)provider; (void)buf; (void)size;
+    SetLastError(ERROR_NOT_SUPPORTED);
+    return 0;
+}
+
 /* ================================ Stack limits ================================ */
 VOID KEXAPI kex_GetCurrentThreadStackLimits(PULONG_PTR low, PULONG_PTR high)
 {

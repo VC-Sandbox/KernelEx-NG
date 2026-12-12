@@ -47,6 +47,41 @@ static HMODULE load_ex_a(LPCSTR name, HANDLE file, DWORD flags)
     HMODULE h = NULL;
     if (!name) { SetLastError(ERROR_INVALID_PARAMETER); return NULL; }
     if (flags & 0x60) native |= LOAD_LIBRARY_AS_DATAFILE;
+    {   /* build 189: "<Windows folder>\system32\name" (or C:\Windows\system32\name) written into an NT program, where
+         * Windows 98 keeps its system DLLs in <Windows folder>\SYSTEM. Google Chrome's installer (mini_installer
+         * decompress.cc) loads %WINDIR%\system32\cabinet.dll, then C:\Windows\system32\cabinet.dll, and stopped with
+         * exit code 115 (UNABLE_TO_EXTRACT_SETUP_EXE; KEXCRASH: LoadLibrary failed ... error 1157). Only when that
+         * file does not exist; the program's own DLLs are never involved. KexNG\NoSystem32Map=1: as before (A/B). */
+        static LONG off = -1;
+        char win[MAX_PATH], sys[MAX_PATH]; int wl, nl = lstrlenA(name);
+        if (off < 0) {
+            HKEY hk; DWORD v = 0, n = sizeof(v);
+            if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\KexNG", 0, KEY_QUERY_VALUE, &hk) == ERROR_SUCCESS) {
+                if (RegQueryValueExA(hk, "NoSystem32Map", NULL, NULL, (BYTE *)&v, &n) != ERROR_SUCCESS) v = 0;
+                RegCloseKey(hk);
+            }
+            off = v != 0;
+        }
+        if (!off && nl > 12 && nl < MAX_PATH && (wl = (int)GetWindowsDirectoryA(win, MAX_PATH)) > 0 && wl < MAX_PATH - 12) {
+            const char *rest = NULL;
+            if (win[wl - 1] == '\\') win[--wl] = 0;
+            lstrcatA(win, "\\system32\\");
+            if (CompareStringA(LOCALE_SYSTEM_DEFAULT, NORM_IGNORECASE, name, wl + 10, win, wl + 10) == CSTR_EQUAL) rest = name + wl + 10;
+            else if (CompareStringA(LOCALE_SYSTEM_DEFAULT, NORM_IGNORECASE, name, 20, "C:\\Windows\\system32\\", 20) == CSTR_EQUAL) rest = name + 20;
+            if (rest && *rest && bare_name(rest) && GetFileAttributesA(name) == 0xFFFFFFFF) {
+                int sl = (int)GetSystemDirectoryA(sys, MAX_PATH);
+                if (sl > 0 && sl + 1 + lstrlenA(rest) < MAX_PATH) {
+                    lstrcatA(sys, "\\"); lstrcatA(sys, rest);
+                    if (GetFileAttributesA(sys) != 0xFFFFFFFF) {
+                        void kex_crashnote(const char *w, DWORD a, DWORD b, DWORD c, DWORD d); void kex_crashnote_text(const char *t);
+                        kex_crashnote("LoadLibrary: \"system32\" path loaded from the Windows 98 system folder (flags, -, -, -)", flags, 0, 0, 0);
+                        kex_crashnote_text(sys);
+                        return load_ex_a(sys, file, flags);
+                    }
+                }
+            }
+        }
+    }
     if ((flags & (LL_SEARCH_SYSTEM32 | LL_SEARCH_APPDIR)) && bare_name(name)) {
         char path[MAX_PATH + 1];
         int n = 0;

@@ -1164,6 +1164,25 @@ static HANDLE create_file_a_kex(LPCSTR name, DWORD access, DWORD share, LPSECURI
     }
     share &= ~FILE_SHARE_DELETE;
     templ = NULL;
+    /* build 189: FILE_FLAG_NO_BUFFERING. Windows 98 refuses SetEndOfFile at a size that is not a whole number of
+     * sectors on such a handle (error 5, also in a plain Windows 98 program: probes/ufw2.c); NT allows it, and NT
+     * programs write whole sectors and then cut the file to its real size that way. Chromium's unpacker does
+     * (installer/util/unbuffered_file_writer.cc, SetFileInformationByHandle(FileEndOfFileInfo)): Google Chrome's
+     * setup stopped with "Setup error: UNPACKING_FAILED". The flag only bypasses the file cache; the sector-aligned
+     * reads and writes such a program makes work the same through the cache. FILE_FLAG_WRITE_THROUGH is kept.
+     * KexNG\KeepNoBuffering=1: pass the flag to Windows 98 as before (A/B). */
+    if (flags & FILE_FLAG_NO_BUFFERING) {
+        static LONG keep = -1;
+        if (keep < 0) {
+            HKEY hk; DWORD v = 0, n = sizeof(v);
+            if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\KexNG", 0, KEY_QUERY_VALUE, &hk) == ERROR_SUCCESS) {
+                if (RegQueryValueExA(hk, "KeepNoBuffering", NULL, NULL, (BYTE *)&v, &n) != ERROR_SUCCESS) v = 0;
+                RegCloseKey(hk);
+            }
+            keep = v != 0;
+        }
+        if (!keep) flags &= ~FILE_FLAG_NO_BUFFERING;
+    }
     {   /* directories (FILE_FLAG_BACKUP_SEMANTICS): see dirhandle_ext.c */
         HANDLE kex_dir_open(LPCSTR name, DWORD disp, DWORD flags);
         HANDLE d = kex_dir_open(name, disp, flags);
@@ -1664,6 +1683,23 @@ BOOL kex_pipe_end_info(HANDLE h, char *out, int cb, int *server)
     unlock();
     return ok;
 }
+/* build 189 diagnostics: why a handle is not one of our pipe ends (object lookup, and any slot - also a free one - that
+ * names its event object) -> KEXCRASH. Google Chrome's crashpad handler could not name its inherited first pipe. */
+void kex_pipe_why(HANDLE h)
+{
+    BYTE *obj = kex_k32_object(h, K32_EVENT); int i; char t[200];
+    kex_crashnote("pipe lookup: handle, event object, lookup reason (0 = found), arena", (DWORD)(ULONG_PTR)h, (DWORD)obj,
+                  obj ? 0 : kex_k32_object_why(h, K32_EVENT), (DWORD)(arena() != NULL));
+    if (!obj || !arena()) return;
+    for (i = 0; i < NP_MAX; i++) {
+        NPI *p = &g_ar->inst[i];
+        if (p->srv_obj == (DWORD)obj || p->cli_obj == (DWORD)obj) {
+            lstrcpyA(t, "pipe lookup: a slot names this object (slot, state, server side, -) "); lstrcpynA(t + lstrlenA(t), p->name, 60);
+            kex_crashnote(t, (DWORD)i, (DWORD)p->state, p->srv_obj == (DWORD)obj, 0);
+        }
+    }
+}
+
 BOOL kex_pipe_name(HANDLE h, char *out, int cb)
 {
     int side, slot; BOOL ok = FALSE;

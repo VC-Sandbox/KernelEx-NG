@@ -212,11 +212,14 @@ BOOL KEXAPI kex_GetFileInformationByHandleEx(HANDLE h, int cls, LPVOID buf, DWOR
         BOOL kex_pipe_name(HANDLE h, char *out, int cb);
         char n[MAX_PATH]; int k, len;
         struct { DWORD len; WCHAR name[1]; } *fn = buf;
+        { static LONG kc; void kex_crashnote(const char *what, DWORD a, DWORD b, DWORD c, DWORD d);   /* build 189 diagnostics */
+          if (InterlockedIncrement(&kc) <= 5) kex_crashnote("GetFileInformationByHandleEx(FileNameInfo) asked (handle, size, -, -)", (DWORD)(ULONG_PTR)h, size, 0, 0); }
         if (!kex_pipe_name(h, n, sizeof(n))) {
             static LONG k; DWORD KEXAPI kex_GetFileType(HANDLE h); void kex_crashnote(const char *what, DWORD a, DWORD b, DWORD c, DWORD d);
             if (InterlockedIncrement(&k) <= 10)   /* build 131: Supermium's crashpad handler stops here (FATAL) */
                 kex_crashnote("GetFileInformationByHandleEx(FileNameInfo): no pipe name for this handle (handle, kexnt file type, Windows file type, -)",
                               (DWORD)(ULONG_PTR)h, kex_GetFileType(h), GetFileType(h), 0);
+            { void kex_pipe_why(HANDLE h); if (k <= 10) kex_pipe_why(h); }   /* build 189: why (pipe_ext.c) */
             SetLastError(ERROR_NOT_SUPPORTED); return FALSE; }
         len = lstrlenA(n) + 1;                                       /* + the leading backslash */
         if (size < 4 + (DWORD)len * 2) { SetLastError(ERROR_MORE_DATA); return FALSE; }
@@ -715,6 +718,30 @@ NTSTATUS KEXAPI kex_NtQueryInformationProcess(HANDLE process, ULONG cls, PVOID b
         if (len != sizeof(*b)) return STATUS_INFO_LENGTH_MISMATCH;
         memset(b, 0, sizeof(*b));
         { DWORD kex_pid_nt(DWORD real); b->exit = STILL_ACTIVE; b->affinity = 1; b->prio = 8; b->pid = kex_pid_nt(pid); }   /* build 131: NT-style id */
+        {   /* build 189: InheritedFromUniqueProcessId from Windows 98's Toolhelp (th32ParentProcessID), NT-style like the
+             * process list (ntdll_ext.c). It was 0: Google Chrome's updater (base::GetParentProcessId) then stopped at
+             * CHECK(process_id) in GetCommandLineForPid (chrome/updater/util/win_util.cc). KexNG\NoParentPid=1: 0 (A/B). */
+            static LONG off = -1;
+            if (off < 0) {
+                HKEY hk; DWORD v = 0, n = sizeof(v);
+                if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\KexNG", 0, KEY_QUERY_VALUE, &hk) == ERROR_SUCCESS) {
+                    if (RegQueryValueExA(hk, "NoParentPid", NULL, NULL, (BYTE *)&v, &n) != ERROR_SUCCESS) v = 0;
+                    RegCloseKey(hk);
+                }
+                off = v != 0;
+            }
+            if (!off) {
+                PROCESSENTRY32 pe; HANDLE sn = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+                if (sn != INVALID_HANDLE_VALUE) {
+                    DWORD kex_pid_nt(DWORD real);
+                    pe.dwSize = sizeof(pe);
+                    if (Process32First(sn, &pe)) do {
+                        if (pe.th32ProcessID == pid) { if (pe.th32ParentProcessID) b->ppid = kex_pid_nt(pe.th32ParentProcessID); break; }
+                    } while (Process32Next(sn, &pe));
+                    CloseHandle(sn);
+                }
+            }
+        }
         if (self) b->peb = kex_KexGetNtPeb(NULL, NULL, NULL);
         else {
             /* build 168 (W1): Crashpad's handler reads the crashed browser's PEB -> ProcessParameters -> CommandLine and

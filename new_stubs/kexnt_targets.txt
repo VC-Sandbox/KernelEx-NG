@@ -30,6 +30,8 @@ GetCurrentProcessorNumberEx KERNEL32
 GetCurrentThreadStackLimits KERNEL32
 GetDynamicTimeZoneInformation KERNEL32
 GetFirmwareType KERNEL32
+GetSystemFirmwareTable KERNEL32
+EnumSystemFirmwareTables KERNEL32
 GetLargePageMinimum KERNEL32
 GetLogicalProcessorInformation KERNEL32
 GetLogicalProcessorInformationEx KERNEL32
@@ -263,6 +265,9 @@ CoGetApartmentType OLE32
 CoCreateGuid OLE32
 UuidCreate RPCRT4
 RoGetAgileReference OLE32
+CoIncrementMTAUsage OLE32
+CoDecrementMTAUsage OLE32
+CreateURLMonikerEx URLMON
 SHGetKnownFolderPath SHELL32
 SHGetFolderPathW SHELL32,SHFOLDER
 SHGetFolderPathA SHELL32,SHFOLDER
@@ -1709,6 +1714,8 @@ ReplaceFileA KERNEL32
 ReplaceFileW KERNEL32
 ConvertStringSecurityDescriptorToSecurityDescriptorA ADVAPI32
 ConvertStringSecurityDescriptorToSecurityDescriptorW ADVAPI32
+ConvertSecurityDescriptorToStringSecurityDescriptorA ADVAPI32
+ConvertSecurityDescriptorToStringSecurityDescriptorW ADVAPI32
 CryptAcquireContextW ADVAPI32
 CryptAcquireContextA ADVAPI32
 CryptSignHashW ADVAPI32
