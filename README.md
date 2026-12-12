@@ -61,7 +61,7 @@ The full story of how each part works, and why it was built that way, is in the 
 | .NET Framework 4.0 | Installs; console, LINQ/PLINQ/tasks, WinForms, WCF, WPF, XPS, WF 3/4 run |
 | .NET Framework 4.8 | Installs with Microsoft's offline installer (signatures verified, SHA-256 included) and runs the same programs |
 | Java 7, Java 8u181, Java 8u513 (builds 149, 168) | Install from Oracle's offline setups; files, NIO, threads, sockets, HTTP, processes and AWT/Swing run |
-| Java 17 (Eclipse Temurin JDK), Java 21 (BellSoft Liberica JRE), 32-bit (build 170) | Run: java, javac, the same test set incl. Swing; their MSIs install by double-click (build 176, KEXMSI) |
+| Java 11 and 17 (Eclipse Temurin JDK), Java 21 (BellSoft Liberica JRE), 32-bit (build 170; 11 tested with 182) | Run: java, javac, the same test set incl. Swing; their MSIs install by double-click (build 176, KEXMSI) |
 
 This is a moving target; see `docs/wiki/10-Status-and-Limitations.md` and `new_stubs/ARCHITECTURE.md` for the current state.
 
