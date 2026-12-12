@@ -50,13 +50,31 @@ static GHO find_get_handle_object(void)
  * lookup leaked a reference: pipe ends never died (kextest [named pipes], round 15:43) and thread/process
  * objects looked up by GetThreadId & co. were never freed. The caller's handle keeps the object alive, so the
  * pointer stays valid after the release. */
+/* 2026-12-12: how much of the object must be readable. Callers read process and thread databases up to +40h; for
+ * every other type only the header (type byte, reference count) is used. Checking 40h for an event made the lookup
+ * fail when the small event object lay at the end of a committed kernel-heap page (pipe_ext.c note "why 3"):
+ * CreateNamedPipe / the client open then failed with error 8 and Chromium's browser died (platform_channel.cc:71). */
+static UINT k32_min_size(int type)
+{
+    static LONG old = -1;                                       /* KexNG\K32ObjCheck40=1: 40h for every type (A/B) */
+    if (type == K32OBJ_PROCESS || type == K32OBJ_THREAD) return 0x40;
+    if (old < 0) {
+        HKEY hk; DWORD v = 0, n = sizeof(v);
+        if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\KexNG", 0, KEY_QUERY_VALUE, &hk) == ERROR_SUCCESS) {
+            if (RegQueryValueExA(hk, "K32ObjCheck40", NULL, NULL, (BYTE *)&v, &n) != ERROR_SUCCESS) v = 0;
+            RegCloseKey(hk);
+        }
+        old = v != 0;
+    }
+    return old ? 0x40 : 4;
+}
 static BYTE *k32_object(HANDLE h, int type)
 {
     GHO gho = kex_is_win9x() ? find_get_handle_object() : NULL;
     BYTE *o = gho ? (BYTE *)gho(h, K32_HANDLETYPE(type), 0) : NULL;
     if (!o) return NULL;
     if (!IsBadWritePtr(o, 4)) __atomic_fetch_sub((volatile WORD *)(o + 2), (WORD)1, __ATOMIC_SEQ_CST);
-    return (!IsBadReadPtr(o, 0x40) && o[0] == type) ? o : NULL;
+    return (!IsBadReadPtr(o, k32_min_size(type)) && o[0] == type) ? o : NULL;
 }
 
 /* build 94: is the process behind handle ph still able to take part in a handle operation? Windows 98 frees a
@@ -86,7 +104,7 @@ DWORD kex_k32_object_why(HANDLE h, int type)
     if (!gho) return 1;
     if (!o) return 2;
     if (!IsBadWritePtr(o, 4)) __atomic_fetch_sub((volatile WORD *)(o + 2), (WORD)1, __ATOMIC_SEQ_CST);
-    if (IsBadReadPtr(o, 0x40)) return 3;
+    if (IsBadReadPtr(o, k32_min_size(type))) return 3;
     return o[0] == type ? 0 : 0x100 + o[0];
 }
 
