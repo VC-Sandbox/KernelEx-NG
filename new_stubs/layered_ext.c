@@ -616,3 +616,14 @@ BOOL kex_gl_present_gdi(HDC dc)
     if (ok && InterlockedIncrement(&frames) == 1) kex_crashnote("GLPresent: first frame drawn by GDI (window, size w<<16|h)", (DWORD)(ULONG_PTR)w, (DWORD)(cw << 16 | ch), 0, 0);
     return ok;
 }
+
+/* build 183: UpdateLayeredWindowIndirect (Vista; Qt 5's qwindows.dll imports it) = UpdateLayeredWindow with the
+ * arguments in a structure; the dirty rectangle (prcDirty) is only an optimisation and is not needed here. */
+typedef struct { DWORD cbSize; HDC hdcDst; const POINT *pptDst; const SIZE *psize; HDC hdcSrc; const POINT *pptSrc;
+                 COLORREF crKey; const BLENDFUNCTION *pblend; DWORD dwFlags; const RECT *prcDirty; } KEX_ULWINFO;
+BOOL KEXAPI kex_UpdateLayeredWindowIndirect(HWND hwnd, const KEX_ULWINFO *i)
+{
+    if (!i || i->cbSize < sizeof(KEX_ULWINFO) - sizeof(RECT *)) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    return kex_UpdateLayeredWindow(hwnd, i->hdcDst, (POINT *)i->pptDst, (SIZE *)i->psize, i->hdcSrc, (POINT *)i->pptSrc,
+                                   i->crKey, (BLENDFUNCTION *)i->pblend, i->dwFlags & ~4u /* ULW_EX_NORESIZE: Windows 98 has no such flag */);
+}

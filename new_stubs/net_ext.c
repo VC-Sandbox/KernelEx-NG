@@ -208,3 +208,75 @@ ULONG KEXAPI kex_if_nametoindex(PCSTR name)
     if (fi) HeapFree(GetProcessHeap(), 0, fi);
     return r;
 }
+
+/* build 183: interface LUID <-> index / name / GUID (Vista), as GetAdaptersAddresses above numbers them: NetLuidIndex =
+ * the Windows 98 adapter index, IfType from the adapter type. Names are NT's "<type>_<index>" form. Qt 5's network
+ * module (Qt5Network.dll, Prism Launcher 7.2 Legacy) imports all five, so the DLL could not load at all. */
+static int if_find(ULONG idx, ULONG *type)
+{
+    IP_ADAPTER_INFO *ai, *p; FIXED_INFO *fi; int r = 0;
+    if (get_info(&ai, &fi) != ERROR_SUCCESS) return 0;
+    for (p = ai; p; p = p->Next) if (p->Index == idx) {
+        if (type) *type = p->Type == MIB_IF_TYPE_PPP ? IF_TYPE_PPP : p->Type == MIB_IF_TYPE_LOOPBACK ? IF_TYPE_SOFTWARE_LOOPBACK : IF_TYPE_ETHERNET_CSMACD;
+        r = 1; break;
+    }
+    if (ai) HeapFree(GetProcessHeap(), 0, ai);
+    if (fi) HeapFree(GetProcessHeap(), 0, fi);
+    return r;
+}
+static const char *if_typename(ULONG t) { return t == IF_TYPE_PPP ? "ppp" : t == IF_TYPE_SOFTWARE_LOOPBACK ? "loopback" : "ethernet"; }
+DWORD KEXAPI kex_ConvertInterfaceIndexToLuid(ULONG idx, NET_LUID *luid)
+{
+    ULONG t;
+    if (!luid) return ERROR_INVALID_PARAMETER;
+    luid->Value = 0;
+    if (!if_find(idx, &t)) return ERROR_FILE_NOT_FOUND;
+    luid->Info.NetLuidIndex = idx; luid->Info.IfType = t;
+    return NO_ERROR;
+}
+DWORD KEXAPI kex_ConvertInterfaceLuidToIndex(const NET_LUID *luid, ULONG *idx)
+{
+    if (!luid || !idx) return ERROR_INVALID_PARAMETER;
+    *idx = 0;
+    if (!if_find((ULONG)luid->Info.NetLuidIndex, NULL)) return ERROR_FILE_NOT_FOUND;
+    *idx = (ULONG)luid->Info.NetLuidIndex;
+    return NO_ERROR;
+}
+DWORD KEXAPI kex_ConvertInterfaceLuidToNameW(const NET_LUID *luid, PWSTR name, SIZE_T len)
+{
+    char a[64], d[12]; int n, i, k = 0; ULONG v;
+    if (!luid || !name) return ERROR_INVALID_PARAMETER;
+    v = (ULONG)luid->Info.NetLuidIndex;
+    lstrcpyA(a, if_typename((ULONG)luid->Info.IfType)); lstrcatA(a, "_");   /* no wsprintfA: kexnt imports no USER32 */
+    do { d[k++] = (char)('0' + v % 10); v /= 10; } while (v);
+    n = lstrlenA(a); while (k) a[n++] = d[--k]; a[n] = 0;
+    if ((SIZE_T)n + 1 > len) return ERROR_NOT_ENOUGH_MEMORY;
+    for (i = 0; i <= n; i++) name[i] = (WCHAR)(BYTE)a[i];
+    return NO_ERROR;
+}
+DWORD KEXAPI kex_ConvertInterfaceNameToLuidW(PCWSTR name, NET_LUID *luid)
+{
+    static const char *const types[3] = { "ethernet_", "loopback_", "ppp_" };
+    static const ULONG tv[3] = { IF_TYPE_ETHERNET_CSMACD, IF_TYPE_SOFTWARE_LOOPBACK, IF_TYPE_PPP };
+    int k, i; ULONG idx = 0;
+    if (!name || !luid) return ERROR_INVALID_PARAMETER;
+    luid->Value = 0;
+    for (k = 0; k < 3; k++) {
+        for (i = 0; types[k][i] && (char)name[i] == types[k][i]; i++) ;
+        if (types[k][i]) continue;
+        if (name[i] < '0' || name[i] > '9') break;
+        for (; name[i] >= '0' && name[i] <= '9'; i++) idx = idx * 10 + (name[i] - '0');
+        if (name[i] || !if_find(idx, NULL)) break;
+        luid->Info.NetLuidIndex = idx; luid->Info.IfType = tv[k];
+        return NO_ERROR;
+    }
+    return ERROR_INVALID_NAME;
+}
+DWORD KEXAPI kex_ConvertInterfaceLuidToGuid(const NET_LUID *luid, GUID *g)
+{
+    if (!luid || !g) return ERROR_INVALID_PARAMETER;
+    if (!if_find((ULONG)luid->Info.NetLuidIndex, NULL)) return ERROR_FILE_NOT_FOUND;
+    ZeroMemory(g, sizeof(*g));                                   /* a stable GUID per interface (Wine does the same) */
+    g->Data1 = (ULONG)luid->Info.NetLuidIndex; g->Data2 = (WORD)luid->Info.IfType; g->Data4[7] = 0x98;
+    return NO_ERROR;
+}

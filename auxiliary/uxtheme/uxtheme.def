@@ -7,9 +7,11 @@ EXPORTS
 	DrawThemeIcon
 	DrawThemeParentBackground
 	DrawThemeText
+	DrawThemeTextEx
 	EnableThemeDialogTexture
 	EnableTheming
 	GetCurrentThemeName
+	GetThemeTransitionDuration
 	GetThemeAppProperties
 	GetThemeBackgroundContentRect
 	GetThemeBackgroundExtent
@@ -48,3 +50,4 @@ EXPORTS
 	OpenThemeData
 	SetThemeAppProperties
 	SetWindowTheme
+	SetWindowThemeAttribute

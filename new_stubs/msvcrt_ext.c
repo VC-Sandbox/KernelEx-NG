@@ -299,3 +299,20 @@ double __cdecl kex_c_wtof(const WCHAR *s)
     b[sizeof(b) - 1] = 0;
     return f(b);
 }
+
+/* build 183: _stat64 (MSVCRT 7+; Windows 98's msvcrt.dll 6.0 has _stati64 with 32-bit times). ATLauncher's starter
+ * (a MinGW program, subsystem 4.0) imports it: "CreateProcess error 31". Layouts as in the C runtime's sys/stat.h:
+ * _stati64 = 48 bytes (times 32-bit at 32/36/40), _stat64 = 56 bytes (times 64-bit at 32/40/48). */
+typedef int (__cdecl *T_STATI64)(const char *, void *);
+int __cdecl kex_c__stat64(const char *path, void *out)
+{
+    static T_STATI64 f; BYTE s[48]; int r;
+    if (!f && !(f = (T_STATI64)(void *)crtp("_stati64"))) return -1;
+    if (!out) return f(path, out);
+    if ((r = f(path, s)) != 0) return r;
+    CopyMemory(out, s, 32);                                    /* dev, ino, mode, nlink, uid, gid, rdev, size */
+    ((LONGLONG *)out)[4] = (LONGLONG)(ULONG)((DWORD *)s)[8];   /* atime */
+    ((LONGLONG *)out)[5] = (LONGLONG)(ULONG)((DWORD *)s)[9];   /* mtime */
+    ((LONGLONG *)out)[6] = (LONGLONG)(ULONG)((DWORD *)s)[10];  /* ctime */
+    return 0;
+}

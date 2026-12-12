@@ -77,9 +77,11 @@ UNIMPL_FUNC(DrawThemeEdge, 8, _E_NOTIMPL);
 UNIMPL_FUNC(DrawThemeIcon, 7, _E_NOTIMPL);
 UNIMPL_FUNC(DrawThemeParentBackground, 3, _E_NOTIMPL);
 UNIMPL_FUNC(DrawThemeText, 9, _E_NOTIMPL);
+UNIMPL_FUNC(DrawThemeTextEx, 9, _E_NOTIMPL);           /* build 183: Vista (Qt 5, Prism Launcher 7.2) */
 UNIMPL_FUNC(EnableThemeDialogTexture, 2, _E_NOTIMPL);
 UNIMPL_FUNC(EnableTheming, 1, _E_NOTIMPL);
 UNIMPL_FUNC(GetCurrentThemeName, 6, _E_NOTIMPL);
+UNIMPL_FUNC(GetThemeTransitionDuration, 6, _E_NOTIMPL);   /* build 183: Vista (Qt 5 windowsvista style) */
 UNIMPL_FUNC(GetThemeAppProperties, 0, 0);
 UNIMPL_FUNC(GetThemeBackgroundContentRect, 6, _E_NOTIMPL);
 UNIMPL_FUNC(GetThemeBackgroundExtent, 6, _E_NOTIMPL);
@@ -111,3 +113,4 @@ UNIMPL_FUNC(IsThemePartDefined, 3, FALSE);
 UNIMPL_FUNC(OpenThemeData, 2, 0);
 UNIMPL_FUNC(SetThemeAppProperties, 1, 0);
 UNIMPL_FUNC(SetWindowTheme, 3, _E_NOTIMPL);
+UNIMPL_FUNC(SetWindowThemeAttribute, 4, _E_NOTIMPL);    /* build 183: Vista (Qt 5) */

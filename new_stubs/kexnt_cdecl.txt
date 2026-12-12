@@ -153,3 +153,4 @@ _vscwprintf kex_c_vscwprintf
 _wtof kex_c_wtof
 NdrAsyncClientCall kex_c_NdrAsyncClientCall
 _strtoui64 kex_c__strtoui64
+_stat64 kex_c__stat64

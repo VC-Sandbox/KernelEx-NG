@@ -697,3 +697,45 @@ HRESULT KEXAPI kex_CoCreateInstance(const GUID *clsid, void *outer, DWORD ctx, c
         return hr;
     }
 }
+
+/* build 183: Qt 5's Windows platform plugin (qwindows.dll, Prism Launcher 7.2 Legacy) imports these Vista/7 shell
+ * functions statically - the plugin could not load ("no Qt platform plugin could be initialized"). */
+HRESULT KEXAPI kex_SHGetKnownFolderPath(const GUID *id, DWORD flags, HANDLE token, PWSTR *path);   /* sysdll_ext.c */
+/* a folder id list from a path: the desktop folder's ParseDisplayName (Windows 98 has no SHParseDisplayName) */
+static HRESULT pidl_of_path(PCWSTR path, void **pidl)
+{
+    typedef HRESULT (WINAPI *T_GDF)(void **);
+    T_GDF gdf = (T_GDF)(void *)kex_sysproc("SHELL32.DLL", "SHGetDesktopFolder"); void *df = NULL; ULONG eaten = 0; HRESULT hr;
+    *pidl = NULL;
+    if (!gdf || FAILED(gdf(&df)) || !df) return E_FAIL_;
+    /* IShellFolder::ParseDisplayName = vtable slot 3 (hwnd, bind ctx, name, eaten, pidl, attributes) */
+    hr = ((HRESULT (WINAPI *)(void *, HWND, void *, LPWSTR, ULONG *, void **, ULONG *))(*(void ***)df)[3])(df, NULL, NULL, (LPWSTR)path, &eaten, pidl, NULL);
+    ((ULONG (WINAPI *)(void *))(*(void ***)df)[2])(df);
+    return hr;
+}
+HRESULT KEXAPI kex_SHGetKnownFolderIDList(const GUID *id, DWORD flags, HANDLE token, void **pidl)
+{
+    PWSTR p = NULL; HRESULT hr;
+    if (!pidl) return E_INVALIDARG_;
+    *pidl = NULL;
+    if (FAILED(hr = kex_SHGetKnownFolderPath(id, flags, token, &p))) return hr;
+    hr = pidl_of_path(p, pidl);
+    co_free_(p);
+    return hr;
+}
+HRESULT KEXAPI kex_SHCreateItemFromIDList(const void *pidl, const GUID *riid, void **out)
+{
+    typedef BOOL (WINAPI *T_GPA)(const void *, LPSTR);
+    T_GPA gp = (T_GPA)(void *)kex_sysproc("SHELL32.DLL", "SHGetPathFromIDListA"); char a[MAX_PATH]; WCHAR w[MAX_PATH];
+    if (!out) return E_INVALIDARG_;
+    *out = NULL;
+    if (!pidl || !gp) return E_INVALIDARG_;
+    a[0] = 0;
+    if (!gp(pidl, a) || !a[0]) return E_FAIL_;                   /* only file system items (no virtual folders) */
+    MultiByteToWideChar(CP_ACP, 0, a, -1, w, MAX_PATH);
+    return kex_SHCreateItemFromParsingName(w, NULL, riid, out);
+}
+/* the notification-area icon's rectangle: unknown here (Qt then uses the cursor position) */
+HRESULT KEXAPI kex_Shell_NotifyIconGetRect(const void *ident, RECT *r) { (void)ident; if (r) r->left = r->top = r->right = r->bottom = 0; return E_FAIL_; }
+/* SHGetImageList (SHELL32 #727, Windows XP): no system image list object here; callers fall back to SHGetFileInfo */
+HRESULT KEXAPI kex_SHGetImageList(int list, const GUID *riid, void **out) { if (out) *out = NULL; return E_NOTIMPL_; }

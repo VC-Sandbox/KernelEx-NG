@@ -647,6 +647,13 @@ int KEXAPI kex_WSCGetProviderInfo(const GUID *id, int type, PBYTE info, size_t *
 /* USER32 touch input and gestures (Windows 7; xul.dll delay-loads them, RegisterTouchWindow failing as
  * "procedure not found" ended Firefox 115 with exception C06D007F). Windows 98 has no touch screens. */
 BOOL KEXAPI kex_RegisterTouchWindow(HWND w, ULONG flags) { SetLastError(ERROR_NOT_SUPPORTED); return FALSE; }
+/* build 183: Qt 5's qwindows.dll imports these two as well */
+BOOL KEXAPI kex_IsTouchWindow(HWND w, PULONG flags) { if (flags) *flags = 0; return FALSE; }
+BOOL KEXAPI kex_UnregisterTouchWindow(HWND w) { (void)w; return TRUE; }
+/* User Interface Privilege Isolation (Vista): every message reaches every window on Windows 98 - "allowed" */
+BOOL KEXAPI kex_ChangeWindowMessageFilter(UINT msg, DWORD flag) { (void)msg; (void)flag; return TRUE; }
+BOOL KEXAPI kex_ChangeWindowMessageFilterEx(HWND w, UINT msg, DWORD action, PVOID info)
+{ (void)w; (void)msg; (void)action; if (info && *(DWORD *)info >= 8) ((DWORD *)info)[1] = 0 /* MSGFLTINFO_NONE */; return TRUE; }
 BOOL KEXAPI kex_GetTouchInputInfo(HANDLE h, UINT n, PVOID in, int cb) { SetLastError(ERROR_INVALID_HANDLE); return FALSE; }
 BOOL KEXAPI kex_GetGestureInfo(HANDLE h, PVOID info) { SetLastError(ERROR_INVALID_HANDLE); return FALSE; }
 BOOL KEXAPI kex_CloseGestureInfoHandle(HANDLE h) { return TRUE; }

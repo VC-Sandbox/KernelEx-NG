@@ -2431,3 +2431,21 @@ FindNextStreamW KERNEL32
 # build 182: Default mode - the real Windows 98 for NT-built modules (ver98_ext.c)
 VerifyVersionInfoA KERNEL32
 VerifyVersionInfoW KERNEL32
+# build 183: Qt 5 (Prism Launcher 7.2 Legacy)
+ConvertInterfaceIndexToLuid IPHLPAPI
+ConvertInterfaceLuidToIndex IPHLPAPI
+ConvertInterfaceLuidToNameW IPHLPAPI
+ConvertInterfaceNameToLuidW IPHLPAPI
+ConvertInterfaceLuidToGuid IPHLPAPI
+NetShareEnum NETAPI32
+IsTouchWindow USER32
+UnregisterTouchWindow USER32
+ChangeWindowMessageFilter USER32
+ChangeWindowMessageFilterEx USER32
+UpdateLayeredWindowIndirect USER32
+Shell_NotifyIconGetRect SHELL32
+SHGetKnownFolderIDList SHELL32
+SHCreateItemFromIDList SHELL32
+SHGetImageList SHELL32,SHELL32@727
+# build 183: ATLauncher starter (MinGW)
+_stat64 MSVCRT

@@ -146,8 +146,10 @@ $(B)/kxlegacy.exe: tests/kxlegacy.c | $(B)
 	$(CC) -O1 -march=i686 -mno-sse -Wall -std=gnu99 -fno-stack-protector -fno-asynchronous-unwind-tables \
 	  -Wl,--subsystem,console:4.0 -Wl,--major-os-version,4 -Wl,--minor-os-version,0 -o $@ $< -lkernel32
 
+# build 183: built for NT 5.0 - it looks imports up the way the NT-built programs it checks resolve them (since build 182
+# a module built for Windows 9x is told that VerifyVersionInfoA/W do not exist, as on Windows 98)
 $(B)/keximp.exe: tests/keximp.c | $(B)
-	$(CC) $(EXE_FLAGS) -o $@ $< -lkernel32
+	$(CC) $(EXE_FLAGS) -o $@ $< -lkernel32 -Wl,--major-subsystem-version,5,--minor-subsystem-version,0
 
 # Chrome test-mode launcher (CHRVAR1..4.BAT on the CD).
 $(B)/chrvar.exe: tests/chrvar.c kexng_build.h | $(B)

@@ -873,6 +873,9 @@ HRESULT KEXAPI kex_NetGetAadJoinInformation(LPCWSTR tenant, PVOID *info) { if (i
 VOID KEXAPI kex_NetFreeAadJoinInformation(PVOID info) { }
 DWORD KEXAPI kex_NetUserGetInfo(LPCWSTR server, LPCWSTR user, DWORD level, LPBYTE *buf) { if (buf) *buf = NULL; return ERROR_NOT_SUPPORTED; }
 DWORD KEXAPI kex_NetWkstaGetInfo(LPWSTR server, DWORD level, LPBYTE *buf) { if (buf) *buf = NULL; return ERROR_NOT_SUPPORTED; }
+/* build 183: no shared folders to list (Qt5Core imports it for UNC paths; Windows 98's NETAPI32 lacks it) */
+DWORD KEXAPI kex_NetShareEnum(LPWSTR server, DWORD level, LPBYTE *buf, DWORD pref, LPDWORD read, LPDWORD total, LPDWORD resume)
+{ (void)server; (void)level; (void)pref; (void)resume; if (buf) *buf = NULL; if (read) *read = 0; if (total) *total = 0; return ERROR_NOT_SUPPORTED; }
 /* build 145: the account functions ASP.NET's webengine4.dll delay-loads (aspnet_regiis: NetUserModalsGet c06d007f in its
  * worker thread left the tool waiting forever). Windows 98 has no NT account database: not supported, no buffer. */
 DWORD KEXAPI kex_NetUserModalsGet(LPCWSTR server, DWORD level, LPBYTE *buf) { if (buf) *buf = NULL; return ERROR_NOT_SUPPORTED; }
