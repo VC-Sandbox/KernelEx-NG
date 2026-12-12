@@ -236,7 +236,8 @@ Measured (Firefox 52.9 ESR as installed by its setup, KEXCRASH_firefox.LOG): "Co
 LoadLibrary(xul.dll) error 31, "linked to missing export KERNEL32.DLL:CreateActCtxW". GPA.EXE over all 804
 imports of firefox.exe / xul / mozglue / nss3 / lgpllibs: missing were CreateActCtxW, ActivateActCtx,
 DeactivateActCtx, ReleaseActCtx (KERNEL32), SHParseDisplayName (SHELL32, already in sysdll_ext.c), CoGetContextToken, CoGetInterceptor,
-CoGetInterceptorFromTypeInfo (OLE32); VerSetConditionMask / VerifyVersionInfo come from the version profiles.
+CoGetInterceptorFromTypeInfo (OLE32); VerSetConditionMask / VerifyVersionInfo come from the version profiles
+(Default mode: kexnt's ver98_ext.c, the real Windows 98 for NT-built modules - build 182).
 
 Activation contexts select side-by-side assemblies; Windows 98 has none, so every DLL load finds the one copy
 there is. A context is accepted (a small object with a reference count), activating it changes nothing and

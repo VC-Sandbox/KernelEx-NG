@@ -2428,3 +2428,6 @@ GetProcessGroupAffinity KERNEL32
 RaiseFailFastException KERNEL32
 FindFirstStreamW KERNEL32
 FindNextStreamW KERNEL32
+# build 182: Default mode - the real Windows 98 for NT-built modules (ver98_ext.c)
+VerifyVersionInfoA KERNEL32
+VerifyVersionInfoW KERNEL32

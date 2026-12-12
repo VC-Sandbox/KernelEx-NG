@@ -1027,8 +1027,10 @@ static void profiles(BOOL add)
     {   static const char *const sect[] = { "DCFG1.names.98", "DCFG1.names.Me" }; int q;
         for (q = 0; q < 2; q++) {
             WritePrivateProfileStringA(sect[q], "KERNEL32.VerSetConditionMask", add ? "kexbases.0" : "none", ini);
-            WritePrivateProfileStringA(sect[q], "KERNEL32.VerifyVersionInfoA", "none", ini);
-            WritePrivateProfileStringA(sect[q], "KERNEL32.VerifyVersionInfoW", "none", ini);
+            /* build 182: Default mode gets kexnt's VerifyVersionInfoA/W (the real Windows 98, hidden from GetProcAddress
+             * of modules built for Windows 9x - ver98_ext.c); /u puts KernelEx's "none" back */
+            WritePrivateProfileStringA(sect[q], "KERNEL32.VerifyVersionInfoA", add ? NULL : "none", ini);
+            WritePrivateProfileStringA(sect[q], "KERNEL32.VerifyVersionInfoW", add ? NULL : "none", ini);
         }
     }
     WritePrivateProfileStringA(NULL, NULL, NULL, ini);                       /* flush the 9x INI cache */

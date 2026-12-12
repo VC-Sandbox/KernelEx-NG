@@ -467,6 +467,19 @@ fmap.cs, d3dnet.cs + d3dp.c (Direct3D 9 from .NET vs a Windows 98 program).
 Results: WPFSTEP 13/14, WPF 4/5 (window with animation/binding, XAML, layout, fonts), XPS 3/4, CORE20 25/25, WCF 6/6.
 Open: WindowsCodecs (WIC) for RenderTargetBitmap/encoders; LocalPrintServer "parameter is incorrect"; WF.
 
+## Build 182 - VerifyVersionInfo in Default mode for NT-built modules
+
+Default mode hid VerifyVersionInfoA/W ("=none"); a program shipping Microsoft's app-local UCRT stops at
+api-ms-win-core-kernel32-legacy-l1-1-1's forwarder to KERNEL32!VerifyVersionInfoW (KernelEx resolves forwarders with
+the EXE's configuration): system-modal "is not available", the VM hung (Temurin 17 javac before its rule). Exposing a
+truthful VerifyVersionInfo in Default mode had made MSI 2.0 take its NT path (build 149, 1601). Now: kexnt exports
+VerifyVersionInfoA/W (ver98_ext.c; the comparison code moved from kexver.c to verinfo_impl.h, shared) answering for the
+real system as WIN98VER does; KEXSETUP removes the two "=none" lines from DCFG1.names.98/.Me (/u restores them); and
+kex_ntdll9x_gpa (both GetProcAddress paths) answers "not found" for them to a caller module with PE subsystem < 5.
+Measured: VVI9X.EXE (4.0) sees neither; VVINT.EXE (6.0): >= 4.10 TRUE, >= 5.0 FALSE, platform NT FALSE; JDK 17's
+klist.exe (no rule, Default mode) runs the JVM; msiexec /i on a classic MSI: Version9X = 410 (98 path, no 1601);
+kextest 849/0. (A core.ini "names" entry pointing at KEXVER is impossible: DCFG1 is parsed before KEXVER is loaded.)
+
 ## Build 181 - /u schedules in-use API-set DLLs for deletion
 
 apisets_remove() deleted the SYSTEM api-ms-win-*/stub DLLs with DeleteFileA only; the ones a running modern program had

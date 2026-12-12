@@ -156,6 +156,16 @@ static int caller_9x(void *ra)
 /* GetProcAddress (knowndll_ext.c) from a module built for Windows 9x on Windows 98's NTDLL: only what that NTDLL itself
  * exports. KernelEx's GetProcAddress applies the caller's API configuration, which includes kexnt's NTDLL functions -
  * MSLU then found LdrUnloadDll and took Windows 98 for NT (see above). Returns (FARPROC)-1 when not such a lookup. */
+/* build 182: the module that contains ra was built for Windows 9x (PE subsystem version below 5) */
+static int built_for_9x(void *ra)
+{
+    MEMORY_BASIC_INFORMATION m; BYTE *b; IMAGE_NT_HEADERS *nt;
+    if (!VirtualQuery(ra, &m, sizeof(m)) || !(b = (BYTE *)m.AllocationBase)) return 0;
+    if (IsBadReadPtr(b, 0x40) || ((IMAGE_DOS_HEADER *)b)->e_magic != IMAGE_DOS_SIGNATURE) return 0;
+    nt = (IMAGE_NT_HEADERS *)(b + ((IMAGE_DOS_HEADER *)b)->e_lfanew);
+    if (IsBadReadPtr(nt, sizeof(*nt)) || nt->Signature != IMAGE_NT_SIGNATURE) return 0;
+    return nt->OptionalHeader.MajorSubsystemVersion < 5;
+}
 FARPROC WINAPI kex_ntdll9x_gpa(HMODULE h, LPCSTR name, void *ra)
 {
     BYTE *b; IMAGE_NT_HEADERS32 *nt; IMAGE_EXPORT_DIRECTORY *e; DWORD rva, i, *nm, *fn; WORD *ord;
@@ -169,6 +179,13 @@ FARPROC WINAPI kex_ntdll9x_gpa(HMODULE h, LPCSTR name, void *ra)
      * in its first layout pass). Measured 2026-12-06: bisected to this one export, the probe at clr+0x165B26. */
     if (h && h == real && (ULONG_PTR)name >= 0x10000 &&
         (!lstrcmpA(name, "NtSetSystemInformation") || !lstrcmpA(name, "ZwSetSystemInformation"))) {
+        SetLastError(ERROR_PROC_NOT_FOUND); return NULL;
+    }
+    /* build 182: VerifyVersionInfoA/W exist in Default mode for NT-built modules (ver98_ext.c); a module built for
+     * Windows 9x that looks them up gets "not found", as from Windows 98's KERNEL32 (Windows Installer 2.0 decides
+     * NT or 9x that way) */
+    if (h && (ULONG_PTR)name >= 0x10000 && (!lstrcmpA(name, "VerifyVersionInfoA") || !lstrcmpA(name, "VerifyVersionInfoW")) &&
+        h == GetModuleHandleA("KERNEL32.DLL") && built_for_9x(ra)) {
         SetLastError(ERROR_PROC_NOT_FOUND); return NULL;
     }
     if (!h || h != real || !caller_9x(ra)) return (FARPROC)(LONG_PTR)-1;

@@ -95,9 +95,9 @@ Measured with `probes/commitx.c` (several processes committing memory until it f
 - **Windows 98's 16-bit resource heaps** (USER/GDI "system resources") can run out with very complex UIs.
 - **Timing-dependent behaviour.** Windows 98 schedules differently. Code that "works on NT" by luck may not.
 - **KernelEx 4.6 beta** as an installed base has not been tested.
-- **Programs that ship Microsoft's app-local Universal CRT** (`api-ms-win-core-*.dll` forwarders beside the EXE) and run
-  in KernelEx's Default mode stop at a forwarder to `VerifyVersionInfoW`, which Default mode hides. Java's programs have
-  rules (build 170); others need a KernelEx tab setting (any Windows NT profile) for now.
+- Programs that ship Microsoft's app-local Universal CRT (`api-ms-win-core-*.dll` forwarders beside the EXE) start in
+  KernelEx's Default mode since build 182: `VerifyVersionInfoA/W` answer for the real Windows 98 there, and a module
+  built for Windows 9x still does not find them with GetProcAddress (so Windows Installer 2.0 keeps its 98 path).
 
 ## Safety
 
