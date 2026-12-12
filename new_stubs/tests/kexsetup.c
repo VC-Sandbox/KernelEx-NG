@@ -1583,6 +1583,10 @@ int main(int argc, char **argv)
         join(path, g_sysdir, "KEXAUDIO.DLL");
         if (GetFileAttributesA(src) == 0xFFFFFFFF) LOG("  kexaudio.dll not next to kexsetup.exe - skipped\n");
         else { install_file(src, path); audio_register(TRUE, path); }
+        srcfile(src, "kexschan.dll");               /* build 184: TLS 1.2/1.3 security package for modern programs (sspi_ext.c) */
+        join(path, g_sysdir, "KEXSCHAN.DLL");
+        if (GetFileAttributesA(src) == 0xFFFFFFFF) LOG("  kexschan.dll not next to kexsetup.exe - skipped\n");
+        else install_file(src, path);
         srcfile(src, "kexmsi.exe");                 /* build 174: double-clicked .msi packages Windows 98 cannot install */
         join(path, g_kexdir, "KEXMSI.EXE");
         if (GetFileAttributesA(src) == 0xFFFFFFFF) LOG("  kexmsi.exe not next to kexsetup.exe - .msi Open verb left alone\n");
@@ -1663,6 +1667,8 @@ int main(int argc, char **argv)
         if (GetFileAttributesA(path) != 0xFFFFFFFF) remove_file(path);
         audio_register(FALSE, NULL);
         join(path, g_sysdir, "KEXAUDIO.DLL");
+        if (GetFileAttributesA(path) != 0xFFFFFFFF) remove_file(path);
+        join(path, g_sysdir, "KEXSCHAN.DLL");
         if (GetFileAttributesA(path) != 0xFFFFFFFF) remove_file(path);
         apisets_remove();
         {   char org[MAX_PATH];                 /* build 58: KernelEx's own KernelEx tab back */
