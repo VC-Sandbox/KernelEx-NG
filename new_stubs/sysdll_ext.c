@@ -179,17 +179,7 @@ BOOL KEXAPI kex_ImpersonateAnonymousToken(HANDLE thread) { SetLastError(ERROR_CA
 NTSTATUS KEXAPI kex_LsaAddAccountRights(HANDLE pol, PSID sid, PVOID rights, ULONG n) { return STATUS_NOT_IMPLEMENTED; }
 NTSTATUS KEXAPI kex_LsaRemoveAccountRights(HANDLE pol, PSID sid, BOOLEAN all, PVOID rights, ULONG n) { return STATUS_NOT_IMPLEMENTED; }   /* build 145 */
 
-LONG KEXAPI kex_RegDeleteKeyExA(HKEY key, LPCSTR sub, REGSAM sam, DWORD res)
-{
-    return RegDeleteKeyA(key, sub);                              /* WOW64 view flags: one view on 9x */
-}
-LONG KEXAPI kex_RegDeleteKeyExW(HKEY key, LPCWSTR sub, REGSAM sam, DWORD res)
-{
-    char *a; LONG r;
-    if (!sub) return ERROR_INVALID_PARAMETER;
-    if (!(a = w2a_heap(sub))) return ERROR_NOT_ENOUGH_MEMORY;
-    r = RegDeleteKeyA(key, a); hfree(a); return r;
-}
+/* RegDeleteKeyExA/W: ntreg_ext.c (NT semantics: a key with subkeys is refused) */
 
 /* RegGetValue: RRF_RT_* type filter, REG_EXPAND_SZ expansion, guaranteed string termination. */
 #define RRF_NOEXPAND       0x10000000

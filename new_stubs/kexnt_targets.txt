@@ -250,6 +250,8 @@ SaferComputeTokenFromLevel ADVAPI32
 SaferCloseLevel ADVAPI32
 RegDeleteKeyExA ADVAPI32
 RegDeleteKeyExW ADVAPI32
+RegDeleteKeyA ADVAPI32
+RegDeleteKeyW ADVAPI32
 RegGetValueA ADVAPI32
 RegGetValueW ADVAPI32
 CertControlStore CRYPT32
