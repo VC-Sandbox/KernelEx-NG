@@ -69,9 +69,12 @@ BOOL KEXAPI kex_InitializeCriticalSectionAndSpinCount(LPCRITICAL_SECTION cs, DWO
     return cs_init_spin(cs, __builtin_return_address(0));
 }
 
+/* Build 184: like NT, only the reserved bits of the flag byte (0xE0000000) are refused. Low bits are ignored: libcurl 8
+ * initialises its TLS session cache lock with InitializeCriticalSectionEx(m, 0, 1); refusing that left the section
+ * uninitialised and curl's next EnterCriticalSection hit KernelEx's critical-section check (access violation). */
 BOOL KEXAPI kex_InitializeCriticalSectionEx(LPCRITICAL_SECTION cs, DWORD spin, DWORD flags)
 {
-    if (flags & ~CS_VALID_FLAGS) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    if (flags & 0xFF000000UL & ~CS_VALID_FLAGS) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
     if (spin & 0xFF000000UL)     { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
     return cs_init_spin(cs, __builtin_return_address(0));
 }
