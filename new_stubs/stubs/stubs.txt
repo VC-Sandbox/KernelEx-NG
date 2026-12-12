@@ -9,31 +9,6 @@
 #   void                 return nothing
 #   custom               implemented by hand in <dll-basename>.c
 # Argument sizes come from the MinGW-w64 import libraries (decorated stdcall names).
-winhttp.dll WinHttpOpen ptr:120
-winhttp.dll WinHttpCloseHandle bool:6
-winhttp.dll WinHttpConnect ptr:120
-winhttp.dll WinHttpOpenRequest ptr:120
-winhttp.dll WinHttpAddRequestHeaders bool:120
-winhttp.dll WinHttpSendRequest bool:120
-winhttp.dll WinHttpWriteData bool:120:4
-winhttp.dll WinHttpReceiveResponse bool:120
-winhttp.dll WinHttpQueryHeaders bool:120
-winhttp.dll WinHttpReadData bool:120:4
-winhttp.dll WinHttpSetTimeouts bool:120
-winhttp.dll WinHttpCrackUrl bool:120
-winhttp.dll WinHttpSetStatusCallback val:0xFFFFFFFF
-winhttp.dll WinHttpGetIEProxyConfigForCurrentUser custom
-winhttp.dll WinHttpGetProxyForUrl bool:120
-winhttp.dll WinHttpGetProxyForUrlEx val:120
-winhttp.dll WinHttpCreateProxyResolver val:120:2
-winhttp.dll WinHttpGetProxyResult val:120
-winhttp.dll WinHttpFreeProxyResult void
-winhttp.dll WinHttpGetDefaultProxyConfiguration bool:120
-winhttp.dll WinHttpCheckPlatform val:0
-winhttp.dll WinHttpDetectAutoProxyConfigUrl bool:12180:2
-winhttp.dll WinHttpQueryAuthSchemes bool:120
-winhttp.dll WinHttpQueryDataAvailable bool:120
-winhttp.dll WinHttpSetCredentials bool:120
 dbghelp.dll SymInitialize bool:120
 dbghelp.dll SymInitializeW bool:120
 dbghelp.dll SymCleanup bool:6
@@ -242,8 +217,6 @@ ktmw32.dll CreateTransaction val:0xFFFFFFFF
 ktmw32.dll CommitTransaction bool:120
 ktmw32.dll RollbackTransaction bool:120
 # build 131: Inno Setup 6.4 (K-Lite 20.2)
-winhttp.dll WinHttpSetOption bool:120
-winhttp.dll WinHttpQueryOption bool:120
 shcore.dll GetDpiForMonitor custom
 shcore.dll GetProcessDpiAwareness custom
 shcore.dll SetProcessDpiAwareness custom
@@ -311,3 +284,66 @@ loadperf.dll LoadPerfCounterTextStringsW@8 val:50
 loadperf.dll UnloadPerfCounterTextStringsW@8 val:50
 loadperf.dll LoadPerfCounterTextStringsA@8 val:50
 loadperf.dll UnloadPerfCounterTextStringsA@8 val:50
+
+# build 184: NT's SSPI DLL names (.NET's System.Net imports SSPI from security.dll). Modern programs get kexnt's
+# SSPI router (sspi_ext.c) through these names; the stubs only answer if KernelEx-NG routing is off.
+security.dll AcquireCredentialsHandleW hr:80090302
+security.dll AcquireCredentialsHandleA hr:80090302
+security.dll FreeCredentialsHandle hr:80090302
+security.dll QueryCredentialsAttributesW hr:80090302
+security.dll QueryCredentialsAttributesA hr:80090302
+security.dll InitializeSecurityContextW hr:80090302
+security.dll InitializeSecurityContextA hr:80090302
+security.dll AcceptSecurityContext hr:80090302
+security.dll DeleteSecurityContext hr:80090302
+security.dll ApplyControlToken hr:80090302
+security.dll CompleteAuthToken hr:80090302
+security.dll QueryContextAttributesW hr:80090302
+security.dll QueryContextAttributesA hr:80090302
+security.dll SetContextAttributesW hr:80090302
+security.dll SetContextAttributesA hr:80090302
+security.dll ImpersonateSecurityContext hr:80090302
+security.dll RevertSecurityContext hr:80090302
+security.dll QuerySecurityContextToken hr:80090302
+security.dll EncryptMessage hr:80090302
+security.dll DecryptMessage hr:80090302
+security.dll SealMessage hr:80090302
+security.dll UnsealMessage hr:80090302
+security.dll MakeSignature hr:80090302
+security.dll VerifySignature hr:80090302
+security.dll FreeContextBuffer hr:80090302
+security.dll EnumerateSecurityPackagesW hr:80090302
+security.dll EnumerateSecurityPackagesA hr:80090302
+security.dll QuerySecurityPackageInfoW hr:80090302
+security.dll QuerySecurityPackageInfoA hr:80090302
+security.dll InitSecurityInterfaceW ptr:120
+security.dll InitSecurityInterfaceA ptr:120
+sspicli.dll AcquireCredentialsHandleW hr:80090302
+sspicli.dll AcquireCredentialsHandleA hr:80090302
+sspicli.dll FreeCredentialsHandle hr:80090302
+sspicli.dll QueryCredentialsAttributesW hr:80090302
+sspicli.dll QueryCredentialsAttributesA hr:80090302
+sspicli.dll InitializeSecurityContextW hr:80090302
+sspicli.dll InitializeSecurityContextA hr:80090302
+sspicli.dll AcceptSecurityContext hr:80090302
+sspicli.dll DeleteSecurityContext hr:80090302
+sspicli.dll ApplyControlToken hr:80090302
+sspicli.dll CompleteAuthToken hr:80090302
+sspicli.dll QueryContextAttributesW hr:80090302
+sspicli.dll QueryContextAttributesA hr:80090302
+sspicli.dll SetContextAttributesW hr:80090302
+sspicli.dll SetContextAttributesA hr:80090302
+sspicli.dll ImpersonateSecurityContext hr:80090302
+sspicli.dll RevertSecurityContext hr:80090302
+sspicli.dll QuerySecurityContextToken hr:80090302
+sspicli.dll EncryptMessage hr:80090302
+sspicli.dll DecryptMessage hr:80090302
+sspicli.dll MakeSignature hr:80090302
+sspicli.dll VerifySignature hr:80090302
+sspicli.dll FreeContextBuffer hr:80090302
+sspicli.dll EnumerateSecurityPackagesW hr:80090302
+sspicli.dll EnumerateSecurityPackagesA hr:80090302
+sspicli.dll QuerySecurityPackageInfoW hr:80090302
+sspicli.dll QuerySecurityPackageInfoA hr:80090302
+sspicli.dll InitSecurityInterfaceW ptr:120
+sspicli.dll InitSecurityInterfaceA ptr:120

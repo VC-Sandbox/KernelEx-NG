@@ -924,12 +924,7 @@ DWORD KEXAPI kex_NetServerGetInfo(LPWSTR server, DWORD level, LPBYTE *buf)
 /* =============================================== SECUR32 ============================================== */
 #define K_SEC_NOPKG  ((LONG)0x80090305L)   /* SEC_E_SECPKG_NOT_FOUND */
 #define K_SEC_BADH   ((LONG)0x80090301L)   /* SEC_E_INVALID_HANDLE */
-LONG KEXAPI kex_AcquireCredentialsHandleW(LPWSTR p, LPWSTR pkg, ULONG use, PVOID luid, PVOID auth, PVOID fn, PVOID arg, PVOID cred, PVOID exp) { return K_SEC_NOPKG; }
-LONG KEXAPI kex_InitializeSecurityContextW(PVOID cred, PVOID ctx, LPWSTR target, ULONG req, ULONG r1, ULONG rep, PVOID in, ULONG r2, PVOID newctx, PVOID out, PULONG attr, PVOID exp) { return K_SEC_BADH; }
-LONG KEXAPI kex_QueryContextAttributesW(PVOID ctx, ULONG attr, PVOID buf) { return K_SEC_BADH; }
-/* no Unicode SSPI on 9x: callers (Mozilla's NTLM/Negotiate auth) treat NULL as "SSPI unavailable" */
-PVOID KEXAPI kex_InitSecurityInterfaceW(void) { SetLastError(ERROR_NOT_SUPPORTED); return NULL; }
-LONG KEXAPI kex_QuerySecurityPackageInfoW(LPWSTR pkg, PVOID *info) { if (info) *info = NULL; return K_SEC_NOPKG; }
+/* SSPI (AcquireCredentialsHandle, InitSecurityInterface, ...): sspi_ext.c (build 184) */
 BOOLEAN KEXAPI kex_GetUserNameExW(int fmt, LPWSTR name, PULONG size) { SetLastError(1332 /*ERROR_NONE_MAPPED*/); return FALSE; }
 BOOLEAN KEXAPI kex_GetUserNameExA(int fmt, LPSTR name, PULONG size) { SetLastError(1332); return FALSE; }
 NTSTATUS KEXAPI kex_LsaConnectUntrusted(PHANDLE h) { if (h) *h = NULL; return STATUS_NOT_IMPLEMENTED; }
