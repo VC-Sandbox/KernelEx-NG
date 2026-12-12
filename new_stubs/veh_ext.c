@@ -964,6 +964,7 @@ static int emit_ent(big_stub *s, BYTE *fn)
 }
 
 void kex_tls_early(HMODULE h);       /* tls_ext.c */
+void kex_tebole_module(BYTE *base, IMAGE_NT_HEADERS32 *nt, const char *path);   /* tebole_ext.c */
 void kex_reloc_check(HMODULE h, const char *path);   /* reloc_ext.c */
 BOOL kex_tls_in_load(void);
 
@@ -1222,6 +1223,8 @@ static BOOL WINAPI entry_inner(void *mr, DWORD reason, LPVOID reserved)
                 if (path && !IsBadStringPtrA(path, MAX_PATH))     /* relocations first: TLS copies data */
                     kex_reloc_check((HMODULE)(ULONG_PTR)nt->OptionalHeader.ImageBase, path);
                 kex_tls_early((HMODULE)(ULONG_PTR)nt->OptionalHeader.ImageBase);
+                if (path && !IsBadStringPtrA(path, MAX_PATH) && nt->OptionalHeader.SizeOfImage <= 0x0FFFF000UL)
+                    kex_tebole_module((BYTE *)(ULONG_PTR)nt->OptionalHeader.ImageBase, nt, path);   /* tebole_ext.c */
                 if (nt->OptionalHeader.SizeOfImage > 0x0FFFF000UL) {   /* Chrome hunt: big images only */
                     BOOL r;
                     /* the WHOLE image, not only the sections our hook mapped: Windows 98's VirtualProtect
@@ -1230,6 +1233,10 @@ static BOOL WINAPI entry_inner(void *mr, DWORD reason, LPVOID reserved)
                     big_private_sections(nt);
                     big_shared_rdata(nt, nt->OptionalHeader.ImageBase);
                     big_check_iat((BYTE *)(ULONG_PTR)nt->OptionalHeader.ImageBase);
+                    /* after big_remember: protection changes on this image must go through kex_bigsec_protect (Windows 98's
+                     * VirtualProtect blue-screens here - 2026-12-12, fatal exception 0D at KERNEL32+13DB) */
+                    if (path && !IsBadStringPtrA(path, MAX_PATH))
+                        kex_tebole_module((BYTE *)(ULONG_PTR)nt->OptionalHeader.ImageBase, nt, path);
                     kex_trace("dllentry: calling DllMain", nt->OptionalHeader.ImageBase, 0, 0, 0);
                     SetLastError(le);
                     r = ((DLLENTRY)g_ent_orig)(mr, reason, reserved);
