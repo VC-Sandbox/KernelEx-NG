@@ -617,6 +617,69 @@ BOOL KEXAPI kex_SetDefaultDllDirectories(DWORD flags)
 }
 DWORD kex_GetDefaultDllDirectories(void) { return g_default_dll_dirs; }
 
+/* build 184: SetDllDirectory / GetDllDirectory. A program that runs Java inside its own process the way jpackage's launcher
+ * does calls SetDllDirectory(<runtime>\bin) so that awt.dll finds MSVCP140.dll there; in Default mode the call failed with
+ * error 120 and the Swing window test of probes/java/JTest.java (through probes/jembed.c) stopped: awt.dll "One of the
+ * library files needed ... cannot be found". Windows 98's loader cannot get a new search folder, but it searches PATH, so
+ * the folder goes to the front of this process's PATH (children inherit it, as KernelEx 4.5's version did); a later call
+ * replaces it, NULL or "" removes it, as on NT. */
+static char g_dlldir[MAX_PATH];
+static volatile LONG g_dlldir_lock;
+static BOOL path_set_dlldir(const char *add)
+{
+    DWORD n = GetEnvironmentVariableA("PATH", NULL, 0), m; char *old, *nw, *p, *q, *d; BOOL r;
+    m = n + (DWORD)lstrlenA(add) + 4;
+    if (!(old = (char *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, n + 2))) return FALSE;
+    if (!(nw = (char *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, m))) { HeapFree(GetProcessHeap(), 0, old); return FALSE; }
+    if (n) GetEnvironmentVariableA("PATH", old, n + 1);
+    d = nw;
+    if (add[0]) { lstrcpyA(d, add); d += lstrlenA(d); }
+    for (p = old; *p; p = q) {                               /* the other entries, without the previous DLL folder */
+        int len; for (q = p; *q && *q != ';'; q++) ; len = (int)(q - p);
+        if (len && !(g_dlldir[0] && len == lstrlenA(g_dlldir) && CompareStringA(LOCALE_SYSTEM_DEFAULT, NORM_IGNORECASE, p, len, g_dlldir, len) == CSTR_EQUAL)) {
+            if (d != nw) *d++ = ';';
+            CopyMemory(d, p, len); d += len;
+        }
+        if (*q) q++;
+    }
+    *d = 0;
+    r = SetEnvironmentVariableA("PATH", nw[0] ? nw : NULL);
+    if (r) lstrcpynA(g_dlldir, add, MAX_PATH);
+    HeapFree(GetProcessHeap(), 0, old); HeapFree(GetProcessHeap(), 0, nw);
+    return r;
+}
+BOOL KEXAPI kex_SetDllDirectoryA(LPCSTR dir)
+{
+    BOOL r;
+    if (dir && lstrlenA(dir) >= MAX_PATH) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    kex_spin_acquire(&g_dlldir_lock);
+    r = path_set_dlldir(dir ? dir : "");
+    InterlockedExchange(&g_dlldir_lock, 0);
+    return r;
+}
+BOOL KEXAPI kex_SetDllDirectoryW(LPCWSTR dir)
+{
+    char a[MAX_PATH];
+    if (!dir) return kex_SetDllDirectoryA(NULL);
+    if (!WideCharToMultiByte(CP_ACP, 0, dir, -1, a, MAX_PATH, NULL, NULL)) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    return kex_SetDllDirectoryA(a);
+}
+DWORD KEXAPI kex_GetDllDirectoryA(DWORD n, LPSTR buf)
+{
+    DWORD len = (DWORD)lstrlenA(g_dlldir);
+    if (!buf || n <= len) return len + 1;
+    lstrcpyA(buf, g_dlldir);
+    return len;
+}
+DWORD KEXAPI kex_GetDllDirectoryW(DWORD n, LPWSTR buf)
+{
+    WCHAR w[MAX_PATH]; int len = MultiByteToWideChar(CP_ACP, 0, g_dlldir, -1, w, MAX_PATH);
+    if (len < 1) len = 1, w[0] = 0;
+    if (!buf || n < (DWORD)len) return (DWORD)len;
+    lstrcpyW(buf, w);
+    return (DWORD)len - 1;
+}
+
 /* ===================== Proc/thread attribute lists (storage) ===================== */
 typedef struct { DWORD_PTR attr; SIZE_T size; PVOID value; } kex_pta_entry;
 typedef struct { DWORD magic, count, max, reserved; kex_pta_entry e[1]; } kex_pta_list;

@@ -467,6 +467,23 @@ fmap.cs, d3dnet.cs + d3dp.c (Direct3D 9 from .NET vs a Windows 98 program).
 Results: WPFSTEP 13/14, WPF 4/5 (window with animation/binding, XAML, layout, fonts), XPS 3/4, CORE20 25/25, WCF 6/6.
 Open: WindowsCodecs (WIC) for RenderTargetBitmap/encoders; LocalPrintServer "parameter is incorrect"; WF.
 
+## Build 184 - Java 9+ inside a program's own EXE, SetDllDirectory, aligned tiny heap blocks
+
+- Embedded Java: a launcher that loads <app>\runtime\bin\server\jvm.dll and calls JNI_CreateJavaVM (jpackage, exe4j,
+  WinRun4J...) has no jli.dll beside its EXE, so kexver's java9_process said no and Temurin 17's jvm.dll (rule
+  *\JVM.DLL = WIN98VER) saw Windows 98: "fatal error: Unknown platform" (probe jembed.c). java9_process now also accepts
+  a loaded jvm.dll with ..\..\lib\modules (decided once jvm.dll is loaded). Java's class library DLLs have no rule and
+  still see Windows 98 (os.name "Windows 98") - JTest 12/12 that way, incl. Swing and HTTPS.
+- SetDllDirectoryA/W, GetDllDirectoryA/W (sysinfo_ext.c): Default mode answered 120, so a jpackage-style launcher could
+  not point the loader at runtime\bin and awt.dll failed (MSVCP140.dll not found). The folder goes to the front of the
+  process's PATH (98's loader searches PATH); a later call replaces it, NULL/"" removes it (probe setdlldir.c).
+- Tiny heap blocks: KernelEx's jemalloc heaps (HeapCreate) put 0-3 byte blocks in its 2/4-byte classes, most at 4 mod 8
+  (probe heapalign2.c: 48/32/32 of 64); kexnt asks for 4 bytes instead (KernelEx's size footer then picks the 8-byte
+  class): 0 of 64 misaligned; HeapSize of such a block says 4. Process heap unchanged (aligned since build 168).
+- kextls.dll/kexnotls.dll linked -static-libgcc: a from-scratch build linked kextls.dll's TLS through
+  libgcc_s_dw2-1.dll (kextest [TLS DLL] failed with 1157 on a clean build tree).
+kextest 849/0.
+
 ## Build 183 - Minecraft launchers: root certificates, redirected standard handles, ReadFileEx on pipes
 
 Tested: Prism Launcher 7.2 Legacy (Qt 5.15 + OpenSSL 1.1), ATLauncher 3.4 (Java 8 starter), Mojang's Minecraft.exe.

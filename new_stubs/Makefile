@@ -228,12 +228,13 @@ $(B)/segtst.exe: tests/segtst.c | $(B)
 $(B)/kexdump.exe: tests/kexdump.c | $(B)
 	$(CC) $(EXE_FLAGS) -o $@ $< -lkernel32
 
-# Test DLL with a static TLS directory (kextest [TLS DLL]).
+# Test DLL with a static TLS directory (kextest [TLS DLL]). -static-libgcc (build 184): a from-scratch build otherwise
+# links its TLS through libgcc_s_dw2-1.dll, which Windows 98 does not have (LoadLibrary error 1157).
 $(B)/kextls.dll: tests/kextls.c | $(B)
-	$(CC) -O2 -shared -Wl,--subsystem,windows:4.0 -Wl,--major-os-version,4 -Wl,--minor-os-version,0 -Wl,--image-base,0x63000000 -o $@ $<
+	$(CC) -O2 -shared -static-libgcc -Wl,--subsystem,windows:4.0 -Wl,--major-os-version,4 -Wl,--minor-os-version,0 -Wl,--image-base,0x63000000 -o $@ $<
 # Same image base, no TLS: loaded and freed first so kextls.dll reuses its address (build 45).
 $(B)/kexnotls.dll: tests/kexnotls.c | $(B)
-	$(CC) -O2 -shared -Wl,--subsystem,windows:4.0 -Wl,--major-os-version,4 -Wl,--minor-os-version,0 -Wl,--image-base,0x63000000 -o $@ $<
+	$(CC) -O2 -shared -static-libgcc -Wl,--subsystem,windows:4.0 -Wl,--major-os-version,4 -Wl,--minor-os-version,0 -Wl,--image-base,0x63000000 -o $@ $<
 
 # KEXAUDIO.DLL: Core Audio (MMDevice API / WASAPI shared mode) over waveOut, registered as CLSID_MMDeviceEnumerator (build 39).
 $(B)/kexaudio.dll: audio/kexaudio.c audio/kexaudio.def | $(B)

@@ -2454,3 +2454,8 @@ ReadFileEx KERNEL32
 WriteFileEx KERNEL32
 GetStdHandle KERNEL32
 SetStdHandle KERNEL32
+# build 184: jpackage-style Java launchers (SetDllDirectory(runtime\bin))
+SetDllDirectoryA KERNEL32
+SetDllDirectoryW KERNEL32
+GetDllDirectoryA KERNEL32
+GetDllDirectoryW KERNEL32

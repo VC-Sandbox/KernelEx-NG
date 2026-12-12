@@ -57,6 +57,10 @@ Explorer crash diagnosis (EXPLDBG) - independent of KernelEx-NG
   c) The log is appended after each crash. Run EXPLDBG.BAT again after each Windows start.
 
 Build history (most recent first)
+  Build 184 (2026-12-11): programs that run Java 9 or later inside their own program file (made with jpackage and
+    similar launchers, with the Java runtime in a folder of their own) start: Java no longer stops with "Unknown
+    platform". SetDllDirectory works for modern programs. Small memory blocks from a program's own heaps are
+    8-byte aligned, as on Windows NT.
   Build 183 (2026-12-11): Minecraft launchers. Prism Launcher 7.2 Legacy and ATLauncher start, find the installed
     Java versions and download over HTTPS (a Microsoft account is still needed to play). Setup now adds today's
     trusted root certificates (Mozilla's list, 113 roots) so programs that check HTTPS against the Windows store

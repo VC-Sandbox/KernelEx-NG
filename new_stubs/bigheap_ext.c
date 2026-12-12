@@ -157,9 +157,14 @@ static LPVOID al_place(LPVOID p)                    /* p: real block (4-aligned)
     ((DWORD *)q)[-1] = AL_TAG | (DWORD)(q - (BYTE *)p);
     return q;
 }
+/* build 184: a heap the program made (HeapCreate = KernelEx's jemalloc heap) put blocks of 0-3 bytes in its 2- and 4-byte
+ * classes, so most of them sat at 4 mod 8 (probe heapalign2.c: 48/32/32 of 64 for 1/2/3 bytes; 4+ bytes always aligned,
+ * KernelEx's size footer moves them to the 8-byte class). NT returns 8-aligned blocks (MEMORY_ALLOCATION_ALIGNMENT);
+ * programs keep tag bits in the low bits of such pointers. They are asked for as 4 bytes now; HeapSize then says 4. */
+#define TINY_UP(heap, n) ((heap) != GetProcessHeap() && (n) < 4 ? 4 : (n))
 LPVOID KEXAPI kex_HeapAlloc(HANDLE heap, DWORD flags, SIZE_T n)
 {
-    if (heap != GetProcessHeap() || n > 0x7FFFFFF0UL) return big_HeapAlloc(heap, flags, n);
+    if (heap != GetProcessHeap() || n > 0x7FFFFFF0UL) return big_HeapAlloc(heap, flags, TINY_UP(heap, n));
     return al_place(big_HeapAlloc(heap, flags, n + 8));
 }
 BOOL KEXAPI kex_HeapFree(HANDLE heap, DWORD flags, LPVOID q)
@@ -180,7 +185,7 @@ SIZE_T KEXAPI kex_HeapSize(HANDLE heap, DWORD flags, LPCVOID q)
 LPVOID KEXAPI kex_HeapReAlloc(HANDLE heap, DWORD flags, LPVOID q, SIZE_T n)
 {
     int d; BYTE *p, *p2, *q2; SIZE_T old;
-    if (heap != GetProcessHeap() || !(d = al_dist(q)) || n > 0x7FFFFFF0UL) return big_HeapReAlloc(heap, flags, q, n);
+    if (heap != GetProcessHeap() || !(d = al_dist(q)) || n > 0x7FFFFFF0UL) return big_HeapReAlloc(heap, flags, q, TINY_UP(heap, n));
     p = (BYTE *)q - d;
     old = big_HeapSize(heap, 0, p);
     if (!(p2 = (BYTE *)big_HeapReAlloc(heap, flags, p, n + 8))) return NULL;

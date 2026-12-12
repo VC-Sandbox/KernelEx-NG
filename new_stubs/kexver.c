@@ -156,20 +156,34 @@ static const kex_profile *real98(void)
  * then keeps per-thread data in the Windows 10 TEB at +0xFE8 (code at ucrtbase+a980f/a9821, gate flag set at +7e9ed);
  * Windows 98's thread block is far shorter -> access violation in every DLL_THREAD_ATTACH (measured: UCRTBASE+a9828
  * reading TIB+0xFE8). */
+static int java9_runtime(char *path, int dirlen, const char *up)   /* path[0..dirlen) = "...\bin\" or "...\bin\server\" */
+{
+    DWORD a;
+    lstrcpyA(path + dirlen, up);
+    a = GetFileAttributesA(path);
+    return a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY);
+}
+static int dir_of(char *path, HMODULE m)
+{
+    char *b, *p;
+    if (!GetModuleFileNameA(m, path, MAX_PATH)) return -1;
+    for (b = p = path; *p; p++) if (*p == '\\' || *p == '/' || *p == ':') b = p + 1;
+    return (int)(b - path);
+}
+/* build 184: also a program that runs Java inside its own process (jpackage, exe4j, WinRun4J ... launchers: MyApp.exe
+ * loads runtime\bin\server\jvm.dll and calls JNI_CreateJavaVM). Its EXE has no jli.dll beside it, so Temurin 17 saw
+ * Windows 98: "fatal error: Unknown platform" (probe jembed.c). Now a loaded jvm.dll whose runtime has the Java 9+
+ * image (..\..\lib\modules from bin\server or bin\client) counts too. Decided once jvm.dll is loaded; before that
+ * only the EXE test answers (the profile reaches this code only from java launchers and jvm.dll's own modules). */
 static int java9_process(void)
 {
     static int v = -1;
     if (v < 0) {
-        char path[MAX_PATH + 32], *b = path, *p; int dirlen;
-        v = 0;
-        if (!GetModuleFileNameA(NULL, path, MAX_PATH)) return v;
-        for (p = path; *p; p++) if (*p == '\\' || *p == '/' || *p == ':') b = p + 1;
-        dirlen = (int)(b - path);                                       /* "...\bin\" */
-        lstrcpyA(path + dirlen, "jli.dll");
-        if (GetFileAttributesA(path) == INVALID_FILE_ATTRIBUTES) return v;
-        lstrcpyA(path + dirlen, "..\\lib\\modules");
-        {   DWORD a = GetFileAttributesA(path);
-            v = a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY); }
+        char path[MAX_PATH + 32]; int dirlen; HMODULE j;
+        if ((dirlen = dir_of(path, NULL)) >= 0 && java9_runtime(path, dirlen, "jli.dll")
+            && java9_runtime(path, dirlen, "..\\lib\\modules")) return v = 1;
+        if (!(j = GetModuleHandleA("jvm.dll"))) return 0;                 /* not decided yet */
+        v = (dirlen = dir_of(path, j)) >= 0 && java9_runtime(path, dirlen, "..\\..\\lib\\modules");
     }
     return v;
 }
