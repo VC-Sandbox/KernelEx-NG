@@ -531,6 +531,17 @@ All behind KexNG\SandboxEnforce=1 (default 0 = previous answers).
   refusal in token_ext, SetSecurityInfo calls.
 - State: Chromium 159 without --no-sandbox starts, the broker launches sandboxed utilities (audio service); the audio
   service CHECKs ProcessDynamicCodePolicy (ACG), which Windows 98 cannot provide (no NX: every writable page executes).
+- Arbitrary Code Guard (ProcessDynamicCodePolicy, ProhibitDynamicCode) - API LEVEL ONLY, decided with the project owner.
+  Chromium CHECKs this call in sandboxed utilities; refusing it kept the whole sandbox from running. Switch
+  KexNG\SandboxACG (default 1 with SandboxEnforce=1; 0 = refused as before). In force, kexnt answers as NT does
+  (ERROR_DYNAMIC_CODE_BLOCKED 1655 / STATUS_DYNAMIC_CODE_BLOCKED): executable VirtualAlloc / NtAllocateVirtualMemory;
+  VirtualProtect / NtProtectVirtualMemory that makes memory executable, writable+executable, or makes code writable
+  (an executable section of a loaded image, or a block this process made executable - Windows 98's VirtualQuery drops
+  the execute bit, so mitig_ext.c remembers those blocks); MapViewOfFile FILE_MAP_EXECUTE / NtMapViewOfSection with an
+  executable protection of a data section. It cannot be turned off again; AllowThreadOptOut and audit mode are refused.
+  THE GAP, stated plainly: Windows 98 paging has no NX bit - code written into ordinary read/write memory still runs
+  (probes/acgcheck.c records it as "RAN - not blocked"). ACG here closes the API routes, not the hardware one; DEP stays
+  refused for the same reason. probes/acgcheck.c: the NT results above, the switch-off case and the gap.
 
 ## Build 188 - Chromium's COM apartment check answered by kexnt (component updater)
 

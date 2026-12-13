@@ -8,6 +8,18 @@
  *   ProcessStrictHandleCheckPolicy (3): using an invalid handle raises STATUS_INVALID_HANDLE (0xC0000008), as NT does
  *     with RaiseExceptionOnInvalidHandleReference. Enforced where programs pass handles through kexnt: CloseHandle and
  *     DuplicateHandle (source handle in this process). HandleExceptionsPermanentlyEnabled cannot be undone.
+ *   ProcessDynamicCodePolicy (2, Arbitrary Code Guard), flag ProhibitDynamicCode (AllowRemoteDowngrade accepted, as
+ *     only another process could use it): enforced at the API level only, switch KexNG\SandboxACG (default 1; 0 =
+ *     refused as before). With it on, kexnt refuses with ERROR_DYNAMIC_CODE_BLOCKED (1655), as NT does:
+ *       - VirtualAlloc(Ex)/NtAllocateVirtualMemory with an executable protection in this process;
+ *       - VirtualProtect(Ex)/NtProtectVirtualMemory that makes a page executable that is not executable now, makes it
+ *         writable and executable, or makes executable code (an executable section of a loaded image, or a page
+ *         that holds an executable protection) writable;
+ *       - MapViewOfFile(Ex) with FILE_MAP_EXECUTE / NtMapViewOfSection with an executable protection of a section
+ *         that is not an image.
+ *     THE GAP: Windows 98 paging has no NX bit, so every readable page can be executed. Code that writes bytes into
+ *     ordinary memory and jumps there still runs; ACG here closes the API routes only. Nothing reports otherwise:
+ *     sbxprobe keeps that attack marked "not blocked". AllowThreadOptOut and AuditProhibitDynamicCode are refused.
  * Not enforced (refused): DEP (no NX bit on Windows 98 paging), CFG, CET shadow stacks and the rest until their phase
  * of M5 implements them.
  * With SandboxEnforce=0 the previous answers stay (every policy refused, every policy reported off).
@@ -18,6 +30,23 @@ int kex_tok_on(void);
 void kex_crashnote(const char *what, DWORD a, DWORD b, DWORD c, DWORD d);
 
 static volatile LONG g_strict;            /* bit 0 raise on invalid handle, bit 1 permanent */
+static volatile LONG g_acg;               /* ProcessDynamicCodePolicy flags in force (bit 0 ProhibitDynamicCode) */
+#define K_ERROR_DYNAMIC_CODE_BLOCKED 1655
+#define K_FILE_MAP_EXECUTE 0x20
+
+static int acg_switch(void)               /* KexNG\SandboxACG, default on */
+{
+    static LONG v = -1;
+    if (v < 0) {
+        HKEY k; DWORD d = 1, n = sizeof(d);
+        if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\KexNG", 0, KEY_QUERY_VALUE, &k) == ERROR_SUCCESS) {
+            if (RegQueryValueExA(k, "SandboxACG", NULL, NULL, (BYTE *)&d, &n) != ERROR_SUCCESS) d = 1;
+            RegCloseKey(k);
+        }
+        v = d != 0;
+    }
+    return (int)v;
+}
 
 static void note(const char *what, DWORD a, DWORD b, DWORD c)
 {
@@ -40,6 +69,16 @@ BOOL kex_mitig_set(int policy, PVOID buf, SIZE_T len)
         note("--- mitigation applied: strict handle checks (flags, -, -)", f, 0, 0);
         return TRUE;
     }
+    case 2: {                             /* ProcessDynamicCodePolicy (ACG), API level only - see the header */
+        DWORD f;
+        if (len != sizeof(DWORD)) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+        f = *(DWORD *)buf;
+        if (!acg_switch() || (f & ~5UL)) break;              /* thread opt-out / audit mode: not modelled -> refused */
+        if ((g_acg & 1) && !(f & 1)) { SetLastError(ERROR_ACCESS_DENIED); return FALSE; }   /* cannot be turned off */
+        InterlockedExchange(&g_acg, (LONG)f);
+        note("--- mitigation applied: dynamic code (ACG) prohibited at API level, no NX on Windows 98 (flags, -, -)", f, 0, 0);
+        return TRUE;
+    }
     }
     note("--- mitigation refused: not enforced on Windows 98 (policy, length, first DWORD)", (DWORD)policy, (DWORD)len, len >= 4 ? *(DWORD *)buf : 0);
     SetLastError(ERROR_NOT_SUPPORTED);
@@ -50,6 +89,7 @@ BOOL kex_mitig_get(int policy, PVOID buf, SIZE_T len)
     if (!buf || !len) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
     memset(buf, 0, len);
     if (policy == 3 && len >= sizeof(DWORD)) *(DWORD *)buf = (DWORD)g_strict;
+    if (policy == 2 && len >= sizeof(DWORD)) *(DWORD *)buf = (DWORD)g_acg;
     return TRUE;
 }
 
@@ -61,3 +101,98 @@ void kex_mitig_invalid_handle(HANDLE h)
     RaiseException(0xC0000008UL, 0, 0, NULL);
 }
 int kex_mitig_strict(void) { return (g_strict & 1) != 0; }
+
+/* ---- ACG checks (mem_ext.c, shm_ext.c, ntldr_ext.c). Each returns 1 when the call must fail; the error is set. */
+#define PX(p) (((p) & 0xF0) != 0)                         /* PAGE_EXECUTE* */
+#define PW(p) (((p) & (PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)) != 0)
+
+static int blocked(const char *what, DWORD a, DWORD b, DWORD c)
+{
+    note(what, a, b, c);
+    SetLastError(K_ERROR_DYNAMIC_CODE_BLOCKED);
+    return 1;
+}
+int kex_mitig_acg(void) { return (g_acg & 1) != 0; }
+
+int kex_mitig_acg_alloc(DWORD prot)
+{
+    if (!(g_acg & 1) || !PX(prot)) return 0;
+    return blocked("--- ACG: executable allocation refused (protection, -, caller)", prot, 0, (DWORD)(ULONG_PTR)__builtin_return_address(0));
+}
+
+/* does [a, a+n) touch an executable section of a loaded PE image? (Windows 98 reports no execute bit for image code) */
+static int image_exec(const BYTE *a, SIZE_T n)
+{
+    MEMORY_BASIC_INFORMATION m; const BYTE *b; const IMAGE_NT_HEADERS *nt; const IMAGE_SECTION_HEADER *sh; int i;
+    if (!VirtualQuery(a, &m, sizeof(m)) || !(b = (const BYTE *)m.AllocationBase)) return 0;
+    if (IsBadReadPtr(b, 0x40) || *(const WORD *)b != IMAGE_DOS_SIGNATURE) return 0;
+    nt = (const IMAGE_NT_HEADERS *)(b + *(const LONG *)(b + 0x3C));
+    if (IsBadReadPtr(nt, sizeof(*nt)) || nt->Signature != IMAGE_NT_SIGNATURE) return 0;
+    if (a >= b + nt->OptionalHeader.SizeOfImage) return 0;
+    sh = IMAGE_FIRST_SECTION(nt);
+    if (IsBadReadPtr(sh, nt->FileHeader.NumberOfSections * sizeof(*sh))) return 0;
+    for (i = 0; i < nt->FileHeader.NumberOfSections; i++, sh++) {
+        const BYTE *s = b + sh->VirtualAddress, *e = s + (sh->Misc.VirtualSize ? sh->Misc.VirtualSize : sh->SizeOfRawData);
+        if ((sh->Characteristics & (IMAGE_SCN_MEM_EXECUTE | IMAGE_SCN_CNT_CODE)) && a < e && a + (n ? n : 1) > s) return 1;
+    }
+    return 0;
+}
+/* Blocks this process made executable with VirtualAlloc / VirtualProtect: Windows 98 drops the execute bit (VirtualQuery
+ * reports PAGE_READWRITE for a PAGE_EXECUTE_READWRITE block - measured, probes/acgcheck.c), and ACG must still refuse to
+ * make such code writable. Kept only with SandboxEnforce=1; a page range, not page-exact: a block counts as executable
+ * while any part of it was last given an executable protection. When the table is full, every private block counts. */
+#define XMAX 512
+static struct { DWORD a, e; } g_x[XMAX];
+static volatile LONG g_xlock, g_xfull, g_xn;   /* g_xn: entries in use */
+static void xl(void) { while (InterlockedExchange(&g_xlock, 1)) Sleep(0); }
+static void xu(void) { InterlockedExchange(&g_xlock, 0); }
+void kex_mitig_exec_note(LPVOID p, SIZE_T n, DWORD prot)
+{
+    DWORD a = (DWORD)(ULONG_PTR)p & ~0xFFFUL, e = ((DWORD)(ULONG_PTR)p + (DWORD)(n ? n : 1) + 0xFFF) & ~0xFFFUL; int i, fr = -1;
+    if (!kex_tok_on() || (!PX(prot) && !g_xn)) return;
+    xl();
+    for (i = 0; i < XMAX; i++) {
+        if (!g_x[i].e) { if (fr < 0) fr = i; continue; }
+        if (!PX(prot) && g_x[i].a >= a && g_x[i].e <= e) { g_x[i].e = 0; g_xn--; }   /* wholly made non-executable */
+        else if (PX(prot) && g_x[i].a == a && g_x[i].e == e) { xu(); return; }
+    }
+    if (PX(prot)) { if (fr >= 0) { g_x[fr].a = a; g_x[fr].e = e; g_xn++; } else if (!g_xfull) { g_xfull = 1; note("--- ACG: executable-block table full, every private block now counts as code (-, -, -)", 0, 0, 0); } }
+    xu();
+}
+void kex_mitig_exec_forget(LPVOID p)            /* a block was released: drop entries whose pages are free now */
+{
+    MEMORY_BASIC_INFORMATION q; int i;
+    (void)p;
+    if (!g_xn) return;
+    xl();
+    for (i = 0; i < XMAX; i++)
+        if (g_x[i].e && (!VirtualQuery((LPCVOID)(ULONG_PTR)g_x[i].a, &q, sizeof(q)) || q.State == MEM_FREE)) { g_x[i].e = 0; g_xn--; }
+    xu();
+}
+static int exec_noted(const BYTE *p, SIZE_T n)
+{
+    DWORD a = (DWORD)(ULONG_PTR)p, e = a + (DWORD)(n ? n : 1); int i, r = 0;
+    MEMORY_BASIC_INFORMATION m;
+    if (g_xfull && VirtualQuery(p, &m, sizeof(m)) && m.Type == MEM_PRIVATE) return 1;
+    if (!g_xn) return 0;
+    xl();
+    for (i = 0; i < XMAX && !r; i++) if (g_x[i].e && a < g_x[i].e && e > g_x[i].a) r = 1;
+    xu();
+    return r;
+}
+
+int kex_mitig_acg_protect(LPVOID a, SIZE_T n, DWORD prot)
+{
+    MEMORY_BASIC_INFORMATION m; int now_x;
+    if (!(g_acg & 1)) return 0;
+    now_x = image_exec((const BYTE *)a, n) || exec_noted((const BYTE *)a, n) || (VirtualQuery(a, &m, sizeof(m)) && PX(m.Protect));
+    if (PX(prot) && PW(prot)) return blocked("--- ACG: writable+executable protection refused (address, protection, -)", (DWORD)(ULONG_PTR)a, prot, 0);
+    if (PX(prot) && !now_x)   return blocked("--- ACG: making memory executable refused (address, protection, -)", (DWORD)(ULONG_PTR)a, prot, 0);
+    if (now_x && PW(prot))    return blocked("--- ACG: making code writable refused (address, protection, -)", (DWORD)(ULONG_PTR)a, prot, 0);
+    return 0;
+}
+int kex_mitig_acg_map(DWORD access)
+{
+    if (!(g_acg & 1) || !(access & K_FILE_MAP_EXECUTE)) return 0;
+    return blocked("--- ACG: executable view of a data section refused (access, -, -)", access, 0, 0);
+}

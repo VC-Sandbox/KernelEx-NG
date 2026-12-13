@@ -38,6 +38,7 @@ static NTSTATUS st_from_win32(DWORD e)
     case ERROR_PROC_NOT_FOUND: return STATUS_ENTRYPOINT_NOT_FOUND_K;
     case ERROR_INVALID_PARAMETER: return STATUS_INVALID_PARAMETER;
     case ERROR_ACCESS_DENIED: return (NTSTATUS)0xC0000022L;
+    case 1655: return (NTSTATUS)0xC0000604L;        /* ERROR_DYNAMIC_CODE_BLOCKED -> STATUS_DYNAMIC_CODE_BLOCKED */
     default: return (NTSTATUS)0xC0000001L;          /* STATUS_UNSUCCESSFUL */
     }
 }
@@ -148,6 +149,7 @@ NTSTATUS KEXAPI kex_NtMapViewOfSection(HANDLE sec, HANDLE proc, PVOID *base, ULO
     case PAGE_WRITECOPY: case PAGE_EXECUTE_WRITECOPY: acc = FILE_MAP_COPY; break;
     default: acc = FILE_MAP_WRITE; break;
     }
+    {   int kex_mitig_acg(void); if ((prot & 0xF0) && kex_mitig_acg()) acc |= 0x20; }   /* M5 S6: FILE_MAP_EXECUTE -> ACG check */
     if (off) { lo = off->LowPart & ~0xFFFFUL; hi = (DWORD)off->HighPart; }   /* NT rounds the offset down to 64 KB */
     n = *vsize;
     if (off && n) n += off->LowPart & 0xFFFF;

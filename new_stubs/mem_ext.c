@@ -223,10 +223,11 @@ static DWORD vmm_commit_mb(void)
     return v >> 20;
 }
 
-LPVOID KEXAPI kex_VirtualAlloc(LPVOID a, SIZE_T n, DWORD type, DWORD prot)
+static LPVOID va_impl(LPVOID a, SIZE_T n, DWORD type, DWORD prot)
 {
     LPVOID r; DWORD p = fix_protect(prot);
     MEM_TRACE("VirtualAlloc", (DWORD)(ULONG_PTR)a, (DWORD)n, type, prot);
+    {   int kex_mitig_acg_alloc(DWORD); if (kex_mitig_acg_alloc(prot)) return NULL; }   /* M5 S6: ACG (mitig_ext.c) */
     /* MEM_RESET / MEM_RESET_UNDO are hints that change nothing, so they are answered before the arena rule:
      * Chromium resets pages of shared-memory views, which live in the 9x shared arena
      * (discardable_shared_memory.cc:468 CHECKs the result, build 19). kex_VirtualQuery knows KEXALIAS views. */
@@ -390,8 +391,16 @@ LPVOID KEXAPI kex_VirtualAlloc(LPVOID a, SIZE_T n, DWORD type, DWORD prot)
     }
     return r;
 }
+/* M5 S6: Windows 98 keeps no execute bit, so mitig_ext.c remembers which blocks were made executable (for ACG) */
+void kex_mitig_exec_note(LPVOID a, SIZE_T n, DWORD prot); void kex_mitig_exec_forget(LPVOID a);
+LPVOID KEXAPI kex_VirtualAlloc(LPVOID a, SIZE_T n, DWORD type, DWORD prot)
+{
+    LPVOID r = va_impl(a, n, type, prot);
+    if (r && (prot & 0xF0) && (type & MEM_COMMIT)) { DWORD le = GetLastError(); kex_mitig_exec_note(r, n, prot); SetLastError(le); }
+    return r;
+}
 
-BOOL KEXAPI kex_VirtualFree(LPVOID a, SIZE_T n, DWORD type)
+static BOOL vf_impl(LPVOID a, SIZE_T n, DWORD type)
 {
     BOOL r;
     MEM_TRACE("VirtualFree", (DWORD)(ULONG_PTR)a, (DWORD)n, type, 0);
@@ -428,6 +437,12 @@ BOOL KEXAPI kex_VirtualFree(LPVOID a, SIZE_T n, DWORD type)
     if (!r) kex_trace("  -> FALSE", GetLastError(), 0, 0, 0);
     return r;
 }
+BOOL KEXAPI kex_VirtualFree(LPVOID a, SIZE_T n, DWORD type)
+{
+    BOOL r = vf_impl(a, n, type);
+    if (r && (type & MEM_RELEASE)) { DWORD le = GetLastError(); kex_mitig_exec_forget(a); SetLastError(le); }
+    return r;
+}
 
 /* build 147: an address inside a view this process mapped itself (its allocation base is one of the process's views;
  * VirtualQuery's region of a large view can be shorter than the view, so the base is what counts) */
@@ -438,10 +453,11 @@ static BOOL own_view(LPCVOID a)
     return VirtualQuery(a, &m, sizeof(m)) && m.AllocationBase && kex_shm_in_view(m.AllocationBase, 1);
 }
 
-BOOL KEXAPI kex_VirtualProtect(LPVOID a, SIZE_T n, DWORD prot, PDWORD old)
+static BOOL vp_impl(LPVOID a, SIZE_T n, DWORD prot, PDWORD old)
 {
     BOOL r; DWORD p = fix_protect(prot), dummy;
     MEM_TRACE("VirtualProtect", (DWORD)(ULONG_PTR)a, (DWORD)n, prot, 0);
+    {   int kex_mitig_acg_protect(LPVOID, SIZE_T, DWORD); if (kex_mitig_acg_protect(a, n, prot)) return FALSE; }   /* M5 S6: ACG */
     /* build 147: the program's own view of a PE file is no shared Windows DLL even though it starts with MZ. Measured
      * (KEXTRACE_mscorsvw, ngen): MapViewOfFile of the new native image -> 84ED0000, VirtualProtect on it refused here
      * with ERROR_INVALID_ADDRESS -> "Failed to install image to native image cache" (0x800701E7), no native images. */
@@ -483,6 +499,12 @@ BOOL KEXAPI kex_VirtualProtect(LPVOID a, SIZE_T n, DWORD prot, PDWORD old)
         kex_trace("  -> FALSE", le, 0, 0, 0);
         SetLastError(le);
     }
+    return r;
+}
+BOOL KEXAPI kex_VirtualProtect(LPVOID a, SIZE_T n, DWORD prot, PDWORD old)
+{
+    BOOL r = vp_impl(a, n, prot, old);
+    if (r) { DWORD le = GetLastError(); kex_mitig_exec_note(a, n, prot); SetLastError(le); }
     return r;
 }
 

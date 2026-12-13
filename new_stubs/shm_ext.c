@@ -762,6 +762,7 @@ LPVOID KEXAPI kex_MapViewOfFileEx(HANDLE h, DWORD access, DWORD hi, DWORD lo, SI
     if (!f) f = (T_MVX)(void *)MapViewOfFileEx;
     {   LPVOID kex_imgsec_map(HANDLE sec, DWORD access, DWORD hi, DWORD lo, SIZE_T n, LPVOID base, BOOL *ours);   /* imgsec_ext.c */
         BOOL ours; r = kex_imgsec_map(h, access, hi, lo, n, base, &ours); if (ours) return r; }
+    {   int kex_mitig_acg_map(DWORD); if (kex_mitig_acg_map(access)) return NULL; }   /* M5 S6: ACG - not an image section */
     {   /* fview_ext.c (build 149): copy/read view at a requested address below 2 GB -> a private copy exactly there */
         LPVOID kex_fview_map_at(HANDLE sec, DWORD access, DWORD hi, DWORD lo, SIZE_T n, LPVOID base, BOOL *ours);
         BOOL ours; r = kex_fview_map_at(h, access, hi, lo, n, base, &ours); if (ours) return r; }
