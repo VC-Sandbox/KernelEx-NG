@@ -7,9 +7,11 @@
  * stub saves registers, appends {error code, EIP, CS, EFLAGS, ESP, SS, DS, ES, FS, GS, vector, ring-0 ESP} to a ring
  * buffer of 1024 entries in the same view (all writes SS-relative: SS is VMM's flat 30h on entry), restores
  * registers and jumps to the original handler. GPLOG then sleeps; the log is read from a memory dump (it starts with
- * the magic "GPLOG-RING-v1", its linear address is written to C:\GPLOG.TXT) or printed by "GPLOG dump".
+ * the magic "GPLOG-RING-v1", its linear address is written to C:\GPLOG.TXT) or printed by "GPLOG dump". The first
+ * 200 flat ring-3 faults are also kept in a sticky area, and the first 16 flat #GPs get a copy of 128 stack bytes.
  *
  *   GPLOG            install and stay resident (do not close it: the view must stay mapped)
+ *   GPLOG lbr        same, and keep the AMD LBR MSRs at the first 12 flat #GPs (set DEBUGCTL.LBR first)
  *   GPLOG retry      same, and retry #GP(0) from flat ring-3 code (CS 0167) up to twice per EIP (spurious-#GP test)
  *   GPLOG dump       (from another process) print the ring buffer of a running GPLOG
  * Windows 9x only. Test machines only: a mistake here crashes Windows.
@@ -25,6 +27,9 @@
 #define ENTRY_SZ  48
 #define FLAT_OFF  (LOG_OFF + 64 + ENTRIES * ENTRY_SZ)   /* 0xD040: sticky first-200 flat ring-3 faults */
 #define FLAT_MAX  200
+#define STK_OFF   0xF600           /* 128-byte ring-3 stack copies for the first STK_MAX sticky faults */
+#define STK_MAX   12
+#define EXT_OFF   0xFC00           /* per sticky #GP (first STK_MAX): LBR lastexc from/to, lastbranch from/to, pushal (8) */
 
 /* Stub template. Two copies are made (one per vector); the placeholders 0x11111111 (log base, absolute),
  * 0x22222222 (address of the dword holding the original handler offset) and 0x33 (vector number) are patched. */
@@ -63,6 +68,25 @@ __asm__(".text\n.globl _stub_start\n.globl _stub_end\n_stub_start:\n"
         "  leal 0xC040(%ebx,%ecx), %esi\n"
         "  xorl %ecx, %ecx\n"
         "6: movl %ss:(%edi,%ecx,4), %eax\n  movl %eax, %ss:(%esi,%ecx,4)\n  incl %ecx\n  cmpl $12, %ecx\n  jb 6b\n"
+        /* the first STK_MAX of them also get 128 bytes of the ring-3 stack at STK_OFF: from ESP-40h, clamped to ESP's
+         * own page (the active stack page is present, so this read cannot page-fault) */
+        "  cmpl $0x0D, %ss:32(%edi)\n  jne 5f\n"     /* #GP only: on #SS the ring-3 ESP itself is the bad value */
+        "  movl %ss:20(%ebx), %ecx\n  decl %ecx\n  cmpl $12, %ecx\n  jae 5f\n"
+        /* extra record at EXT_OFF: ring-3 general registers from the pushal frame, and (lbr mode, header +24 = 1) the
+         * AMD LBR MSRs - LastException From/To (1DDh/1DEh, the last branch before this #GP) and LastBranch From/To */
+        "  imull $48, %ecx, %esi\n  leal 0xEC00(%ebx,%esi), %esi\n"
+        "  xorl %edx, %edx\n"
+        "11: movl (%esp,%edx,4), %eax\n  movl %eax, %ss:16(%esi,%edx,4)\n  incl %edx\n  cmpl $8, %edx\n  jb 11b\n"
+        "  cmpl $0, %ss:24(%ebx)\n  je 12f\n"
+        "  movl $0x1DD, %ecx\n  rdmsr\n  movl %eax, %ss:0(%esi)\n  movl $0x1DE, %ecx\n  rdmsr\n  movl %eax, %ss:4(%esi)\n"
+        "  movl $0x1DB, %ecx\n  rdmsr\n  movl %eax, %ss:8(%esi)\n  movl $0x1DC, %ecx\n  rdmsr\n  movl %eax, %ss:12(%esi)\n"
+        "12: movl %ss:20(%ebx), %ecx\n  decl %ecx\n"
+        "  shll $7, %ecx\n  leal 0xE600(%ebx,%ecx), %esi\n"
+        "  movl 48(%esp), %edx\n  movl %edx, %eax\n  andl $0xFFFFF000, %eax\n"
+        "  subl $0x40, %edx\n  cmpl %eax, %edx\n  jae 7f\n  movl %eax, %edx\n"
+        "7: addl $0xF80, %eax\n  cmpl %eax, %edx\n  jbe 8f\n  movl %eax, %edx\n"
+        "8: xorl %ecx, %ecx\n"
+        "10: movl %ss:(%edx,%ecx,4), %eax\n  movl %eax, %ss:(%esi,%ecx,4)\n  incl %ecx\n  cmpl $32, %ecx\n  jb 10b\n"
         "5:\n"
         /* retry mode (header dword +4 = 1): #GP(0) from flat 32-bit ring-3 code (CS 0167) is retried by returning to
          * the faulting instruction, at most twice in a row for the same EIP (+8 last EIP, +12 run length); the
@@ -111,6 +135,16 @@ int main(int argc, char **argv)
             DWORD *e = (DWORD *)(v + FLAT_OFF + i * ENTRY_SZ);
             printf("F%3lu vec %02lx err %08lx %04lx:%08lx %04lx:%08lx tsc %08lx\n",
                    i, e[8], e[0], e[2] & 0xffff, e[1], e[5] & 0xffff, e[4], e[11]);
+            if (i < STK_MAX) {   /* same clamp as the stub */
+                DWORD pg = e[4] & 0xFFFFF000u, st = e[4] - 0x40, k, *w = (DWORD *)(v + STK_OFF + i * 128);
+                if (st < pg) st = pg;
+                if (st > pg + 0xF80) st = pg + 0xF80;
+                for (k = 0; k < 32; k++) printf("%s%08lx%s", k % 8 ? " " : "     ", w[k], k % 8 == 7 ? "\n" : "");
+                printf("     (stack from %08lx)\n", st);
+                w = (DWORD *)(v + EXT_OFF + i * 48);
+                printf("     lastexc %08lx->%08lx lastbr %08lx->%08lx eax %08lx ecx %08lx edx %08lx ebx %08lx ebp %08lx esi %08lx edi %08lx\n",
+                       w[0], w[1], w[2], w[3], w[11], w[10], w[9], w[8], w[6], w[5], w[4]);
+            }
         }
         return 0;
     }
@@ -119,6 +153,7 @@ int main(int argc, char **argv)
     memset(v, 0, VIEW_SIZE);
     strcpy((char *)v, "GPLOG-RING-v1");
     if (argc > 1 && !strcmp(argv[1], "retry")) *(DWORD *)(v + LOG_OFF + 4) = 1;
+    if (argc > 1 && !strcmp(argv[1], "lbr")) *(DWORD *)(v + LOG_OFF + 24) = 1;   /* needs DEBUGCTL.LBR (MSRTOOL w 1d9 1) */
     __asm__ volatile("sidt %0" : "=m"(idtr));
     for (vec = 0x0C; vec <= 0x0D; vec++) {
         unsigned char *gate = (unsigned char *)(ULONG_PTR)(idtr.base + vec * 8);
