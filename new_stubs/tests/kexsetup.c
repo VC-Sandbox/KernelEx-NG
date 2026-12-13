@@ -528,7 +528,19 @@ static const char *g_gecko_exes[] = { "*\\MYPAL.EXE", "*\\PALEMOON.EXE", "*\\BAS
                                        * Windows 95-subsystem program) to finish the per-user setup; it checks
                                        * MinOSRequirement VersionNT from GetVersionEx and stopped with "The specified program
                                        * requires a newer version of Windows". Office 2007 needs XP SP2 or later. */
-                                      "*\\OFFICE SETUP CONTROLLER\\SETUP.EXE" };
+                                      "*\\OFFICE SETUP CONTROLLER\\SETUP.EXE",
+                                      /* build 188: Office 2007's programs (built for XP SP2+, Windows 95 subsystem). Each first
+                                       * start runs Office's per-user setup (REINSTALL=ProductNonBootFiles) through Windows
+                                       * Installer 2.0 INSIDE the program. As a Windows 9x process it failed every time:
+                                       * custom action CA_ExportTempHxDs got Windows 98's CryptAcquireContextW stub (0x78), then
+                                       * InstallServices / ExecSecureObjects (odserv, ose) found no services (error 1923) -
+                                       * 1603 and rollback. Word then could not open Building Blocks.dotx, hung at close
+                                       * ("Contacting ... for information"); Excel stayed at its splash screen. With an NT
+                                       * profile the setup ran as in Office's own installer ("Configuration completed
+                                       * successfully") and Word, Excel, PowerPoint and Access start and close (measured on the
+                                       * test VM). Publisher still crashes with it, so it has no rule. */
+                                      "*\\OFFICE12\\WINWORD.EXE", "*\\OFFICE12\\EXCEL.EXE", "*\\OFFICE12\\POWERPNT.EXE",
+                                      "*\\OFFICE12\\MSACCESS.EXE" };
 /* build 144: rules this setup wrote in earlier builds and removes now (only when still the value it wrote):
  *   *\SETUPENGINE.DLL = WINXPSP3 (build 124) pinned every version of the setup engine to XP SP3, also .NET 4.8's, whose
  *   Setup.exe then said "not supported on this OS". The setups that load it have rules of their own (DOTNETFX40*.EXE,
@@ -561,7 +573,8 @@ static const char *default_profile(const char *exe)
     if (!strcmp(exe, "*\\JAVA\\*\\BIN\\JQS.EXE")) return "WINXPSP3";
     if (!strncmp(exe, "*\\JAVA\\", 7) || !strcmp(exe, "*\\MSI*.TMP")) return "WIN98VER";   /* build 149: Java deployment modules (truthful version) */
     if (is_jdk_tool(exe)) return "WIN98VER";   /* build 168: Java 9+ tools (kexver.c shows them Windows 8.1, as java.exe) */
-    if (!strcmp(exe, "*\\OFFICE SETUP CONTROLLER\\SETUP.EXE")) return "WINXPSP3";   /* build 188 */
+    if (!strcmp(exe, "*\\OFFICE SETUP CONTROLLER\\SETUP.EXE") ||
+        (!strncmp(exe, "*\\OFFICE12\\", 11) && strstr(exe, ".EXE"))) return "WINXPSP3";   /* build 188 */
     return "WINXP";
 }
 /* build 144: .NET Framework 4.8's WPF draws with Direct3D 9 when it can and then compiles shaders with D3DCompiler_47.dll
