@@ -732,6 +732,12 @@ BOOL KEXAPI kex_UpdateProcThreadAttribute(LPPROC_THREAD_ATTRIBUTE_LIST list, DWO
     if (l->count >= l->max) { SetLastError(ERROR_GEN_FAILURE); return FALSE; }
     l->e[l->count].attr = attr; l->e[l->count].size = size; l->e[l->count].value = value;
     l->count++;
+    if (attr != 0x00020002) {   /* M5: which creation attributes programs pass (handle lists are routine) */
+        static LONG n; void kex_crashnote(const char *what, DWORD a, DWORD b, DWORD c, DWORD d);
+        if (InterlockedIncrement(&n) <= 40)
+            kex_crashnote("UpdateProcThreadAttribute (attribute, size, first DWORD, second DWORD)", (DWORD)attr, (DWORD)size,
+                          size >= 4 && !IsBadReadPtr(value, 4) ? ((DWORD *)value)[0] : 0, size >= 8 && !IsBadReadPtr(value, 8) ? ((DWORD *)value)[1] : 0);
+    }
     return TRUE;
 }
 

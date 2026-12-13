@@ -576,6 +576,15 @@ All behind KexNG\SandboxEnforce=1 (default 0 = previous answers).
   off again; StoreSignedOnly and the audit modes are refused. What it gives: a sandboxed process cannot load a DLL
   from anywhere it can write (sandbox tokens deny writes to those folders). What it does not: any file in those
   folders passes, whoever made it. probes/sigcheck.c (+ sigdll.c): the NT results, the import walk, the switch-off case.
+- Creation attributes (procspawn_ext.c), measured with Chromium 159's broker: it passes no mitigation-policy attribute,
+  but PROC_THREAD_ATTRIBUTE_JOB_LIST (0x2000D), CHILD_PROCESS_POLICY (0x2000E, value 1) and COMPONENT_FILTER (0x2001A,
+  KTM). kexnt stored and ignored them, so sandboxed children were outside Chromium's job. With SandboxEnforce=1:
+  the child starts suspended and joins every listed job before it runs (a failed join ends it; CreateProcess fails with
+  that error, as on NT); a child given RESTRICTED / RESTRICTED_UNLESS_SECURE gets ERROR_CHILD_PROCESS_BLOCKED (367) from
+  kexnt's CreateProcess* (token-table flag; routes below kexnt - WinExec / ShellExecute through Windows 98's own code,
+  int 21h exec - are left to S3's KXSBX.VXD). KTM: Windows 98 has none, nothing to block. Ids: CreateProcessW reaches
+  KernelEx's CreateProcessW, which calls kexnt's CreateProcessA - that already returns the NT-style id, so the record
+  uses kex_pid_real. probes/childpol.c: 10 cases on, 6 with SandboxEnforce=0 (attributes ignored as before).
 
 ## Build 188 - Chromium's COM apartment check answered by kexnt (component updater)
 

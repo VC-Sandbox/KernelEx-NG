@@ -111,7 +111,7 @@ typedef struct {
     DWORD dacl_len; BYTE dacl[TDACL]; /* default DACL; 0 = none */
 } TOK;
 
-typedef struct { DWORD pid; LONG slot; DWORD restricted; LONG winsta, desk; DWORD edb, claimed; } TPROC;   /* edb: the process's environment block (PDB+40h) - ids are reused */   /* primary token of a process; its window station and desktop (record + 1, 0 = WinSta0 / Default) */
+typedef struct { DWORD pid; LONG slot; DWORD restricted; LONG winsta, desk; DWORD edb, claimed, nochild; } TPROC;   /* nochild: PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY restricted it */   /* edb: the process's environment block (PDB+40h) - ids are reused */   /* primary token of a process; its window station and desktop (record + 1, 0 = WinSta0 / Default) */
 typedef struct { DWORD tid, pid; LONG slot; DWORD stack, claimed; } TTHR;    /* impersonation token of a thread; stack: its stack base (ids are reused) */
 typedef struct { void *obj; LONG slot; LONG uo; } THND;             /* handle (kernel object) -> token (slot) or window station / desktop (uo = record + 1, slot -1) */
 #define UO_NAME 64
@@ -134,7 +134,7 @@ typedef struct {
     TOSD  osd[NOSD];
     TUO   uo[NUO];
 } TTAB;
-#define TTAB_MAGIC 0x4B58544FUL       /* 'KXTO' (layout 5: claimed flags against reused ids) */
+#define TTAB_MAGIC 0x4B585436UL       /* 'KXT6' (layout 6: nochild; layout 5 added claimed flags against reused ids) */
 
 static TTAB *g_t; static HANDLE g_tmtx; static LONG g_tinit;
 static TTAB *tab(void)
@@ -269,6 +269,7 @@ static TPROC *proc_add_(DWORD pid, LONG slot, DWORD claimed)
     if (!p) { p = proc_find(0); if (!p) { gc(); p = proc_find(0); } }
     if (!p) return NULL;
     if (p->pid) slot_unref(p->slot);
+    if (p->pid != pid) p->nochild = 0;
     p->pid = pid; p->slot = slot; slot_ref(slot);
     p->restricted = !tok_full(&g_t->slot[slot]);
     p->edb = edb_of_pid(pid);
@@ -1787,6 +1788,30 @@ void kex_uo_spawn_end(BOOL ok, DWORD child_pid)
     }
     if (p) { p->desk = d + 1; p->winsta = g_t->uo[d].parent + 1; g_t->uo[d].refs++; bump(); }
     tunlock();
+}
+
+/* ---- PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY (procspawn_ext.c): the suspended child may not create processes */
+BOOL kex_tok_child_policy(DWORD child_pid, DWORD flags)
+{
+    TPROC *p; BOOL ok = FALSE;
+    if (!tab() || !child_pid) return FALSE;
+    tlock();
+    if (!(p = proc_find(child_pid))) {                    /* a child with the full token: give it an entry to carry the flag */
+        LONG s = slot_new(NULL);
+        if (s < 0) { gc(); s = slot_new(NULL); }
+        if (s >= 0) { g_t->slot[s].type = 1; p = proc_add_child(child_pid, s); }
+    }
+    if (p) { p->nochild = (flags & 5) && !(flags & 2); ok = TRUE; bump(); }
+    tunlock();
+    return ok;
+}
+/* 1 = this process was started with the child process policy: CreateProcess must fail (ERROR_CHILD_PROCESS_BLOCKED) */
+int kex_tok_child_blocked(void)
+{
+    TPROC *p; int r = 0;
+    if (!tab()) return 0;
+    tlock(); p = proc_find(GetCurrentProcessId()); r = p && p->claimed && p->nochild; tunlock();
+    return r;
 }
 
 /* ---- exported USER32 / ADVAPI32 functions */

@@ -218,6 +218,8 @@ BOOL KEXAPI kex_AssignProcessToJobObject(HANDLE job, HANDLE proc)
     }
     for (k = 0; k < j->n; k++)                          /* reuse the slot of a member that has ended */
         if (j->mh[k] && WaitForSingleObject(j->mh[k], 0) == WAIT_OBJECT_0) { CloseHandle(j->mh[k]); j->mh[k] = NULL; }
+    for (k = 0; k < j->n; k++)                          /* M5: already a member (job list at creation, then assigned again) */
+        if (j->mh[k] && j->mpid[k] == pid) { junlock(); CloseHandle(d); SetLastError(0); return TRUE; }
     for (k = 0; k < j->n && j->mh[k]; k++) ;
     if (k == NMEM) { junlock(); CloseHandle(d); SetLastError(ERROR_NOT_ENOUGH_MEMORY); return FALSE; }
     j->mh[k] = d; j->mpid[k] = pid; if (k == j->n) j->n++;
