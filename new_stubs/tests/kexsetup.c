@@ -515,7 +515,7 @@ static const char *g_gecko_exes[] = { "*\\MYPAL.EXE", "*\\PALEMOON.EXE", "*\\BAS
                                        * Windows Installer 3+ (Java 17/21: "Windows 7 or later is required"); msicompat's
                                        * launch-condition values follow this profile */
                                       "*\\KERNELEX\\KEXMSI.EXE",
-                                      /* build 188: Office 2007's Groove DLLs. Setup registers Groove's icon-overlay shell
+                                      /* build 189: Office 2007's Groove DLLs. Setup registers Groove's icon-overlay shell
                                        * extension (InprocServer32 C:\PROGRA~1\MICROS~1\OFFICE12\GROOV~25.DLL, so the rule
                                        * also matches 8.3 names), and Windows 98's Explorer loads it. GrooveUtil.dll's start-up
                                        * code checks GetVersionExW for VER_PLATFORM_WIN32_NT; on Windows 98 the check fails,
@@ -523,13 +523,13 @@ static const char *g_gecko_exes[] = { "*\\MYPAL.EXE", "*\\PALEMOON.EXE", "*\\BAS
                                        * (page fault in GROOVEUTIL.DLL at every Explorer start). Module rule only: Explorer
                                        * itself keeps Windows 98. */
                                       "*\\OFFICE12\\GROOV*.DLL",
-                                      /* build 188: Office 2007's Setup Controller. The first start of an Office program runs
+                                      /* build 189: Office 2007's Setup Controller. The first start of an Office program runs
                                        * Common Files\Microsoft Shared\OFFICE12\Office Setup Controller\SETUP.EXE (a
                                        * Windows 95-subsystem program) to finish the per-user setup; it checks
                                        * MinOSRequirement VersionNT from GetVersionEx and stopped with "The specified program
                                        * requires a newer version of Windows". Office 2007 needs XP SP2 or later. */
                                       "*\\OFFICE SETUP CONTROLLER\\SETUP.EXE",
-                                      /* build 188: Office 2007's programs (built for XP SP2+, Windows 95 subsystem). Each first
+                                      /* build 189: Office 2007's programs (built for XP SP2+, Windows 95 subsystem). Each first
                                        * start runs Office's per-user setup (REINSTALL=ProductNonBootFiles) through Windows
                                        * Installer 2.0 INSIDE the program. As a Windows 9x process it failed every time:
                                        * custom action CA_ExportTempHxDs got Windows 98's CryptAcquireContextW stub (0x78), then
@@ -542,7 +542,7 @@ static const char *g_gecko_exes[] = { "*\\MYPAL.EXE", "*\\PALEMOON.EXE", "*\\BAS
                                       "*\\OFFICE12\\WINWORD.EXE", "*\\OFFICE12\\EXCEL.EXE", "*\\OFFICE12\\POWERPNT.EXE",
                                       "*\\OFFICE12\\MSACCESS.EXE", "*\\OFFICE12\\MSPUB.EXE", "*\\OFFICE12\\ONENOTE.EXE",
                                       "*\\OFFICE12\\OUTLOOK.EXE", "*\\OFFICE12\\INFOPATH.EXE", "*\\OFFICE12\\GROOVE.EXE",
-                                      /* build 188: Office 2007's own Uniscribe. KernelEx 4.5.2 installs the flag *\USP10.DLL = 1
+                                      /* build 189: Office 2007's own Uniscribe. KernelEx 4.5.2 installs the flag *\USP10.DLL = 1
                                        * (KernelEx off) for Windows 98's USP10, which kexbasen itself uses; Office's copy (built
                                        * for XP, imports RegOpenKeyExW & co.) then could not load at all (error 31) and kexbasen's
                                        * delay-load of it raised c06d007e - Publisher crashed at start and at exit. KernelEx takes
@@ -582,7 +582,7 @@ static const char *default_profile(const char *exe)
     if (!strncmp(exe, "*\\JAVA\\", 7) || !strcmp(exe, "*\\MSI*.TMP")) return "WIN98VER";   /* build 149: Java deployment modules (truthful version) */
     if (is_jdk_tool(exe)) return "WIN98VER";   /* build 168: Java 9+ tools (kexver.c shows them Windows 8.1, as java.exe) */
     if (!strcmp(exe, "*\\OFFICE SETUP CONTROLLER\\SETUP.EXE") ||
-        (!strncmp(exe, "*\\OFFICE12\\", 11) && strstr(exe, ".EXE"))) return "WINXPSP3";   /* build 188 */
+        (!strncmp(exe, "*\\OFFICE12\\", 11) && strstr(exe, ".EXE"))) return "WINXPSP3";   /* build 189 */
     return "WINXP";
 }
 /* build 144: .NET Framework 4.8's WPF draws with Direct3D 9 when it can and then compiles shaders with D3DCompiler_47.dll
@@ -1411,7 +1411,7 @@ static void apisets_remove(void)
         else if (strnicmp(name, "api-ms-win-", 11) && strnicmp(name, "ext-ms-win-", 11)) continue;  /* never delete anything else */
         else apiset_known(name, FALSE);                                                       /* build 126 */
         join(path, g_sysdir, name);
-        /* build 188: a Microsoft DLL the user put over one of ours (the GDI+ redistributable's gdiplus.dll) stays */
+        /* build 189: a Microsoft DLL the user put over one of ours (the GDI+ redistributable's gdiplus.dll) stays */
         if (ours && is_microsoft_dll(path)) { LOG("  kept     %s (Microsoft's own, not ours)\n", path); continue; }
         make_writable(path);
         if (DeleteFileA(path)) n++;

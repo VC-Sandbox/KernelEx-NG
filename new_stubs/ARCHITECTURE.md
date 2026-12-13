@@ -467,6 +467,53 @@ fmap.cs, d3dnet.cs + d3dp.c (Direct3D 9 from .NET vs a Windows 98 program).
 Results: WPFSTEP 13/14, WPF 4/5 (window with animation/binding, XAML, layout, fonts), XPS 3/4, CORE20 25/25, WCF 6/6.
 Open: WindowsCodecs (WIC) for RenderTargetBitmap/encoders; LocalPrintServer "parameter is incorrect"; WF.
 
+## Build 189 - Microsoft Office 2007 installs and runs; Wine's GDI+; NT 5 RPC stubs
+
+Office 2007 Enterprise (setup.exe with a KernelEx rule WINXPSP3) installs, and Word, Excel, PowerPoint, Access and
+Publisher start and exit cleanly. Each cause was proven before the change (KEXIMP, MSI logs, QEMU gdbstub breakpoints):
+- Setup: ndr5_ext.c runs NT 5 RPC stubs (NDR 0x50002, MIDL /robust, widl) on Windows 98's NDR 2.0 engine - a translated
+  MIDL_STUB_DESC (Version 0x20000, NT 5 fields cleared, fCheckBounds off: RPCRT4 4.71 checks MaxCount instead of
+  ActualCount for conformant strings) and the type format string rebuilt in the NT 4 form (6-byte correlation
+  descriptors -> 4, FC_RANGE -> FC_STRUCT, offsets moved); procedures without the Oi2 extension. Office's Source Engine
+  (OSE.EXE) answers. RpcImpersonateClient/RpcRevertToSelf(Ex) succeed (OpenThreadToken gives a token); Open* of a
+  missing named object -> ERROR_FILE_NOT_FOUND as on NT (98: ERROR_INVALID_NAME); SetWindowTextW reports success;
+  RegDeleteKey refuses keys with subkeys for modern callers (98 deletes the tree; system DLLs such as msi.dll keep 98's).
+- kexver.c: an MSI custom action (*\MSI*.TMP, WIN98VER) inside a MODERN process answers the version calls with that
+  process's NT profile (kexnt KexGateProfile); Office's ProcessBranding otherwise took its 9x path ("XmlSignature
+  Verification failed for branding.xml", 1603). In Windows 98's own msiexec and for Java nothing changes.
+- KEXSETUP default rules (WINXPSP3 unless noted):
+  - *\OFFICE12\GROOV*.DLL = WINXP (module rule): Groove's icon overlay, loaded by Windows 98's Explorer. GrooveUtil's
+    start-up code checks GetVersionExW for NT; on 98 the failed check builds an error report that checks again ->
+    endless recursion, Explorer's stack overflowed at every start (hardware breakpoint at GrooveUtil 68f1bf02, the chain
+    68f08e74 68f449a2 68f44a6c ... repeating). Explorer itself keeps Windows 98; the rule also matches GROOV~25.DLL.
+  - *\OFFICE SETUP CONTROLLER\SETUP.EXE: Office's first-run setup controller (subsystem 4.0) checks MinOSRequirement
+    VersionNT ("The specified program requires a newer version of Windows").
+  - *\OFFICE12\WINWORD/EXCEL/POWERPNT/MSACCESS/MSPUB/ONENOTE/OUTLOOK/INFOPATH/GROOVE.EXE: every first start runs
+    Office's per-user setup (REINSTALL=ProductNonBootFiles) through Windows Installer 2.0 INSIDE the program. As a 9x
+    process it failed every time: CA_ExportTempHxDs (an NT DLL) got Windows 98's CryptAcquireContextW stub (0x78), then
+    InstallServices / ExecSecureObjects found no services (1923) -> 1603 and rollback; Word could not open
+    Building Blocks.dotx and hung at close ("Contacting ... for information"), Excel stayed at its splash screen. As a
+    modern process the same setup completes ("Configuration completed successfully").
+  - *\OFFICE12\USP10.DLL = WINXP (module rule): KernelEx 4.5.2 installs the flag *\USP10.DLL = 1 (KernelEx off) for
+    Windows 98's USP10, which kexbasen uses. Office's own Uniscribe (imports RegOpenKeyExW & co.) then failed to load
+    (LoadLibrary error 31; a renamed copy loaded), kexbasen's delay-load of USP10 (ScriptGetCMap, from the program's own
+    folder first) raised c06d007e and Publisher crashed at start and exit. KernelEx takes the first matching wildcard in
+    sorted order: *\OFFICE12\USP10.DLL sorts before *\USP10.DLL.
+- kexnt for OneNote and Outlook (KEXIMP in WINXPSP3 mode; they failed with CreateProcess error 31):
+  SHCreateFileExtractIconW (SHELL32 #743, E_NOTIMPL), NetShareDel; CredReadW/CredWriteW (nothing stored, as CredReadA);
+  SystemFunction040/041 = RtlEncryptMemory/RtlDecryptMemory (in place, size multiple of 8, ChaCha20 keystream: a
+  per-process random key, or the user's DPAPI key for CROSS_PROCESS/SAME_LOGON); the delay-loads GetBestInterfaceEx,
+  WSANSPIoctl, RasGetEntryPropertiesW, DsGetSiteNameW answer as NT without the feature; credui stub
+  CredUIPromptForCredentialsW (ERROR_CANCELLED), CredUIConfirmCredentialsW.
+- GDI+: gdiplus.dll is now a port of Wine 9.0's GDI+ (LGPL, third_party/wine-gdiplus) instead of the stub; PolyDraw
+  falls back to lines/beziers (98's GDI32: error 120); font_cs set up with InitializeCriticalSection (98 hung on Wine's
+  NT-layout static initialiser); %WINDIR%\GDIPDBG.TXT, when present, receives Wine's debug messages. KEXSETUP keeps a
+  Microsoft gdiplus.dll the user installed (also at uninstall). Office 2007 installs and runs the same with both.
+- Crash log: C++ throw lines list the return addresses along the EBP chain.
+Open: Outlook's startup wizard cannot create its data file ("This information service has not been configured");
+OneNote says it cannot find the documents folder or it is read-only; InfoPath needs Internet Explorer 6 or 7; Groove
+shows no window. Explorer crashed once (EIP 0) while a hung 9x-mode Word closed - not seen with the rules.
+
 ## Build 188 - Chromium's COM apartment check answered by kexnt (component updater)
 
 - base::win::GetComApartmentTypeForThread (base/win/com_init_util.cc) reads NT's TEB->ReservedForOle itself

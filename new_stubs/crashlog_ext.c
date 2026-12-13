@@ -542,7 +542,7 @@ static void cxx_throw_line(PEXCEPTION_RECORD er, PCONTEXT cx)
             put_str_at(v);
             if (v >= 0x10000 && !IsBadReadPtr((void *)(ULONG_PTR)v, 8)) put_str_at(*(DWORD *)(ULONG_PTR)v);   /* string behind a pointer */
         }
-    if (cx) {   /* build 188: return addresses along the EBP chain - which routine threw (exception objects without text) */
+    if (cx) {   /* build 189: return addresses along the EBP chain - which routine threw (exception objects without text) */
         DWORD bp = cx->Ebp, k;
         put(" calls");
         for (k = 0; k < 8 && bp >= 0x10000 && !(bp & 3) && !IsBadReadPtr((void *)(ULONG_PTR)bp, 8); k++) {

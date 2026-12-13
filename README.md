@@ -58,6 +58,7 @@ The full story of how each part works, and why it was built that way, is in the 
 | Program | State |
 |---|---|
 | Chromium / Chrome 159 (32-bit), Discord in the browser | Starts and browses; Discord runs and voice connects (needs AVX hidden); with SoftGPU OpenGL use `--disable-gpu` or SoftGPU's Mesa 25.1 build (Mesa 23.1 can abort it); the component updater works since build 188 (no need for `--disable-component-update`) |
+| Microsoft Office 2007 (build 189) | Installs; Word, Excel, PowerPoint, Access and Publisher start and work; Outlook and OneNote start but are not finished; InfoPath needs Internet Explorer 6 |
 | Mypal 29 | Works |
 | Pale Moon 35 | Installs, starts, loads pages; address bar, bookmarks and history work |
 | Firefox 115 ESR | Starts, draws its UI, address bar works, loads HTTPS pages (slow under QEMU PIO disk) |

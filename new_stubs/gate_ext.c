@@ -62,7 +62,7 @@ static BOOL wild(const char *p, const char *s)
 
 /* the KernelEx rule for an EXE path (upper case): 0 none, 1 a Windows 9x configuration, 2 an NT profile.
  * *noinh = its AppSettings\Flags value has LDR_NO_INHERIT (16). */
-static char g_conf[32];   /* build 188: the NT profile that made this a modern process (own or inherited rule) */
+static char g_conf[32];   /* build 189: the NT profile that made this a modern process (own or inherited rule) */
 static int profile_rule_c(const char *exe, BOOL *noinh, char *confout);
 static int profile_rule(const char *exe, BOOL *noinh) { return profile_rule_c(exe, noinh, NULL); }
 static int profile_rule_c(const char *exe, BOOL *noinh, char *confout)
@@ -334,7 +334,7 @@ VOID KEXAPI kex_KexGateInfo(PDWORD state, PDWORD why)
     if (why) *why = (DWORD)g_why;
 }
 
-/* build 188: the name of the NT profile (KernelEx configuration) that made this process modern - its own rule or the
+/* build 189: the name of the NT profile (KernelEx configuration) that made this process modern - its own rule or the
  * one it inherited - or "" (no such rule: an NT-built EXE, a .NET program, ...). kexver.c answers the version calls of
  * an MSI custom action (WIN98VER rule *\MSI*.TMP) in a modern process with this profile (Office 2007's ProcessBranding). */
 VOID KEXAPI kex_KexGateProfile(LPSTR buf, DWORD cb)

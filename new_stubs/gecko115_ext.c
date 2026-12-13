@@ -586,10 +586,10 @@ NTSTATUS KEXAPI kex_NtQueryDirectoryObject(HANDLE h, PVOID buf, ULONG len, BOOLE
 
 /* Credential Manager (Windows XP+): nothing is stored on 98 */
 BOOL KEXAPI kex_CredReadA(LPCSTR target, DWORD type, DWORD flags, PVOID *cred) { if (cred) *cred = NULL; SetLastError(1168 /* ERROR_NOT_FOUND */); return FALSE; }
-/* build 188: Outlook 2007 imports CredReadW statically (OUTLOOK.EXE would not start: CreateProcess error 31) */
+/* build 189: Outlook 2007 imports CredReadW statically (OUTLOOK.EXE would not start: CreateProcess error 31) */
 BOOL KEXAPI kex_CredReadW(LPCWSTR target, DWORD type, DWORD flags, PVOID *cred) { if (cred) *cred = NULL; SetLastError(1168 /* ERROR_NOT_FOUND */); return FALSE; }
 BOOL KEXAPI kex_CredWriteA(PVOID cred, DWORD flags) { SetLastError(ERROR_NOT_SUPPORTED); return FALSE; }
-BOOL KEXAPI kex_CredWriteW(PVOID cred, DWORD flags) { SetLastError(ERROR_NOT_SUPPORTED); return FALSE; }   /* build 188: Outlook 2007 OLMAPI32 */
+BOOL KEXAPI kex_CredWriteW(PVOID cred, DWORD flags) { SetLastError(ERROR_NOT_SUPPORTED); return FALSE; }   /* build 189: Outlook 2007 OLMAPI32 */
 BOOL KEXAPI kex_CredDeleteA(LPCSTR target, DWORD type, DWORD flags) { SetLastError(1168); return FALSE; }
 VOID KEXAPI kex_CredFree(PVOID p) { }
 LONG KEXAPI kex_RegCreateKeyTransactedW(HKEY k, LPCWSTR sub, DWORD r, LPWSTR cls, DWORD opt, REGSAM sam, PVOID sa,

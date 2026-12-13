@@ -130,7 +130,7 @@ BOOL KEXAPI kex_CryptUnprotectData(K_BLOB *in, LPWSTR *desc, K_BLOB *entropy, PV
     return TRUE;
 }
 
-/* build 188: RtlEncryptMemory / RtlDecryptMemory (ADVAPI32 SystemFunction040 / SystemFunction041, Windows XP+), imported
+/* build 189: RtlEncryptMemory / RtlDecryptMemory (ADVAPI32 SystemFunction040 / SystemFunction041, Windows XP+), imported
  * statically by Outlook 2007's OLMAPI32.DLL (Outlook stopped with "OLMAPI32.dll" at start). In-place, the size must be a
  * multiple of RTL_ENCRYPT_MEMORY_SIZE (8). ChaCha20 keystream XOR, so decrypting is the same operation:
  * flags 0 (same process) - a random key made once per process; RTL_ENCRYPT_OPTION_CROSS_PROCESS (1) /

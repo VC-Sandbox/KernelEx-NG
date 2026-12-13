@@ -164,7 +164,7 @@ static void note_runtime_load(const char *name, DWORD flags)
     kex_crashlog_arm(); kex_veh_ensure();
     kex_crashnote("CLR: runtime loaded by a native host - handled as a .NET process from now on (flags, -, -, -)", flags, 0, 0, 0);
 }
-/* build 153: Microsoft's GDI+ when one is installed. KEXSETUP puts a GDI+ of ours (build 188: Wine's, third_party/wine-gdiplus;
+/* build 153: Microsoft's GDI+ when one is installed. KEXSETUP puts a GDI+ of ours (build 189: Wine's, third_party/wine-gdiplus;
  * before: stubs/gdiplus.c, PNG/BMP only, for
  * WiX Burn's setup UI) into SYSTEM where Windows 98 has none. The .NET 2.0 part of the .NET 3.5 SP1 setup installs
  * Microsoft's own GDI+ only into its Framework folder (v2.0.50727\gdiplus.dll) and .NET 2.0 loads it from there, but

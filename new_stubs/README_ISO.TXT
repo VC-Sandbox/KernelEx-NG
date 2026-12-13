@@ -57,6 +57,13 @@ Explorer crash diagnosis (EXPLDBG) - independent of KernelEx-NG
   c) The log is appended after each crash. Run EXPLDBG.BAT again after each Windows start.
 
 Build history (most recent first)
+  Build 189 (2026-12-13): Microsoft Office 2007. The setup installs, and Word, Excel, PowerPoint, Access and Publisher
+    start and close normally. Windows Explorer no longer crashes at every start after Office 2007 is installed (Groove's
+    icon add-on). The "requires a newer version of Windows" message at the first start of an Office program is gone.
+    KEXSETUP gives the Office 2007 programs a Windows XP SP3 setting automatically. Outlook and OneNote now start but
+    are not finished (Outlook cannot yet create its mail file, OneNote complains about the documents folder); InfoPath
+    needs Internet Explorer 6. The included GDI+ (gdiplus.dll) is now Wine's GDI+; Microsoft's GDI+ redistributable,
+    when you install it, is kept and is still the better choice.
   Build 188 (2026-12-12): Chromium's component updater works. Chromium reads a part of the Windows NT thread block
     that Windows 98 does not have when it checks how a thread uses COM; the browser then stopped about 80-100 seconds
     after start (also while a video played) unless it was started with --disable-component-update. KernelEx now

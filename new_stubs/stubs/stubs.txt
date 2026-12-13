@@ -160,7 +160,7 @@ ndfapi.dll NdfCloseIncident hr:80004001
 tbs.dll Tbsi_GetDeviceInfo val:0x8028400F
 tbs.dll Tbsip_Submit_Command val:0x8028400F
 credui.dll CredUIPromptForWindowsCredentialsW val:50
-# build 188: Outlook 2007 imports these two statically. Prompt: the user cancelled (ERROR_CANCELLED); confirm: NO_ERROR
+# build 189: Outlook 2007 imports these two statically. Prompt: the user cancelled (ERROR_CANCELLED); confirm: NO_ERROR
 credui.dll CredUIPromptForCredentialsW val:1223
 credui.dll CredUIConfirmCredentialsW val:0
 bthprops.cpl BluetoothFindFirstRadio ptr:259:2

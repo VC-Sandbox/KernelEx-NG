@@ -1,4 +1,4 @@
-/* gdipwine.c - GDIPWINE <out>: KernelEx-NG's gdiplus.dll (Wine's GDI+, build 188) on Windows 98: every GDI+ function
+/* gdipwine.c - GDIPWINE <out>: KernelEx-NG's gdiplus.dll (Wine's GDI+, build 189) on Windows 98: every GDI+ function
  * Office 2007 setup (OSETUP.DLL) imports is there; drawing into a bitmap (fill, line, ellipse, text), a PNG from a stream
  * without WIC, HBITMAP export. Also works against Microsoft's GDI+ (the same results are expected). */
 #include <windows.h>

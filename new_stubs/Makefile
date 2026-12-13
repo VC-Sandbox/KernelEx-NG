@@ -296,7 +296,7 @@ $(SB)/decor.txt: | $(B)
 $(SB)/stub_dlls.txt: stubs/stubs.txt stubs/gen_stubs.py $(SB)/decor.txt
 	python3 stubs/gen_stubs.py stubs/stubs.txt $(SB)/decor.txt $(SB)
 	echo "winhttp.dll winhttp" >> $@   # build 186: the real WinHTTP (winhttp/), installed like a stub DLL
-	echo "gdiplus.dll gdiplus" >> $@   # build 188: Wine's GDI+ (third_party/wine-gdiplus), installed like a stub DLL
+	echo "gdiplus.dll gdiplus" >> $@   # build 189: Wine's GDI+ (third_party/wine-gdiplus), installed like a stub DLL
 
 STUB_BASES := $(shell awk '{sub(/\#.*/,"")} NF==3 {print $$1}' stubs/stubs.txt | sort -u)   # comments may follow a line
 STUB_DLLS := $(addprefix $(SB)/,$(STUB_BASES)) $(SB)/winhttp.dll $(SB)/gdiplus.dll
@@ -316,7 +316,7 @@ $(SB)/winhttp.dll: winhttp/winhttp.c winhttp/winhttp.def schannel/kexschan.h | $
 	$(CC) $(CFLAGS) -Wno-missing-field-initializers -Wno-sign-compare -D_WIN32_WINNT=0x0A00 -c winhttp/winhttp.c -o $(SB)/winhttp.o
 	$(CC) $(LDFLAGS) -Wl,--image-base,0x6B800000 -o $@ $(SB)/winhttp.o winhttp/winhttp.def -lws2_32 $(LIBS)
 
-# GDIPLUS.DLL (build 188): Wine 9.0's GDI+ (LGPL 2.1+, third_party/wine-gdiplus, see its README.KernelEx-NG.txt) with
+# GDIPLUS.DLL (build 189): Wine 9.0's GDI+ (LGPL 2.1+, third_party/wine-gdiplus, see its README.KernelEx-NG.txt) with
 # KernelEx-NG glue: WIC only when installed, PNG/BMP decoders of our own without it, GetTransform / GetFileSizeEx for
 # Windows 98. Replaces the build 125 stub (13 functions). KEXSETUP installs it from STUBS like the stub DLLs - only where
 # no gdiplus.dll is, or over an earlier KernelEx-NG one; Microsoft's GDI+ (the user's own install) is never replaced.

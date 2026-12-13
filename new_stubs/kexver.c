@@ -187,7 +187,7 @@ static int java9_process(void)
     }
     return v;
 }
-/* build 188: an MSI custom action (rule *\MSI*.TMP -> this profile) inside a MODERN process answers as that process.
+/* build 189: an MSI custom action (rule *\MSI*.TMP -> this profile) inside a MODERN process answers as that process.
  * Office 2007's setup.exe (profile WINXPSP3) runs Windows Installer in its own process; its ProcessBranding action
  * (OCFXCA, extracted to TEMP\MSIxxxx.TMP) asked GetVersion, got Windows 98 (probe gvexe.c: EXE 0a280105, the TMP DLL
  * c0000a04), took its Windows 9x string path and failed "XmlSignature Verification failed for branding.xml" -> 1603.
