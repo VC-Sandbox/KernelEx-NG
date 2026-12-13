@@ -498,6 +498,40 @@ Off by default: HKLM\Software\KernelEx\KexNG SandboxEnforce=1 turns it on. With 
   sbxprobe restricted child 11 refused (files, registry, OpenProcess/Read/WriteProcessMemory, CreateProcess,
   named event, VWIN32 device, sockets), plain child unchanged.
 
+## Chromium sandbox work (M5, continued) - window stations and desktops (S5a), the first mitigations (S6)
+
+All behind KexNG\SandboxEnforce=1 (default 0 = previous answers).
+- token_ext.c S5a: window stations and desktops are kexnt objects (kernel handle + shared record: name, kind, parent
+  window station, DACL, integrity label). WinSta0 / WinSta0\Default = the one screen. CreateWindowStation (unnamed ->
+  "Service-0x0-<id>$"), CreateDesktop (in the process's window station), OpenDesktop, Get/SetProcessWindowStation,
+  GetThreadDesktop, SetThreadDesktop (only the current desktop), Close*, GetUserObjectInformation (name, type, flags,
+  heap, IO), Get/SetUserObjectSecurity, GetSecurityInfo / SetSecurityInfo for these and for named kernel objects.
+  CreateProcess records the desktop of STARTUPINFO.lpDesktop for the child. What a desktop guarantees (no reaching
+  windows, hooks, clipboard, atoms across desktops) is S5b - until then an alternate desktop is a name and a descriptor.
+  These USER32 names moved out of the generated pass-through guards (data/user32_guard.txt, guard_gen.c regenerated).
+- Token fixes found with Chromium 159: the full token holds an elevated administrator's privileges (SeChangeNotify,
+  SeImpersonate, SeCreateGlobal enabled) - base::win::AccessToken refuses a token without any; SeDebugPrivilege enabled
+  opens any process, SeSecurityPrivilege enabled gives the SACL. More GetTokenInformation classes (13, 15, 17, 19, 39-47).
+  Token objects whose process ended without CloseHandle are forgotten at its exit (its own handle table counted) and an
+  entry for a reused object address is dropped when a new object appears there (a stale entry made a new token look
+  like a desktop). Process / thread ids are reused on Windows 98 (they are database addresses): each entry also stores the
+  process's environment block (PDB+40h) / the thread's stack base, and a process or thread that starts with the id of an
+  earlier, killed one drops that entry at kexnt's attach (measured: after a killed sandboxed Chromium, kextest got its
+  restricted token, could not even create its log - 55 failures; now 853/0).
+- KEXSETUP: kexver profiles have contents=KEXVER, which made EVERY kexver export the profile's default, also
+  OpenProcessToken / CreateProcessAsUserA/W meant only for WIN98VER (a process handle as the token; CreateProcessAsUser
+  bypassing kexnt). Measured in Chromium 159 (WIN10_21H2): KernelEx's DuplicateTokenEx stub returned that same handle
+  and the broker closed it twice (scoped_handle_verifier.cc:117). The other kexver profiles now name kexnt for these three.
+- sysdll_ext.c AddMandatoryAce (documented layout, type 0x11) - Chromium labels the alternate desktop with the target's
+  integrity level and refused every sandboxed launch without it (ResultCode 50, found with KexNG\HwBreak).
+- mitig_ext.c (new): SetProcessMitigationPolicy accepts only what kexnt enforces - ProcessStrictHandleCheckPolicy
+  (invalid handle in CloseHandle / DuplicateHandle raises STATUS_INVALID_HANDLE); everything else stays refused
+  (ERROR_NOT_SUPPORTED) and GetProcessMitigationPolicy reports what is in force.
+- Diagnostics: KEXCRASH notes for failed CloseHandle (with the last closes of that value and token_ext's history), every
+  refusal in token_ext, SetSecurityInfo calls.
+- State: Chromium 159 without --no-sandbox starts, the broker launches sandboxed utilities (audio service); the audio
+  service CHECKs ProcessDynamicCodePolicy (ACG), which Windows 98 cannot provide (no NX: every writable page executes).
+
 ## Build 188 - Chromium's COM apartment check answered by kexnt (component updater)
 
 - base::win::GetComApartmentTypeForThread (base/win/com_init_util.cc) reads NT's TEB->ReservedForOle itself

@@ -74,6 +74,10 @@ BOOL KEXAPI kex_SetSecurityDescriptorDacl(KSD *sd, BOOL present, KACL *dacl, BOO
  * so closing it simply succeeds; everything else goes to Win98. */
 #define KEX_TOKEN_PLACEHOLDER ((HANDLE)(ULONG_PTR)0xCAFE)
 void kex_crashnote(const char *what, DWORD a, DWORD b, DWORD c, DWORD d);
+static DWORD kex_closediag_kind;   /* M5 diagnostics, see below (last value only; a note, not a decision) */
+/* M5 diagnostics: the last 256 successful closes of this process (handle, caller, caller's caller) - a failed close
+ * then shows whether the same handle value was closed before and from where (double close) */
+static struct { HANDLE h; DWORD c1, c2, tick; } g_closering[256]; static LONG g_closepos;
 BOOL KEXAPI kex_CloseHandle(HANDLE h)
 {
     void kex_dir_close(HANDLE h);
@@ -83,7 +87,12 @@ BOOL KEXAPI kex_CloseHandle(HANDLE h)
     /* build 131: CloseHandle(NULL) (Firefox 115's mozglue closes a handle it never created) - Windows answers it
      * (ERROR_INVALID_HANDLE, as NT); kexnt's tables use 0 for empty slots, so the bookkeeping below must not see it
      * (kex_dir_close took every empty slot for a pending ReadDirectoryChangesW and dereferenced NULL: page fault) */
-    if (!h) return CloseHandle(h);
+    if (!h) { BOOL r0 = CloseHandle(h); DWORD e0 = GetLastError(); void kex_mitig_invalid_handle(HANDLE); if (!r0 && e0 == ERROR_INVALID_HANDLE) kex_mitig_invalid_handle(h); SetLastError(e0); return r0; }
+    {   /* M5 diagnostics: what a handle that fails to close was (token_ext.c kind, Windows 98 handle-table entry) */
+        int kex_tok_kind(HANDLE h); BOOL kex_handle_facts(HANDLE h, BYTE *type, DWORD *access, BOOL *inherit);
+        int kind = kex_tok_kind(h); BYTE ty = 0; DWORD acc = 0; BOOL inh = FALSE, known = kex_handle_facts(h, &ty, &acc, &inh);
+        kex_closediag_kind = kind | (known ? 0x100 | ((DWORD)ty << 16) : 0);
+    }
     { void kex_tok_close(HANDLE h); kex_tok_close(h); }   /* token_ext.c (M5 S1): token objects, named-object descriptors */
     { void kex_fview_close(HANDLE h); kex_fview_close(h); }   /* fview_ext.c: writable-file flag, private file views */
     { void kex_lockfile_close(HANDLE h); kex_lockfile_close(h); }   /* lockfile_ext.c: its shared-lock bytes */
@@ -110,6 +119,24 @@ BOOL KEXAPI kex_CloseHandle(HANDLE h)
     {   BOOL kex_pipe_close_begin(HANDLE h, int *slot, int *side, DWORD *gen); void kex_pipe_close_end(int slot, int side, DWORD gen);
         int ps = -1, pside = 0; DWORD pgen = 0; BOOL ispipe = kex_pipe_close_begin(h, &ps, &pside, &pgen);   /* build 121 */
         BOOL r = CloseHandle(h); DWORD le = GetLastError();
+        {   DWORD *fp = (DWORD *)__builtin_frame_address(0);
+            if (r) {
+                LONG i = InterlockedIncrement(&g_closepos) & 255;
+                g_closering[i].h = h; g_closering[i].c1 = fp[1]; g_closering[i].c2 = !IsBadReadPtr((void *)fp[0], 8) ? ((DWORD *)fp[0])[1] : 0;
+                g_closering[i].tick = GetTickCount();
+            } else {   /* M5 diagnostics: Chromium CHECKs CloseHandle (scoped_handle_verifier.cc:117) */
+                static LONG kf; void kex_crashlog_callers(const char *what, DWORD ebp, int max); int i;
+                if (InterlockedIncrement(&kf) <= 20) {
+                    kex_crashnote("--- CloseHandle FAILED (handle, error, kexnt kind 1 token/2 desktop-winsta/3 named object | 0x100 known to Windows | type<<16, caller)",
+                                  (DWORD)(ULONG_PTR)h, le, kex_closediag_kind, fp[1]);
+                    kex_crashlog_callers("  callers:", (DWORD)(ULONG_PTR)fp, 16);
+                    { void kex_tok_hring_dump(HANDLE); kex_tok_hring_dump(h); }
+                    for (i = 0; i < 256; i++) if (g_closering[i].h == h)
+                        kex_crashnote("  this handle value was closed before (caller, caller's caller, ms ago, -)", g_closering[i].c1, g_closering[i].c2, GetTickCount() - g_closering[i].tick, 0);
+                }
+            }
+        }
+        if (!r && le == ERROR_INVALID_HANDLE) { void kex_mitig_invalid_handle(HANDLE); kex_mitig_invalid_handle(h); }   /* M5 S6: strict handle checks */
         void kex_fpath_closed(HANDLE h); if (r) kex_fpath_closed(h);   /* fpath_ext.c: delete-on-close (build 50) */
         { void kex_sd_closed(HANDLE h); if (r) kex_sd_closed(h); }      /* sharedel_ext.c: FILE_SHARE_DELETE pending delete (build 147) */
         if (r && ispipe) kex_pipe_close_end(ps, pside, pgen);          /* pipe_ext.c: last handle -> slot forgets the event */

@@ -88,7 +88,7 @@ static const DWORD g_gattr_default[NG] = { 7, 0xF, 7, 7, 7, 0xC0000007 };
 
 /* ---------------------------------------------------------------- token contents (shared) */
 #define TMAX_RS   8
-#define TMAX_PRIV 8
+#define TMAX_PRIV 24
 #define TDACL     448
 #define TF_WRITE_RESTRICTED 1
 #define TF_SANDBOX_INERT    2
@@ -111,9 +111,12 @@ typedef struct {
     DWORD dacl_len; BYTE dacl[TDACL]; /* default DACL; 0 = none */
 } TOK;
 
-typedef struct { DWORD pid; LONG slot; DWORD restricted; } TPROC;   /* primary token of a process */
-typedef struct { DWORD tid, pid; LONG slot; } TTHR;                  /* impersonation token of a thread */
-typedef struct { void *obj; LONG slot; } THND;                       /* token handle (kernel object) -> token */
+typedef struct { DWORD pid; LONG slot; DWORD restricted; LONG winsta, desk; DWORD edb; } TPROC;   /* edb: the process's environment block (PDB+40h) - ids are reused */   /* primary token of a process; its window station and desktop (record + 1, 0 = WinSta0 / Default) */
+typedef struct { DWORD tid, pid; LONG slot; DWORD stack; } TTHR;    /* impersonation token of a thread; stack: its stack base (ids are reused) */
+typedef struct { void *obj; LONG slot; LONG uo; } THND;             /* handle (kernel object) -> token (slot) or window station / desktop (uo = record + 1, slot -1) */
+#define UO_NAME 64
+typedef struct { LONG refs; DWORD kind, builtin; LONG parent; WCHAR name[UO_NAME]; DWORD il, ilpol, dacl_len; BYTE dacl[256]; } TUO;   /* kind 1 window station, 2 desktop */
+#define NUO 32
 #define OSD_DACL 192
 typedef struct { void *obj; DWORD type, il, ilpol, dacl_len; BYTE dacl[OSD_DACL]; } TOSD;   /* named object -> its DACL */
 
@@ -129,8 +132,9 @@ typedef struct {
     TTHR  thr[NTHR];
     THND  hnd[NHND];
     TOSD  osd[NOSD];
+    TUO   uo[NUO];
 } TTAB;
-#define TTAB_MAGIC 0x4B58544BUL       /* 'KXTK' */
+#define TTAB_MAGIC 0x4B58544EUL       /* 'KXTN' (layout 4: instance stamps against reused ids) */
 
 static TTAB *g_t; static HANDLE g_tmtx; static LONG g_tinit;
 static TTAB *tab(void)
@@ -158,12 +162,31 @@ static void tlock(void) { WaitForSingleObject(g_tmtx, INFINITE); }
 static void tunlock(void) { ReleaseMutex(g_tmtx); }
 static void bump(void) { g_t->gen++; }   /* process/thread token entries changed: processes recheck whether they are restricted */
 
+/* The full token says what the one Windows 98 user is: an elevated administrator (high integrity, Administrators as
+ * owner - as secsid_ext.c reports). An NT administrator token holds these privileges; SeChangeNotify, SeImpersonate
+ * and SeCreateGlobal are enabled by default, the rest must be enabled with AdjustTokenPrivileges. Chromium reads
+ * TokenPrivileges and refuses a token without any (base::win::AccessToken: buffer smaller than TOKEN_PRIVILEGES). */
+static const BYTE g_priv_default[][2] = {   /* LUID low part, enabled-by-default */
+    { 5, 0 }, { 8, 0 }, { 9, 0 }, { 10, 0 }, { 11, 0 }, { 12, 0 }, { 13, 0 }, { 14, 0 }, { 15, 0 }, { 17, 0 }, { 18, 0 },
+    { 19, 0 }, { 20, 0 }, { 22, 0 }, { 23, 1 }, { 24, 0 }, { 25, 0 }, { 28, 0 }, { 29, 1 }, { 30, 1 }, { 33, 0 }, { 34, 0 },
+    { 35, 0 }, { 36, 0 } };
 static void tok_default(TOK *k)
 {
     int i;
     memset(k, 0, sizeof(*k));
     k->type = 1; k->implevel = 2; k->il = IL_HIGH; k->mpolicy = 1; k->user_attr = 0;
     for (i = 0; i < NG; i++) k->gattr[i] = g_gattr_default[i];
+    for (i = 0; i < (int)(sizeof(g_priv_default) / sizeof(g_priv_default[0])) && i < TMAX_PRIV; i++) {
+        k->priv[i].Luid.LowPart = g_priv_default[i][0]; k->priv[i].Luid.HighPart = 0;
+        k->priv[i].Attributes = g_priv_default[i][1] ? 3 /* ENABLED | ENABLED_BY_DEFAULT */ : 0;
+    }
+    k->npriv = (DWORD)i;
+}
+static BOOL priv_enabled(const TOK *k, DWORD luid)
+{
+    DWORD i;
+    for (i = 0; i < k->npriv; i++) if (k->priv[i].Luid.LowPart == luid && !k->priv[i].Luid.HighPart) return (k->priv[i].Attributes & 2) != 0;
+    return FALSE;
 }
 /* the full default token: nothing to enforce */
 static BOOL tok_full(const TOK *k)
@@ -175,9 +198,11 @@ static BOOL tok_full(const TOK *k)
 }
 
 /* lock held for all of these */
+static void gc(void);
 static LONG slot_new(const TOK *from)
 {
-    LONG i;
+    LONG i; int pass;
+    for (pass = 0; pass < 2; pass++, gc())
     for (i = 0; i < NSLOT; i++) if (g_t->slot[i].refs <= 0) {
         if (from) g_t->slot[i] = *from; else tok_default(&g_t->slot[i]);
         g_t->slot[i].refs = 0; g_t->slot[i].id = g_t->next_id++; g_t->slot[i].modid = g_t->slot[i].id;
@@ -197,6 +222,29 @@ static BOOL pid_alive(DWORD pid)
     w = WaitForSingleObject(h, 0); CloseHandle(h);
     return w != WAIT_OBJECT_0;
 }
+/* Windows 98 process and thread ids are their database addresses (obfuscated): a new process or thread can get the id of
+ * one that ended without kexnt's cleanup (killed, crash box). An entry therefore also stores a value of that instance:
+ * the process's environment block (PDB+40h) / the thread's stack base, checked when the id comes back. */
+BYTE *kex_k32_object(HANDLE h, int type);   /* chrome_ext.c */
+static DWORD own_edb(void) { BYTE *pdb; __asm__ volatile("movl %%fs:0x30, %0" : "=r"(pdb)); return pdb && !IsBadReadPtr(pdb + 0x40, 4) ? *(DWORD *)(pdb + 0x40) : 0; }
+static DWORD own_stack(void) { DWORD v; __asm__ volatile("movl %%fs:4, %0" : "=r"(v)); return v; }
+static DWORD edb_of_pid(DWORD pid)
+{
+    HANDLE h; BYTE *pdb; DWORD v = 0;
+    if (pid == GetCurrentProcessId()) return own_edb();
+    if (!(h = OpenProcess(PROCESS_QUERY_INFORMATION, FALSE, pid))) return 0;
+    if ((pdb = kex_k32_object(h, 6)) && !IsBadReadPtr(pdb + 0x40, 4)) v = *(DWORD *)(pdb + 0x40);
+    CloseHandle(h);
+    return v;
+}
+static DWORD stack_of_thread(HANDLE th)
+{
+    BYTE *tdb;
+    if (!th) return own_stack();
+    if (!(tdb = kex_k32_object(th, 7)) || IsBadReadPtr(tdb + 8 + 4, 4)) return 0;
+    return *(DWORD *)(tdb + 8 + 4);                                  /* TDB.tib.StackBase */
+}
+
 /* table full: drop entries of processes that are gone (ended without kexnt's detach: crash box, End Task) */
 static void gc(void)
 {
@@ -217,6 +265,7 @@ static TPROC *proc_add(DWORD pid, LONG slot)
     if (p->pid) slot_unref(p->slot);
     p->pid = pid; p->slot = slot; slot_ref(slot);
     p->restricted = !tok_full(&g_t->slot[slot]);
+    p->edb = edb_of_pid(pid);
     bump();
     return p;
 }
@@ -228,6 +277,33 @@ static void proc_refresh(LONG slot)   /* a token changed: processes using it may
 }
 
 /* ---------------------------------------------------------------- token handles */
+/* M5 diagnostics: the last 128 token / desktop handles this process created or kexnt closed itself (what, handle, caller) */
+static struct { DWORD what; HANDLE h; DWORD c1, c2, tick; } g_hring[128]; static LONG g_hpos;
+static void hnote(DWORD what, HANDLE h)
+{
+    DWORD *fp = (DWORD *)__builtin_frame_address(0), *f1 = !IsBadReadPtr((void *)fp[0], 8) ? (DWORD *)fp[0] : NULL;
+    LONG i = InterlockedIncrement(&g_hpos) & 127;
+    g_hring[i].what = what; g_hring[i].h = h; g_hring[i].c1 = f1 ? f1[1] : 0;
+    g_hring[i].c2 = f1 && !IsBadReadPtr((void *)f1[0], 8) ? ((DWORD *)f1[0])[1] : 0; g_hring[i].tick = GetTickCount();
+}
+void kex_tok_hring_dump(HANDLE h)   /* sec_ext.c, when CloseHandle(h) failed */
+{
+    int i;
+    for (i = 0; i < 128; i++) if (g_hring[i].h == h)
+        kex_crashnote("  token_ext history of this handle (1 created / 2 closed by kexnt, caller, caller's caller, ms ago)", g_hring[i].what, g_hring[i].c1, g_hring[i].c2, GetTickCount() - g_hring[i].tick);
+}
+/* lock held: a kernel object was just created at address o - any entry for o belongs to a dead object whose memory
+ * Windows reused (its process ended without kexnt seeing CloseHandle) */
+static void drop_stale(void *o)
+{
+    int i;
+    for (i = 0; i < NHND; i++) if (g_t->hnd[i].obj == o) {
+        slot_unref(g_t->hnd[i].slot);
+        if (g_t->hnd[i].uo > 0) { TUO *u = &g_t->uo[g_t->hnd[i].uo - 1]; if (u->refs > 0 && --u->refs == 0 && !u->builtin) memset(u, 0, sizeof(*u)); }
+        memset(&g_t->hnd[i], 0, sizeof(THND));
+    }
+    for (i = 0; i < NOSD; i++) if (g_t->osd[i].obj == o) memset(&g_t->osd[i], 0, sizeof(TOSD));
+}
 static HANDLE hnd_new(LONG slot)     /* lock held */
 {
     HANDLE h; void *o; THND *e;
@@ -236,7 +312,10 @@ static HANDLE hnd_new(LONG slot)     /* lock held */
     if (!e) { SetLastError(ERROR_NOT_ENOUGH_MEMORY); return NULL; }
     if (!(h = CreateEventA(NULL, TRUE, FALSE, NULL))) return NULL;
     if (!(o = kex_handle_obj(h))) { CloseHandle(h); SetLastError(ERROR_INVALID_HANDLE); return NULL; }
-    e->obj = o; e->slot = slot; slot_ref(slot);
+    drop_stale(o);
+    if (e->obj) e = hnd_find(NULL);                      /* drop_stale cannot fill e, but keep the free entry certain */
+    e->obj = o; e->slot = slot; e->uo = 0; slot_ref(slot);
+    hnote(1, h);
     return h;
 }
 static LONG proc_slot_or_new(DWORD pid)   /* lock held: the process's token, created (full) if it has none */
@@ -267,6 +346,17 @@ int kex_tok_is(HANDLE h)
     tlock(); s = slot_of(h); tunlock();
     return s >= 0;
 }
+/* diagnostics (sec_ext.c): 1 token, 2 window station / desktop, 3 named object with a descriptor, 0 none */
+int kex_tok_kind(HANDLE h)
+{
+    void *o; THND *e; int k = 0, i;
+    if (!g_t || !h || !(o = kex_handle_obj(h))) return 0;
+    tlock();
+    if ((e = hnd_find(o)) != NULL) k = e->uo > 0 ? 2 : 1;
+    else for (i = 0; i < NOSD; i++) if (g_t->osd[i].obj == o) { k = 3; break; }
+    tunlock();
+    return k;
+}
 /* CloseHandle (sec_ext.c): the last handle of a token object is going away */
 void kex_tok_close(HANDLE h)
 {
@@ -274,7 +364,11 @@ void kex_tok_close(HANDLE h)
     if (!g_t) return;
     if (!(o = (BYTE *)kex_handle_obj(h)) || IsBadReadPtr(o, 4) || *(WORD *)(o + 2) > 1) return;
     tlock();
-    if ((e = hnd_find(o)) != NULL) { slot_unref(e->slot); memset(e, 0, sizeof(*e)); }
+    if ((e = hnd_find(o)) != NULL) {
+        slot_unref(e->slot);
+        if (e->uo > 0 && g_t->uo[e->uo - 1].refs > 0 && --g_t->uo[e->uo - 1].refs == 0 && !g_t->uo[e->uo - 1].builtin) memset(&g_t->uo[e->uo - 1], 0, sizeof(TUO));
+        memset(e, 0, sizeof(*e));
+    }
     {   int i; for (i = 0; i < NOSD; i++) if (g_t->osd[i].obj == o) memset(&g_t->osd[i], 0, sizeof(TOSD)); }
     tunlock();
 }
@@ -441,7 +535,7 @@ static DWORD ac_check(const TOK *k, const void *sd, DWORD desired, const MAPPING
     *ok = FALSE;
     want = map_generic(desired, g);
     maxall = (want & MAXIMUM_ALLOWED) != 0; want &= ~MAXIMUM_ALLOWED;
-    if (want & ACCESS_SYSTEM_SECURITY) return 0;                   /* needs SeSecurityPrivilege: no token here has it */
+    if ((want & ACCESS_SYSTEM_SECURITY) && !priv_enabled(k, 8)) return 0;   /* the SACL needs SeSecurityPrivilege, enabled */
     if (sd) { if (!sd_parts(sd, &owner, &dacl, &dpresent, &sacl)) return 0; }
     else { owner = dacl = sacl = NULL; dpresent = FALSE; }
     got = dacl_pass(k, 0, owner, dacl, dpresent, maxall ? 0 : want, maxall, g);
@@ -541,6 +635,7 @@ BOOL kex_tok_check_process(DWORD real_pid, DWORD desired)
     TOK k, tk; BYTE b[TDACL + 64]; BOOL ok; DWORD got; TPROC *p; const MAPPING *g = &M_PROC;
     if (!kex_tok_active()) return TRUE;
     effective(&k);
+    if (priv_enabled(&k, 20)) return TRUE;                          /* SeDebugPrivilege enabled: any process, as on NT */
     tlock();
     p = proc_find(real_pid);
     if (p) tk = g_t->slot[p->slot]; else tok_default(&tk);
@@ -569,7 +664,8 @@ void kex_tok_object_created(HANDLE h, int kind, LPSECURITY_ATTRIBUTES sa)
     if (!(o = kex_handle_obj(h))) return;
     effective(&k);
     tlock();
-    if (!(e = osd_find(o)) && !(e = osd_find(NULL))) { tunlock(); return; }
+    drop_stale(o);                                        /* a new object: nothing recorded for this address is valid */
+    if (!(e = osd_find(NULL))) { tunlock(); return; }
     memset(e, 0, sizeof(*e)); e->obj = o; e->type = (DWORD)kind; e->il = k.il < IL_MEDIUM ? k.il : IL_MEDIUM; e->ilpol = 1;
     if (any && sd_parts(sa->lpSecurityDescriptor, &owner, &dacl, &dp, &sacl)) {
         if (sacl) label_of(sacl, &e->il, &e->ilpol);
@@ -646,15 +742,77 @@ BOOL kex_tok_spawn_as(HANDLE tok)
 }
 
 /* ---------------------------------------------------------------- process / thread end */
+/* how many entries of this process's handle table (Windows 98: PDB+44h -> {count, {flags, object}...}) name object o */
+static DWORD my_handles_to(void *o)
+{
+    BYTE *pdb; DWORD *t, n, i, c = 0;
+    __asm__ volatile("movl %%fs:0x30, %0" : "=r"(pdb));
+    if (!pdb || IsBadReadPtr(pdb + 0x44, 4) || !(t = *(DWORD **)(pdb + 0x44)) || IsBadReadPtr(t, 4)) return 0;
+    n = t[0];
+    if (n > 4096 || IsBadReadPtr(t, 4 + 8 * n)) return 0;
+    for (i = 0; i < n; i++) if ((void *)(ULONG_PTR)t[2 + 2 * i] == o) c++;
+    return c;
+}
+/* Windows closes a process's handles at exit without kexnt seeing CloseHandle: objects only this process still holds
+ * are about to be freed (and their memory reused) - forget them now */
+static void forget_my_objects(void)
+{
+    int i;
+    for (i = 0; i < NHND; i++) {
+        BYTE *o = (BYTE *)g_t->hnd[i].obj; DWORD mine;
+        if (!o || IsBadReadPtr(o, 4) || !(mine = my_handles_to(o)) || *(WORD *)(o + 2) > mine) continue;
+        slot_unref(g_t->hnd[i].slot);
+        if (g_t->hnd[i].uo > 0) { TUO *u = &g_t->uo[g_t->hnd[i].uo - 1]; if (u->refs > 0 && --u->refs == 0 && !u->builtin) memset(u, 0, sizeof(*u)); }
+        memset(&g_t->hnd[i], 0, sizeof(THND));
+    }
+    for (i = 0; i < NOSD; i++) {
+        BYTE *o = (BYTE *)g_t->osd[i].obj; DWORD mine;
+        if (!o || IsBadReadPtr(o, 4) || !(mine = my_handles_to(o)) || *(WORD *)(o + 2) > mine) continue;
+        memset(&g_t->osd[i], 0, sizeof(TOSD));
+    }
+}
 void kex_tok_process_exit(void)
 {
     int i; DWORD me;
     if (!g_t) return;
     me = GetCurrentProcessId();
     tlock();
+    forget_my_objects();
     for (i = 0; i < NPROC; i++) if (g_t->proc[i].pid == me) { slot_unref(g_t->proc[i].slot); memset(&g_t->proc[i], 0, sizeof(TPROC)); }
     for (i = 0; i < NTHR; i++) if (g_t->thr[i].pid == me) { slot_unref(g_t->thr[i].slot); memset(&g_t->thr[i], 0, sizeof(TTHR)); }
     bump(); tunlock();
+}
+/* kexnt DLL_PROCESS_ATTACH: entries for this process id or its main thread that belong to an earlier instance */
+void kex_tok_process_attach(void)
+{
+    int i, ch = 0; DWORD me = GetCurrentProcessId(), tid = GetCurrentThreadId(), e, st;
+    if (!kex_tok_on() || !tab()) return;
+    e = own_edb(); st = own_stack();
+    tlock();
+    for (i = 0; i < NPROC; i++)
+        if (g_t->proc[i].pid == me && g_t->proc[i].edb && g_t->proc[i].edb != e) {
+            slot_unref(g_t->proc[i].slot); memset(&g_t->proc[i], 0, sizeof(TPROC)); ch = 1;
+        }
+    for (i = 0; i < NTHR; i++)                            /* only the main thread exists yet; a broker may have set its token */
+        if (g_t->thr[i].tid && (g_t->thr[i].pid == me || g_t->thr[i].tid == tid) &&
+            (g_t->thr[i].tid != tid || (g_t->thr[i].stack && g_t->thr[i].stack != st))) {
+            slot_unref(g_t->thr[i].slot); memset(&g_t->thr[i], 0, sizeof(TTHR)); ch = 1;
+        }
+    if (ch) bump();
+    tunlock();
+    if (ch) kex_crashnote("--- sandbox: entries of an earlier process / thread with this id removed (pid, -, -, -)", me, 0, 0, 0);
+}
+/* kexnt DLL_THREAD_ATTACH: an entry for this thread id from an earlier thread */
+void kex_tok_thread_attach(void)
+{
+    TTHR *t; DWORD st;
+    if (!g_t) return;
+    st = own_stack();
+    tlock();
+    if ((t = thr_find(GetCurrentThreadId())) != NULL && (t->pid != GetCurrentProcessId() || (t->stack && t->stack != st))) {
+        slot_unref(t->slot); memset(t, 0, sizeof(*t)); bump();
+    }
+    tunlock();
 }
 void kex_tok_thread_exit(void)
 {
@@ -666,7 +824,22 @@ void kex_tok_thread_exit(void)
 }
 
 /* ================================================================ the API (only reached with SandboxEnforce=1) */
-static BOOL fail(DWORD e) { SetLastError(e); return FALSE; }
+/* M5 diagnostics: every refusal of this file is noted (first 80 per process): error, caller chain */
+static void failnote(const char *what, DWORD e, DWORD a)
+{
+    static LONG n; DWORD *fp = (DWORD *)__builtin_frame_address(0), *f1, *f2;
+    if (InterlockedIncrement(&n) > 80) return;
+    f1 = !IsBadReadPtr((void *)fp[0], 8) ? (DWORD *)fp[0] : NULL;
+    f2 = f1 && !IsBadReadPtr((void *)f1[0], 8) ? (DWORD *)f1[0] : NULL;
+    kex_crashnote(what, e, a, f1 ? f1[1] : 0, f2 ? f2[1] : 0);
+}
+static BOOL fail_(DWORD e, DWORD line)
+{
+    if (e != ERROR_INSUFFICIENT_BUFFER && e != ERROR_NO_TOKEN)   /* the normal answers to a size query / a thread that does not impersonate */
+        failnote("--- token_ext refused (error, source line, caller, caller's caller)", e, line);
+    SetLastError(e); return FALSE;
+}
+#define fail(e) fail_((e), __LINE__)
 
 /* OpenProcessToken */
 BOOL kex_tok_open_process(HANDLE process, DWORD access, PHANDLE out)
@@ -848,7 +1021,47 @@ BOOL kex_tok_get(HANDLE tok, DWORD cls, LPVOID buf, DWORD len, PDWORD ret)
     case 29: case 32: return put_dw(0, buf, len, ret);                                               /* not an AppContainer */
     case 30: return put_dw(0, buf, len, ret);                                                        /* TokenCapabilities */
     case 31: return put_dw(0, buf, len, ret);                                                        /* TokenAppContainerSid */
+    case 13: {                                                                                       /* TokenGroupsAndPrivileges */
+        /* {SidCount, SidLength, Sids, RestrictedSidCount, RestrictedSidLength, RestrictedSids, PrivilegeCount,
+         *  PrivilegeLength, Privileges, AuthenticationId (8)} then the arrays and SIDs */
+        DWORD hdr = 40, sl = 0, rl = 0, pl = 12 * k.npriv, n, off; BYTE *b = (BYTE *)buf; DWORD *d;
+        sid_user(&x); for (i = 0; i < NG; i++) sid_group(i, &g[i]);
+        sl = 8 * (NG + 1) + tsid_len(&x); for (i = 0; i < NG; i++) sl += tsid_len(&g[i]);
+        rl = 8 * k.nrs; for (i = 0; i < (int)k.nrs; i++) rl += tsid_len(k.rs[i]);
+        n = hdr + sl + rl + pl;
+        if (!need(n, len, ret, buf)) return FALSE;
+        d = (DWORD *)b; memset(b, 0, n); off = hdr;
+        d[0] = NG + 1; d[1] = sl; d[2] = (DWORD)(ULONG_PTR)(b + off);
+        {   DWORD sidoff = off + 8 * (NG + 1); int j;
+            for (j = 0; j <= NG; j++) {
+                const TSID *sp = j == 0 ? &x : &g[j - 1];
+                ((DWORD *)(b + off))[2 * j] = (DWORD)(ULONG_PTR)(b + sidoff); ((DWORD *)(b + off))[2 * j + 1] = j == 0 ? k.user_attr : k.gattr[j - 1];
+                memcpy(b + sidoff, sp, tsid_len(sp)); sidoff += tsid_len(sp);
+            }
+            off += sl;
+            d[3] = k.nrs; d[4] = rl; d[5] = k.nrs ? (DWORD)(ULONG_PTR)(b + off) : 0;
+            sidoff = off + 8 * k.nrs;
+            for (j = 0; j < (int)k.nrs; j++) {
+                ((DWORD *)(b + off))[2 * j] = (DWORD)(ULONG_PTR)(b + sidoff); ((DWORD *)(b + off))[2 * j + 1] = G_ENABLED | 3;
+                memcpy(b + sidoff, k.rs[j], tsid_len(k.rs[j])); sidoff += tsid_len(k.rs[j]);
+            }
+            off += rl;
+        }
+        d[6] = k.npriv; d[7] = pl; d[8] = k.npriv ? (DWORD)(ULONG_PTR)(b + off) : 0;
+        memcpy(b + off, k.priv, pl);
+        ((DWORD *)b)[9] = 1000;                                                                      /* AuthenticationId (low part; high in the next DWORD is 0) */
+        return TRUE;
     }
+    case 15: return put_dw((k.flags & TF_SANDBOX_INERT) != 0, buf, len, ret);                         /* TokenSandBoxInert */
+    case 17: if (!need(8, len, ret, buf)) return FALSE; memset(buf, 0, 8); return TRUE;              /* TokenOrigin: no origin logon session */
+    case 19: return fail(ERROR_NO_SUCH_LOGON_SESSION);                                               /* TokenLinkedToken: no split (UAC) token on 98 */
+    case 39: case 43: if (!need(12, len, ret, buf)) return FALSE; memset(buf, 0, 12); ((WORD *)buf)[0] = 1; return TRUE;   /* security / singleton attributes: none */
+    case 40: return put_dw(k.nrs != 0, buf, len, ret);                                               /* TokenIsRestricted */
+    case 41: return put_dw(0, buf, len, ret);                                                        /* TokenProcessTrustLevel: none */
+    case 42: case 45: case 46: return put_dw(0, buf, len, ret);                                      /* private namespace, child process flags, LPAC */
+    case 47: return put_dw(k.nrs != 0 || k.il < IL_LOW, buf, len, ret);                              /* TokenIsSandboxed */
+    }
+    failnote("--- GetTokenInformation: class not modelled (class, len, -, -)", cls, len);
     return fail(ERROR_INVALID_PARAMETER);
 }
 /* SetTokenInformation for a kexnt token. Integrity can only go down (raising needs SeRelabelPrivilege). */
@@ -889,6 +1102,7 @@ BOOL kex_tok_set(HANDLE tok, DWORD cls, LPVOID buf, DWORD len)
     }
     if (r) { k->modid = g_t->next_id++; proc_refresh(s); }
     tunlock();
+    if (!r) failnote("--- token_ext SetTokenInformation refused (error, class, caller, caller's caller)", e, cls);
     SetLastError(e);
     return r;
 }
@@ -969,7 +1183,7 @@ BOOL kex_tok_set_thread(HANDLE thread, HANDLE tok)
     if (s >= 0) {
         if (!(t = thr_find(0))) { gc(); t = thr_find(0); }
         if (!t || (d = slot_new(&g_t->slot[s])) < 0) { tunlock(); return fail(ERROR_NOT_ENOUGH_MEMORY); }
-        t->tid = tid; t->pid = pid; t->slot = d; slot_ref(d);
+        t->tid = tid; t->pid = pid; t->slot = d; t->stack = stack_of_thread(thread); slot_ref(d);
     }
     bump(); tunlock();
     SetLastError(ERROR_SUCCESS);
@@ -980,7 +1194,7 @@ BOOL kex_tok_impersonate(HANDLE tok)
     HANDLE imp; BOOL r;
     if (!kex_tok_duplicate(tok, 0, 2, 2, &imp)) return FALSE;
     r = kex_tok_set_thread(NULL, imp);
-    { void kex_tok_close(HANDLE); kex_tok_close(imp); } CloseHandle(imp);
+    kex_tok_close(imp); hnote(2, imp); CloseHandle(imp);
     return r;
 }
 BOOL kex_tok_impersonate_self(DWORD level)
@@ -988,10 +1202,10 @@ BOOL kex_tok_impersonate_self(DWORD level)
     HANDLE p, imp; BOOL r;
     if (!kex_tok_open_process(GetCurrentProcess(), TOKEN_DUPLICATE, &p)) return FALSE;
     r = kex_tok_duplicate(p, 0, (int)level, 2, &imp);
-    kex_tok_close(p); CloseHandle(p);
+    kex_tok_close(p); hnote(2, p); CloseHandle(p);
     if (!r) return FALSE;
     r = kex_tok_set_thread(NULL, imp);
-    kex_tok_close(imp); CloseHandle(imp);
+    kex_tok_close(imp); hnote(2, imp); CloseHandle(imp);
     return r;
 }
 BOOL kex_tok_revert(void) { return kex_tok_set_thread(NULL, NULL); }
@@ -1160,3 +1374,480 @@ LONG KEXAPI kex_RegDeleteKeyA(HKEY k, LPCSTR sub)
 { PREVF(T_RDA, f, "ADVAPI32.DLL", "RegDeleteKeyA"); KEYCHECK(DELETE); return f ? f(k, sub) : ERROR_CALL_NOT_IMPLEMENTED; }
 LONG KEXAPI kex_RegDeleteKeyW(HKEY k, LPCWSTR sub)
 { PREVF(T_RDW, f, "ADVAPI32.DLL", "RegDeleteKeyW"); KEYCHECK(DELETE); return f ? f(k, sub) : ERROR_CALL_NOT_IMPLEMENTED; }
+
+/* ================================================================ M5 S5a: window stations and desktops
+ * Windows 98 has one screen and no window stations or desktops; USER32 has no such objects. Chromium's broker needs
+ * them before it starts anything: CreateAlternateDesktop(kAlternateWinstation) CHECKs (sandbox.cc:71) that it can make
+ * a new window station and a desktop in it, read and set their security, and name them for the target's STARTUPINFO.
+ * Here they are kexnt objects (a kernel handle + a record in the shared table): name, kind, parent window station,
+ * DACL and integrity label. WinSta0 and WinSta0\Default are the one real screen. A process records the window station
+ * and desktop it was started on (STARTUPINFO.lpDesktop) or switched to (SetProcessWindowStation).
+ * What a desktop guarantees on NT - processes on another desktop cannot reach its windows, hooks, clipboard or
+ * atoms, and its windows are never on the user's screen - is enforced by S5b (UI layer, KXSBX); until then an
+ * alternate desktop is a name and a descriptor only. Only with SandboxEnforce=1; otherwise the previous answers. */
+static const MAPPING M_WINSTA = { 0x20303, 0x2001C, 0x20060, 0xF037F };
+static const MAPPING M_DESK   = { 0x20041, 0x200BE, 0x20100, 0xF01FF };
+static int wlen(const WCHAR *w) { int n = 0; while (w && w[n]) n++; return n; }
+static int weq_i(const WCHAR *a, const WCHAR *b)
+{
+    for (;; a++, b++) {
+        WCHAR x = *a, y = *b;
+        if (x >= 'a' && x <= 'z') x -= 32;
+        if (y >= 'a' && y <= 'z') y -= 32;
+        if (x != y) return 0;
+        if (!x) return 1;
+    }
+}
+static void wcopy(WCHAR *d, const WCHAR *s, int n) { int i; for (i = 0; i < n - 1 && s && s[i]; i++) d[i] = s[i]; d[i] = 0; }
+/* lock held: record index of (kind, name, parent) or -1 */
+static LONG uo_find(DWORD kind, const WCHAR *name, LONG parent)
+{
+    LONG i;
+    for (i = 0; i < NUO; i++)
+        if (g_t->uo[i].kind == kind && (kind == 1 || g_t->uo[i].parent == parent) && weq_i(g_t->uo[i].name, name)) return i;
+    return -1;
+}
+static LONG uo_new(DWORD kind, const WCHAR *name, LONG parent, DWORD builtin)
+{
+    LONG i;
+    for (i = 0; i < NUO; i++) if (!g_t->uo[i].kind) {
+        memset(&g_t->uo[i], 0, sizeof(TUO));
+        g_t->uo[i].kind = kind; g_t->uo[i].parent = parent; g_t->uo[i].builtin = builtin; g_t->uo[i].il = IL_MEDIUM; g_t->uo[i].ilpol = 1;
+        wcopy(g_t->uo[i].name, name, UO_NAME);
+        return i;
+    }
+    return -1;
+}
+static LONG uo_winsta0(void) { static const WCHAR n[] = { 'W','i','n','S','t','a','0',0 }; LONG r = uo_find(1, n, -1); return r >= 0 ? r : uo_new(1, n, -1, 1); }
+static LONG uo_default(void) { static const WCHAR n[] = { 'D','e','f','a','u','l','t',0 }; LONG w = uo_winsta0(), r = uo_find(2, n, w); return r >= 0 ? r : uo_new(2, n, w, 1); }
+static LONG uo_proc_winsta(void) { TPROC *p = proc_find(GetCurrentProcessId()); return p && p->winsta > 0 ? p->winsta - 1 : uo_winsta0(); }
+static LONG uo_proc_desk(void) { TPROC *p = proc_find(GetCurrentProcessId()); return p && p->desk > 0 ? p->desk - 1 : uo_default(); }
+/* lock held: a new handle for record r */
+static HANDLE uo_handle(LONG r)
+{
+    HANDLE h; THND *e;
+    if (r < 0) { SetLastError(ERROR_NOT_ENOUGH_MEMORY); return NULL; }
+    if ((h = hnd_new(-1)) == NULL && GetLastError() == ERROR_NOT_ENOUGH_MEMORY) {   /* hnd_new refuses slot -1: do it here */
+        void *o;
+        if (!(e = hnd_find(NULL))) { gc(); e = hnd_find(NULL); }
+        if (!e || !(h = CreateEventA(NULL, TRUE, FALSE, NULL))) { SetLastError(ERROR_NOT_ENOUGH_MEMORY); return NULL; }
+        if (!(o = kex_handle_obj(h))) { CloseHandle(h); SetLastError(ERROR_INVALID_HANDLE); return NULL; }
+        drop_stale(o);
+        e->obj = o; e->slot = -1; e->uo = r + 1; g_t->uo[r].refs++;
+        hnote(1, h);
+    }
+    return h;
+}
+static LONG uo_of(HANDLE h)   /* lock held: record of a window station / desktop handle, or -1 */
+{
+    THND *e; void *o;
+    if (!h || h == INVALID_HANDLE_VALUE || !(o = kex_handle_obj(h))) return -1;
+    e = hnd_find(o);
+    return e && e->uo > 0 ? e->uo - 1 : -1;
+}
+static void uo_set_sd(TUO *u, LPSECURITY_ATTRIBUTES sa)
+{
+    const BYTE *owner, *dacl, *sacl; BOOL dp;
+    if (sa && sa->lpSecurityDescriptor && sd_parts(sa->lpSecurityDescriptor, &owner, &dacl, &dp, &sacl)) {
+        if (sacl) label_of(sacl, &u->il, &u->ilpol);
+        if (!dp || !dacl) u->dacl_len = 0xFFFFFFFF;
+        else if (acl_size(dacl) <= sizeof(u->dacl)) { u->dacl_len = acl_size(dacl); memcpy(u->dacl, dacl, u->dacl_len); }
+    }
+}
+/* the access check for opening / using record r (desired rights of its kind). TRUE = allowed. */
+static BOOL uo_access(LONG r, DWORD desired)
+{
+    TOK k; TUO u; BYTE b[TDACL + 64]; void *sd; BOOL ok; DWORD got;
+    if (!kex_tok_active()) return TRUE;
+    effective(&k);
+    tlock(); u = g_t->uo[r]; tunlock();
+    sd = u.dacl_len == 0xFFFFFFFF ? NULL : u.dacl_len ? sd_build(b, NULL, NULL, 0, u.dacl) : sd_default(b, NULL);
+    if (sd && u.il != IL_MEDIUM) {
+        BYTE l[8 + 8 + 12]; TSID x; ASD *a = (ASD *)sd;
+        l[0] = 2; l[1] = 0; *(WORD *)(l + 2) = sizeof(l); *(WORD *)(l + 4) = 1; *(WORD *)(l + 6) = 0;
+        l[8] = 0x11; l[9] = 0; *(WORD *)(l + 10) = 8 + 12; *(DWORD *)(l + 12) = u.ilpol;
+        tsid_mk(&x, 16, 1, u.il, 0, 0, 0, 0); memcpy(l + 16, &x, 12);
+        a->sacl = l; a->ctl |= SE_SACL_PRESENT_K;
+        got = ac_check(&k, sd, desired, u.kind == 1 ? &M_WINSTA : &M_DESK, &ok);
+    } else got = ac_check(&k, sd, desired, u.kind == 1 ? &M_WINSTA : &M_DESK, &ok);
+    if (!ok) { deny_note("--- sandbox: window station / desktop denied (kind, desired, granted, thread)", u.kind, desired, got); SetLastError(ERROR_ACCESS_DENIED); }
+    return ok;
+}
+
+static HANDLE g_proc_winsta_h, g_proc_desk_h; static LONG g_proc_winsta_r = -1, g_proc_desk_r = -1;
+HANDLE kex_uo_get_process_winsta(void)
+{
+    LONG r; HANDLE h;
+    tlock(); r = uo_proc_winsta();
+    if (r == g_proc_winsta_r && g_proc_winsta_h) { tunlock(); return g_proc_winsta_h; }   /* NT: the same handle every time; never close it */
+    h = uo_handle(r); if (h) { g_proc_winsta_h = h; g_proc_winsta_r = r; }
+    tunlock();
+    return h;
+}
+HANDLE kex_uo_get_thread_desktop(DWORD tid)
+{
+    LONG r; HANDLE h;
+    (void)tid;                                           /* every thread of a process is on the process's desktop */
+    tlock(); r = uo_proc_desk();
+    if (r == g_proc_desk_r && g_proc_desk_h) { tunlock(); return g_proc_desk_h; }
+    h = uo_handle(r); if (h) { g_proc_desk_h = h; g_proc_desk_r = r; }
+    tunlock();
+    return h;
+}
+BOOL kex_uo_set_process_winsta(HANDLE h)
+{
+    LONG r; TPROC *p;
+    tlock();
+    if ((r = uo_of(h)) < 0 || g_t->uo[r].kind != 1) { tunlock(); return fail(ERROR_INVALID_HANDLE); }
+    proc_slot_or_new(GetCurrentProcessId());
+    if (!(p = proc_find(GetCurrentProcessId()))) { tunlock(); return fail(ERROR_NOT_ENOUGH_MEMORY); }
+    p->winsta = r + 1;
+    tunlock();
+    SetLastError(ERROR_SUCCESS);
+    return TRUE;
+}
+HANDLE kex_uo_create_winsta(const WCHAR *name, DWORD flags, DWORD access, LPSECURITY_ATTRIBUTES sa)
+{
+    WCHAR gen[40]; LONG r; HANDLE h; BOOL existed;
+    if (!name || !*name) {                                /* NT makes up "Service-0x<luid high>-<luid low>$" */
+        static const char hex[] = "0123456789abcdef"; DWORD v; int i, n;
+        const char *pre = "Service-0x0-";
+        tlock(); v = g_t->next_id++; tunlock();
+        for (n = 0; pre[n]; n++) gen[n] = (WCHAR)pre[n];
+        for (i = 28; i >= 0; i -= 4) if ((v >> i) || i == 0) { for (; i >= 0; i -= 4) gen[n++] = (WCHAR)hex[(v >> i) & 15]; break; }
+        gen[n++] = '$'; gen[n] = 0; name = gen;
+    }
+    if (wlen(name) >= UO_NAME) return (HANDLE)(ULONG_PTR)fail(ERROR_INVALID_NAME);
+    tlock();
+    r = uo_find(1, name, -1); existed = r >= 0;
+    if (!existed && (r = uo_new(1, name, -1, 0)) >= 0) {
+        TOK k; tunlock(); effective(&k); tlock();
+        if (k.dacl_len && k.dacl_len <= sizeof(g_t->uo[r].dacl)) { g_t->uo[r].dacl_len = k.dacl_len; memcpy(g_t->uo[r].dacl, k.dacl, k.dacl_len); }
+        if (k.il < IL_MEDIUM) g_t->uo[r].il = k.il;
+        uo_set_sd(&g_t->uo[r], sa);
+    }
+    tunlock();
+    if (r < 0) return (HANDLE)(ULONG_PTR)fail(ERROR_NOT_ENOUGH_MEMORY);
+    if (existed && !uo_access(r, access)) return NULL;
+    if (existed && (flags & 1)) return (HANDLE)(ULONG_PTR)fail(ERROR_ALREADY_EXISTS);   /* CWF_CREATE_ONLY */
+    tlock(); h = uo_handle(r); tunlock();
+    SetLastError(existed ? ERROR_ALREADY_EXISTS : ERROR_SUCCESS);
+    return h;
+}
+HANDLE kex_uo_create_desktop(const WCHAR *name, DWORD flags, DWORD access, LPSECURITY_ATTRIBUTES sa)
+{
+    LONG r, ws; HANDLE h; BOOL existed;
+    (void)flags;
+    if (!name || !*name || wlen(name) >= UO_NAME) return (HANDLE)(ULONG_PTR)fail(ERROR_INVALID_NAME);
+    tlock();
+    ws = uo_proc_winsta();
+    if (ws < 0) { tunlock(); return (HANDLE)(ULONG_PTR)fail(ERROR_NOT_ENOUGH_MEMORY); }
+    r = uo_find(2, name, ws); existed = r >= 0;
+    if (!existed && (r = uo_new(2, name, ws, 0)) >= 0) {
+        TOK k; tunlock(); effective(&k); tlock();
+        if (k.dacl_len && k.dacl_len <= sizeof(g_t->uo[r].dacl)) { g_t->uo[r].dacl_len = k.dacl_len; memcpy(g_t->uo[r].dacl, k.dacl, k.dacl_len); }
+        if (k.il < IL_MEDIUM) g_t->uo[r].il = k.il;
+        uo_set_sd(&g_t->uo[r], sa);
+    }
+    tunlock();
+    if (r < 0) return (HANDLE)(ULONG_PTR)fail(ERROR_NOT_ENOUGH_MEMORY);
+    if (existed && !uo_access(r, access)) return NULL;
+    tlock(); h = uo_handle(r); tunlock();
+    SetLastError(existed ? ERROR_ALREADY_EXISTS : ERROR_SUCCESS);
+    return h;
+}
+HANDLE kex_uo_open_desktop(const WCHAR *name, DWORD access)
+{
+    LONG r; HANDLE h;
+    tlock(); r = name ? uo_find(2, name, uo_proc_winsta()) : -1; tunlock();
+    if (r < 0) return (HANDLE)(ULONG_PTR)fail(ERROR_FILE_NOT_FOUND);
+    if (!uo_access(r, access)) return NULL;
+    tlock(); h = uo_handle(r); tunlock();
+    return h;
+}
+int kex_uo_is(HANDLE h) { LONG r; if (!tab()) return 0; tlock(); r = uo_of(h); tunlock(); return r >= 0; }
+/* GetUserObjectInformationW: UOI_FLAGS 1, UOI_NAME 2, UOI_TYPE 3, UOI_USER_SID 4, UOI_HEAPSIZE 5, UOI_IO 6 */
+BOOL kex_uo_info(HANDLE h, int idx, PVOID buf, DWORD len, LPDWORD need)
+{
+    TUO u; LONG r; WCHAR t[16]; const WCHAR *src = NULL; DWORD n;
+    tlock(); r = uo_of(h); if (r >= 0) u = g_t->uo[r]; tunlock();
+    if (r < 0) return fail(ERROR_INVALID_HANDLE);
+    switch (idx) {
+    case 1: { DWORD f[3] = { 0, 0, u.kind == 1 ? (DWORD)(u.builtin ? 1 /* WSF_VISIBLE */ : 0) : 0 };
+        if (need) *need = sizeof(f);
+        if (len < sizeof(f) || !buf) return fail(ERROR_INSUFFICIENT_BUFFER);
+        memcpy(buf, f, sizeof(f)); return TRUE; }
+    case 2: src = u.name; break;
+    case 3: { const char *ty = u.kind == 1 ? "WindowStation" : "Desktop"; int i; for (i = 0; ty[i]; i++) t[i] = (WCHAR)ty[i]; t[i] = 0; src = t; break; }
+    case 4: if (need) *need = 0; return TRUE;          /* no user logged on to the object: NULL SID, length 0 */
+    case 5: if (need) *need = 4; if (len < 4 || !buf) return fail(ERROR_INSUFFICIENT_BUFFER); *(DWORD *)buf = u.kind == 2 ? 3072 : 0; return TRUE;
+    case 6: if (need) *need = 4; if (len < 4 || !buf) return fail(ERROR_INSUFFICIENT_BUFFER); *(DWORD *)buf = u.builtin && u.kind == 2; return TRUE;
+    default: return fail(ERROR_INVALID_PARAMETER);
+    }
+    n = (DWORD)(wlen(src) + 1) * sizeof(WCHAR);
+    if (need) *need = n;
+    if (len < n || !buf) return fail(ERROR_INSUFFICIENT_BUFFER);
+    memcpy(buf, src, n);
+    return TRUE;
+}
+
+/* ---- security descriptors of these objects and of named kernel objects (GetSecurityInfo / SetSecurityInfo) */
+/* self-relative SD in LocalAlloc'ed memory: owner = the user, group = its primary group, DACL (NULL = no DACL
+ * present / NULL DACL), label (SACL) when asked for */
+static PSECURITY_DESCRIPTOR sd_self(DWORD info, const BYTE *dacl, BOOL dacl_null, DWORD il, DWORD ilpol)
+{
+    TSID own, grp, lab; BYTE *p, *q; DWORD dl = dacl ? acl_size(dacl) : 0, n; RSD *r;
+    sid_user(&own); tsid_mk(&grp, 5, 5, 21, 0, 0, 0, 513); tsid_mk(&lab, 16, 1, il, 0, 0, 0, 0);
+    n = sizeof(RSD) + tsid_len(&own) + tsid_len(&grp) + dl + 8 + 8 + 12;
+    if (!(p = (BYTE *)LocalAlloc(LPTR, n))) return NULL;
+    r = (RSD *)p; r->rev = 1; r->ctl = SE_SELF_RELATIVE_K; q = p + sizeof(RSD);
+    if (info & OWNER_SECURITY_INFORMATION) { r->owner = (DWORD)(q - p); memcpy(q, &own, tsid_len(&own)); q += tsid_len(&own); }
+    if (info & GROUP_SECURITY_INFORMATION) { r->group = (DWORD)(q - p); memcpy(q, &grp, tsid_len(&grp)); q += tsid_len(&grp); }
+    if (info & DACL_SECURITY_INFORMATION) {
+        r->ctl |= SE_DACL_PRESENT_K;
+        if (!dacl_null && dacl) { r->dacl = (DWORD)(q - p); memcpy(q, dacl, dl); q += dl; }
+    }
+    if (info & 0x10 /* LABEL_SECURITY_INFORMATION */) {
+        r->ctl |= SE_SACL_PRESENT_K; r->sacl = (DWORD)(q - p);
+        q[0] = 2; *(WORD *)(q + 2) = 8 + 8 + 12; *(WORD *)(q + 4) = 1;
+        q[8] = 0x11; *(WORD *)(q + 10) = 8 + 12; *(DWORD *)(q + 12) = ilpol; memcpy(q + 16, &lab, 12);
+        q += 8 + 8 + 12;
+    }
+    return p;
+}
+/* which object stands behind h: user object record (>= 0, *kind 1/2), named kernel object descriptor (*osd), or none */
+static void sec_target(HANDLE h, LONG *uo, TOSD *o, BOOL *have_osd)
+{
+    void *obj = kex_handle_obj(h);
+    *uo = -1; *have_osd = FALSE;
+    if (!obj) return;
+    tlock();
+    *uo = uo_of(h);
+    if (*uo < 0) { TOSD *e = osd_find(obj); if (e) { *o = *e; *have_osd = TRUE; } }
+    tunlock();
+}
+/* GetSecurityInfo for a handle. objtype: SE_KERNEL_OBJECT 6, SE_WINDOW_OBJECT 7. 0xFFFFFFFF = not ours (caller falls back). */
+DWORD kex_sec_get(HANDLE h, DWORD objtype, DWORD info, PSID *owner, PSID *group, PACL *dacl, PACL *sacl, PSECURITY_DESCRIPTOR *out)
+{
+    LONG r; TOSD o; BOOL ho; PSECURITY_DESCRIPTOR sd; BYTE def[320]; const BYTE *d = NULL; BOOL dnull = FALSE; DWORD il = IL_MEDIUM, pol = 1;
+    if (objtype != 6 && objtype != 7) return 0xFFFFFFFF;
+    sec_target(h, &r, &o, &ho);
+    if (r < 0 && !ho && objtype == 7) return 0xFFFFFFFF;
+    if (!kex_handle_obj(h)) return ERROR_INVALID_HANDLE;
+    if (r >= 0) {
+        TUO u; tlock(); u = g_t->uo[r]; tunlock();
+        if (!uo_access(r, READ_CONTROL)) return ERROR_ACCESS_DENIED;
+        il = u.il; pol = u.ilpol;
+        if (u.dacl_len == 0xFFFFFFFF) dnull = TRUE;
+        else if (u.dacl_len) { memcpy(def, u.dacl, u.dacl_len); d = def; }
+        else d = (const BYTE *)((ASD *)sd_default(def, NULL))->dacl;
+    } else if (ho) {
+        il = o.il; pol = o.ilpol;
+        if (o.dacl_len == 0xFFFFFFFF) dnull = TRUE;
+        else if (o.dacl_len) { memcpy(def, o.dacl, o.dacl_len); d = def; }
+        else d = (const BYTE *)((ASD *)sd_default(def, NULL))->dacl;
+    } else d = (const BYTE *)((ASD *)sd_default(def, NULL))->dacl;   /* a kernel object nobody gave a descriptor: the default DACL */
+    if (!(sd = sd_self(info, d, dnull, il, pol))) return ERROR_NOT_ENOUGH_MEMORY;
+    {   RSD *s = (RSD *)sd;
+        if (owner) *owner = s->owner ? (PSID)((BYTE *)sd + s->owner) : NULL;
+        if (group) *group = s->group ? (PSID)((BYTE *)sd + s->group) : NULL;
+        if (dacl) *dacl = s->dacl ? (PACL)((BYTE *)sd + s->dacl) : NULL;
+        if (sacl) *sacl = s->sacl ? (PACL)((BYTE *)sd + s->sacl) : NULL;
+    }
+    if (out) *out = sd; else LocalFree(sd);
+    return ERROR_SUCCESS;
+}
+/* SetSecurityInfo for a handle: DACL and label are kept; owner / group only as the user or Administrators */
+DWORD kex_sec_set(HANDLE h, DWORD objtype, DWORD info, PSID owner, PSID group, PACL dacl, PACL sacl)
+{
+    LONG r; TOSD o; BOOL ho; void *obj; DWORD il = 0xFFFFFFFF, pol = 1;
+    if (objtype != 6 && objtype != 7) return 0xFFFFFFFF;
+    sec_target(h, &r, &o, &ho);
+    if (r < 0 && objtype == 7) return 0xFFFFFFFF;
+    if (!(obj = kex_handle_obj(h))) return ERROR_INVALID_HANDLE;
+    if (info & OWNER_SECURITY_INFORMATION) {
+        TSID u, a; sid_user(&u); sid_group(1, &a);
+        if (!tsid_ok(owner) || (!tsid_eq(owner, &u) && !tsid_eq(owner, &a))) return ERROR_INVALID_OWNER;
+    }
+    (void)group;
+    if (info & 0x10) { BYTE *l = (BYTE *)sacl; if (l && !IsBadReadPtr(l, 8) && !IsBadReadPtr(l, acl_size(l))) label_of(l, &il, &pol); else { il = IL_MEDIUM; pol = 1; } }
+    if (dacl && (info & DACL_SECURITY_INFORMATION) && (IsBadReadPtr(dacl, 8) || IsBadReadPtr(dacl, acl_size((BYTE *)dacl)))) return ERROR_INVALID_ACL;
+    if (r >= 0 && !uo_access(r, (info & DACL_SECURITY_INFORMATION ? WRITE_DAC : 0) | (info & OWNER_SECURITY_INFORMATION ? WRITE_OWNER : 0) | READ_CONTROL)) return ERROR_ACCESS_DENIED;
+    tlock();
+    if (r >= 0) {
+        TUO *u = &g_t->uo[r];
+        if (info & DACL_SECURITY_INFORMATION) {
+            if (!dacl) u->dacl_len = 0xFFFFFFFF;
+            else if (acl_size((BYTE *)dacl) <= sizeof(u->dacl)) { u->dacl_len = acl_size((BYTE *)dacl); memcpy(u->dacl, dacl, u->dacl_len); }
+            else { tunlock(); return ERROR_NOT_ENOUGH_MEMORY; }
+        }
+        if (il != 0xFFFFFFFF) { u->il = il; u->ilpol = pol; }
+    } else {
+        TOSD *e = osd_find(obj);
+        if (!e) { if (!(e = osd_find(NULL))) { tunlock(); return ERROR_NOT_ENOUGH_MEMORY; } memset(e, 0, sizeof(*e)); e->obj = obj; e->type = *(BYTE *)obj == 2 ? 1 : *(BYTE *)obj == 3 ? 2 : *(BYTE *)obj == 1 ? 3 : 4; e->il = IL_MEDIUM; e->ilpol = 1; }
+        if (info & DACL_SECURITY_INFORMATION) {
+            if (!dacl) e->dacl_len = 0xFFFFFFFF;
+            else if (acl_size((BYTE *)dacl) <= OSD_DACL) { e->dacl_len = acl_size((BYTE *)dacl); memcpy(e->dacl, dacl, e->dacl_len); }
+            else { tunlock(); return ERROR_NOT_ENOUGH_MEMORY; }
+        }
+        if (il != 0xFFFFFFFF) { e->il = il; e->ilpol = pol; }
+    }
+    tunlock();
+    return ERROR_SUCCESS;
+}
+
+/* ---- process creation: the desktop named in STARTUPINFO.lpDesktop ("winsta\desktop" or "desktop") */
+static LONG g_pending_desk = -1; static DWORD g_pending_desk_tid;
+void kex_uo_spawn_desktop(const WCHAR *name)
+{
+    WCHAR ws[UO_NAME], dk[UO_NAME]; const WCHAR *bs; LONG w, d = -1; int n;
+    if (!name || !*name || !tab()) return;
+    for (bs = name; *bs && *bs != '\\'; bs++) ;
+    if (*bs) { n = (int)(bs - name); if (n >= UO_NAME) n = UO_NAME - 1; memcpy(ws, name, n * sizeof(WCHAR)); ws[n] = 0; wcopy(dk, bs + 1, UO_NAME); }
+    else { ws[0] = 0; wcopy(dk, name, UO_NAME); }
+    tlock();
+    w = ws[0] ? uo_find(1, ws, -1) : uo_proc_winsta();
+    if (w >= 0) d = uo_find(2, dk, w);
+    tunlock();
+    if (d < 0) { kex_crashnote("--- sandbox: CreateProcess names a desktop that does not exist; the child stays on WinSta0\\Default", 0, 0, 0, 0); return; }
+    g_pending_desk = d; g_pending_desk_tid = GetCurrentThreadId();
+}
+int kex_uo_spawn_pending(void) { return g_pending_desk >= 0 && g_pending_desk_tid == GetCurrentThreadId(); }
+void kex_uo_spawn_end(BOOL ok, DWORD child_pid)
+{
+    LONG d; TPROC *p;
+    if (!kex_uo_spawn_pending()) return;
+    d = g_pending_desk; g_pending_desk = -1; g_pending_desk_tid = 0;
+    if (!ok || !child_pid || !g_t) return;
+    tlock();
+    if (!(p = proc_find(child_pid))) {                    /* a child with the full token, but on another desktop */
+        LONG s = slot_new(NULL);
+        if (s >= 0) p = proc_add(child_pid, s);
+    }
+    if (p) { p->desk = d + 1; p->winsta = g_t->uo[d].parent + 1; g_t->uo[d].refs++; bump(); }
+    tunlock();
+}
+
+/* ---- exported USER32 / ADVAPI32 functions */
+typedef HWINSTA (WINAPI *T_GPWS)(void);
+typedef BOOL (WINAPI *T_SPWS)(HWINSTA);
+typedef HDESK (WINAPI *T_GTD)(DWORD);
+typedef BOOL (WINAPI *T_STD)(HDESK);
+typedef BOOL (WINAPI *T_CLOSEUO)(HANDLE);
+typedef HWINSTA (WINAPI *T_CWSW)(LPCWSTR, DWORD, ACCESS_MASK, LPSECURITY_ATTRIBUTES);
+typedef HWINSTA (WINAPI *T_CWSA)(LPCSTR, DWORD, ACCESS_MASK, LPSECURITY_ATTRIBUTES);
+typedef HDESK (WINAPI *T_CDW)(LPCWSTR, LPCWSTR, LPVOID, DWORD, ACCESS_MASK, LPSECURITY_ATTRIBUTES);
+typedef HDESK (WINAPI *T_CDA)(LPCSTR, LPCSTR, LPVOID, DWORD, ACCESS_MASK, LPSECURITY_ATTRIBUTES);
+typedef HDESK (WINAPI *T_ODW)(LPCWSTR, DWORD, BOOL, ACCESS_MASK);
+typedef HDESK (WINAPI *T_ODA)(LPCSTR, DWORD, BOOL, ACCESS_MASK);
+typedef BOOL (WINAPI *T_GUOI)(HANDLE, int, PVOID, DWORD, LPDWORD);
+typedef BOOL (WINAPI *T_GUOS)(HANDLE, PSECURITY_INFORMATION, PSECURITY_DESCRIPTOR, DWORD, LPDWORD);
+typedef BOOL (WINAPI *T_SUOS)(HANDLE, PSECURITY_INFORMATION, PSECURITY_DESCRIPTOR);
+typedef DWORD (WINAPI *T_GSI)(HANDLE, DWORD, DWORD, PSID *, PSID *, PACL *, PACL *, PSECURITY_DESCRIPTOR *);
+typedef DWORD (WINAPI *T_SSI)(HANDLE, DWORD, DWORD, PSID, PSID, PACL, PACL);
+#define UOON() (kex_tok_on() && tab())
+static WCHAR *a2w(LPCSTR a, WCHAR *w, int n) { if (!a) return NULL; if (!MultiByteToWideChar(CP_ACP, 0, a, -1, w, n)) w[0] = 0; w[n - 1] = 0; return w; }
+
+HWINSTA KEXAPI kex_GetProcessWindowStation(void)
+{ PREVF(T_GPWS, f, "USER32.DLL", "GetProcessWindowStation"); if (UOON()) return (HWINSTA)kex_uo_get_process_winsta(); return f ? f() : NULL; }
+BOOL KEXAPI kex_SetProcessWindowStation(HWINSTA h)
+{ PREVF(T_SPWS, f, "USER32.DLL", "SetProcessWindowStation"); if (UOON()) return kex_uo_set_process_winsta((HANDLE)h); return f ? f(h) : fail(ERROR_CALL_NOT_IMPLEMENTED); }
+HDESK KEXAPI kex_GetThreadDesktop(DWORD tid)
+{ PREVF(T_GTD, f, "USER32.DLL", "GetThreadDesktop"); if (UOON()) return (HDESK)kex_uo_get_thread_desktop(tid); return f ? f(tid) : NULL; }
+BOOL KEXAPI kex_SetThreadDesktop(HDESK h)
+{
+    PREVF(T_STD, f, "USER32.DLL", "SetThreadDesktop");
+    if (UOON()) {                                         /* only the desktop the thread is already on (one screen) */
+        LONG r, cur; tlock(); r = uo_of((HANDLE)h); cur = uo_proc_desk(); tunlock();
+        if (r < 0 || g_t->uo[r].kind != 2) return fail(ERROR_INVALID_HANDLE);
+        if (r != cur) return fail(ERROR_BUSY);
+        SetLastError(ERROR_SUCCESS); return TRUE;
+    }
+    return f ? f(h) : fail(ERROR_CALL_NOT_IMPLEMENTED);
+}
+BOOL KEXAPI kex_CloseDesktop(HDESK h)
+{
+    PREVF(T_CLOSEUO, f, "USER32.DLL", "CloseDesktop");
+    if (UOON() && kex_uo_is((HANDLE)h)) { if ((HANDLE)h == g_proc_desk_h) return fail(ERROR_BUSY); kex_tok_close((HANDLE)h); hnote(2, (HANDLE)h); return CloseHandle((HANDLE)h); }
+    return f ? f((HANDLE)h) : fail(ERROR_CALL_NOT_IMPLEMENTED);
+}
+BOOL KEXAPI kex_CloseWindowStation(HWINSTA h)
+{
+    PREVF(T_CLOSEUO, f, "USER32.DLL", "CloseWindowStation");
+    if (UOON() && kex_uo_is((HANDLE)h)) { if ((HANDLE)h == g_proc_winsta_h) return fail(ERROR_BUSY); kex_tok_close((HANDLE)h); hnote(2, (HANDLE)h); return CloseHandle((HANDLE)h); }
+    return f ? f((HANDLE)h) : fail(ERROR_CALL_NOT_IMPLEMENTED);
+}
+HWINSTA KEXAPI kex_CreateWindowStationW(LPCWSTR name, DWORD flags, ACCESS_MASK access, LPSECURITY_ATTRIBUTES sa)
+{ PREVF(T_CWSW, f, "USER32.DLL", "CreateWindowStationW"); if (UOON()) return (HWINSTA)kex_uo_create_winsta(name, flags, access, sa); return f ? f(name, flags, access, sa) : (HWINSTA)(ULONG_PTR)fail(ERROR_CALL_NOT_IMPLEMENTED); }
+HWINSTA KEXAPI kex_CreateWindowStationA(LPCSTR name, DWORD flags, ACCESS_MASK access, LPSECURITY_ATTRIBUTES sa)
+{ WCHAR w[UO_NAME]; PREVF(T_CWSA, f, "USER32.DLL", "CreateWindowStationA"); if (UOON()) return (HWINSTA)kex_uo_create_winsta(a2w(name, w, UO_NAME), flags, access, sa); return f ? f(name, flags, access, sa) : (HWINSTA)(ULONG_PTR)fail(ERROR_CALL_NOT_IMPLEMENTED); }
+HDESK KEXAPI kex_CreateDesktopW(LPCWSTR name, LPCWSTR dev, LPVOID mode, DWORD flags, ACCESS_MASK access, LPSECURITY_ATTRIBUTES sa)
+{ PREVF(T_CDW, f, "USER32.DLL", "CreateDesktopW"); if (UOON()) return (HDESK)kex_uo_create_desktop(name, flags, access, sa); return f ? f(name, dev, mode, flags, access, sa) : (HDESK)(ULONG_PTR)fail(ERROR_CALL_NOT_IMPLEMENTED); }
+HDESK KEXAPI kex_CreateDesktopA(LPCSTR name, LPCSTR dev, LPVOID mode, DWORD flags, ACCESS_MASK access, LPSECURITY_ATTRIBUTES sa)
+{ WCHAR w[UO_NAME]; PREVF(T_CDA, f, "USER32.DLL", "CreateDesktopA"); if (UOON()) return (HDESK)kex_uo_create_desktop(a2w(name, w, UO_NAME), flags, access, sa); return f ? f(name, dev, mode, flags, access, sa) : (HDESK)(ULONG_PTR)fail(ERROR_CALL_NOT_IMPLEMENTED); }
+HDESK KEXAPI kex_OpenDesktopW(LPCWSTR name, DWORD flags, BOOL inherit, ACCESS_MASK access)
+{ PREVF(T_ODW, f, "USER32.DLL", "OpenDesktopW"); if (UOON()) return (HDESK)kex_uo_open_desktop(name, access); return f ? f(name, flags, inherit, access) : (HDESK)(ULONG_PTR)fail(ERROR_CALL_NOT_IMPLEMENTED); }
+HDESK KEXAPI kex_OpenDesktopA(LPCSTR name, DWORD flags, BOOL inherit, ACCESS_MASK access)
+{ WCHAR w[UO_NAME]; PREVF(T_ODA, f, "USER32.DLL", "OpenDesktopA"); if (UOON()) return (HDESK)kex_uo_open_desktop(a2w(name, w, UO_NAME), access); return f ? f(name, flags, inherit, access) : (HDESK)(ULONG_PTR)fail(ERROR_CALL_NOT_IMPLEMENTED); }
+BOOL KEXAPI kex_GetUserObjectInformationW(HANDLE h, int idx, PVOID buf, DWORD len, LPDWORD need)
+{ PREVF(T_GUOI, f, "USER32.DLL", "GetUserObjectInformationW"); if (UOON() && kex_uo_is(h)) return kex_uo_info(h, idx, buf, len, need); return f ? f(h, idx, buf, len, need) : fail(ERROR_CALL_NOT_IMPLEMENTED); }
+BOOL KEXAPI kex_GetUserObjectInformationA(HANDLE h, int idx, PVOID buf, DWORD len, LPDWORD need)
+{
+    PREVF(T_GUOI, f, "USER32.DLL", "GetUserObjectInformationA");
+    if (UOON() && kex_uo_is(h)) {
+        WCHAR w[UO_NAME + 16]; DWORD n = 0; int k;
+        if (idx != 2 && idx != 3) return kex_uo_info(h, idx, buf, len, need);
+        if (!kex_uo_info(h, idx, w, sizeof(w), &n)) return FALSE;
+        k = WideCharToMultiByte(CP_ACP, 0, w, -1, NULL, 0, NULL, NULL);
+        if (need) *need = (DWORD)k;
+        if ((int)len < k || !buf) return fail(ERROR_INSUFFICIENT_BUFFER);
+        WideCharToMultiByte(CP_ACP, 0, w, -1, (char *)buf, k, NULL, NULL);
+        return TRUE;
+    }
+    return f ? f(h, idx, buf, len, need) : fail(ERROR_CALL_NOT_IMPLEMENTED);
+}
+BOOL KEXAPI kex_GetUserObjectSecurity(HANDLE h, PSECURITY_INFORMATION si, PSECURITY_DESCRIPTOR sd, DWORD len, LPDWORD need)
+{
+    PREVF(T_GUOS, f, "USER32.DLL", "GetUserObjectSecurity");
+    if (UOON() && kex_uo_is(h)) {
+        PSECURITY_DESCRIPTOR p = NULL; DWORD e = kex_sec_get(h, 7, si ? *si : 0, NULL, NULL, NULL, NULL, &p), n;
+        if (e) return fail(e);
+        n = (DWORD)LocalSize(p);
+        if (need) *need = n;
+        if (len < n || !sd) { LocalFree(p); return fail(ERROR_INSUFFICIENT_BUFFER); }
+        memcpy(sd, p, n); LocalFree(p); return TRUE;
+    }
+    return f ? f(h, si, sd, len, need) : fail(ERROR_CALL_NOT_IMPLEMENTED);
+}
+BOOL KEXAPI kex_SetUserObjectSecurity(HANDLE h, PSECURITY_INFORMATION si, PSECURITY_DESCRIPTOR sd)
+{
+    PREVF(T_SUOS, f, "USER32.DLL", "SetUserObjectSecurity");
+    if (UOON() && kex_uo_is(h)) {
+        const BYTE *o, *d, *s; BOOL dp; DWORD e;
+        if (!si || !sd_parts(sd, &o, &d, &dp, &s)) return fail(ERROR_INVALID_SECURITY_DESCR);
+        e = kex_sec_set(h, 7, *si, (PSID)o, NULL, dp ? (PACL)d : NULL, (PACL)s);
+        if (e) return fail(e);
+        return TRUE;
+    }
+    return f ? f(h, si, sd) : fail(ERROR_CALL_NOT_IMPLEMENTED);
+}
+DWORD KEXAPI kex_GetSecurityInfo(HANDLE h, DWORD objtype, DWORD info, PSID *owner, PSID *group, PACL *dacl, PACL *sacl, PSECURITY_DESCRIPTOR *sd)
+{
+    PREVF(T_GSI, f, "ADVAPI32.DLL", "GetSecurityInfo");
+    if (UOON()) { DWORD e = kex_sec_get(h, objtype, info, owner, group, dacl, sacl, sd); if (e && e != 0xFFFFFFFF) failnote("--- GetSecurityInfo refused (error, object type, caller, -)", e, objtype); if (e != 0xFFFFFFFF) return e; }
+    return f ? f(h, objtype, info, owner, group, dacl, sacl, sd) : ERROR_CALL_NOT_IMPLEMENTED;
+}
+DWORD KEXAPI kex_SetSecurityInfo(HANDLE h, DWORD objtype, DWORD info, PSID owner, PSID group, PACL dacl, PACL sacl)
+{
+    PREVF(T_SSI, f, "ADVAPI32.DLL", "SetSecurityInfo");
+    DWORD r;
+    if (UOON()) {
+        DWORD e = kex_sec_set(h, objtype, info, owner, group, dacl, sacl);
+        {   static LONG n; if (InterlockedIncrement(&n) <= 30) kex_crashnote("--- SetSecurityInfo (handle, object type, info, result; FFFFFFFF = not kexnt's object)", (DWORD)(ULONG_PTR)h, objtype, info, e); }
+        if (e && e != 0xFFFFFFFF) failnote("--- SetSecurityInfo refused (error, object type, caller, -)", e, objtype);
+        if (e != 0xFFFFFFFF) return e;
+    }
+    r = f ? f(h, objtype, info, owner, group, dacl, sacl) : ERROR_CALL_NOT_IMPLEMENTED;
+    if (UOON() && r) { static LONG n2; if (InterlockedIncrement(&n2) <= 30) kex_crashnote("--- SetSecurityInfo: previous implementation failed (handle, object type, info, error)", (DWORD)(ULONG_PTR)h, objtype, info, r); }
+    return r;
+}

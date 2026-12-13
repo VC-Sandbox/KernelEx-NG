@@ -2525,3 +2525,6 @@ RegCreateKeyW ADVAPI32
 RegDeleteKeyA ADVAPI32
 RegDeleteKeyW ADVAPI32
 socket WS2_32
+# M5 S5a (token_ext.c): window stations, desktops and their security
+GetSecurityInfo ADVAPI32
+SetSecurityInfo ADVAPI32

@@ -605,13 +605,19 @@ BOOL KEXAPI kex_GetProcessInformation(HANDLE h, int cls, LPVOID info, DWORD size
 }
 
 /* Every mitigation is OFF on 9x - reporting that is the truth. Turning one on is impossible. */
+int kex_tok_on(void); BOOL kex_mitig_set(int, PVOID, SIZE_T); BOOL kex_mitig_get(int, PVOID, SIZE_T);   /* mitig_ext.c (M5 S6) */
 BOOL KEXAPI kex_GetProcessMitigationPolicy(HANDLE h, int policy, PVOID buf, SIZE_T len)
 {
+    if (kex_tok_on() && (h == GetCurrentProcess() || h == (HANDLE)(LONG_PTR)-1)) return kex_mitig_get(policy, buf, len);
     if (!buf || !len) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
     memset(buf, 0, len);
     return TRUE;
 }
-BOOL KEXAPI kex_SetProcessMitigationPolicy(int policy, PVOID buf, SIZE_T len) { SetLastError(ERROR_NOT_SUPPORTED); return FALSE; }
+BOOL KEXAPI kex_SetProcessMitigationPolicy(int policy, PVOID buf, SIZE_T len)
+{
+    if (kex_tok_on()) return kex_mitig_set(policy, buf, len);   /* M5 S6: only what kexnt enforces */
+    SetLastError(ERROR_NOT_SUPPORTED); return FALSE;
+}
 /* Windows 98 has no DEP: a system-wide state a program cannot change, as NT's AlwaysOff policy - NT then refuses with
  * ERROR_ACCESS_DENIED, which programs take for "set by the system" (build 131: Chromium's sandbox children treat any
  * other error as fatal, SBOX_FATAL_MITIGATION; ERROR_NOT_SUPPORTED made Firefox 115's content processes quit) */

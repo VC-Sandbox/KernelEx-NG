@@ -208,6 +208,7 @@ static void note_child_w(LPCWSTR app, LPCWSTR cmd, LPPROCESS_INFORMATION pi)
 BOOL kex_std_pipes(BOOL inherit, DWORD flags_si, HANDLE in, HANDLE out, HANDLE err);   /* pipe_ext.c (build 183) */
 void kex_std_pass(HANDLE proc, DWORD pid, HANDLE in, HANDLE out, HANDLE err);
 int kex_tok_on(void); int kex_tok_spawn_begin(void); void kex_tok_spawn_end(BOOL ok, DWORD child_pid); BOOL kex_tok_spawn_as(HANDLE tok);   /* token_ext.c (M5 S1) */
+void kex_uo_spawn_desktop(const WCHAR *name); int kex_uo_spawn_pending(void); void kex_uo_spawn_end(BOOL ok, DWORD child_pid);   /* token_ext.c (M5 S5a) */
 BOOL KEXAPI kex_CreateProcessW(LPCWSTR app, LPWSTR cmd, LPSECURITY_ATTRIBUTES pa, LPSECURITY_ATTRIBUTES ta,
                                BOOL inherit, DWORD flags, LPVOID env, LPCWSTR dir, LPSTARTUPINFOW si,
                                LPPROCESS_INFORMATION pi)
@@ -224,6 +225,7 @@ BOOL KEXAPI kex_CreateProcessW(LPCWSTR app, LPWSTR cmd, LPSECURITY_ATTRIBUTES pa
     memcpy(&s, si, si->cb && si->cb < sizeof(s) ? si->cb : sizeof(s));
     s.cb = sizeof(s);
     if (s.lpDesktop && !s.lpDesktop[0]) s.lpDesktop = NULL;
+    if (s.lpDesktop && kex_tok_on()) { kex_uo_spawn_desktop(s.lpDesktop); s.lpDesktop = NULL; }   /* M5 S5a: the desktop is kexnt's; Windows 98 has one */
     if ((flags & CREATE_UNICODE_ENVIRONMENT) && env) {
         if (!(aenv = env_to_ansi((const WCHAR *)env))) { SetLastError(ERROR_NOT_ENOUGH_MEMORY); return FALSE; }
         env = aenv;
@@ -259,11 +261,13 @@ BOOL KEXAPI kex_CreateProcessW(LPCWSTR app, LPWSTR cmd, LPSECURITY_ATTRIBUTES pa
     stdp = kex_std_pipes(inherit, s.dwFlags, s.hStdInput, s.hStdOutput, s.hStdError);   /* build 183 */
     {   /* M5 S1 (token_ext.c): the image needs execute access; a child with a token starts suspended until it is registered */
         int tk = kex_tok_spawn_begin();
-        if (tk < 0) { r = FALSE; e = ERROR_ACCESS_DENIED; }
+        if (tk < 0) { r = FALSE; e = ERROR_ACCESS_DENIED; if (kex_uo_spawn_pending()) kex_uo_spawn_end(FALSE, 0); }
         else {
+            if (kex_uo_spawn_pending()) tk |= 2;          /* M5 S5a: a desktop to record before the child runs */
             r = cp(app, cmd, pa, ta, inherit, (stdp || tk) ? flags | CREATE_SUSPENDED : flags, env, dir, &s, pi);
             e = GetLastError();
-            if (tk) kex_tok_spawn_end(r, r ? pi->dwProcessId : 0);
+            if (tk & 1) kex_tok_spawn_end(r, r ? pi->dwProcessId : 0);
+            if (tk & 2) kex_uo_spawn_end(r, r ? pi->dwProcessId : 0);
             if (r && stdp) kex_std_pass(pi->hProcess, pi->dwProcessId, s.hStdInput, s.hStdOutput, s.hStdError);
             if (r && (stdp || tk) && !(flags & CREATE_SUSPENDED)) ResumeThread(pi->hThread);
         }
@@ -330,6 +334,7 @@ BOOL KEXAPI kex_CreateProcessA(LPCSTR app, LPSTR cmd, LPSECURITY_ATTRIBUTES pa, 
     memcpy(&s, si, si->cb && si->cb < sizeof(s) ? si->cb : sizeof(s));
     s.cb = sizeof(s);
     if (s.lpDesktop && !s.lpDesktop[0]) s.lpDesktop = NULL;
+    if (s.lpDesktop && kex_tok_on()) { WCHAR wd[MAX_PATH]; if (MultiByteToWideChar(CP_ACP, 0, s.lpDesktop, -1, wd, MAX_PATH)) kex_uo_spawn_desktop(wd); s.lpDesktop = NULL; }   /* M5 S5a */
     if ((flags & CREATE_UNICODE_ENVIRONMENT) && env) {
         if (!(aenv = env_to_ansi((const WCHAR *)env))) { SetLastError(ERROR_NOT_ENOUGH_MEMORY); return FALSE; }
         env = aenv;
@@ -342,11 +347,13 @@ BOOL KEXAPI kex_CreateProcessA(LPCSTR app, LPSTR cmd, LPSECURITY_ATTRIBUTES pa, 
         if ((lc = kex_link_proc_a(app, cmd, dir, lk_ab, lk_db, &app, &dir)) != NULL) { if (mcmd) HeapFree(GetProcessHeap(), 0, mcmd); cmd = mcmd = lc; } }
     {   BOOL stdp = kex_std_pipes(inherit, s.dwFlags, s.hStdInput, s.hStdOutput, s.hStdError);   /* build 183 */
         int tk = kex_tok_spawn_begin();                                                         /* M5 S1 (token_ext.c) */
-        if (tk < 0) { r = FALSE; e = ERROR_ACCESS_DENIED; }
+        if (tk < 0) { r = FALSE; e = ERROR_ACCESS_DENIED; if (kex_uo_spawn_pending()) kex_uo_spawn_end(FALSE, 0); }
         else {
+            if (kex_uo_spawn_pending()) tk |= 2;          /* M5 S5a: a desktop to record before the child runs */
             r = cp(app, cmd, pa, ta, inherit, (stdp || tk) ? flags | CREATE_SUSPENDED : flags, env, dir, &s, pi);
             e = GetLastError();
-            if (tk) kex_tok_spawn_end(r, r ? pi->dwProcessId : 0);
+            if (tk & 1) kex_tok_spawn_end(r, r ? pi->dwProcessId : 0);
+            if (tk & 2) kex_uo_spawn_end(r, r ? pi->dwProcessId : 0);
             if (r && stdp) kex_std_pass(pi->hProcess, pi->dwProcessId, s.hStdInput, s.hStdOutput, s.hStdError);
             if (r && (stdp || tk) && !(flags & CREATE_SUSPENDED)) ResumeThread(pi->hThread);
         } }

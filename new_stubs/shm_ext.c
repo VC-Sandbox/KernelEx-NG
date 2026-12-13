@@ -329,6 +329,12 @@ BOOL KEXAPI kex_DuplicateHandle(HANDLE sp, HANDLE h, HANDLE tp, LPHANDLE out, DW
     DWORD granted = 0, want; BOOL known, r; BOOL fdisk = FALSE; char fdisk_path[MAX_PATH];
     if (!dh) dh = (T_DH)(void *)kex_prev_impl("KERNEL32.DLL", "DuplicateHandle");
     if (!dh) dh = (T_DH)(void *)DuplicateHandle;
+    {   /* M5 S6: strict handle checks - a source handle of this process that Windows does not know */
+        int kex_mitig_strict(void); void kex_mitig_invalid_handle(HANDLE); void *kex_handle_obj(HANDLE);
+        if (kex_mitig_strict() && is_self_process(sp) && h != (HANDLE)(ULONG_PTR)0xCAFE && h != GetCurrentProcess() &&
+            h != GetCurrentThread() && h != (HANDLE)(LONG_PTR)-1 && h != (HANDLE)(LONG_PTR)-2 && !kex_handle_obj(h))
+            kex_mitig_invalid_handle(h);
+    }
     if (h == (HANDLE)(ULONG_PTR)0xCAFE) {   /* build 131: kexnt's token placeholder (nttoken_ext.c / KernelEx's token
                                               * stubs) - its copy is the placeholder again (Chromium sandbox: RestrictedToken) */
         if (!out || IsBadWritePtr(out, sizeof(*out))) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }

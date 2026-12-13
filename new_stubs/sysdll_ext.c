@@ -173,8 +173,35 @@ BOOL KEXAPI kex_CreateProcessWithTokenW(HANDLE tok, DWORD logon, LPCWSTR app, LP
 }
 BOOL KEXAPI kex_AddConditionalAce(PACL acl, DWORD rev, DWORD flags, UCHAR type, DWORD mask, PSID sid, PWCHAR cond, DWORD *ret)
 { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
+/* M5 S5a: AddMandatoryAce, as documented - appends a SYSTEM_MANDATORY_LABEL_ACE (type 0x11: header, policy mask, label
+ * SID S-1-16-RID) after the ACL's ACEs. Chromium's broker labels the alternate desktop with the target's integrity level
+ * (sandbox::SetObjectIntegrityLabel -> base::win::SecurityDescriptor::SetMandatoryLabel) and refuses to start a sandboxed
+ * process when this fails (ResultCode 50). With KexNG\SandboxEnforce=0 the previous answer (not implemented) stays. */
 BOOL KEXAPI kex_AddMandatoryAce(PACL acl, DWORD rev, DWORD flags, DWORD policy, PSID sid)
-{ SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
+{
+    int kex_tok_on(void);
+    BYTE *a = (BYTE *)acl, *p, *s = (BYTE *)sid; WORD i, n; DWORD sl, need;
+    if (!kex_tok_on()) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
+    if (!a || IsBadReadPtr(a, 8) || (a[0] != 2 && a[0] != 4) || *(WORD *)(a + 2) < 8 || IsBadWritePtr(a, *(WORD *)(a + 2))) { SetLastError(ERROR_INVALID_ACL); return FALSE; }
+    if (rev != 2 && rev != 4) { SetLastError(ERROR_REVISION_MISMATCH); return FALSE; }
+    if ((flags & ~0x1FUL) || (policy & ~7UL)) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    if (!s || IsBadReadPtr(s, 8) || s[0] != 1 || s[1] < 1 || s[1] > 15 || IsBadReadPtr(s, 8 + 4 * s[1]) ||
+        s[2] || s[3] || s[4] || s[5] || s[6] || s[7] != 16) { SetLastError(ERROR_INVALID_SID); return FALSE; }   /* a label SID: authority 16 */
+    sl = 8 + 4 * s[1]; need = 8 + sl;
+    n = *(WORD *)(a + 4); p = a + 8;
+    for (i = 0; i < n; i++) {
+        WORD sz = *(WORD *)(p + 2);
+        if (sz < 8 || p + sz > a + *(WORD *)(a + 2)) { SetLastError(ERROR_INVALID_ACL); return FALSE; }
+        p += sz;
+    }
+    if ((DWORD)(p - a) + need > *(WORD *)(a + 2)) { SetLastError(ERROR_ALLOTTED_SPACE_EXCEEDED); return FALSE; }
+    p[0] = 0x11; p[1] = (BYTE)flags; *(WORD *)(p + 2) = (WORD)need; *(DWORD *)(p + 4) = policy;
+    memcpy(p + 8, s, sl);
+    *(WORD *)(a + 4) = (WORD)(n + 1);
+    if (a[0] < rev) a[0] = (BYTE)rev;
+    SetLastError(ERROR_SUCCESS);
+    return TRUE;
+}
 BOOL KEXAPI kex_ImpersonateAnonymousToken(HANDLE thread) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
 NTSTATUS KEXAPI kex_LsaAddAccountRights(HANDLE pol, PSID sid, PVOID rights, ULONG n) { return STATUS_NOT_IMPLEMENTED; }
 NTSTATUS KEXAPI kex_LsaRemoveAccountRights(HANDLE pol, PSID sid, BOOLEAN all, PVOID rights, ULONG n) { return STATUS_NOT_IMPLEMENTED; }   /* build 145 */

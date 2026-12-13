@@ -95,6 +95,26 @@ int main(int argc, char **argv)
     {   HANDLE i1 = imp_of(rnull), i2 = imp_of(rusers), i3 = imp_of(wr), i4 = imp_of(deny);
         CloseHandle(rnull); CloseHandle(rusers); CloseHandle(wr); CloseHandle(deny); rnull = i1; rusers = i2; wr = i3; deny = i4; }
 
+    /* --- privileges: an administrator token; DISABLE_MAX_PRIVILEGE keeps only SeChangeNotifyPrivilege --- */
+    {   BYTE buf[600]; DWORD n = 0; TOKEN_PRIVILEGES *tp = (TOKEN_PRIVILEGES *)buf; HANDLE dm = NULL; DWORD i, cn = 0;
+        ok = GetTokenInformation(me, TokenPrivileges, buf, sizeof(buf), &n);
+        for (i = 0; ok && i < tp->PrivilegeCount; i++) if (tp->Privileges[i].Luid.LowPart == 23 && (tp->Privileges[i].Attributes & 2)) cn = 1;
+        check("process token: administrator privileges, SeChangeNotify enabled", ok && tp->PrivilegeCount >= 20 && cn, ok ? tp->PrivilegeCount : 0, n);
+        ok = CreateRestrictedToken(me, DISABLE_MAX_PRIVILEGE, 0, NULL, 0, NULL, 0, NULL, &dm);
+        ok = ok && GetTokenInformation(dm, TokenPrivileges, buf, sizeof(buf), &n);
+        check("DISABLE_MAX_PRIVILEGE: only SeChangeNotifyPrivilege left", ok && tp->PrivilegeCount == 1 && tp->Privileges[0].Luid.LowPart == 23, ok ? tp->PrivilegeCount : 0, 0);
+        {   TOKEN_PRIVILEGES nw; nw.PrivilegeCount = 1; nw.Privileges[0].Luid.LowPart = 20; nw.Privileges[0].Luid.HighPart = 0; nw.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+            SetLastError(0); ok = AdjustTokenPrivileges(dm, FALSE, &nw, 0, NULL, NULL);
+            check("AdjustTokenPrivileges(SeDebug) on it: ERROR_NOT_ALL_ASSIGNED", ok && GetLastError() == ERROR_NOT_ALL_ASSIGNED, ok, GetLastError()); }
+        if (dm) CloseHandle(dm);
+    }
+    /* --- AddMandatoryAce (documented layout: type 0x11, policy mask, label SID) --- */
+    {   BYTE acl[64]; typedef BOOL (WINAPI *T_AMA)(PACL, DWORD, DWORD, DWORD, PSID);
+        T_AMA ama = (T_AMA)GetProcAddress(GetModuleHandleA("advapi32.dll"), "AddMandatoryAce");
+        ok = InitializeAcl((PACL)acl, sizeof(acl), ACL_REVISION) && ama && ama((PACL)acl, ACL_REVISION, 0, 1, &IL_LOW);
+        check("AddMandatoryAce(low, no-write-up): one ACE of type 0x11", ok && ((ACL *)acl)->AceCount == 1 && acl[8] == 0x11 && *(DWORD *)(acl + 12) == 1, ok, GetLastError());
+        check("AddMandatoryAce with a non-label SID: ERROR_INVALID_SID", ama && !ama((PACL)acl, ACL_REVISION, 0, 1, &USERS) && GetLastError() == ERROR_INVALID_SID, 0, GetLastError());
+    }
     /* --- AccessCheck rules --- */
     sd = sd_make(g_me, NULL, 1, NULL);
     check("NULL DACL: full token gets write", ac(full, &sd, FW, &got, &err), got, err);
