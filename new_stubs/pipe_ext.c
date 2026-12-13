@@ -1690,6 +1690,18 @@ void kex_pipe_why(HANDLE h)
     BYTE *obj = kex_k32_object(h, K32_EVENT); int i; char t[200];
     kex_crashnote("pipe lookup: handle, event object, lookup reason (0 = found), arena", (DWORD)(ULONG_PTR)h, (DWORD)obj,
                   obj ? 0 : kex_k32_object_why(h, K32_EVENT), (DWORD)(arena() != NULL));
+    {   /* the raw Windows 98 handle table entry (PDB98+44h: count, then {flags, object} per handle) */
+        BYTE *pdb; DWORD *t, i = (DWORD)(ULONG_PTR)h / 4, fl = 0, o = 0, ty = 0, cnt = 0;
+        __asm__ volatile("movl %%fs:0x30, %0" : "=r"(pdb));
+        if (pdb && !IsBadReadPtr(pdb + 0x44, 4) && (t = *(DWORD **)(pdb + 0x44)) && !IsBadReadPtr(t, 4)) {
+            cnt = t[0];
+            if (i < cnt && !IsBadReadPtr(&t[1 + 2 * i], 8)) {
+                fl = t[1 + 2 * i]; o = t[2 + 2 * i];
+                if (o && !IsBadReadPtr((void *)o, 1)) ty = *(BYTE *)o;
+            }
+        }
+        kex_crashnote("pipe lookup: handle table entry (count, flags, object, object type)", cnt, fl, o, ty);
+    }
     if (!obj || !arena()) return;
     for (i = 0; i < NP_MAX; i++) {
         NPI *p = &g_ar->inst[i];

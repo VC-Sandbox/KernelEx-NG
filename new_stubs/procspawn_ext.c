@@ -246,6 +246,14 @@ BOOL KEXAPI kex_CreateProcessW(LPCWSTR app, LPWSTR cmd, LPSECURITY_ATTRIBUTES pa
         while (g_launch_init != 2) Sleep(1);
         EnterCriticalSection(&g_launch_cs);
         hidden = narrow_inherit(keep, nkeep);
+        {   /* build 189 diagnostics: each listed handle's table entry (inheritable? which object type) */
+            static LONG kd; int q;
+            for (q = 0; q < nkeep && InterlockedIncrement(&kd) <= 24; q++) {
+                HTE *he = entry(keep[q]);
+                kex_crashnote("CreateProcess handle list entry (handle, flags, object, object type)", (DWORD)(ULONG_PTR)keep[q],
+                              he ? he->flags : 0xFFFFFFFF, he ? (DWORD)(ULONG_PTR)he->obj : 0, he && he->obj ? *(BYTE *)he->obj : 0);
+            }
+        }
     }
     stdp = kex_std_pipes(inherit, s.dwFlags, s.hStdInput, s.hStdOutput, s.hStdError);   /* build 183 */
     r = cp(app, cmd, pa, ta, inherit, stdp ? flags | CREATE_SUSPENDED : flags, env, dir, &s, pi);
