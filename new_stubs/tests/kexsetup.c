@@ -978,6 +978,16 @@ static void profiles(BOOL add)
         }
         for (j = 0; j < (int)(sizeof(g_ver_funcs) / sizeof(g_ver_funcs[0])); j++)
             p += sprintf(p, "%s=kexver.%d", g_ver_funcs[j], i) + 1;
+        if (strcmp(g_profiles[i].name, "WIN98VER")) {
+            /* M5: "contents=KEXVER" makes EVERY kexver export the default of the profile, also the three meant only for
+             * WIN98VER below (a process handle as the "token", CreateProcessAsUser without kexnt and without the token).
+             * Measured in Chromium 159 (WIN10_21H2): OpenProcessToken came from kexver, KernelEx's DuplicateTokenEx stub
+             * returned that same handle, and the broker closed it twice (scoped_handle_verifier.cc:117). The other
+             * profiles get kexnt's, as programs without a profile do. */
+            p += sprintf(p, "ADVAPI32.OpenProcessToken=KEXNT.0") + 1;
+            p += sprintf(p, "ADVAPI32.CreateProcessAsUserA=KEXNT.0") + 1;
+            p += sprintf(p, "ADVAPI32.CreateProcessAsUserW=KEXNT.0") + 1;
+        }
         if (!strcmp(g_profiles[i].name, "WIN98VER")) {
             p += sprintf(p, "KERNEL32.VerSetConditionMask=kexbases.0") + 1;   /* hidden in DCFG1 */
             p += sprintf(p, "ADVAPI32.CreateProcessAsUserA=kexver.0") + 1;    /* see kexver.c profile 16 */
