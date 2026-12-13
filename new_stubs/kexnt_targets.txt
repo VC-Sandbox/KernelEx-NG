@@ -1696,6 +1696,8 @@ GetFileVersionInfoExW VERSION
 
 # secsid_ext.c (2026-11-02): one consistent user identity (S-1-5-21-0-0-0-1000), SID <-> string
 GetTokenInformation ADVAPI32
+LookupAccountNameA ADVAPI32
+LookupAccountNameW ADVAPI32
 SetTokenInformation ADVAPI32
 CreateProcessAsUserW ADVAPI32
 CreateProcessAsUserA ADVAPI32
@@ -1823,6 +1825,8 @@ MsiEnumPatchesExW MSI,MSI@270
 MsiSetExternalUIRecord MSI,MSI@281
 MsiSourceListAddSourceExA MSI
 MsiSourceListAddSourceExW MSI
+MsiIsProductElevatedA MSI,MSI@214
+MsiIsProductElevatedW MSI,MSI@215
 QueryDosDeviceA KERNEL32
 QueryDosDeviceW KERNEL32
 ber_free WLDAP32,WLDAP32@301

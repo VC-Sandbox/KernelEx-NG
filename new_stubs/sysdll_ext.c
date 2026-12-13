@@ -925,8 +925,37 @@ DWORD KEXAPI kex_NetServerGetInfo(LPWSTR server, DWORD level, LPBYTE *buf)
 #define K_SEC_NOPKG  ((LONG)0x80090305L)   /* SEC_E_SECPKG_NOT_FOUND */
 #define K_SEC_BADH   ((LONG)0x80090301L)   /* SEC_E_INVALID_HANDLE */
 /* SSPI (AcquireCredentialsHandle, InitSecurityInterface, ...): sspi_ext.c (build 184) */
-BOOLEAN KEXAPI kex_GetUserNameExW(int fmt, LPWSTR name, PULONG size) { SetLastError(1332 /*ERROR_NONE_MAPPED*/); return FALSE; }
-BOOLEAN KEXAPI kex_GetUserNameExA(int fmt, LPSTR name, PULONG size) { SetLastError(1332); return FALSE; }
+/* build 190: GetUserNameEx as on a Windows XP computer outside a domain: only NameSamCompatible (2) answers,
+ * "COMPUTER\user" (computer name + the Windows 98 logon name); every other format fails with ERROR_NONE_MAPPED, as
+ * there. Office 2007's Setup Controller ("Enter a Product Key") stopped with "Failed to get current username. 1332"
+ * (return code 30015) when every format failed. No logon name (nobody logged on): ERROR_NONE_MAPPED as before. */
+static int sam_name(char *out, int cap)
+{
+    char c[MAX_COMPUTERNAME_LENGTH + 2], u[260]; DWORD nc = sizeof(c), nu = sizeof(u);
+    if (!GetComputerNameA(c, &nc) || !GetUserNameA(u, &nu) || !u[0]) return 0;
+    if (lstrlenA(c) + lstrlenA(u) + 2 > cap) return -1;
+    lstrcpyA(out, c); lstrcatA(out, "\\"); lstrcatA(out, u);
+    return lstrlenA(out);
+}
+BOOLEAN KEXAPI kex_GetUserNameExA(int fmt, LPSTR name, PULONG size)
+{
+    char b[600]; int n;
+    if (!size) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    if (fmt != 2 /* NameSamCompatible */ || (n = sam_name(b, sizeof(b))) <= 0) { SetLastError(1332 /*ERROR_NONE_MAPPED*/); return FALSE; }
+    if (!name || *size < (ULONG)n + 1) { *size = n + 1; SetLastError(ERROR_MORE_DATA); return FALSE; }
+    lstrcpyA(name, b); *size = n;
+    return TRUE;
+}
+BOOLEAN KEXAPI kex_GetUserNameExW(int fmt, LPWSTR name, PULONG size)
+{
+    char b[600]; int n, w;
+    if (!size) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    if (fmt != 2 || (n = sam_name(b, sizeof(b))) <= 0) { SetLastError(1332); return FALSE; }
+    w = MultiByteToWideChar(CP_ACP, 0, b, -1, NULL, 0);
+    if (!name || *size < (ULONG)w) { *size = w; SetLastError(ERROR_MORE_DATA); return FALSE; }
+    MultiByteToWideChar(CP_ACP, 0, b, -1, name, w); *size = w - 1;
+    return TRUE;
+}
 NTSTATUS KEXAPI kex_LsaConnectUntrusted(PHANDLE h) { if (h) *h = NULL; return STATUS_NOT_IMPLEMENTED; }
 NTSTATUS KEXAPI kex_LsaDeregisterLogonProcess(HANDLE h) { return STATUS_SUCCESS; }
 NTSTATUS KEXAPI kex_LsaFreeReturnBuffer(PVOID p) { if (p) LocalFree(p); return STATUS_SUCCESS; }   /* build 138: LsaGetLogonSessionData blocks */

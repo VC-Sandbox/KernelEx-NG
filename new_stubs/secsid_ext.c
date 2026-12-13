@@ -425,3 +425,58 @@ BOOL KEXAPI kex_AccessCheck(PSECURITY_DESCRIPTOR sd, HANDLE token, DWORD desired
     SetLastError(0);
     return TRUE;
 }
+
+/* Build 190: LookupAccountNameA/W. Windows 98's ADVAPI32 exports stubs (FALSE, 120). Office 2007's Setup Controller
+ * ("Enter a Product Key") looks up the SID of the current user ("COMPUTER\user" from GetUserNameEx) and stopped with
+ * return code 30015. Names answered: the logged-on user, bare or as COMPUTER\user (the SID kexnt's token reports,
+ * S-1-5-21-0-0-0-1000, domain = computer name, SidTypeUser) and Everyone (S-1-1-0, no domain, SidTypeWellKnownGroup);
+ * anything else ERROR_NONE_MAPPED, as for an unknown name on Windows XP. System names other than this computer:
+ * ERROR_NONE_MAPPED too (no network accounts). */
+static BOOL lan_put(const BYTE *sid, DWORD sl, const char *dom, BOOL wide, PSID out, LPDWORD cbsid, LPVOID domout,
+                    LPDWORD cchdom, PSID_NAME_USE use, SID_NAME_USE u)
+{
+    DWORD dl = (DWORD)lstrlenA(dom), need_d = wide ? (DWORD)MultiByteToWideChar(CP_ACP, 0, dom, -1, NULL, 0) : dl + 1;
+    if (!cbsid || !cchdom) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    if (*cbsid < sl || *cchdom < need_d || !out || (!domout && need_d > 1)) {
+        *cbsid = sl; *cchdom = need_d; SetLastError(ERROR_INSUFFICIENT_BUFFER); return FALSE;
+    }
+    memcpy(out, sid, sl); *cbsid = sl;
+    if (domout) { if (wide) MultiByteToWideChar(CP_ACP, 0, dom, -1, (LPWSTR)domout, need_d); else lstrcpyA((LPSTR)domout, dom); }
+    *cchdom = need_d - 1;
+    if (use) *use = u;
+    SetLastError(0);
+    return TRUE;
+}
+static BOOL lan_core(const char *sys, const char *acct, BOOL wide, PSID out, LPDWORD cbsid, LPVOID dom, LPDWORD cchdom, PSID_NAME_USE use)
+{
+    static const BYTE user[28] = { 1, 5, 0, 0, 0, 0, 0, 5, 21, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xe8, 3, 0, 0 };
+    static const BYTE everyone[12] = { 1, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0 };
+    char comp[MAX_COMPUTERNAME_LENGTH + 2], me[260]; DWORD nc = sizeof(comp), nu = sizeof(me); const char *bs, *nm = acct;
+    if (!acct) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    comp[0] = 0; GetComputerNameA(comp, &nc);
+    if (sys && sys[0]) { const char *s = sys; while (*s == '\\') s++; if (lstrcmpiA(s, comp)) { SetLastError(1332); return FALSE; } }
+    for (bs = acct; *bs && *bs != '\\'; bs++) ;
+    if (!*bs) bs = NULL;
+    if (bs) {
+        char d[260]; int l = (int)(bs - acct);
+        if (l >= (int)sizeof(d)) { SetLastError(1332); return FALSE; }
+        memcpy(d, acct, l); d[l] = 0; nm = bs + 1;
+        if (lstrcmpiA(d, comp)) { SetLastError(1332); return FALSE; }
+    }
+    if (!lstrcmpiA(nm, "Everyone")) return lan_put(everyone, 12, "", wide, out, cbsid, dom, cchdom, use, SidTypeWellKnownGroup);
+    if (GetUserNameA(me, &nu) && me[0] && !lstrcmpiA(nm, me)) return lan_put(user, 28, comp, wide, out, cbsid, dom, cchdom, use, SidTypeUser);
+    SetLastError(1332 /* ERROR_NONE_MAPPED */);
+    return FALSE;
+}
+BOOL KEXAPI kex_LookupAccountNameA(LPCSTR sys, LPCSTR acct, PSID sid, LPDWORD cbsid, LPSTR dom, LPDWORD cchdom, PSID_NAME_USE use)
+{
+    return lan_core(sys, acct, FALSE, sid, cbsid, dom, cchdom, use);
+}
+BOOL KEXAPI kex_LookupAccountNameW(LPCWSTR sys, LPCWSTR acct, PSID sid, LPDWORD cbsid, LPWSTR dom, LPDWORD cchdom, PSID_NAME_USE use)
+{
+    char s[260], a[600];
+    s[0] = 0; if (sys) WideCharToMultiByte(CP_ACP, 0, sys, -1, s, sizeof(s), NULL, NULL);
+    if (!acct) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    if (!WideCharToMultiByte(CP_ACP, 0, acct, -1, a, sizeof(a), NULL, NULL)) { SetLastError(1332); return FALSE; }
+    return lan_core(sys ? s : NULL, a, TRUE, sid, cbsid, dom, cchdom, use);
+}

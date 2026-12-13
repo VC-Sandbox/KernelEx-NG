@@ -540,3 +540,28 @@ HANDLE KEXAPI kex_FindFirstStreamW(LPCWSTR name, int level, LPVOID data, DWORD f
     return INVALID_HANDLE_VALUE;
 }
 BOOL KEXAPI kex_FindNextStreamW(HANDLE h, LPVOID data) { SetLastError(ERROR_HANDLE_EOF); return FALSE; }
+
+/* build 190: MsiIsProductElevatedA/W (Windows Installer 3.0). Office 2007's Setup Controller asks it (by ordinal 215) for the
+ * installed suite in maintenance mode ("Change" / "Enter a Product Key") and at every program start (user info setup);
+ * Windows Installer 2.0 exports it there but on Windows 9x it is a stub: the call failed with 120 and Setup ended with 30050 ("Exception caught:
+ * MsiAPICallFailure", SetupExe log). Windows 98 has no privilege separation: a product installed per machine counts as
+ * installed with full rights, as an administrator's per-machine install does on Windows XP. */
+UINT KEXAPI kex_MsiIsProductElevatedW(LPCWSTR product, BOOL *elevated)
+{
+    typedef int (WINAPI *T_QS)(LPCWSTR);
+    T_QS qs = (T_QS)(void *)kex_sysproc("MSI.DLL", "MsiQueryProductStateW"); int st;
+    msi_note(11, "MSI: MsiIsProductElevated (Windows Installer 3) answered from the product state (Windows Installer 2.0)");
+    if (!product || !elevated) return ERROR_INVALID_PARAMETER;
+    if (!qs) return ERROR_UNKNOWN_PRODUCT;
+    st = qs(product);
+    if (st < 1 /* not advertised or installed */) return ERROR_UNKNOWN_PRODUCT;
+    *elevated = st == 5 /* INSTALLSTATE_DEFAULT */;
+    return ERROR_SUCCESS;
+}
+UINT KEXAPI kex_MsiIsProductElevatedA(LPCSTR product, BOOL *elevated)
+{
+    WCHAR w[39];
+    if (!product || !elevated) return ERROR_INVALID_PARAMETER;
+    if (!MultiByteToWideChar(CP_ACP, 0, product, -1, w, 39)) return ERROR_INVALID_PARAMETER;
+    return kex_MsiIsProductElevatedW(w, elevated);
+}
