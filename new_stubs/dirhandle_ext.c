@@ -55,7 +55,7 @@ BOOL kex_dir_path_of(HANDLE h, char *out) { return dir_path(h, out); }   /* buil
 #define MAX_RDC 64
 static struct { HANDLE h; LPOVERLAPPED ov; } g_rdc[MAX_RDC];
 void kex_iocp_done(HANDLE h, LPOVERLAPPED ov, DWORD bytes, DWORD err, BOOL immediate);   /* iocp_ext.c */
-BOOL KEXAPI kex_ReadDirectoryChangesW(HANDLE h, LPVOID buf, DWORD len, BOOL subtree, DWORD filter, LPDWORD ret,
+BOOL KEXAPI kex_ReadDirectoryChangesW_0(HANDLE h, LPVOID buf, DWORD len, BOOL subtree, DWORD filter, LPDWORD ret,
                                        LPOVERLAPPED ov, LPOVERLAPPED_COMPLETION_ROUTINE routine)
 {
     int i;
@@ -87,6 +87,28 @@ void kex_dir_close(HANDLE h)
         kex_iocp_done2(h, done[i], ev, 0, ERROR_OPERATION_ABORTED, FALSE);
         if (ev) SetEvent(ev);
     }
+}
+
+/* build 190: CancelIo on a directory handle completes its pending ReadDirectoryChangesW requests as cancelled (status,
+ * event, completion-port packet), as NT does - the handle stays open. OneNote 2007 retires its notebook-folder watcher
+ * with GetOverlappedResult(wait FALSE) -> ERROR_IO_INCOMPLETE -> CancelIo, then waits for the request; with Windows 98's
+ * CancelIo nothing completed and OneNote never closed (main thread in WaitForMultipleObjectsEx(wait all) for the
+ * watcher thread). Returns the number of requests completed. */
+int kex_dir_cancel(HANDLE h)
+{
+    int i; LPOVERLAPPED done[MAX_RDC]; int nd = 0;
+    if (!h || !dir_path(h, NULL)) return -1;
+    dlock();
+    for (i = 0; i < MAX_RDC; i++) if (g_rdc[i].h == h) { done[nd++] = g_rdc[i].ov; g_rdc[i].h = NULL; }
+    dunlock();
+    for (i = 0; i < nd; i++) {
+        void kex_iocp_done2(HANDLE h, LPOVERLAPPED ov, HANDLE ev, DWORD bytes, DWORD err, BOOL immediate);
+        HANDLE ev = done[i]->hEvent;
+        done[i]->InternalHigh = 0; done[i]->Internal = 0xC0000120;               /* STATUS_CANCELLED */
+        kex_iocp_done2(h, done[i], ev, 0, ERROR_OPERATION_ABORTED, FALSE);
+        if (ev) SetEvent(ev);
+    }
+    return nd;
 }
 
 static BOOL dir_info(HANDLE h, BY_HANDLE_FILE_INFORMATION *fi)

@@ -239,7 +239,7 @@ LPVOID KEXAPI kex_MapViewOfFile(HANDLE h, DWORD acc, DWORD hi, DWORD lo, SIZE_T 
 BOOL KEXAPI kex_CloseHandle(HANDLE h)
 {
     BOOL r; int disk; char t[MAX_PATH]; PRE return kex_CloseHandle_0(h);
-    { DWORD e = GetLastError(); disk = h && h != INVALID_HANDLE_VALUE && GetFileType(h) == FILE_TYPE_DISK; SetLastError(e); }
+    { BOOL kex_dir_is(HANDLE h); DWORD e = GetLastError(); disk = h && h != INVALID_HANDLE_VALUE && (kex_dir_is(h) || GetFileType(h) == FILE_TYPE_DISK); SetLastError(e); }
     if (!disk) return kex_CloseHandle_0(h);
     t[0] = 0; kex_fpath_get(h, t, sizeof(t));
     r = kex_CloseHandle_0(h); POST;
@@ -352,5 +352,23 @@ DWORD KEXAPI kex_GetFileSize(HANDLE h, LPDWORD hi)
     DWORD r; PRE return kex_GetFileSize_0(h, hi);
     r = kex_GetFileSize_0(h, hi); POST;
     begin(&l, "GetFileSize", r, le, RA); px(&l, (DWORD)(ULONG_PTR)h); end(&l);
+    SetLastError(le); return r;
+}
+
+BOOL KEXAPI kex_ReadDirectoryChangesW_0(HANDLE, LPVOID, DWORD, BOOL, DWORD, LPDWORD, LPOVERLAPPED, LPOVERLAPPED_COMPLETION_ROUTINE);
+BOOL KEXAPI kex_ReadDirectoryChangesW(HANDLE h, LPVOID buf, DWORD len, BOOL sub, DWORD filt, LPDWORD ret, LPOVERLAPPED ov, LPOVERLAPPED_COMPLETION_ROUTINE cr)
+{
+    BOOL r; PRE return kex_ReadDirectoryChangesW_0(h, buf, len, sub, filt, ret, ov, cr);
+    r = kex_ReadDirectoryChangesW_0(h, buf, len, sub, filt, ret, ov, cr); POST;
+    begin(&l, "ReadDirectoryChangesW", r, le, RA); px(&l, (DWORD)(ULONG_PTR)h); px(&l, (DWORD)(ULONG_PTR)ov);
+    px(&l, ov ? (DWORD)(ULONG_PTR)ov->hEvent : 0); px(&l, (DWORD)(ULONG_PTR)cr); ppath(&l, h); end(&l);
+    SetLastError(le); return r;
+}
+BOOL KEXAPI kex_CancelIo_0(HANDLE);
+BOOL KEXAPI kex_CancelIo(HANDLE h)
+{
+    BOOL r; PRE return kex_CancelIo_0(h);
+    r = kex_CancelIo_0(h); POST;
+    begin(&l, "CancelIo", r, le, RA); px(&l, (DWORD)(ULONG_PTR)h); end(&l);
     SetLastError(le); return r;
 }

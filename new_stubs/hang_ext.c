@@ -151,10 +151,29 @@ static void dump_thread(DWORD tid, HANDLE h)
     hput(" ESI="); hhex(c.Esi, 8); hput(" EDI="); hhex(c.Edi, 8); hput("\r\n  EBP frames:\r\n");
     ebp = c.Ebp;
     for (n = 0; n < 32 && rd((void *)ebp, 8); n++) {
-        DWORD *f = (DWORD *)ebp;
-        hput("    "); hwhere(f[1]); hput("\r\n");
+        DWORD *f = (DWORD *)ebp; int k;
+        hput("    "); hwhere(f[1]);
+        if (rd(f + 2, 16)) {                                                                   /* build 190 */
+            hput("  args"); for (k = 2; k < 6; k++) { hput(" "); hhex(f[k], 8); }
+            /* a wait's handle list (count, array): each handle with its Windows 98 object type (2 event, 5 process,
+             * 6 thread, 7 file, 8 change notification ...) */
+            if (f[2] >= 1 && f[2] <= 8 && rd((void *)f[3], f[2] * 4)) {
+                BYTE *kex_k32_object(HANDLE h, int type); DWORD *hl = (DWORD *)f[3]; DWORD j; int t;
+                hput(" ="); for (j = 0; j < f[2]; j++) {
+                    hput(" "); hhex(hl[j], 4); hput(":");
+                    for (t = 1; t < 0x18; t++) if (kex_k32_object((HANDLE)(ULONG_PTR)hl[j], t)) break;
+                    hhex(t < 0x18 ? (DWORD)t : 0xff, 2);
+                }
+            }
+        }
+        hput("\r\n");
         if (f[0] <= ebp) break;
         ebp = f[0];
+    }
+    {   /* build 190: the first 32 raw stack words (arguments of the call a thread waits in: handle arrays, counts) */
+        int k; hput("  raw stack at ESP:");
+        for (k = 0; k < 32 && rd((DWORD *)c.Esp + k, 4); k++) { if (!(k & 7)) hput("\r\n   "); hput(" "); hhex(((DWORD *)c.Esp)[k], 8); }
+        hput("\r\n");
     }
     hput("  stack values pointing into modules:\r\n");
     st = (DWORD *)c.Esp; n = 0;

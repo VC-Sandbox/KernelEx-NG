@@ -1195,6 +1195,7 @@ HANDLE KEXAPI kex_CreateFileA_0(LPCSTR name, DWORD access, DWORD share, LPSECURI
     {
         HANDLE h = create_file_a_kex(name, access, share, sa, disp, flags, templ);
         DWORD le = GetLastError();
+        if (h != INVALID_HANDLE_VALUE && le != ERROR_ALREADY_EXISTS) le = 0;   /* build 190: as NT (see CreateFileW) */
         { void kex_fpath_note(HANDLE h, LPCSTR name); BOOL kex_dir_is(HANDLE h); if (h != INVALID_HANDLE_VALUE && !kex_dir_is(h)) kex_fpath_note(h, name); }   /* build 149: also files opened with BACKUP_SEMANTICS */
         kex_fview_file_opened(h, access);                  /* fview_ext.c: can this handle write? */
         SetLastError(le);
@@ -1216,6 +1217,12 @@ HANDLE KEXAPI kex_CreateFileW_0(LPCWSTR name, DWORD access, DWORD share, LPSECUR
     WideCharToMultiByte(cp, 0, name, -1, a, n, NULL, NULL);
     h = create_file_a_kex(a, access, share, sa, disp, flags, templ);
     le = GetLastError();
+    /* build 190: on success NT always sets the last error - ERROR_ALREADY_EXISTS when CREATE_ALWAYS / OPEN_ALWAYS met an
+     * existing file, otherwise 0. Windows 98 leaves the previous value: OneNote 2007 creates a test file in My Documents
+     * (CREATE_NEW, success), then reads GetLastError and takes 2 / 3 as "folder not found" - it still held 2 from the
+     * GetFileAttributesW that checked the file did not exist yet ("OneNote was unable to find your documents folder or
+     * the folder was read-only", proven with KexNG\FileTrace: CreateFileW r 000000b0 e=2). */
+    if (h != INVALID_HANDLE_VALUE && le != ERROR_ALREADY_EXISTS) le = 0;
     /* build 51: also "not found" when the program wanted to CREATE the file (a missing folder) */
     if (h == INVALID_HANDLE_VALUE && ((le != ERROR_FILE_NOT_FOUND && le != ERROR_PATH_NOT_FOUND && le != ERROR_FILE_EXISTS && le != ERROR_ALREADY_EXISTS) ||
                                       ((le == ERROR_FILE_NOT_FOUND || le == ERROR_PATH_NOT_FOUND) && disp != OPEN_EXISTING && disp != TRUNCATE_EXISTING)))
@@ -1505,10 +1512,13 @@ BOOL KEXAPI kex_GetOverlappedResult_0(HANDLE h, LPOVERLAPPED ov, LPDWORD n, BOOL
          * FALSE, e=6, OVERLAPPED 0/0x200). Outlook took that as a failed write and deleted the new mail file
          * ("Properties for this information service must be defined prior to use"). For a disk file the answer is
          * in the OVERLAPPED itself. */
-        DWORD le = GetLastError(), e;
-        if (GetOverlappedResult(h, ov, n, wait)) return TRUE;
-        e = GetLastError();
-        if (!ov || e != ERROR_INVALID_HANDLE || GetFileType(h) != FILE_TYPE_DISK) { SetLastError(e); return FALSE; }
+        DWORD le = GetLastError(), e; BOOL kex_dir_is(HANDLE h);
+        if (ov && kex_dir_is(h)) e = ERROR_INVALID_HANDLE;   /* kexnt's directory handles: ReadDirectoryChangesW is ours too */
+        else {
+            if (GetOverlappedResult(h, ov, n, wait)) return TRUE;
+            e = GetLastError();
+            if (!ov || e != ERROR_INVALID_HANDLE || GetFileType(h) != FILE_TYPE_DISK) { SetLastError(e); return FALSE; }
+        }
         while ((st = (DWORD)ov->Internal) == S_PENDING_K) {
             if (!wait) { SetLastError(ERROR_IO_INCOMPLETE); return FALSE; }
             WaitForSingleObject(ov->hEvent ? ov->hEvent : h, 50);
@@ -1654,9 +1664,11 @@ static LPOVERLAPPED exr_inner(HANDLE h, LPOVERLAPPED ov)
     return in;
 }
 
-BOOL KEXAPI kex_CancelIo(HANDLE h)
+BOOL KEXAPI kex_CancelIo_0(HANDLE h)
 {
+    int kex_dir_cancel(HANDLE h);                /* build 190: directory watches (dirhandle_ext.c) */
     if (is_event_handle(h)) { cancel_ops(h, NULL); return TRUE; }
+    if (kex_dir_cancel(h) >= 0) { SetLastError(0); return TRUE; }
     return CancelIo(h);
 }
 
@@ -1694,14 +1706,23 @@ BOOL kex_pipe_name(HANDLE h, char *out, int cb)
     return ok;
 }
 
+/* build 190: kexnt's own handle checks (directory handles, pipe ends) left ERROR_INVALID_HANDLE (6) behind for an
+ * ordinary file. Office 2007's MSO calls GetFileType right after CreateFile, and OneNote then reads GetLastError for
+ * its My Documents write test: 6 -> "unable to find your documents folder or the folder was read-only" (gdbstub:
+ * GetLastError = 6 at ONMAIN after the test file was created). The caller's last error is kept unless Windows' own
+ * GetFileType reports a failure (FILE_TYPE_UNKNOWN with an error). */
 DWORD KEXAPI kex_GetFileType(HANDLE h)
 {
-    { BOOL kex_dir_is(HANDLE h); if (kex_dir_is(h)) return FILE_TYPE_DISK; }
+    DWORD le = GetLastError(), t;
+    { BOOL kex_dir_is(HANDLE h); if (kex_dir_is(h)) { SetLastError(le); return FILE_TYPE_DISK; } }
     if (is_event_handle(h) && arena()) {
         int side, slot; lock(); slot = find_end(h, &side); unlock();
-        if (slot >= 0) return FILE_TYPE_PIPE;
+        if (slot >= 0) { SetLastError(le); return FILE_TYPE_PIPE; }
     }
-    return GetFileType(h);
+    SetLastError(le);
+    t = GetFileType(h);
+    if (t != FILE_TYPE_UNKNOWN) SetLastError(le);
+    return t;
 }
 
 BOOL KEXAPI kex_FlushFileBuffers_0(HANDLE h)

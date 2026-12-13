@@ -235,6 +235,12 @@ BOOL KEXAPI kex_CryptAcquireContextA(ULONG_PTR *prov, LPCSTR container, LPCSTR p
         r = acq(f, prov, container, "Microsoft Enhanced Cryptographic Provider v1.0", 1, flags & ~0x40UL);
         if (!r) r = acq(f, prov, container, NULL, 1, flags & ~0x40UL);
     }
+    /* build 190: "Microsoft Strong Cryptographic Provider" (Windows 2000+) is rsaenh.dll registered under a second name
+     * - the same algorithms and key lengths as the Enhanced provider (only some default key lengths differ). Windows 98
+     * with IE 6 registers rsaenh.dll as the Enhanced provider only, so the name gave NTE_KEYSET_NOT_DEF (0x80090019).
+     * OneNote 2007 asks for it (CRYPT_VERIFYCONTEXT) while opening its notebooks, failed, and crashed in its error path. */
+    if (!r && provider && GetLastError() == 0x80090019UL && !lstrcmpiA(provider, "Microsoft Strong Cryptographic Provider") && (type == 1 || type == 0))
+        r = acq(f, prov, container, "Microsoft Enhanced Cryptographic Provider v1.0", 1, flags & ~0x40UL);
     if (!r) {   /* build 132: which provider a program wanted (the .NET 4 strong-name check) */
         static LONG n; DWORD e = GetLastError();
         if (InterlockedIncrement(&n) <= 30) {
