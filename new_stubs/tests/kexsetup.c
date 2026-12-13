@@ -514,7 +514,15 @@ static const char *g_gecko_exes[] = { "*\\MYPAL.EXE", "*\\PALEMOON.EXE", "*\\BAS
                                       /* build 174: KEXMSI.EXE (the .msi Open verb) installs packages made for Windows 7+ /
                                        * Windows Installer 3+ (Java 17/21: "Windows 7 or later is required"); msicompat's
                                        * launch-condition values follow this profile */
-                                      "*\\KERNELEX\\KEXMSI.EXE" };
+                                      "*\\KERNELEX\\KEXMSI.EXE",
+                                      /* build 188: Office 2007's Groove DLLs. Setup registers Groove's icon-overlay shell
+                                       * extension (InprocServer32 C:\PROGRA~1\MICROS~1\OFFICE12\GROOV~25.DLL, so the rule
+                                       * also matches 8.3 names), and Windows 98's Explorer loads it. GrooveUtil.dll's start-up
+                                       * code checks GetVersionExW for VER_PLATFORM_WIN32_NT; on Windows 98 the check fails,
+                                       * building the error report checks again, and the recursion overflowed Explorer's stack
+                                       * (page fault in GROOVEUTIL.DLL at every Explorer start). Module rule only: Explorer
+                                       * itself keeps Windows 98. */
+                                      "*\\OFFICE12\\GROOV*.DLL" };
 /* build 144: rules this setup wrote in earlier builds and removes now (only when still the value it wrote):
  *   *\SETUPENGINE.DLL = WINXPSP3 (build 124) pinned every version of the setup engine to XP SP3, also .NET 4.8's, whose
  *   Setup.exe then said "not supported on this OS". The setups that load it have rules of their own (DOTNETFX40*.EXE,
