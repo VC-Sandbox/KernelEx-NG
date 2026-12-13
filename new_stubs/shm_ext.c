@@ -149,6 +149,10 @@ static HANDLE create_mapping_a(HANDLE file, LPSECURITY_ATTRIBUTES sa, DWORD prot
         else SetLastError(ERROR_SUCCESS);           /* the caller asked for an unnamed mapping: never "already exists" */
     }
     e = GetLastError();
+    if (h && (protect & SEC_IMAGE)) {   /* M5 S6: ProcessSignaturePolicy as a location rule (mitig_ext.c) */
+        int kex_mitig_sig_section(HANDLE file);
+        if (kex_mitig_sig_section(file)) { CloseHandle(h); SetLastError(577); return NULL; }
+    }
     if (h) {
         void kex_fview_section(HANDLE sec, HANDLE file, DWORD protect);   /* fview_ext.c */
         int kex_imgsec_created(HANDLE sec, HANDLE file, DWORD protect);  /* imgsec_ext.c: SEC_IMAGE -> image layout views */

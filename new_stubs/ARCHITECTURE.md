@@ -564,7 +564,18 @@ All behind KexNG\SandboxEnforce=1 (default 0 = previous answers).
 - State: renderers and the audio service now stop only at ProcessSignaturePolicy (8, MicrosoftSignedOnly), which
   Windows 98 cannot verify (no Authenticode with SHA-256 here). Measured with a VM-only build that accepted it without
   enforcing anything: sandboxed Chromium then ran 5 min, 21 renderers, no FATAL; 25 processes asked for the policy and
-  the only image loaded after it was KernelEx's own api-ms-win-core-realtime-l1-1-1.dll. Decision pending.
+  the only image loaded after it was KernelEx's own api-ms-win-core-realtime-l1-1-1.dll.
+- ProcessSignaturePolicy (MicrosoftSignedOnly) as a LOCATION RULE, decided with the project owner - NOT a signature
+  check. Switch KexNG\SandboxSigPolicy (default 1 with SandboxEnforce=1; 0 = refused as before). In force, a new image
+  may come only from the Windows, SYSTEM or KernelEx (InstallDir) folder, each without subfolders; anything else fails
+  with ERROR_INVALID_IMAGE_HASH (577) / STATUS_INVALID_IMAGE_HASH (0xC0000428), NT's answer for an image without a
+  Microsoft signature. Checked (mitig_ext.c): LoadLibrary(Ex)A/W and LdrLoadDll before the load (the file Windows 98's
+  search order picks, then the static imports of it that are not loaded yet, read from the file: the 98 loader
+  resolves those without kexnt), again after the load from the module's path as a backstop, and
+  CreateFileMapping(SEC_IMAGE). Modules already loaded and data-file loads are not new images. It cannot be turned
+  off again; StoreSignedOnly and the audit modes are refused. What it gives: a sandboxed process cannot load a DLL
+  from anywhere it can write (sandbox tokens deny writes to those folders). What it does not: any file in those
+  folders passes, whoever made it. probes/sigcheck.c (+ sigdll.c): the NT results, the import walk, the switch-off case.
 
 ## Build 188 - Chromium's COM apartment check answered by kexnt (component updater)
 

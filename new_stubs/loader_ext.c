@@ -235,12 +235,22 @@ static LPCSTR gdiplus_pick(LPCSTR name, char *out)
     return out;
 }
 
+/* M5 S6: ProcessSignaturePolicy as a location rule (mitig_ext.c) */
+int kex_mitig_sig_load(const char *name, DWORD flags, HMODULE *already);
+int kex_mitig_sig_after(HMODULE h, HMODULE already, DWORD flags);
+static HMODULE sig_after(HMODULE h, HMODULE already, DWORD flags)
+{
+    if (kex_mitig_sig_after(h, already, flags)) { DWORD e = GetLastError(); FreeLibrary(h); SetLastError(e); return NULL; }
+    return h;
+}
+
 HMODULE KEXAPI kex_LoadLibraryExA(LPCSTR name, HANDLE file, DWORD flags)
 {
-    HMODULE h; char lk[MAX_PATH], gp[MAX_PATH];
+    HMODULE h, pre; char lk[MAX_PATH], gp[MAX_PATH];
     {   LPCSTR kex_link_path_if_dir(LPCSTR in, char *buf); name = kex_link_path_if_dir(name, lk); }   /* build 149: link_ext.c */
     name = gdiplus_pick(name, gp);                                /* build 153 */
     kex_trace(name ? name : "LoadLibraryExA(null)", flags, 0, 0, 0);
+    if (kex_mitig_sig_load(name, flags, &pre)) return NULL;
     if ((h = kex_climg_load(name, flags))) return h;          /* .NET assembly, DONT_RESOLVE_DLL_REFERENCES: no entry point */
     note_runtime_load(name, flags);
     kex_tls_before_load();
@@ -250,14 +260,15 @@ HMODULE KEXAPI kex_LoadLibraryExA(LPCSTR name, HANDLE file, DWORD flags)
     h = load_ex_a(name, file, flags);
     kex_tls_leave();
     kex_trace(h ? "  -> loaded" : "  -> failed", (DWORD)(ULONG_PTR)h, GetLastError(), 0, 0);
-    return after_load(h, flags, name);
+    return after_load(sig_after(h, pre, flags), flags, name);
 }
 
 HMODULE KEXAPI kex_LoadLibraryA(LPCSTR name)
 {
-    HMODULE h; char gp[MAX_PATH];
+    HMODULE h, pre; char gp[MAX_PATH];
     name = gdiplus_pick(name, gp);                                /* build 153 */
     kex_trace(name ? name : "LoadLibraryA(null)", 0, 0, 0, 0);
+    if (kex_mitig_sig_load(name, 0, &pre)) return NULL;
     note_runtime_load(name, 0);
     kex_tls_before_load();
     kex_bigsec_prepare(name);
@@ -266,7 +277,7 @@ HMODULE KEXAPI kex_LoadLibraryA(LPCSTR name)
     h = LoadLibraryA(name);
     kex_tls_leave();
     kex_trace(h ? "  -> loaded" : "  -> failed", (DWORD)(ULONG_PTR)h, GetLastError(), 0, 0);
-    return after_load(h, 0, name);
+    return after_load(sig_after(h, pre, 0), 0, name);
 }
 
 HMODULE KEXAPI kex_LoadLibraryExW(LPCWSTR name, HANDLE file, DWORD flags)
