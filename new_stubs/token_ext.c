@@ -111,8 +111,8 @@ typedef struct {
     DWORD dacl_len; BYTE dacl[TDACL]; /* default DACL; 0 = none */
 } TOK;
 
-typedef struct { DWORD pid; LONG slot; DWORD restricted; LONG winsta, desk; DWORD edb; } TPROC;   /* edb: the process's environment block (PDB+40h) - ids are reused */   /* primary token of a process; its window station and desktop (record + 1, 0 = WinSta0 / Default) */
-typedef struct { DWORD tid, pid; LONG slot; DWORD stack; } TTHR;    /* impersonation token of a thread; stack: its stack base (ids are reused) */
+typedef struct { DWORD pid; LONG slot; DWORD restricted; LONG winsta, desk; DWORD edb, claimed; } TPROC;   /* edb: the process's environment block (PDB+40h) - ids are reused */   /* primary token of a process; its window station and desktop (record + 1, 0 = WinSta0 / Default) */
+typedef struct { DWORD tid, pid; LONG slot; DWORD stack, claimed; } TTHR;    /* impersonation token of a thread; stack: its stack base (ids are reused) */
 typedef struct { void *obj; LONG slot; LONG uo; } THND;             /* handle (kernel object) -> token (slot) or window station / desktop (uo = record + 1, slot -1) */
 #define UO_NAME 64
 typedef struct { LONG refs; DWORD kind, builtin; LONG parent; WCHAR name[UO_NAME]; DWORD il, ilpol, dacl_len; BYTE dacl[256]; } TUO;   /* kind 1 window station, 2 desktop */
@@ -134,7 +134,7 @@ typedef struct {
     TOSD  osd[NOSD];
     TUO   uo[NUO];
 } TTAB;
-#define TTAB_MAGIC 0x4B58544EUL       /* 'KXTN' (layout 4: instance stamps against reused ids) */
+#define TTAB_MAGIC 0x4B58544FUL       /* 'KXTO' (layout 5: claimed flags against reused ids) */
 
 static TTAB *g_t; static HANDLE g_tmtx; static LONG g_tinit;
 static TTAB *tab(void)
@@ -224,7 +224,13 @@ static BOOL pid_alive(DWORD pid)
 }
 /* Windows 98 process and thread ids are their database addresses (obfuscated): a new process or thread can get the id of
  * one that ended without kexnt's cleanup (killed, crash box). An entry therefore also stores a value of that instance:
- * the process's environment block (PDB+40h) / the thread's stack base, checked when the id comes back. */
+ * the process's environment block (PDB+40h) / the thread's stack base, checked when the id comes back.
+ * Those stamps are not enough: Windows 98 allocates deterministically, and a process started right after a killed one
+ * can get its id, environment block AND main-thread stack (measured: Chromium's browser inherited a killed sandboxed
+ * child's restricted token, every file and key denied, icu_util.cc:316). So each entry also says whether a running
+ * instance has used it ("claimed"): entries a parent makes for a child it starts suspended are unclaimed until the
+ * child's kexnt attach claims them; an entry already claimed when a process / thread with that id attaches belongs to
+ * an earlier instance and is dropped. A child kexnt ends (TerminateProcess, job kill-on-close) loses its entries. */
 BYTE *kex_k32_object(HANDLE h, int type);   /* chrome_ext.c */
 static DWORD own_edb(void) { BYTE *pdb; __asm__ volatile("movl %%fs:0x30, %0" : "=r"(pdb)); return pdb && !IsBadReadPtr(pdb + 0x40, 4) ? *(DWORD *)(pdb + 0x40) : 0; }
 static DWORD own_stack(void) { DWORD v; __asm__ volatile("movl %%fs:4, %0" : "=r"(v)); return v; }
@@ -257,7 +263,7 @@ static void gc(void)
     }
     bump();
 }
-static TPROC *proc_add(DWORD pid, LONG slot)
+static TPROC *proc_add_(DWORD pid, LONG slot, DWORD claimed)
 {
     TPROC *p = proc_find(pid);
     if (!p) { p = proc_find(0); if (!p) { gc(); p = proc_find(0); } }
@@ -266,9 +272,12 @@ static TPROC *proc_add(DWORD pid, LONG slot)
     p->pid = pid; p->slot = slot; slot_ref(slot);
     p->restricted = !tok_full(&g_t->slot[slot]);
     p->edb = edb_of_pid(pid);
+    p->claimed = claimed;
     bump();
     return p;
 }
+#define proc_add(pid, slot) proc_add_((pid), (slot), 1)               /* a running process */
+#define proc_add_child(pid, slot) proc_add_((pid), (slot), 0)         /* a child started suspended, not yet attached */
 static void proc_refresh(LONG slot)   /* a token changed: processes using it may now be restricted */
 {
     int i; BOOL r = !tok_full(&g_t->slot[slot]);
@@ -655,13 +664,11 @@ BOOL kex_tok_check_process(DWORD real_pid, DWORD desired)
 /* named kernel objects. kind 1 event, 2 mutex, 3 semaphore, 4 section. */
 static TOSD *osd_find(void *o) { int i; for (i = 0; i < NOSD; i++) if (g_t->osd[i].obj == o) return &g_t->osd[i]; return NULL; }   /* o = NULL: a free entry */
 /* creation of a NEW named object: remember the descriptor its creator gave, or the creator's default DACL */
-void kex_tok_object_created(HANDLE h, int kind, LPSECURITY_ATTRIBUTES sa)
+static void osd_record(void *o, int kind, LPSECURITY_ATTRIBUTES sa)
 {
-    void *o; TOSD *e; TOK k; const BYTE *owner, *dacl, *sacl; BOOL dp; BOOL any;
-    if (!h || !tab()) return;
+    TOSD *e; TOK k; const BYTE *owner, *dacl, *sacl; BOOL dp; BOOL any;
     any = sa && sa->lpSecurityDescriptor;
     if (!any && !kex_tok_active()) return;                         /* default descriptor of the full token: nothing to keep */
-    if (!(o = kex_handle_obj(h))) return;
     effective(&k);
     tlock();
     drop_stale(o);                                        /* a new object: nothing recorded for this address is valid */
@@ -678,12 +685,16 @@ void kex_tok_object_created(HANDLE h, int kind, LPSECURITY_ATTRIBUTES sa)
     }
     tunlock();
 }
-/* opening an existing named object (Open*, or Create* of a name that exists). TRUE = allowed. */
-BOOL kex_tok_check_object(HANDLE h, int kind, DWORD desired)
+void kex_tok_object_created(HANDLE h, int kind, LPSECURITY_ATTRIBUTES sa)
 {
-    TOK k; TOSD e; BYTE b[TDACL + 64]; void *sd; BOOL ok, have = FALSE; DWORD got; void *o;
-    if (!kex_tok_active()) return TRUE;
-    if (!(o = kex_handle_obj(h))) return TRUE;
+    void *o;
+    if (!h || !tab() || !(o = kex_handle_obj(h))) return;
+    osd_record(o, kind, sa);
+}
+/* opening an existing object: its recorded descriptor, else the default one. TRUE = allowed. */
+static BOOL osd_check(void *o, int kind, DWORD desired)
+{
+    TOK k; TOSD e; BYTE b[TDACL + 64]; void *sd; BOOL ok, have = FALSE; DWORD got;
     effective(&k);
     tlock(); { TOSD *p = osd_find(o); if (p && p->type == (DWORD)kind) { e = *p; have = TRUE; } } tunlock();
     if (have && e.dacl_len == 0xFFFFFFFF) sd = NULL;
@@ -697,8 +708,40 @@ BOOL kex_tok_check_object(HANDLE h, int kind, DWORD desired)
         a->sacl = l; a->ctl |= SE_SACL_PRESENT_K;
         got = ac_check(&k, sd, desired, mapping_of(kind), &ok);
     } else got = ac_check(&k, sd, desired, mapping_of(kind), &ok);
-    if (!ok) { deny_note("--- sandbox: named object denied (kind 1 event/2 mutex/3 semaphore/4 section, desired, granted, thread)", kind, desired, got); SetLastError(ERROR_ACCESS_DENIED); }
+    if (!ok) { deny_note("--- sandbox: named object denied (kind 1 event/2 mutex/3 semaphore/4 section/9 pipe, desired, granted, thread)", kind, desired, got); SetLastError(ERROR_ACCESS_DENIED); }
     return ok;
+}
+BOOL kex_tok_check_object(HANDLE h, int kind, DWORD desired)
+{
+    void *o;
+    if (!kex_tok_active()) return TRUE;
+    if (!(o = kex_handle_obj(h))) return TRUE;
+    return osd_check(o, kind, desired);
+}
+/* Named pipes (pipe_ext.c - kexnt's own; key = the K32 event object of an instance's server end). As on NT, a pipe is
+ * protected by the descriptor its first instance was created with (or the creator token's default DACL), not by a
+ * file descriptor: a sandboxed process can open the pipe it created itself (Chromium's mojo channels,
+ * platform_channel.cc CreateChannel - measured: the fixed file descriptor gave a restricted renderer read-only access,
+ * FATAL platform_channel.cc:112). A further instance needs FILE_CREATE_PIPE_INSTANCE and shares that descriptor. */
+#define KIND_PIPE 9
+void kex_tok_pipe_created(void *key, void *first_key, LPSECURITY_ATTRIBUTES sa)
+{
+    if (!key || !tab()) return;
+    if (first_key) {
+        TOSD *f, *e;
+        tlock();
+        drop_stale(key);
+        if ((f = osd_find(first_key)) != NULL && f->type == KIND_PIPE && (e = osd_find(NULL)) != NULL) { *e = *f; e->obj = key; }
+        tunlock();
+        return;
+    }
+    tlock(); drop_stale(key); tunlock();
+    osd_record(key, KIND_PIPE, sa);
+}
+BOOL kex_tok_pipe_check(void *key, DWORD desired)
+{
+    if (!kex_tok_active() || !key) return TRUE;
+    return osd_check(key, KIND_PIPE, desired | SYNCHRONIZE | FILE_READ_ATTRIBUTES);
 }
 
 /* ---------------------------------------------------------------- process creation
@@ -726,7 +769,7 @@ void kex_tok_spawn_end(BOOL ok, DWORD child_pid)
     else { TPROC *p = proc_find(GetCurrentProcessId()); if (p && p->restricted) src = p->slot; }   /* a child gets its parent's primary token */
     if (ok && child_pid && src >= 0 && (s = slot_new(&g_t->slot[src])) >= 0) {
         g_t->slot[s].type = 1;
-        proc_add(child_pid, s);
+        proc_add_child(child_pid, s);
     }
     tunlock();
 }
@@ -782,25 +825,42 @@ void kex_tok_process_exit(void)
     for (i = 0; i < NTHR; i++) if (g_t->thr[i].pid == me) { slot_unref(g_t->thr[i].slot); memset(&g_t->thr[i], 0, sizeof(TTHR)); }
     bump(); tunlock();
 }
+/* crashlog_ext.c TerminateProcess of another process / job_ext.c kill-on-close: it has ended without its detach */
+void kex_tok_process_ended(DWORD pid)
+{
+    int i, ch = 0;
+    if (!g_t || !pid) return;
+    tlock();
+    for (i = 0; i < NPROC; i++) if (g_t->proc[i].pid == pid) { slot_unref(g_t->proc[i].slot); memset(&g_t->proc[i], 0, sizeof(TPROC)); ch = 1; }
+    for (i = 0; i < NTHR; i++) if (g_t->thr[i].tid && g_t->thr[i].pid == pid) { slot_unref(g_t->thr[i].slot); memset(&g_t->thr[i], 0, sizeof(TTHR)); ch = 1; }
+    if (ch) bump();
+    tunlock();
+}
 /* kexnt DLL_PROCESS_ATTACH: entries for this process id or its main thread that belong to an earlier instance */
 void kex_tok_process_attach(void)
 {
-    int i, ch = 0; DWORD me = GetCurrentProcessId(), tid = GetCurrentThreadId(), e, st;
+    int i, ch = 0; DWORD me = GetCurrentProcessId(), tid = GetCurrentThreadId(), e, rp = 0, rt = 0;
     if (!kex_tok_on() || !tab()) return;
-    e = own_edb(); st = own_stack();
+    e = own_edb();
     tlock();
     for (i = 0; i < NPROC; i++)
-        if (g_t->proc[i].pid == me && g_t->proc[i].edb && g_t->proc[i].edb != e) {
-            slot_unref(g_t->proc[i].slot); memset(&g_t->proc[i], 0, sizeof(TPROC)); ch = 1;
+        if (g_t->proc[i].pid == me) {
+            /* the environment block is set up by CreateProcess before the child runs, so it is checked also for an
+             * entry the parent made; a stale unclaimed entry (child killed while suspended) differs there */
+            DWORD why = g_t->proc[i].claimed ? 1 : (g_t->proc[i].edb && g_t->proc[i].edb != e) ? 2 : 0;
+            if (why) { slot_unref(g_t->proc[i].slot); memset(&g_t->proc[i], 0, sizeof(TPROC)); ch |= 1; rp = why; }
+            else { g_t->proc[i].claimed = 1; ch |= 2; }           /* set up by the parent for this start */
         }
     for (i = 0; i < NTHR; i++)                            /* only the main thread exists yet; a broker may have set its token */
-        if (g_t->thr[i].tid && (g_t->thr[i].pid == me || g_t->thr[i].tid == tid) &&
-            (g_t->thr[i].tid != tid || (g_t->thr[i].stack && g_t->thr[i].stack != st))) {
-            slot_unref(g_t->thr[i].slot); memset(&g_t->thr[i], 0, sizeof(TTHR)); ch = 1;
+        if (g_t->thr[i].tid && (g_t->thr[i].pid == me || g_t->thr[i].tid == tid)) {
+            /* the stack base of a thread that has not run yet is not final: checked only for claimed entries */
+            DWORD why = g_t->thr[i].claimed ? 1 : (g_t->thr[i].tid != tid || g_t->thr[i].pid != me) ? 3 : 0;
+            if (why) { slot_unref(g_t->thr[i].slot); memset(&g_t->thr[i], 0, sizeof(TTHR)); ch |= 1; rt = why; }
+            else { g_t->thr[i].claimed = 1; ch |= 2; }
         }
     if (ch) bump();
     tunlock();
-    if (ch) kex_crashnote("--- sandbox: entries of an earlier process / thread with this id removed (pid, -, -, -)", me, 0, 0, 0);
+    if (ch & 1) kex_crashnote("--- sandbox: entries of an earlier process / thread with this id removed (pid, process why, thread why, -; 1 claimed before, 2 other environment block, 3 other process)", me, rp, rt, 0);
 }
 /* kexnt DLL_THREAD_ATTACH: an entry for this thread id from an earlier thread */
 void kex_tok_thread_attach(void)
@@ -1184,6 +1244,7 @@ BOOL kex_tok_set_thread(HANDLE thread, HANDLE tok)
         if (!(t = thr_find(0))) { gc(); t = thr_find(0); }
         if (!t || (d = slot_new(&g_t->slot[s])) < 0) { tunlock(); return fail(ERROR_NOT_ENOUGH_MEMORY); }
         t->tid = tid; t->pid = pid; t->slot = d; t->stack = stack_of_thread(thread); slot_ref(d);
+        {   TPROC *tp = proc_find(pid); t->claimed = !(tp && !tp->claimed); }   /* main thread of a child not yet started */
     }
     bump(); tunlock();
     SetLastError(ERROR_SUCCESS);
@@ -1722,7 +1783,7 @@ void kex_uo_spawn_end(BOOL ok, DWORD child_pid)
     tlock();
     if (!(p = proc_find(child_pid))) {                    /* a child with the full token, but on another desktop */
         LONG s = slot_new(NULL);
-        if (s >= 0) p = proc_add(child_pid, s);
+        if (s >= 0) p = proc_add_child(child_pid, s);
     }
     if (p) { p->desk = d + 1; p->winsta = g_t->uo[d].parent + 1; g_t->uo[d].refs++; bump(); }
     tunlock();

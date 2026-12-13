@@ -743,6 +743,10 @@ BOOL KEXAPI kex_WriteProcessMemory(HANDLE h, LPVOID a, LPCVOID buf, SIZE_T n, SI
     kex_trace("WriteProcessMemory", (DWORD)(ULONG_PTR)h, (DWORD)(ULONG_PTR)a, (DWORD)n, 0);
     if (kex_peb_active() && ((ULONG_PTR)a >= SHARED_ARENA || (ULONG_PTR)a + n > SHARED_ARENA) &&
         !((ULONG_PTR)a < SYS_ARENA && xb_find((DWORD)(ULONG_PTR)a, (DWORD)n, kex_process_id(h)) >= 0)) {   /* build 131 */
+        BOOL kex_fpeb_write(DWORD pid, LPVOID a, LPCVOID buf, SIZE_T n);   /* chrome_ext.c: the PEB record of that process */
+        if (kex_fpeb_write(kex_process_id(h), a, buf, n)) { if (done) *done = n; SetLastError(ERROR_SUCCESS); return TRUE; }
+        {   static LONG nr; if (InterlockedIncrement(&nr) <= 10)
+                kex_crashnote("WriteProcessMemory refused: shared arena (process, address, size, caller)", kex_process_id(h), (DWORD)(ULONG_PTR)a, (DWORD)n, (DWORD)(ULONG_PTR)__builtin_return_address(0)); }
         if (done) *done = 0;
         SetLastError(ERROR_NOACCESS); return FALSE;
     }

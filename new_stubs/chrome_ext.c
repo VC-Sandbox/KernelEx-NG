@@ -668,6 +668,23 @@ static PVOID fpeb_put(DWORD pid, DWORD base)
     ReleaseMutex(g_fpeb_mx);
     return e->peb;
 }
+/* M5 (mem_ext.c kex_WriteProcessMemory): a write into the PEB record this table gave for process pid. Chromium's broker
+ * clears pShimData (PEB+1E8h) of a suspended sandboxed child (sandbox_policy_base.cc ApplyZeroAppShimToSuspendedProcess)
+ * and refuses to start it when the write fails (SBOX_ERROR_DISABLING_APPHELP, 72 - measured with KexNG\HwBreak).
+ * The record is the PEB kexnt reported for that process, so the write goes there; nothing else in the shared arena. */
+BOOL kex_fpeb_write(DWORD pid, LPVOID a, LPCVOID buf, SIZE_T n)
+{
+    FPEBTAB *t = fpeb_table(); int i; BOOL ok = FALSE;
+    if (!t || !pid || !n || !buf) return FALSE;
+    WaitForSingleObject(g_fpeb_mx, INFINITE);
+    for (i = 0; i < FPEB_N; i++)
+        if (t->e[i].pid == pid && (BYTE *)a >= t->e[i].peb && (BYTE *)a + n <= t->e[i].peb + FPEB_SZ &&
+            (BYTE *)a >= t->e[i].peb + 0x10) {                    /* the header fields kexnt fills are not the caller's */
+            memcpy(a, buf, n); ok = TRUE; break;
+        }
+    ReleaseMutex(g_fpeb_mx);
+    return ok;
+}
 static PVOID fpeb_get(DWORD pid)
 {
     FPEBTAB *t = fpeb_table(); int i; PVOID r = NULL;
@@ -761,6 +778,21 @@ NTSTATUS KEXAPI kex_NtQueryInformationProcess(HANDLE process, ULONG cls, PVOID b
                 *(DWORD *)(rp + 0x08) && (!f || *(DWORD *)(rp + 0x08) == *(DWORD *)(f + 0x08)))
                 b->peb = own;
         }
+        return STATUS_SUCCESS;
+    }
+    case 20: case 58: {                                           /* ProcessHandleCount / ProcessHandleTable (M5, SandboxEnforce=1) */
+        int kex_handle_list(HANDLE h, DWORD *out, DWORD max), kex_tok_on(void), c;  /* sysinfo_ext.c */
+        if (!kex_tok_on()) return STATUS_INVALID_INFO_CLASS;
+        if ((c = kex_handle_list(process, NULL, 0)) < 0) return STATUS_INVALID_HANDLE_K;
+        if (cls == 20) {
+            if (retlen) *retlen = sizeof(ULONG);
+            if (len < sizeof(ULONG) || !buf) return STATUS_INFO_LENGTH_MISMATCH;
+            *(ULONG *)buf = (ULONG)c; return STATUS_SUCCESS;
+        }
+        if (retlen) *retlen = (ULONG)c * sizeof(ULONG);
+        if (!buf || len < (ULONG)c * sizeof(ULONG)) return STATUS_INFO_LENGTH_MISMATCH;
+        c = kex_handle_list(process, (DWORD *)buf, len / sizeof(ULONG));
+        if (retlen) *retlen = (ULONG)c * sizeof(ULONG);
         return STATUS_SUCCESS;
     }
     case 7:                                                       /* ProcessDebugPort */

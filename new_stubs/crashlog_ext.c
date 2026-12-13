@@ -959,7 +959,10 @@ BOOL KEXAPI kex_TerminateProcess(HANDLE h, UINT code)
         DWORD pid = kex_pid_of(h); BOOL r = TerminateProcess(h, code); DWORD le = GetLastError();
         static LONG k; if (InterlockedIncrement(&k) <= 40)
             kex_crashnote("TerminateProcess of another process (process, exit code, ok, error)", pid, code, (DWORD)r, r ? 0 : le);
+        {   static LONG kc; void kex_crashlog_callers(const char *what, DWORD ebp, int max);   /* M5: who ends sandboxed children */
+            if (InterlockedIncrement(&kc) <= 12) kex_crashlog_callers("  TerminateProcess of another process - callers:", (DWORD)(ULONG_PTR)__builtin_frame_address(0), 12); }
         if (r) { void kex_laa_process_ended(HANDLE ph, DWORD pid); kex_laa_process_ended(h, pid); }   /* build 123: its blocks above 2 GB */
+        if (r) { void kex_tok_process_ended(DWORD pid); WaitForSingleObject(h, 2000); kex_tok_process_ended(pid); }   /* M5: its token entries */
         SetLastError(le); return r;
     }
 }

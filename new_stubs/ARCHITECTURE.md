@@ -542,6 +542,29 @@ All behind KexNG\SandboxEnforce=1 (default 0 = previous answers).
   THE GAP, stated plainly: Windows 98 paging has no NX bit - code written into ordinary read/write memory still runs
   (probes/acgcheck.c records it as "RAN - not blocked"). ACG here closes the API routes, not the hardware one; DEP stays
   refused for the same reason. probes/acgcheck.c: the NT results above, the switch-off case and the gap.
+- Sandboxed renderers start (found in order with KEXCRASH notes, KexNG\HwBreak and Chromium's sandbox source):
+  - Reused ids, again: Windows 98 allocates deterministically, so a process started right after a killed one can get
+    its id, environment block AND main-thread stack - the stamps did not tell them apart, and Chromium's browser got a
+    killed sandboxed child's restricted token (every file and key denied, icu_util.cc:316). Entries now carry a
+    "claimed" flag: what a parent sets up for a child it starts suspended waits for the child's kexnt attach; an entry
+    already claimed when a process / thread with that id attaches is dropped. A child kexnt ends (TerminateProcess,
+    job kill-on-close) loses its entries at once.
+  - SBOX_ERROR_DISABLING_APPHELP (72): the broker clears pShimData (PEB+1E8h) of the suspended child with
+    WriteProcessMemory; the PEB kexnt reports for such a child is its PEB-shaped record in the shared arena, where
+    writes were refused. A write wholly inside that process's own record now goes there (chrome_ext.c kex_fpeb_write);
+    other shared-arena writes stay refused (and are noted).
+  - Named pipes (pipe_ext.c, kexnt's own) are protected like NT pipes: the descriptor of the first instance (its SA,
+    else the creator token's default DACL), shared by further instances (which need FILE_CREATE_PIPE_INSTANCE);
+    client opens are checked against it instead of the fixed file descriptor, which gave a restricted renderer
+    read-only access to the mojo pipe it had just created (FATAL platform_channel.cc:112).
+  - GetProcessHandleCount and NtQueryInformationProcess ProcessHandleCount (20) / ProcessHandleTable (58), from
+    Windows 98's handle table (PDB+44h, value = index * 4): the target's handle closer needs them before it lowers its
+    token; refusing ended every renderer with SBOX_FATAL_CLOSEHANDLES (7010). SandboxEnforce=0 keeps the refusal.
+  - Diagnostics: callers of TerminateProcess of another process (who ends sandboxed children).
+- State: renderers and the audio service now stop only at ProcessSignaturePolicy (8, MicrosoftSignedOnly), which
+  Windows 98 cannot verify (no Authenticode with SHA-256 here). Measured with a VM-only build that accepted it without
+  enforcing anything: sandboxed Chromium then ran 5 min, 21 renderers, no FATAL; 25 processes asked for the policy and
+  the only image loaded after it was KernelEx's own api-ms-win-core-realtime-l1-1-1.dll. Decision pending.
 
 ## Build 188 - Chromium's COM apartment check answered by kexnt (component updater)
 

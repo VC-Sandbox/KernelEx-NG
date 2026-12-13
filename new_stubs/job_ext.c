@@ -145,7 +145,11 @@ static int kill_members(JOB *j, UINT code)    /* lock held */
     int k, n = 0;
     for (k = 0; k < j->n; k++) {
         if (j->mh[k]) {
-            if (WaitForSingleObject(j->mh[k], 0) != WAIT_OBJECT_0) { TerminateProcess(j->mh[k], code); n++; }
+            if (WaitForSingleObject(j->mh[k], 0) != WAIT_OBJECT_0) {
+                DWORD kex_pid_of(HANDLE ph); void kex_tok_process_ended(DWORD pid); DWORD pid = kex_pid_of(j->mh[k]);
+                if (TerminateProcess(j->mh[k], code)) { WaitForSingleObject(j->mh[k], 2000); kex_tok_process_ended(pid); }   /* M5: its token entries */
+                n++;
+            }
             CloseHandle(j->mh[k]); j->mh[k] = NULL;
         }
     }

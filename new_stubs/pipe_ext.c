@@ -661,7 +661,7 @@ HANDLE KEXAPI kex_CreateNamedPipeA(LPCSTR path, DWORD open_mode, DWORD pipe_mode
                                    DWORD out_size, DWORD in_size, DWORD timeout, LPSECURITY_ATTRIBUTES sa)
 {
     char name[NP_NAME], ev[24]; int i, same = 0, slot = -1; HANDLE h; SECURITY_ATTRIBUTES s98;
-    BYTE *obj; DWORD le;
+    BYTE *obj; DWORD le, first = 0;
     if (!pipe_name_a(path, name)) return np_fail(ERROR_INVALID_NAME, path, __LINE__);
     if (!max_inst || (max_inst > 255 && max_inst != PIPE_UNLIMITED_INSTANCES) ||
         (!(pipe_mode & PIPE_TYPE_MESSAGE) && (pipe_mode & PIPE_READMODE_MESSAGE))) {
@@ -673,9 +673,11 @@ HANDLE KEXAPI kex_CreateNamedPipeA(LPCSTR path, DWORD open_mode, DWORD pipe_mode
     for (i = 0; i < NP_MAX; i++) {
         NPI *p = &g_ar->inst[i];
         if (p->state == ST_FREE) { if (slot < 0) slot = i; continue; }
-        if (!strcmp(p->name, name)) same++;
+        if (!strcmp(p->name, name)) { same++; if (!first) first = p->srv_obj; }
     }
     if (same && (open_mode & FILE_FLAG_FIRST_PIPE_INSTANCE)) { unlock(); return np_fail(ERROR_ACCESS_DENIED, name, __LINE__); }
+    {   BOOL kex_tok_pipe_check(void *key, DWORD desired);   /* M5 (token_ext.c): another instance of an existing pipe */
+        if (same && first && !kex_tok_pipe_check((void *)(ULONG_PTR)first, 4 /* FILE_CREATE_PIPE_INSTANCE */)) { unlock(); return np_fail(ERROR_ACCESS_DENIED, name, __LINE__); } }
     if (same && max_inst != PIPE_UNLIMITED_INSTANCES && same >= (int)max_inst) { unlock(); return np_fail(ERROR_PIPE_BUSY, name, __LINE__); }
     if (slot < 0) { unlock(); return np_fail(ERROR_PIPE_BUSY, name, __LINE__); }
     {
@@ -697,6 +699,8 @@ HANDLE KEXAPI kex_CreateNamedPipeA(LPCSTR path, DWORD open_mode, DWORD pipe_mode
         p->open_mode = open_mode; p->pipe_mode = pipe_mode; p->max_inst = max_inst;
         p->out_size = out_size; p->in_size = in_size;
         p->srv_obj = (DWORD)obj; p->cli_obj = 0;
+        {   void kex_tok_pipe_created(void *key, void *first_key, LPSECURITY_ATTRIBUTES sa);   /* M5 (token_ext.c) */
+            kex_tok_pipe_created(obj, same ? (void *)(ULONG_PTR)first : NULL, sa); }
         p->srv_pid = GetCurrentProcessId(); p->cli_pid = 0;
         p->readmode[0] = pipe_mode & PIPE_READMODE_MESSAGE; p->readmode[1] = 0;
         inst_reset_data(p);
@@ -775,6 +779,10 @@ static HANDLE open_client(const char *name, DWORD access, LPSECURITY_ATTRIBUTES 
     for (i = 0; i < NP_MAX; i++) {
         NPI *p = &g_ar->inst[i];
         if (p->state == ST_FREE || strcmp(p->name, name)) continue;
+        if (!found) {   /* M5 (token_ext.c): the pipe's descriptor, as NT checks the open */
+            BOOL kex_tok_pipe_check(void *key, DWORD desired);
+            if (!kex_tok_pipe_check((void *)(ULONG_PTR)p->srv_obj, access)) { unlock(); SetLastError(ERROR_ACCESS_DENIED); return INVALID_HANDLE_VALUE; }
+        }
         found++;
         if (p->state != ST_LISTENING) continue;
         p->cgen++;
@@ -1209,9 +1217,9 @@ HANDLE KEXAPI kex_CreateFileA(LPCSTR name, DWORD access, DWORD share, LPSECURITY
                               DWORD disp, DWORD flags, HANDLE templ)
 {
     char pn[NP_NAME];
-    { BOOL kex_tok_file_ok(DWORD, DWORD); if (!kex_tok_file_ok(access, flags)) return INVALID_HANDLE_VALUE; }   /* M5 S1 (token_ext.c) */
     if (pipe_name_a(name, pn) && arena())            /* \\.\pipe\x is always local; \\server\pipe\x goes to Win98 */
-        return open_client(pn, access, sa);
+        return open_client(pn, access, sa);         /* M5: checked against the pipe's own descriptor there */
+    { BOOL kex_tok_file_ok(DWORD, DWORD); if (!kex_tok_file_ok(access, flags)) return INVALID_HANDLE_VALUE; }   /* M5 S1 (token_ext.c) */
     {
         HANDLE h = create_file_a_kex(name, access, share, sa, disp, flags, templ);
         DWORD le = GetLastError();
@@ -1228,9 +1236,9 @@ HANDLE KEXAPI kex_CreateFileW(LPCWSTR name, DWORD access, DWORD share, LPSECURIT
     char stack[MAX_PATH * 2], *a = stack; int n; HANDLE h; DWORD le; char pn[NP_NAME];
     UINT cp = AreFileApisANSI() ? CP_ACP : CP_OEMCP;
     if (!name) { SetLastError(ERROR_INVALID_PARAMETER); return INVALID_HANDLE_VALUE; }
-    { BOOL kex_tok_file_ok(DWORD, DWORD); if (!kex_tok_file_ok(access, flags)) return INVALID_HANDLE_VALUE; }   /* M5 S1 (token_ext.c) */
     if (pipe_name_w(name, pn) && arena())
-        return open_client(pn, access, sa);
+        return open_client(pn, access, sa);         /* M5: checked against the pipe's own descriptor there */
+    { BOOL kex_tok_file_ok(DWORD, DWORD); if (!kex_tok_file_ok(access, flags)) return INVALID_HANDLE_VALUE; }   /* M5 S1 (token_ext.c) */
     n = WideCharToMultiByte(cp, 0, name, -1, NULL, 0, NULL, NULL);
     if (n <= 0) { SetLastError(ERROR_INVALID_NAME); return INVALID_HANDLE_VALUE; }
     if (n > (int)sizeof(stack) && !(a = (char *)HeapAlloc(GetProcessHeap(), 0, n))) { SetLastError(ERROR_NOT_ENOUGH_MEMORY); return INVALID_HANDLE_VALUE; }

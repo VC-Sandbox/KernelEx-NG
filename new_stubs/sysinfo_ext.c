@@ -761,7 +761,30 @@ BOOL KEXAPI kex_CheckRemoteDebuggerPresent(HANDLE hp, PBOOL present)
 
 BOOL KEXAPI kex_CompareObjectHandles(HANDLE a, HANDLE b) { return a == b; }
 
-BOOL KEXAPI kex_GetProcessHandleCount(HANDLE h, PDWORD n)      { SetLastError(ERROR_NOT_SUPPORTED); return FALSE; }
+/* M5: a process's handles, from Windows 98's own handle table (PDB+44h -> {count, {flags, object} per handle}; handle
+ * value = index * 4). Chromium's sandboxed processes need them for the handle closer before lowering their token
+ * (handle_closer_agent.cc: GetProcessHandleCount, then NtQueryInformationProcess(ProcessHandleTable)); refusing ended
+ * every renderer with SBOX_FATAL_CLOSEHANDLES (7010, measured). With KexNG\SandboxEnforce=0 the previous answer stays. */
+int kex_handle_list(HANDLE h, DWORD *out, DWORD max)   /* number of open handles; their values into out (up to max) */
+{
+    BYTE *pdb = NULL, *kex_k32_object(HANDLE h, int type); DWORD *t, n, i, c = 0;
+    if (h == GetCurrentProcess() || h == (HANDLE)(LONG_PTR)-1) __asm__ volatile("movl %%fs:0x30, %0" : "=r"(pdb));
+    else pdb = kex_k32_object(h, 6);
+    if (!pdb || IsBadReadPtr(pdb + 0x44, 4) || !(t = *(DWORD **)(pdb + 0x44)) || IsBadReadPtr(t, 4)) return -1;
+    n = t[0];
+    if (n > 65536 || IsBadReadPtr(t, 4 + 8 * n)) return -1;
+    for (i = 1; i < n; i++) if (t[2 + 2 * i]) { if (out && c < max) out[c] = i * 4; c++; }
+    return (int)c;
+}
+BOOL KEXAPI kex_GetProcessHandleCount(HANDLE h, PDWORD n)
+{
+    int kex_tok_on(void), c;
+    if (!kex_tok_on()) { SetLastError(ERROR_NOT_SUPPORTED); return FALSE; }
+    if (!n) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    if ((c = kex_handle_list(h, NULL, 0)) < 0) { SetLastError(ERROR_INVALID_HANDLE); return FALSE; }
+    *n = (DWORD)c;
+    return TRUE;
+}
 /* QueryThreadCycleTime / QueryProcessCycleTime: proctime_ext.c */
 
 VOID KEXAPI kex_QueryInterruptTimePrecise(PULONGLONG t)         { kex_QueryUnbiasedInterruptTime(t); }
