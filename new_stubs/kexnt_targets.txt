@@ -2063,6 +2063,10 @@ NtDeviceIoControlFile NTDLL
 NtOpenDirectoryObject NTDLL
 NtQueryDirectoryObject NTDLL
 CredReadA ADVAPI32
+CredReadW ADVAPI32
+CredWriteW ADVAPI32
+SystemFunction040 ADVAPI32
+SystemFunction041 ADVAPI32
 CredWriteA ADVAPI32
 CredDeleteA ADVAPI32
 CredFree ADVAPI32
@@ -2448,6 +2452,11 @@ ConvertInterfaceLuidToNameW IPHLPAPI
 ConvertInterfaceNameToLuidW IPHLPAPI
 ConvertInterfaceLuidToGuid IPHLPAPI
 NetShareEnum NETAPI32
+NetShareDel NETAPI32
+DsGetSiteNameW NETAPI32
+GetBestInterfaceEx IPHLPAPI
+WSANSPIoctl WS2_32
+RasGetEntryPropertiesW RASAPI32
 IsTouchWindow USER32
 UnregisterTouchWindow USER32
 ChangeWindowMessageFilter USER32
@@ -2457,6 +2466,7 @@ Shell_NotifyIconGetRect SHELL32
 SHGetKnownFolderIDList SHELL32
 SHCreateItemFromIDList SHELL32
 SHGetImageList SHELL32,SHELL32@727
+SHCreateFileExtractIconW SHELL32,SHELL32@743
 # build 183: ATLauncher starter (MinGW)
 _stat64 MSVCRT
 # build 183: Qt 5.15 QProcess pipes (Prism Launcher Java detection)

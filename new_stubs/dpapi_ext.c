@@ -129,3 +129,28 @@ BOOL KEXAPI kex_CryptUnprotectData(K_BLOB *in, LPWSTR *desc, K_BLOB *entropy, PV
     out->cbData = n; out->pbData = b;
     return TRUE;
 }
+
+/* build 188: RtlEncryptMemory / RtlDecryptMemory (ADVAPI32 SystemFunction040 / SystemFunction041, Windows XP+), imported
+ * statically by Outlook 2007's OLMAPI32.DLL (Outlook stopped with "OLMAPI32.dll" at start). In-place, the size must be a
+ * multiple of RTL_ENCRYPT_MEMORY_SIZE (8). ChaCha20 keystream XOR, so decrypting is the same operation:
+ * flags 0 (same process) - a random key made once per process; RTL_ENCRYPT_OPTION_CROSS_PROCESS (1) /
+ * SAME_LOGON (2) - the user's DPAPI key above, so other processes of this user can decrypt. */
+static NTSTATUS mem_crypt(PVOID mem, ULONG size, ULONG flags)
+{
+    static DWORD pkey[8]; static volatile LONG have;
+    DWORD key[8]; static const DWORD nonce[3] = { 0x4D58454BUL, 0x4D454D31UL, 0 };   /* "KEXM1MEM" */
+    if (!mem || (size & 7) || flags > 2) return (NTSTATUS)0xC000000DL;            /* STATUS_INVALID_PARAMETER */
+    if (!size) return STATUS_SUCCESS;
+    if (flags) { if (!user_key(key, NULL)) return (NTSTATUS)0xC0000001L; }      /* STATUS_UNSUCCESSFUL */
+    else {
+        if (!have) { DWORD k[8]; if (!kex_KexGenRandom(k, sizeof(k))) return (NTSTATUS)0xC0000001L;
+                     if (!InterlockedCompareExchange(&have, 2, 0)) { memcpy(pkey, k, sizeof(pkey)); InterlockedExchange(&have, 1); } }
+        while (have != 1) Sleep(0);
+        memcpy(key, pkey, sizeof(key));
+    }
+    chacha_xor(key, nonce, (BYTE *)mem, size);
+    SecureZeroMemory(key, sizeof(key));
+    return STATUS_SUCCESS;
+}
+NTSTATUS KEXAPI kex_SystemFunction040(PVOID mem, ULONG size, ULONG flags) { return mem_crypt(mem, size, flags); }
+NTSTATUS KEXAPI kex_SystemFunction041(PVOID mem, ULONG size, ULONG flags) { return mem_crypt(mem, size, flags); }

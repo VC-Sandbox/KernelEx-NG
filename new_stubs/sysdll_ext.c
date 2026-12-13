@@ -866,6 +866,16 @@ DWORD KEXAPI kex_NetWkstaGetInfo(LPWSTR server, DWORD level, LPBYTE *buf) { if (
 /* build 183: no shared folders to list (Qt5Core imports it for UNC paths; Windows 98's NETAPI32 lacks it) */
 DWORD KEXAPI kex_NetShareEnum(LPWSTR server, DWORD level, LPBYTE *buf, DWORD pref, LPDWORD read, LPDWORD total, LPDWORD resume)
 { (void)server; (void)level; (void)pref; (void)resume; if (buf) *buf = NULL; if (read) *read = 0; if (total) *total = 0; return ERROR_NOT_SUPPORTED; }
+/* build 188: OneNote 2007's ONMAIN.DLL imports NetShareDel statically (ONENOTE.EXE: CreateProcess error 31); no shares here */
+DWORD KEXAPI kex_NetShareDel(LPWSTR server, LPWSTR share, DWORD reserved) { (void)server; (void)share; (void)reserved; return ERROR_NOT_SUPPORTED; }
+/* build 188: functions Outlook 2007's OLMAPI32.DLL delay-loads (a missing one ends the program with c06d007f when first
+ * used). Windows 98 has none of these services; each answers as NT does when the feature is absent. */
+DWORD KEXAPI kex_GetBestInterfaceEx(PVOID dest, PDWORD index) { (void)dest; if (index) *index = 0; return ERROR_NOT_SUPPORTED; }
+int KEXAPI kex_WSANSPIoctl(HANDLE lookup, DWORD code, PVOID in, DWORD nin, PVOID out, DWORD nout, LPDWORD ret, PVOID compl)
+{ (void)lookup; (void)code; (void)in; (void)nin; (void)out; (void)nout; (void)compl; if (ret) *ret = 0; SetLastError(10045 /* WSAEOPNOTSUPP */); return -1; }
+DWORD KEXAPI kex_RasGetEntryPropertiesW(LPCWSTR book, LPCWSTR entry, PVOID ras, LPDWORD size, LPBYTE dev, LPDWORD devsize)
+{ (void)book; (void)entry; (void)ras; (void)size; (void)dev; (void)devsize; return 623; /* ERROR_CANNOT_FIND_PHONEBOOK_ENTRY */ }
+DWORD KEXAPI kex_DsGetSiteNameW(LPCWSTR computer, LPWSTR *site) { (void)computer; if (site) *site = NULL; return 1919; /* ERROR_NO_SITENAME */ }
 /* build 145: the account functions ASP.NET's webengine4.dll delay-loads (aspnet_regiis: NetUserModalsGet c06d007f in its
  * worker thread left the tool waiting forever). Windows 98 has no NT account database: not supported, no buffer. */
 DWORD KEXAPI kex_NetUserModalsGet(LPCWSTR server, DWORD level, LPBYTE *buf) { if (buf) *buf = NULL; return ERROR_NOT_SUPPORTED; }

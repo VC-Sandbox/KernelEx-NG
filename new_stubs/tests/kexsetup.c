@@ -538,9 +538,17 @@ static const char *g_gecko_exes[] = { "*\\MYPAL.EXE", "*\\PALEMOON.EXE", "*\\BAS
                                        * ("Contacting ... for information"); Excel stayed at its splash screen. With an NT
                                        * profile the setup ran as in Office's own installer ("Configuration completed
                                        * successfully") and Word, Excel, PowerPoint and Access start and close (measured on the
-                                       * test VM). Publisher still crashes with it, so it has no rule. */
+                                       * test VM). */
                                       "*\\OFFICE12\\WINWORD.EXE", "*\\OFFICE12\\EXCEL.EXE", "*\\OFFICE12\\POWERPNT.EXE",
-                                      "*\\OFFICE12\\MSACCESS.EXE" };
+                                      "*\\OFFICE12\\MSACCESS.EXE", "*\\OFFICE12\\MSPUB.EXE", "*\\OFFICE12\\ONENOTE.EXE",
+                                      "*\\OFFICE12\\OUTLOOK.EXE", "*\\OFFICE12\\INFOPATH.EXE", "*\\OFFICE12\\GROOVE.EXE",
+                                      /* build 188: Office 2007's own Uniscribe. KernelEx 4.5.2 installs the flag *\USP10.DLL = 1
+                                       * (KernelEx off) for Windows 98's USP10, which kexbasen itself uses; Office's copy (built
+                                       * for XP, imports RegOpenKeyExW & co.) then could not load at all (error 31) and kexbasen's
+                                       * delay-load of it raised c06d007e - Publisher crashed at start and at exit. KernelEx takes
+                                       * the first matching wildcard in sorted order: *\OFFICE12\USP10.DLL comes before
+                                       * *\USP10.DLL, so only Office's copy gets the extensions. */
+                                      "*\\OFFICE12\\USP10.DLL" };
 /* build 144: rules this setup wrote in earlier builds and removes now (only when still the value it wrote):
  *   *\SETUPENGINE.DLL = WINXPSP3 (build 124) pinned every version of the setup engine to XP SP3, also .NET 4.8's, whose
  *   Setup.exe then said "not supported on this OS". The setups that load it have rules of their own (DOTNETFX40*.EXE,
