@@ -84,6 +84,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
     case DLL_THREAD_DETACH:
         if (g_init != 2) break;
         { void kex_hang_thread_detach(void); kex_hang_thread_detach(); }   /* hang_ext.c */
+        { void kex_tok_thread_exit(void); kex_tok_thread_exit(); }   /* token_ext.c (M5 S1): its impersonation */
         kex_tls_thread_detach();
         kex_fls_thread_detach();      /* FLS callbacks may still use locks -> before sync */
         kex_sync_thread_detach();
@@ -93,6 +94,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
         kex_font_detach();
         kex_veh_detach();             /* always: the shared VEH stub must stop jumping into us */
         if (reserved) { void kex_job_process_exit(void); kex_job_process_exit(); }   /* job_ext.c: process exit */
+        if (reserved) { void kex_tok_process_exit(void); kex_tok_process_exit(); }   /* token_ext.c (M5 S1): this process's tokens */
         if (!reserved) {              /* FreeLibrary, not process exit: clean up this thread */
             kex_fls_thread_detach();
             kex_sync_thread_detach();

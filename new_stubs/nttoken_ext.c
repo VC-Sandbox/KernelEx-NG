@@ -46,12 +46,33 @@ static NTSTATUS from_error(DWORD e)
     }
 }
 
+/* ---- M5 S1: with KexNG\SandboxEnforce=1 the real tokens of token_ext.c answer */
+int kex_tok_on(void); int kex_tok_is(HANDLE);
+BOOL kex_tok_open_process(HANDLE, DWORD, PHANDLE); BOOL kex_tok_open_thread(HANDLE, DWORD, BOOL, PHANDLE);
+BOOL kex_tok_get(HANDLE, DWORD, LPVOID, DWORD, PDWORD); BOOL kex_tok_set(HANDLE, DWORD, LPVOID, DWORD);
+BOOL kex_tok_duplicate(HANDLE, DWORD, int, int, PHANDLE);
+BOOL kex_tok_adjust_privs(HANDLE, BOOL, const TOKEN_PRIVILEGES *, DWORD, TOKEN_PRIVILEGES *, PDWORD);
+BOOL kex_tok_set_thread(HANDLE, HANDLE); BOOL kex_tok_impersonate(HANDLE); BOOL kex_tok_impersonate_self(DWORD); BOOL kex_tok_revert(void);
+static NTSTATUS tok_status(BOOL ok)
+{
+    if (ok) return ST_OK;
+    switch (GetLastError()) {
+    case ERROR_ACCESS_DENIED: return (NTSTATUS)0xC0000022L;
+    case ERROR_NO_TOKEN: return ST_NO_TOKEN;
+    case ERROR_PRIVILEGE_NOT_HELD: return (NTSTATUS)0xC0000061L;
+    case ERROR_BAD_TOKEN_TYPE: return (NTSTATUS)0xC00000A8L;
+    case ERROR_NOT_ALL_ASSIGNED: return (NTSTATUS)0x00000106L;
+    }
+    return from_error(GetLastError());
+}
+
 NTSTATUS KEXAPI kex_NtOpenProcessTokenEx(HANDLE process, ACCESS_MASK access, ULONG attrs, PHANDLE token)
 {
     typedef BOOL (WINAPI *T_OPT)(HANDLE, DWORD, PHANDLE);
     static T_OPT opt;
     (void)attrs;
     if (!token || IsBadWritePtr(token, sizeof(*token))) return ST_ACCESS_VIOLATION;
+    if (kex_tok_on()) return tok_status(kex_tok_open_process(process, access, token));
     if (!opt) opt = (T_OPT)(void *)kex_prev_impl("ADVAPI32.DLL", "OpenProcessToken");
     if (opt && opt(process, access, token)) return ST_OK;
     *token = KEX_TOKEN_PLACEHOLDER;                       /* no KernelEx stub: same placeholder */
@@ -62,7 +83,8 @@ NTSTATUS KEXAPI kex_NtOpenProcessToken(HANDLE process, ACCESS_MASK access, PHAND
 
 NTSTATUS KEXAPI kex_NtOpenThreadTokenEx(HANDLE thread, ACCESS_MASK access, BOOLEAN self, ULONG attrs, PHANDLE token)
 {
-    (void)thread; (void)access; (void)self; (void)attrs;
+    (void)attrs;
+    if (kex_tok_on()) { if (!token || IsBadWritePtr(token, sizeof(*token))) return ST_ACCESS_VIOLATION; return tok_status(kex_tok_open_thread(thread, access, self, token)); }
     if (token && !IsBadWritePtr(token, sizeof(*token))) *token = NULL;
     return ST_NO_TOKEN;
 }
@@ -82,6 +104,7 @@ NTSTATUS KEXAPI kex_NtQueryInformationToken(HANDLE token, ULONG cls, PVOID buf, 
 {
     DWORD v, got = 0;
     if (!token) return ST_INVALID_HANDLE;
+    if (kex_tok_on() && kex_tok_is(token)) { BOOL ok = kex_tok_get(token, cls, buf, len, &got); if (ret) *ret = got; return tok_status(ok); }
     switch (cls) {
     case 8:  v = 1; return put(buf, len, ret, &v, 4);     /* TokenType: TokenPrimary */
     case 12: v = 0; return put(buf, len, ret, &v, 4);     /* TokenSessionId */
@@ -109,17 +132,30 @@ NTSTATUS KEXAPI kex_NtQueryInformationToken(HANDLE token, ULONG cls, PVOID buf, 
 
 NTSTATUS KEXAPI kex_NtAdjustPrivilegesToken(HANDLE token, BOOLEAN disable_all, PVOID newst, ULONG len, PVOID prev, PULONG retlen)
 {
+    if (kex_tok_on() && kex_tok_is(token)) {
+        DWORD r = 0; BOOL ok = kex_tok_adjust_privs(token, disable_all, (const TOKEN_PRIVILEGES *)newst, len, (TOKEN_PRIVILEGES *)prev, &r);
+        if (retlen) *retlen = r;
+        return ok && GetLastError() == ERROR_NOT_ALL_ASSIGNED ? (NTSTATUS)0x00000106L : tok_status(ok);
+    }
     (void)token; (void)disable_all; (void)newst;
     if (prev && len >= 4 && !IsBadWritePtr(prev, 4)) *(DWORD *)prev = 0;   /* no previous privileges */
     if (retlen) *retlen = 4;
     return ST_OK;
 }
 NTSTATUS KEXAPI kex_NtSetInformationToken(HANDLE token, ULONG cls, PVOID buf, ULONG len)
-{ (void)token; (void)cls; (void)buf; (void)len; return ST_OK; }
+{
+    if (kex_tok_on() && kex_tok_is(token)) return tok_status(kex_tok_set(token, cls, buf, len));
+    (void)token; (void)cls; (void)buf; (void)len; return ST_OK;
+}
 NTSTATUS KEXAPI kex_NtDuplicateToken(HANDLE token, ACCESS_MASK access, PVOID oa, BOOLEAN eff, ULONG type, PHANDLE out)
 {
-    (void)token; (void)access; (void)oa; (void)eff; (void)type;
+    (void)oa; (void)eff;
     if (!out || IsBadWritePtr(out, sizeof(*out))) return ST_ACCESS_VIOLATION;
+    if (kex_tok_on() && kex_tok_is(token)) {   /* OBJECT_ATTRIBUTES.SecurityQualityOfService carries the level; default impersonation */
+        int lvl = 2;
+        if (oa) { DWORD *o = (DWORD *)oa; DWORD *qos = (DWORD *)(ULONG_PTR)o[5]; if (qos && !IsBadReadPtr(qos, 8)) lvl = (int)qos[1]; }
+        return tok_status(kex_tok_duplicate(token, access, lvl, (int)type, out));
+    }
     *out = KEX_TOKEN_PLACEHOLDER;
     return ST_OK;
 }
@@ -154,12 +190,21 @@ NTSTATUS KEXAPI kex_NtQuerySection(HANDLE section, ULONG cls, PVOID buf, SIZE_T 
  * initialize" for every WebClient / WinForms program). A Windows 98 thread never impersonates - it always runs as the
  * one local user - so these answer as NT does for a thread that is not impersonating: reverting and "impersonating"
  * succeed (nothing changes), and OpenThreadToken reports ERROR_NO_TOKEN (as NtOpenThreadToken above). */
-BOOL KEXAPI kex_RevertToSelf(void) { SetLastError(ERROR_SUCCESS); return TRUE; }
-BOOL KEXAPI kex_SetThreadToken(PHANDLE thread, HANDLE token) { (void)thread; (void)token; SetLastError(ERROR_SUCCESS); return TRUE; }
-BOOL KEXAPI kex_ImpersonateSelf(DWORD level) { (void)level; SetLastError(ERROR_SUCCESS); return TRUE; }
-BOOL KEXAPI kex_ImpersonateLoggedOnUser(HANDLE token) { (void)token; SetLastError(ERROR_SUCCESS); return TRUE; }
+BOOL KEXAPI kex_RevertToSelf(void) { if (kex_tok_on()) return kex_tok_revert(); SetLastError(ERROR_SUCCESS); return TRUE; }
+BOOL KEXAPI kex_SetThreadToken(PHANDLE thread, HANDLE token)
+{
+    if (kex_tok_on()) return kex_tok_set_thread(thread ? *thread : NULL, token);
+    (void)thread; (void)token; SetLastError(ERROR_SUCCESS); return TRUE;
+}
+BOOL KEXAPI kex_ImpersonateSelf(DWORD level) { if (kex_tok_on()) return kex_tok_impersonate_self(level); SetLastError(ERROR_SUCCESS); return TRUE; }
+BOOL KEXAPI kex_ImpersonateLoggedOnUser(HANDLE token)
+{
+    if (kex_tok_on() && kex_tok_is(token)) return kex_tok_impersonate(token);
+    (void)token; SetLastError(ERROR_SUCCESS); return TRUE;
+}
 BOOL KEXAPI kex_OpenThreadToken(HANDLE thread, DWORD access, BOOL as_self, PHANDLE token)
 {
+    if (kex_tok_on()) return kex_tok_open_thread(thread, access, as_self, token);
     (void)thread; (void)access; (void)as_self;
     if (token) *token = NULL;
     SetLastError(ERROR_NO_TOKEN); return FALSE;

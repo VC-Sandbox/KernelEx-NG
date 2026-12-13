@@ -145,8 +145,11 @@ BOOL KEXAPI kex_SetKernelObjectSecurity(HANDLE h, DWORD info, PSECURITY_DESCRIPT
  * process's own token. Chromium's sandbox (Firefox 115's content processes) sets the default DACL and the integrity
  * level of the restricted token it starts children with; Windows 98's own export fails (120) and the broker gave up
  * (SBOX_ERROR_CANNOT_CREATE_RESTRICTED_TOKEN). */
+int kex_tok_on(void); int kex_tok_is(HANDLE);                        /* token_ext.c (M5 S1) */
+BOOL kex_tok_get(HANDLE, DWORD, LPVOID, DWORD, PDWORD); BOOL kex_tok_set(HANDLE, DWORD, LPVOID, DWORD);
 BOOL KEXAPI kex_SetTokenInformation(HANDLE token, DWORD cls, LPVOID buf, DWORD len)
 {
+    if (kex_tok_on() && kex_tok_is(token)) return kex_tok_set(token, cls, buf, len);
     if (!token) { SetLastError(ERROR_INVALID_HANDLE); return FALSE; }
     if (cls < 1 || cls > 48) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
     if (len && (!buf || IsBadReadPtr(buf, len))) { SetLastError(ERROR_NOACCESS); return FALSE; }
@@ -156,6 +159,7 @@ BOOL KEXAPI kex_SetTokenInformation(HANDLE token, DWORD cls, LPVOID buf, DWORD l
 BOOL KEXAPI kex_GetTokenInformation(HANDLE token, DWORD cls, LPVOID buf, DWORD len, PDWORD ret)
 {
     KSID s;
+    if (kex_tok_on() && kex_tok_is(token)) return kex_tok_get(token, cls, buf, len, ret);
     if (!token) { SetLastError(ERROR_INVALID_HANDLE); return FALSE; }
     switch (cls) {
     case 1:  mk(&s, 5, 5, 21, 0, 0, 0, 1000); return put_sid_struct(&s, 8, 0, buf, len, ret);    /* TokenUser */

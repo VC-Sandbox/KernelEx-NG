@@ -317,10 +317,13 @@ BOOL KEXAPI kex_GetFileAttributesExA(LPCSTR name, GET_FILEEX_INFO_LEVELS lv, LPV
     }
     return p(resolve(name, t, 0) ? t : name, lv, info);
 }
+/* M5 S1: token checks (token_ext.c) */
+BOOL kex_tok_check_fixed(int kind, DWORD desired);
 BOOL KEXAPI kex_GetFileAttributesExW(LPCWSTR name, GET_FILEEX_INFO_LEVELS lv, LPVOID info)
 {
     typedef BOOL (WINAPI *T)(LPCWSTR, GET_FILEEX_INFO_LEVELS, LPVOID); PREVF(T, "GetFileAttributesExW");
     char a[MAX_PATH];
+    if (!kex_tok_check_fixed(6, FILE_READ_ATTRIBUTES)) return FALSE;   /* M5 S1 */
     if (!kex_link_any() || !w2a(name, a)) return p(name, lv, info);
     return kex_GetFileAttributesExA(a, lv, info);
 }
@@ -432,6 +435,7 @@ HANDLE KEXAPI kex_FindFirstFileW(LPCWSTR pat, LPWIN32_FIND_DATAW d)
 HANDLE KEXAPI kex_FindFirstFileExA(LPCSTR pat, FINDEX_INFO_LEVELS lv, LPVOID d, FINDEX_SEARCH_OPS op, LPVOID f, DWORD fl)
 {
     typedef HANDLE (WINAPI *T)(LPCSTR, FINDEX_INFO_LEVELS, LPVOID, FINDEX_SEARCH_OPS, LPVOID, DWORD); PREVF(T, "FindFirstFileExA");
+    if (!kex_tok_check_fixed(6, FILE_LIST_DIRECTORY | SYNCHRONIZE)) return INVALID_HANDLE_VALUE;   /* M5 S1 */
     if (!kex_link_any() || !pat) return p(pat, lv, d, op, f, fl);
     return find_first_a(pat, d, 0, lv, op, f, fl, 1);
 }
@@ -439,6 +443,7 @@ HANDLE KEXAPI kex_FindFirstFileExW(LPCWSTR pat, FINDEX_INFO_LEVELS lv, LPVOID d,
 {
     typedef HANDLE (WINAPI *T)(LPCWSTR, FINDEX_INFO_LEVELS, LPVOID, FINDEX_SEARCH_OPS, LPVOID, DWORD); PREVF(T, "FindFirstFileExW");
     char a[MAX_PATH];
+    if (!kex_tok_check_fixed(6, FILE_LIST_DIRECTORY | SYNCHRONIZE)) return INVALID_HANDLE_VALUE;   /* M5 S1 */
     if (!kex_link_any() || !w2a(pat, a)) return p(pat, lv, d, op, f, fl);
     return find_first_a(a, d, 1, lv, op, f, fl, 1);
 }
@@ -468,6 +473,7 @@ BOOL KEXAPI kex_CreateDirectoryA(LPCSTR name, LPSECURITY_ATTRIBUTES sa)
 {
     typedef BOOL (WINAPI *T)(LPCSTR, LPSECURITY_ATTRIBUTES); PREVF(T, "CreateDirectoryA");
     char t[MAX_PATH];
+    if (!kex_tok_check_fixed(6, FILE_GENERIC_WRITE)) return FALSE;   /* M5 S1 */
     return p(kex_link_path(name, t, 0), sa);
 }
 BOOL kex_link_create_dir_w(LPCWSTR name, LPSECURITY_ATTRIBUTES sa, BOOL *done)   /* fpath_ext.c kex_CreateDirectoryW */
@@ -532,7 +538,9 @@ int kex_link_delete(LPCSTR name, char *t, LPCSTR *use)
 BOOL KEXAPI kex_DeleteFileA(LPCSTR name)
 {
     typedef BOOL (WINAPI *T)(LPCSTR); PREVF(T, "DeleteFileA");
-    char t[MAX_PATH]; LPCSTR use; int r = kex_link_delete(name, t, &use);
+    char t[MAX_PATH]; LPCSTR use; int r;
+    if (!kex_tok_check_fixed(6, DELETE)) return FALSE;   /* M5 S1 */
+    r = kex_link_delete(name, t, &use);
     return r >= 0 ? (BOOL)r : p(use);
 }
 /* MoveFile: both names are translated through links; moving a link (or a folder holding links) moves the record. */
@@ -549,6 +557,7 @@ BOOL KEXAPI kex_MoveFileExA(LPCSTR from, LPCSTR to, DWORD fl)
 {
     typedef BOOL (WINAPI *T)(LPCSTR, LPCSTR, DWORD); PREVF(T, "MoveFileExA");
     char t1[MAX_PATH], t2[MAX_PATH]; LPCSTR f, d; BOOL r;
+    if (!kex_tok_check_fixed(6, DELETE | FILE_GENERIC_WRITE)) return FALSE;   /* M5 S1 */
     if (!kex_link_move(from, to, t1, t2, &f, &d)) return p(from, to, fl);
     r = p(f, d, fl);
     if (r && to) { DWORD le = GetLastError(); moved(f, d); SetLastError(le); }

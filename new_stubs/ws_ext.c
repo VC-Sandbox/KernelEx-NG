@@ -627,6 +627,8 @@ int KEXAPI kex_WSAEnumNetworkEvents(SOCKET s, HANDLE ev, LPWSANETWORKEVENTS ne)
  * Without protocol info the call goes through WSASocketA, the path every Win98 program uses. */
 typedef SOCKET (WSAAPI *T_WSOCKA)(int, int, int, LPWSAPROTOCOL_INFOA, GROUP, DWORD);
 static int ws_family_ok(int af) { return af == AF_INET || af == AF_UNSPEC; }
+BOOL kex_tok_check_fixed(int kind, DWORD desired);   /* token_ext.c (M5 S1): network = kind 8 */
+#define TOK_NET_DENIED() (!kex_tok_check_fixed(8, GENERIC_READ | GENERIC_WRITE))
 SOCKET KEXAPI kex_WSASocketW(int af, int type, int proto, LPWSAPROTOCOL_INFOW pi, GROUP g, DWORD fl)
 {
     static T_WSOCKW f; static T_WSOCKA fa; static volatile LONG c; int on, e; SOCKET r; DWORD t0 = GetTickCount();
@@ -634,6 +636,7 @@ SOCKET KEXAPI kex_WSASocketW(int af, int type, int proto, LPWSAPROTOCOL_INFOW pi
     if (!fa) fa = (T_WSOCKA)ws("WSASocketA");
     on = ws_t_enter(&c, "WSASocketW", (DWORD)af, (DWORD)type, (DWORD)proto, fl); t0 = GetTickCount();
     if (!ws_family_ok(af) || (pi && !ws_family_ok(pi->iAddressFamily))) { r = INVALID_SOCKET; e = WSAEAFNOSUPPORT; }
+    else if (TOK_NET_DENIED()) { r = INVALID_SOCKET; e = WSAEACCES; }
     else {
         r = (!pi && fa) ? fa(af, type, proto, NULL, g, fl) : f(af, type, proto, pi, g, fl);
         e = (r == INVALID_SOCKET) ? WS_ERR() : 0;
@@ -649,6 +652,7 @@ SOCKET KEXAPI kex_WSASocketA(int af, int type, int proto, LPWSAPROTOCOL_INFOA pi
     if (!fa) fa = (T_WSOCKA)ws("WSASocketA");
     on = ws_t_enter(&c, "WSASocketA", (DWORD)af, (DWORD)type, (DWORD)proto, fl); t0 = GetTickCount();
     if (!ws_family_ok(af) || (pi && !ws_family_ok(pi->iAddressFamily)) || !fa) { r = INVALID_SOCKET; e = WSAEAFNOSUPPORT; }
+    else if (TOK_NET_DENIED()) { r = INVALID_SOCKET; e = WSAEACCES; }
     else { r = fa(af, type, proto, pi, g, fl); e = (r == INVALID_SOCKET) ? WS_ERR() : 0; }
     ws_t_leave(on, "WSASocketA", (DWORD)r, (DWORD)e, t0, 0);
     if (e) WS_SETERR(e);
@@ -661,6 +665,7 @@ SOCKET KEXAPI kex_ws2_socket(int af, int type, int proto)
     if (!f) f = (T_SOCK)ws("socket");
     on = ws_t_enter(&c, "socket", (DWORD)af, (DWORD)type, (DWORD)proto, 0); t0 = GetTickCount();
     if (!ws_family_ok(af) || !f) { r = INVALID_SOCKET; e = WSAEAFNOSUPPORT; }
+    else if (TOK_NET_DENIED()) { r = INVALID_SOCKET; e = WSAEACCES; }
     else {
         r = f(af, type, proto); e = (r == INVALID_SOCKET) ? WS_ERR() : 0;
         if (r != INVALID_SOCKET && type == SOCK_STREAM) tcp_tune(r);
@@ -669,6 +674,8 @@ SOCKET KEXAPI kex_ws2_socket(int af, int type, int proto)
     if (e) WS_SETERR(e);
     return r;
 }
+/* M5 S1: socket by name (programs that import it by name; Chromium uses the ordinal above) - the same function */
+SOCKET KEXAPI kex_socket(int af, int type, int proto) { return kex_ws2_socket(af, type, proto); }
 
 /* build 129: getsockname on a CONNECTED UDP socket. Chromium finds "the address this machine uses for the internet"
  * by connecting a UDP socket to a public address and asking getsockname (P2P GetDefaultLocalAddress, used by WebRTC

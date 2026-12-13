@@ -253,11 +253,13 @@ static REGSAM clean_sam(ACCESS_MASK a)
 }
 
 /* ---------------------------------------------------------------- keys */
+BOOL kex_tok_check_fixed(int kind, DWORD desired);   /* token_ext.c (M5 S1): registry = kind 7 */
 NTSTATUS KEXAPI kex_NtOpenKeyEx(PHANDLE out, ACCESS_MASK access, KOBJATTR *oa, ULONG options)
 {
     HKEY root, h; char *path; NTSTATUS s; LONG e;
     if (!out) return STATUS_INVALID_PARAMETER;
     *out = NULL;
+    if (!kex_tok_check_fixed(7, access & ~0x300UL)) return (NTSTATUS)0xC0000022L;   /* STATUS_ACCESS_DENIED */
     if ((s = resolve(oa, &root, &path)) != STATUS_SUCCESS) return s;
     e = RegOpenKeyExA(root, path, 0, clean_sam(access), &h);
     if (e == ERROR_SUCCESS) {
@@ -279,6 +281,7 @@ NTSTATUS KEXAPI kex_NtCreateKey(PHANDLE out, ACCESS_MASK access, KOBJATTR *oa, U
     HKEY root, h; char *path; NTSTATUS s; LONG e; DWORD disp = REG_OPENED_EXISTING_KEY;
     if (!out) return STATUS_INVALID_PARAMETER;
     *out = NULL;
+    if (!kex_tok_check_fixed(7, (access & ~0x300UL) | KEY_CREATE_SUB_KEY)) return (NTSTATUS)0xC0000022L;   /* M5 S1 */
     if ((s = resolve(oa, &root, &path)) != STATUS_SUCCESS) return s;
     if (!path[0]) e = RegOpenKeyExA(root, NULL, 0, clean_sam(access), &h);   /* the root itself */
     else {

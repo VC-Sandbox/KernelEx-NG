@@ -1209,6 +1209,7 @@ HANDLE KEXAPI kex_CreateFileA(LPCSTR name, DWORD access, DWORD share, LPSECURITY
                               DWORD disp, DWORD flags, HANDLE templ)
 {
     char pn[NP_NAME];
+    { BOOL kex_tok_file_ok(DWORD, DWORD); if (!kex_tok_file_ok(access, flags)) return INVALID_HANDLE_VALUE; }   /* M5 S1 (token_ext.c) */
     if (pipe_name_a(name, pn) && arena())            /* \\.\pipe\x is always local; \\server\pipe\x goes to Win98 */
         return open_client(pn, access, sa);
     {
@@ -1227,6 +1228,7 @@ HANDLE KEXAPI kex_CreateFileW(LPCWSTR name, DWORD access, DWORD share, LPSECURIT
     char stack[MAX_PATH * 2], *a = stack; int n; HANDLE h; DWORD le; char pn[NP_NAME];
     UINT cp = AreFileApisANSI() ? CP_ACP : CP_OEMCP;
     if (!name) { SetLastError(ERROR_INVALID_PARAMETER); return INVALID_HANDLE_VALUE; }
+    { BOOL kex_tok_file_ok(DWORD, DWORD); if (!kex_tok_file_ok(access, flags)) return INVALID_HANDLE_VALUE; }   /* M5 S1 (token_ext.c) */
     if (pipe_name_w(name, pn) && arena())
         return open_client(pn, access, sa);
     n = WideCharToMultiByte(cp, 0, name, -1, NULL, 0, NULL, NULL);

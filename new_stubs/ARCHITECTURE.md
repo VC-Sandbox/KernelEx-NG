@@ -467,6 +467,37 @@ fmap.cs, d3dnet.cs + d3dp.c (Direct3D 9 from .NET vs a Windows 98 program).
 Results: WPFSTEP 13/14, WPF 4/5 (window with animation/binding, XAML, layout, fonts), XPS 3/4, CORE20 25/25, WCF 6/6.
 Open: WindowsCodecs (WIC) for RenderTargetBitmap/encoders; LocalPrintServer "parameter is incorrect"; WF.
 
+## Chromium sandbox work (M5, branch chrome, not yet in a build) - real tokens and access checks (S1)
+
+Off by default: HKLM\Software\KernelEx\KexNG SandboxEnforce=1 turns it on. With it off nothing below runs.
+- Baseline (probes/sbxprobe.c, 24 escape attempts, each in its own child): on build 188 a child set up like a Chromium
+  renderer (CreateRestrictedToken with the NULL SID as restricting SID, untrusted integrity, CreateProcessAsUser, lockdown
+  job) could do everything a plain child can: the token and job calls said "success" and enforced nothing. Attack 14
+  (DPMI int 31h from flat 32-bit code) stops Windows 98 itself (any program can do it; nothing to do with kexnt).
+- token_ext.c (new): tokens are kernel handles (an unnamed event) whose contents live in a shared table
+  (KXTOKEN_TABLE / KXTOKEN_LOCK): user and group attributes (enabled / deny-only), restricting SIDs, privileges,
+  integrity level, default DACL, primary/impersonation. Process primary tokens (set by CreateProcessAsUser or inherited
+  from a restricted parent - the child starts suspended until it is registered), thread impersonation tokens
+  (SetThreadToken also on another process's thread, ImpersonateLoggedOnUser, ImpersonateSelf, RevertToSelf,
+  NtSetInformationThread class 5). NT's access check from the documentation: generic mapping, owner rights (OWNER
+  RIGHTS ACE), ordered allow/deny ACEs with deny-only SIDs, second pass over restricting SIDs (write rights only for
+  WRITE_RESTRICTED), mandatory label (default medium, no-write-up), MAXIMUM_ALLOWED, AccessCheck's 1309/1798 rules.
+- What is checked, only in a process whose primary or impersonation token is not the full default token: OpenProcess
+  (target = its token's default DACL + integrity label), named events/mutexes/semaphores/sections (the creator's
+  descriptor or default DACL; Create* of an existing name = an open), CreateFile/DeleteFile/MoveFileEx/
+  CreateDirectory/FindFirstFileEx/GetFileAttributesEx, registry opens/creates/deletes (Win32 and Nt*), sockets
+  (socket by ordinal and by name, WSASocket), CreateProcess (execute access on the image). Files and keys have no ACLs on
+  Windows 98: one fixed descriptor (SYSTEM, Administrators, Users full access, medium label) - the one 98 user's real
+  rights, so a full token is unaffected and restricted / low tokens are refused as on NT.
+- New routed exports: OpenProcessToken, DuplicateToken(Ex), CreateRestrictedToken, CheckTokenMembership, AccessCheck,
+  AdjustTokenPrivileges, Create/Open Event/Mutex/Semaphore A/W, RegOpenKey(Ex)/RegCreateKey(Ex)/RegDeleteKey A/W,
+  socket (by name). With SandboxEnforce=0 each hands the call to the implementation the program had before.
+- Not an isolation boundary yet: the table is shared memory every process can write, and the 98 kernel paths below
+  kexnt (VxD calls, int 21h, shared arena) are not covered; that is M5 S3/S4 (KXSBX.VXD).
+- Results (VM 98d): probes/tokcheck.c 47/47 test vectors (enforce off: the old placeholder answers, 23/46);
+  sbxprobe restricted child 11 refused (files, registry, OpenProcess/Read/WriteProcessMemory, CreateProcess,
+  named event, VWIN32 device, sockets), plain child unchanged.
+
 ## Build 188 - Chromium's COM apartment check answered by kexnt (component updater)
 
 - base::win::GetComApartmentTypeForThread (base/win/com_init_util.cc) reads NT's TEB->ReservedForOle itself

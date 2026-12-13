@@ -45,16 +45,18 @@ static const char *ns_nameA(LPCSTR s, char *a, int cb)
     w[MAX_PATH - 1] = 0;
     return ns_name(w, a, cb);
 }
+/* M5 S1: an existing named object is opened with the access asked for; a new one keeps its descriptor (token_ext.c) */
+HANDLE kex_tok_after_create(HANDLE h, int kind, LPSECURITY_ATTRIBUTES sa, BOOL named, DWORD access);
 HANDLE KEXAPI kex_CreateMutexExW(LPSECURITY_ATTRIBUTES sa, LPCWSTR name, DWORD flags, DWORD access)
-{ char n[MAX_PATH]; (void)access; return CreateMutexA(sa, (flags & 1) != 0, ns_name(name, n, sizeof(n))); }
+{ char n[MAX_PATH]; return kex_tok_after_create(CreateMutexA(sa, (flags & 1) != 0, ns_name(name, n, sizeof(n))), 2, sa, name && *name, access); }
 HANDLE KEXAPI kex_CreateMutexExA(LPSECURITY_ATTRIBUTES sa, LPCSTR name, DWORD flags, DWORD access)
-{ char n[MAX_PATH]; (void)access; return CreateMutexA(sa, (flags & 1) != 0, ns_nameA(name, n, sizeof(n))); }
+{ char n[MAX_PATH]; return kex_tok_after_create(CreateMutexA(sa, (flags & 1) != 0, ns_nameA(name, n, sizeof(n))), 2, sa, name && *name, access); }
 HANDLE KEXAPI kex_CreateSemaphoreExW(LPSECURITY_ATTRIBUTES sa, LONG init, LONG max, LPCWSTR name, DWORD flags, DWORD access)
-{ char n[MAX_PATH]; (void)flags; (void)access; return CreateSemaphoreA(sa, init, max, ns_name(name, n, sizeof(n))); }
+{ char n[MAX_PATH]; (void)flags; return kex_tok_after_create(CreateSemaphoreA(sa, init, max, ns_name(name, n, sizeof(n))), 3, sa, name && *name, access); }
 HANDLE KEXAPI kex_CreateEventExW(LPSECURITY_ATTRIBUTES sa, LPCWSTR name, DWORD flags, DWORD access)
-{ char n[MAX_PATH]; (void)access; return CreateEventA(sa, (flags & 1) != 0, (flags & 2) != 0, ns_name(name, n, sizeof(n))); }
+{ char n[MAX_PATH]; return kex_tok_after_create(CreateEventA(sa, (flags & 1) != 0, (flags & 2) != 0, ns_name(name, n, sizeof(n))), 1, sa, name && *name, access); }
 HANDLE KEXAPI kex_CreateEventExA(LPSECURITY_ATTRIBUTES sa, LPCSTR name, DWORD flags, DWORD access)
-{ char n[MAX_PATH]; (void)access; return CreateEventA(sa, (flags & 1) != 0, (flags & 2) != 0, ns_nameA(name, n, sizeof(n))); }
+{ char n[MAX_PATH]; return kex_tok_after_create(CreateEventA(sa, (flags & 1) != 0, (flags & 2) != 0, ns_nameA(name, n, sizeof(n))), 1, sa, name && *name, access); }
 
 /* ---------------------------------------------------------------- thread-pool timers */
 typedef VOID (CALLBACK *T_TIMERCB)(PVOID inst, PVOID ctx, PVOID timer);

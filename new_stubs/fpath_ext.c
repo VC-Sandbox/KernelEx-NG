@@ -103,11 +103,14 @@ static void note_move(const char *api, LPCWSTR from, LPCWSTR to, BOOL ok, DWORD 
     lstrcatA(t, "  "); lstrcatA(t, a); lstrcatA(t, " -> "); lstrcatA(t, b);
     kex_crashlog_text(t);
 }
+/* M5 S1: token checks (token_ext.c) */
+BOOL kex_tok_check_fixed(int kind, DWORD desired);
 BOOL KEXAPI kex_MoveFileExW(LPCWSTR from, LPCWSTR to, DWORD flags)
 {
     typedef BOOL (WINAPI *T)(LPCWSTR, LPCWSTR, DWORD); static T p; BOOL r; DWORD le;
     if (!p) p = (T)(void *)kex_prev_impl("KERNEL32.DLL", "MoveFileExW");
     if (!p) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
+    if (!kex_tok_check_fixed(6, DELETE | FILE_GENERIC_WRITE)) return FALSE;   /* M5 S1 */
     {   /* build 149: junctions / symbolic links (link_ext.c) */
         int kex_link_any(void); BOOL KEXAPI kex_MoveFileExA(LPCSTR, LPCSTR, DWORD); char fa[MAX_PATH], ta[MAX_PATH];
         if (kex_link_any() && from) { w2a(from, fa, MAX_PATH); if (to) w2a(to, ta, MAX_PATH); return kex_MoveFileExA(fa, to ? ta : NULL, flags); } }
@@ -138,6 +141,7 @@ BOOL KEXAPI kex_DeleteFileW(LPCWSTR name)
     typedef BOOL (WINAPI *T)(LPCWSTR); static T p; BOOL r; DWORD le;
     if (!p) p = (T)(void *)kex_prev_impl("KERNEL32.DLL", "DeleteFileW");
     if (!p) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
+    if (!kex_tok_check_fixed(6, DELETE)) return FALSE;   /* M5 S1 */
     {   /* build 149: junctions / symbolic links (link_ext.c) */
         int kex_link_any(void); int kex_link_delete(LPCSTR name, char *t, LPCSTR *use); char na[MAX_PATH], t[MAX_PATH]; LPCSTR use; int lr;
         if (kex_link_any() && name) {
@@ -157,6 +161,7 @@ BOOL KEXAPI kex_CreateDirectoryW(LPCWSTR name, LPSECURITY_ATTRIBUTES sa)
     typedef BOOL (WINAPI *T)(LPCWSTR, LPSECURITY_ATTRIBUTES); static T p; BOOL r; DWORD le;
     if (!p) p = (T)(void *)kex_prev_impl("KERNEL32.DLL", "CreateDirectoryW");
     if (!p) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
+    if (!kex_tok_check_fixed(6, FILE_GENERIC_WRITE)) return FALSE;   /* M5 S1 */
     {   BOOL kex_link_create_dir_w(LPCWSTR name, LPSECURITY_ATTRIBUTES sa, BOOL *done); BOOL done;   /* build 149: link_ext.c */
         r = kex_link_create_dir_w(name, sa, &done); if (done) return r; }
     r = p(name, sa); le = GetLastError();

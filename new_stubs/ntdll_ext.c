@@ -203,6 +203,9 @@ NTSTATUS KEXAPI kex_NtSetInformationThread(HANDLE h, ULONG cls, PVOID info, ULON
         return (*(ULONG_PTR *)info & 1) ? STATUS_SUCCESS : STATUS_INVALID_PARAMETER;
     case 5: /* ThreadImpersonationToken: only "revert" (NULL) is meaningful without tokens */
         if (len != sizeof(HANDLE) || !info) return STATUS_INFO_LENGTH_MISMATCH;
+        {   int kex_tok_on(void); BOOL kex_tok_set_thread(HANDLE, HANDLE);   /* M5 S1: real impersonation (token_ext.c) */
+            if (kex_tok_on()) return kex_tok_set_thread(h == GetCurrentThread() ? NULL : h, *(HANDLE *)info) ? STATUS_SUCCESS
+                                   : (GetLastError() == ERROR_BAD_TOKEN_TYPE ? (NTSTATUS)0xC00000A8L : STATUS_INVALID_HANDLE_K); }
         return *(HANDLE *)info == NULL ? STATUS_SUCCESS : STATUS_NOT_SUPPORTED;
     case 13: case 14: case 22: case 33: case 38: /* ideal CPU, prio boost, page/IO prio, name */
         return STATUS_SUCCESS;

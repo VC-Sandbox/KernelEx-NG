@@ -41,7 +41,12 @@ BOOL KEXAPI kex_AddAccessAllowedAceEx(PACL acl, DWORD rev, DWORD aceflags, DWORD
 BOOL KEXAPI kex_AddAccessDeniedAceEx(PACL acl, DWORD rev, DWORD aceflags, DWORD mask, PSID sid)
 { return add_ace(1 /* ACCESS_DENIED_ACE_TYPE */, acl, rev, aceflags, mask, sid); }
 
-BOOL KEXAPI kex_IsTokenRestricted(HANDLE token) { (void)token; SetLastError(ERROR_SUCCESS); return FALSE; }
+BOOL KEXAPI kex_IsTokenRestricted(HANDLE token)
+{
+    int kex_tok_on(void); int kex_tok_is(HANDLE); BOOL kex_tok_is_restricted(HANDLE);   /* M5 S1 (token_ext.c) */
+    if (kex_tok_on() && kex_tok_is(token)) return kex_tok_is_restricted(token);
+    SetLastError(ERROR_SUCCESS); return FALSE;
+}
 
 typedef struct { DWORD size, nls, defined, effective; GUID custom; } K_NLSVERSIONINFOEX;
 BOOL KEXAPI kex_GetNLSVersionEx(DWORD function, LPCWSTR locale, K_NLSVERSIONINFOEX *info)

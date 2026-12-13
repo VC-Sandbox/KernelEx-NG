@@ -207,6 +207,7 @@ static void note_child_w(LPCWSTR app, LPCWSTR cmd, LPPROCESS_INFORMATION pi)
 
 BOOL kex_std_pipes(BOOL inherit, DWORD flags_si, HANDLE in, HANDLE out, HANDLE err);   /* pipe_ext.c (build 183) */
 void kex_std_pass(HANDLE proc, DWORD pid, HANDLE in, HANDLE out, HANDLE err);
+int kex_tok_on(void); int kex_tok_spawn_begin(void); void kex_tok_spawn_end(BOOL ok, DWORD child_pid); BOOL kex_tok_spawn_as(HANDLE tok);   /* token_ext.c (M5 S1) */
 BOOL KEXAPI kex_CreateProcessW(LPCWSTR app, LPWSTR cmd, LPSECURITY_ATTRIBUTES pa, LPSECURITY_ATTRIBUTES ta,
                                BOOL inherit, DWORD flags, LPVOID env, LPCWSTR dir, LPSTARTUPINFOW si,
                                LPPROCESS_INFORMATION pi)
@@ -256,9 +257,17 @@ BOOL KEXAPI kex_CreateProcessW(LPCWSTR app, LPWSTR cmd, LPSECURITY_ATTRIBUTES pa
         }
     }
     stdp = kex_std_pipes(inherit, s.dwFlags, s.hStdInput, s.hStdOutput, s.hStdError);   /* build 183 */
-    r = cp(app, cmd, pa, ta, inherit, stdp ? flags | CREATE_SUSPENDED : flags, env, dir, &s, pi);
-    e = GetLastError();
-    if (r && stdp) { kex_std_pass(pi->hProcess, pi->dwProcessId, s.hStdInput, s.hStdOutput, s.hStdError); if (!(flags & CREATE_SUSPENDED)) ResumeThread(pi->hThread); }
+    {   /* M5 S1 (token_ext.c): the image needs execute access; a child with a token starts suspended until it is registered */
+        int tk = kex_tok_spawn_begin();
+        if (tk < 0) { r = FALSE; e = ERROR_ACCESS_DENIED; }
+        else {
+            r = cp(app, cmd, pa, ta, inherit, (stdp || tk) ? flags | CREATE_SUSPENDED : flags, env, dir, &s, pi);
+            e = GetLastError();
+            if (tk) kex_tok_spawn_end(r, r ? pi->dwProcessId : 0);
+            if (r && stdp) kex_std_pass(pi->hProcess, pi->dwProcessId, s.hStdInput, s.hStdOutput, s.hStdError);
+            if (r && (stdp || tk) && !(flags & CREATE_SUSPENDED)) ResumeThread(pi->hThread);
+        }
+    }
     if (narrowed) {
         static LONG k;
         restore_inherit(hidden);
@@ -300,7 +309,7 @@ BOOL KEXAPI kex_CreateProcessAsUserW(HANDLE tok, LPCWSTR app, LPWSTR cmd, LPSECU
                                      BOOL inherit, DWORD flags, LPVOID env, LPCWSTR dir, LPSTARTUPINFOW si,
                                      LPPROCESS_INFORMATION pi)
 {
-    (void)tok;
+    if (kex_tok_on() && tok) kex_tok_spawn_as(tok);   /* M5 S1: the child's primary token (token_ext.c) */
     return kex_CreateProcessW(app, cmd, pa, ta, inherit, flags, env, dir, si, pi);
 }
 BOOL KEXAPI kex_CreateProcessAsUserA(HANDLE tok, LPCSTR app, LPSTR cmd, LPSECURITY_ATTRIBUTES pa, LPSECURITY_ATTRIBUTES ta,
@@ -332,9 +341,15 @@ BOOL KEXAPI kex_CreateProcessA(LPCSTR app, LPSTR cmd, LPSECURITY_ATTRIBUTES pa, 
         char *kex_link_proc_a(LPCSTR, LPCSTR, LPCSTR, char *, char *, LPCSTR *, LPCSTR *); char *lc;
         if ((lc = kex_link_proc_a(app, cmd, dir, lk_ab, lk_db, &app, &dir)) != NULL) { if (mcmd) HeapFree(GetProcessHeap(), 0, mcmd); cmd = mcmd = lc; } }
     {   BOOL stdp = kex_std_pipes(inherit, s.dwFlags, s.hStdInput, s.hStdOutput, s.hStdError);   /* build 183 */
-        r = cp(app, cmd, pa, ta, inherit, stdp ? flags | CREATE_SUSPENDED : flags, env, dir, &s, pi);
-        e = GetLastError();
-        if (r && stdp) { kex_std_pass(pi->hProcess, pi->dwProcessId, s.hStdInput, s.hStdOutput, s.hStdError); if (!(flags & CREATE_SUSPENDED)) ResumeThread(pi->hThread); } }
+        int tk = kex_tok_spawn_begin();                                                         /* M5 S1 (token_ext.c) */
+        if (tk < 0) { r = FALSE; e = ERROR_ACCESS_DENIED; }
+        else {
+            r = cp(app, cmd, pa, ta, inherit, (stdp || tk) ? flags | CREATE_SUSPENDED : flags, env, dir, &s, pi);
+            e = GetLastError();
+            if (tk) kex_tok_spawn_end(r, r ? pi->dwProcessId : 0);
+            if (r && stdp) kex_std_pass(pi->hProcess, pi->dwProcessId, s.hStdInput, s.hStdOutput, s.hStdError);
+            if (r && (stdp || tk) && !(flags & CREATE_SUSPENDED)) ResumeThread(pi->hThread);
+        } }
     if (r && pi) { DWORD kex_pid_nt(DWORD); char x[MAX_PATH]; exe_of(app, cmd, x, sizeof(x)); kex_fpeb_note_child(pi->dwProcessId, pi->hProcess, x); pi->dwProcessId = kex_pid_nt(pi->dwProcessId); }   /* build 131 */
     if (aenv) HeapFree(GetProcessHeap(), 0, aenv);
     if (mcmd) HeapFree(GetProcessHeap(), 0, mcmd);
@@ -370,6 +385,6 @@ BOOL KEXAPI kex_CreateProcessAsUserA(HANDLE tok, LPCSTR app, LPSTR cmd, LPSECURI
                                      BOOL inherit, DWORD flags, LPVOID env, LPCSTR dir, LPSTARTUPINFOA si,
                                      LPPROCESS_INFORMATION pi)
 {
-    (void)tok;                                       /* build 131: see kex_CreateProcessAsUserW */
+    if (kex_tok_on() && tok) kex_tok_spawn_as(tok);  /* M5 S1; build 131: see kex_CreateProcessAsUserW */
     return kex_CreateProcessA(app, cmd, pa, ta, inherit, flags, env, dir, si, pi);
 }

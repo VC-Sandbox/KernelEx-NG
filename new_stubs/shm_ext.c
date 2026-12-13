@@ -111,8 +111,12 @@ static LPCSTR ro_share_name(HANDLE file, DWORD protect, DWORD size_hi, DWORD siz
     return buf;
 }
 
+static HANDLE create_mapping_a(HANDLE file, LPSECURITY_ATTRIBUTES sa, DWORD protect, DWORD size_hi, DWORD size_lo, LPCSTR name);
+HANDLE kex_tok_after_create(HANDLE h, int kind, LPSECURITY_ATTRIBUTES sa, BOOL named, DWORD access);   /* token_ext.c (M5 S1) */
 HANDLE KEXAPI kex_CreateFileMappingA(HANDLE file, LPSECURITY_ATTRIBUTES sa, DWORD protect,
                                      DWORD size_hi, DWORD size_lo, LPCSTR name)
+{ return kex_tok_after_create(create_mapping_a(file, sa, protect, size_hi, size_lo, name), 4, sa, name && *name, SECTION_ALL_ACCESS); }
+static HANDLE create_mapping_a(HANDLE file, LPSECURITY_ATTRIBUTES sa, DWORD protect, DWORD size_hi, DWORD size_lo, LPCSTR name)
 {
     SECURITY_ATTRIBUTES s98, *ps = NULL; HANDLE h; DWORD e; char shared[64]; LPCSTR use = strip_ns(name);
     if (sa) { s98.nLength = sizeof(s98); s98.lpSecurityDescriptor = NULL; s98.bInheritHandle = sa->bInheritHandle; ps = &s98; }
@@ -300,9 +304,11 @@ static BOOL is_self_process(HANDLE p)
     return p == GetCurrentProcess() || p == (HANDLE)(LONG_PTR)-1;
 }
 
+HANDLE kex_tok_after_open(HANDLE h, int kind, DWORD access);   /* token_ext.c (M5 S1) */
+HANDLE kex_tok_after_create(HANDLE h, int kind, LPSECURITY_ATTRIBUTES sa, BOOL named, DWORD access);
 HANDLE KEXAPI kex_OpenFileMappingA(DWORD access, BOOL inherit, LPCSTR name)
 {
-    HANDLE h = OpenFileMappingA(access, inherit, strip_ns(name));
+    HANDLE h = kex_tok_after_open(OpenFileMappingA(access, inherit, strip_ns(name)), 4, access);
     if (h) sech_set(h, section_rights(access));
     return h;
 }

@@ -84,6 +84,7 @@ BOOL KEXAPI kex_CloseHandle(HANDLE h)
      * (ERROR_INVALID_HANDLE, as NT); kexnt's tables use 0 for empty slots, so the bookkeeping below must not see it
      * (kex_dir_close took every empty slot for a pending ReadDirectoryChangesW and dereferenced NULL: page fault) */
     if (!h) return CloseHandle(h);
+    { void kex_tok_close(HANDLE h); kex_tok_close(h); }   /* token_ext.c (M5 S1): token objects, named-object descriptors */
     { void kex_fview_close(HANDLE h); kex_fview_close(h); }   /* fview_ext.c: writable-file flag, private file views */
     { void kex_lockfile_close(HANDLE h); kex_lockfile_close(h); }   /* lockfile_ext.c: its shared-lock bytes */
     kex_section_forget(h);                              /* shm_ext.c: forget a section handle's access */
