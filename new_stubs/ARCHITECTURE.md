@@ -467,6 +467,36 @@ fmap.cs, d3dnet.cs + d3dp.c (Direct3D 9 from .NET vs a Windows 98 program).
 Results: WPFSTEP 13/14, WPF 4/5 (window with animation/binding, XAML, layout, fonts), XPS 3/4, CORE20 25/25, WCF 6/6.
 Open: WindowsCodecs (WIC) for RenderTargetBitmap/encoders; LocalPrintServer "parameter is incorrect"; WF.
 
+## Build 190 - Office 2007: Outlook, OneNote, Setup product key; NT 5 COM proxies
+
+Found with the new diagnostics: KexNG\FileTrace (+FileTraceExe) logs every routed file call to KEXFT_<program>.LOG
+(ftrace_ext.c: the real implementations are kex_<api>_0, the exported kex_<api> adds the log line); KEXDUMP (hang_ext.c)
+with KexNG\HangStackMax, each EBP frame's arguments and, for a wait, its handles' Windows 98 object types; QEMU gdbstub
+step-over traces of the failing function.
+- GetOverlappedResult on a disk file: Windows 98 refuses the handle (error 6) although kexnt completed the emulated
+  overlapped read/write and filled the OVERLAPPED; answered from the OVERLAPPED (pipe_ext.c). Outlook's MSPST32 took
+  the failed check as a failed header write and deleted every new .pst. Directory handles too (ReadDirectoryChangesW
+  is kexnt's); CancelIo on a directory handle completes its pending watches as cancelled.
+- CreatePrivateObjectSecurity / DestroyPrivateObjectSecurity (98 stubs, 120): self-relative descriptor from the creator
+  or kexnt's token (secsid_ext.c). Outlook's connection manager - "Cannot open the Outlook window".
+- AccessCheck sets GrantedAccess (base KernelEx left it 0): everything asked is granted, generic rights mapped.
+- NdrDllGetClassObject (ndr5_ext.c): COM proxy/stub DLLs built by MIDL 6 (/Oicf, stub version 0x50002 - OLMAPI32, MSO)
+  get translated copies of their ProxyFileInfo, proxy and stub vtables (procedures translated as for plain RPC). Windows
+  98's RPCRT4 runs stubless proxies internally (ObjectStublessClientN -> NdrClientCall2 inside RPCRT4), where the old
+  engine misread the procedures and returned a wrong stack size; Outlook crashed at a "push ebx" with ESP above EBP.
+- MsiIsProductElevatedA/W (MSI ordinals 214/215, 9x stubs): answered from MsiQueryProductState. GetUserNameExA/W:
+  NameSamCompatible as on a non-domain XP. LookupAccountNameA/W: the logged-on user and Everyone. Office's Setup
+  Controller ("Enter a Product Key") needs all three.
+- CreateFileA/W set the last error on success (0 / ERROR_ALREADY_EXISTS) and kexnt's GetFileType keeps it: OneNote's
+  My Documents write test reads GetLastError after a successful CreateFile + GetFileType.
+- CryptAcquireContext: "Microsoft Strong Cryptographic Provider" -> the Enhanced provider (both are rsaenh.dll on NT).
+- Environment, not KernelEx: Outlook's account settings need Outlook Express's account manager (MSOEACCT.DLL) and
+  InfoPath IE 6 - install IE 6 SP1 with Outlook Express. Office without an accepted key enters reduced functionality
+  mode after its trial starts (New/Save/Options disabled) - licensing, not a bug.
+Open: OneNote's main thread waits at close for an event no thread signals (its notebook-folder watcher stays in its
+wait); InfoPath spins in CDLMSO.DLL's PeekMessage loop on its start screen; Outlook can draw a mail-server error with
+a junk string pointer (DrawTextW at OUTLOOK+27d06f); Groove shows no window.
+
 ## Build 189 - Microsoft Office 2007 installs and runs; Wine's GDI+; NT 5 RPC stubs
 
 Office 2007 Enterprise (setup.exe with a KernelEx rule WINXPSP3) installs, and Word, Excel, PowerPoint, Access and

@@ -57,6 +57,15 @@ Explorer crash diagnosis (EXPLDBG) - independent of KernelEx-NG
   c) The log is appended after each crash. Run EXPLDBG.BAT again after each Windows start.
 
 Build history (most recent first)
+  Build 190 (2026-12-14): more of Microsoft Office 2007. Outlook creates its mail file (.pst), opens its main window
+    and runs Send/Receive; Office's own Setup can now take a product key ("Enter your Product Key", the Activation
+    Wizard opens); OneNote finds its documents folder and opens its main window. Fixes for programs in general: waiting
+    for the result of a disk write, security descriptors and access checks, user and account names, a newer Windows
+    Installer function, COM calls between threads made with newer Microsoft compilers, the last error after creating a
+    file. Outlook and InfoPath need Internet Explorer 6 (with Outlook Express) installed, as on Windows XP. Not finished:
+    OneNote does not close (end it with Ctrl+Alt+Del), InfoPath freezes on its start screen, Groove shows no window,
+    Outlook can crash while it shows a mail-server error. An Office copy without an accepted product key runs in
+    reduced functionality mode (no new documents) once its trial starts are used up, as on Windows XP.
   Build 189 (2026-12-13): Microsoft Office 2007. The setup installs, and Word, Excel, PowerPoint, Access and Publisher
     start and close normally. Windows Explorer no longer crashes at every start after Office 2007 is installed (Groove's
     icon add-on). The "requires a newer version of Windows" message at the first start of an Office program is gone.
