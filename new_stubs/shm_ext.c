@@ -111,7 +111,7 @@ static LPCSTR ro_share_name(HANDLE file, DWORD protect, DWORD size_hi, DWORD siz
     return buf;
 }
 
-HANDLE KEXAPI kex_CreateFileMappingA(HANDLE file, LPSECURITY_ATTRIBUTES sa, DWORD protect,
+HANDLE KEXAPI kex_CreateFileMappingA_0(HANDLE file, LPSECURITY_ATTRIBUTES sa, DWORD protect,
                                      DWORD size_hi, DWORD size_lo, LPCSTR name)
 {
     SECURITY_ATTRIBUTES s98, *ps = NULL; HANDLE h; DWORD e; char shared[64]; LPCSTR use = strip_ns(name);
@@ -169,7 +169,7 @@ HANDLE KEXAPI kex_CreateFileMappingA(HANDLE file, LPSECURITY_ATTRIBUTES sa, DWOR
     return h;
 }
 
-HANDLE KEXAPI kex_CreateFileMappingW(HANDLE file, LPSECURITY_ATTRIBUTES sa, DWORD protect,
+HANDLE KEXAPI kex_CreateFileMappingW_0(HANDLE file, LPSECURITY_ATTRIBUTES sa, DWORD protect,
                                      DWORD size_hi, DWORD size_lo, LPCWSTR name)
 {
     char buf[MAX_PATH * 2], *a = NULL;
@@ -179,7 +179,7 @@ HANDLE KEXAPI kex_CreateFileMappingW(HANDLE file, LPSECURITY_ATTRIBUTES sa, DWOR
         }
         a = buf;
     }
-    return kex_CreateFileMappingA(file, sa, protect, size_hi, size_lo, a);
+    return kex_CreateFileMappingA_0(file, sa, protect, size_hi, size_lo, a);
 }
 
 /* ---------------------------------------------------------------- section handle access (2026-11-02)
@@ -742,7 +742,7 @@ BOOL kex_alias_query(LPCVOID a, PMEMORY_BASIC_INFORMATION m)
     return r;
 }
 
-LPVOID KEXAPI kex_MapViewOfFileEx(HANDLE h, DWORD access, DWORD hi, DWORD lo, SIZE_T n, LPVOID base)
+LPVOID KEXAPI kex_MapViewOfFileEx_0(HANDLE h, DWORD access, DWORD hi, DWORD lo, SIZE_T n, LPVOID base)
 {
     typedef LPVOID (WINAPI *T_MVX)(HANDLE, DWORD, DWORD, DWORD, SIZE_T, LPVOID);
     static T_MVX f;
@@ -797,9 +797,9 @@ LPVOID KEXAPI kex_MapViewOfFileEx(HANDLE h, DWORD access, DWORD hi, DWORD lo, SI
     }
     return r;
 }
-LPVOID KEXAPI kex_MapViewOfFile(HANDLE h, DWORD access, DWORD hi, DWORD lo, SIZE_T n)
+LPVOID KEXAPI kex_MapViewOfFile_0(HANDLE h, DWORD access, DWORD hi, DWORD lo, SIZE_T n)
 {
-    return kex_MapViewOfFileEx(h, access, hi, lo, n, NULL);
+    return kex_MapViewOfFileEx_0(h, access, hi, lo, n, NULL);
 }
 
 /* ---------------------------------------------------------------- build 37: report helpers for crashlog_ext.c */

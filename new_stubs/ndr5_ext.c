@@ -431,6 +431,121 @@ void KEXAPI kex_NdrServerCall2(void *msg)
     *pif = orig;
 }
 
+
+/* ======================================================================== COM proxies and stubs (build 190)
+ * Office 2007's OLMAPI32 (and MSO) build their COM proxy/stub DLL parts with MIDL 6.00.0361 /Oicf (stub version
+ * 0x50002). A COM call across threads goes through RPCRT4's stubless proxy thunks (ObjectStublessClientN) and the
+ * stub's NdrStubCall2 - inside RPCRT4, never through the NdrClientCall2 / NdrServerCall2 imports above - and
+ * Windows 98's engine cannot read those procedures. Measured with Outlook 2007 and a POP3 account: OLMAPI32's
+ * thunk for method 6 of a proxy came back with a wrong stack size in ECX (the thunk adds it to ESP and jumps to
+ * the return address in EDX), so Outlook crashed at a plain "push ebx" with ESP above EBP (0x02a763b7) - every
+ * start, same place. The proxy file's tables reach RPCRT4 through one call, NdrDllGetClassObject(..., ProxyFileList,
+ * ...), made from the DLL's DllGetClassObject. kexnt hands the system a translated copy of that list: for every
+ * interface whose stub is newer than 0x20000 a new proxy vtable (header -> translated MIDL_STUBLESS_PROXY_INFO) and a
+ * new stub vtable (header -> translated MIDL_SERVER_INFO), the procedures translated exactly as for plain RPC above.
+ * An interface with a procedure that cannot be translated is passed on unchanged (noted). The DLL's own tables are
+ * not touched. Layouts (x86): ProxyFileInfo 0x28 (+0 proxy list, +4 stub list, +0x14 TableSize); CInterfaceProxyVtbl
+ * = {MIDL_STUBLESS_PROXY_INFO *, IID *} + methods; CInterfaceStubVtbl = {IID *, MIDL_SERVER_INFO *, method count,
+ * dispatch table} + 10 IRpcStubBuffer methods. */
+typedef struct { const void *stub, *procs, *offs; unsigned n; const NSTUB *s; u8 *nprocs; unsigned short *noffs; } NDR_OI;
+static NDR_OI g_ndr_oi[256];
+static int g_ndr_noi;
+
+static const NDR_OI *ndr_xlate_oif(const void *stub, const u8 *procs, const unsigned short *offs, unsigned n)   /* under g_ndr_lock */
+{
+    NDR_OI *o; unsigned k, corr = 0, hdr, ext, total = 0, pos = 0;
+    int i;
+    for (i = 0; i < g_ndr_noi; i++)
+        if (g_ndr_oi[i].stub == stub && g_ndr_oi[i].procs == procs && g_ndr_oi[i].offs == offs && g_ndr_oi[i].n == n)
+            return g_ndr_oi[i].nprocs ? &g_ndr_oi[i] : NULL;
+    if (g_ndr_noi >= 256) return NULL;
+    o = &g_ndr_oi[g_ndr_noi++];
+    o->stub = stub; o->procs = procs; o->offs = offs; o->n = n;
+    if (!procs || !offs || n < 3 || n > 1024) return NULL;
+    for (k = 3; k < n && !corr; k++) if (offs[k] != 0xffff) corr = ndr_proc_corr(procs + offs[k], &hdr, &ext);
+    if (!corr || !(o->s = ndr_stub(stub, corr))) return NULL;
+    for (k = 3; k < n; k++) {
+        unsigned m;
+        if (offs[k] == 0xffff) continue;
+        if (ndr_proc_corr(procs + offs[k], &hdr, &ext) != corr || !(m = ndr_xlate_proc(o->s, procs + offs[k], NULL))) return NULL;
+        total += m;
+    }
+    if (!(o->noffs = (unsigned short *)ndr_alloc(n * 2 + total + 4))) return NULL;
+    o->nprocs = (u8 *)(o->noffs + n);
+    for (k = 0; k < n; k++) {
+        if (k < 3 || offs[k] == 0xffff) { o->noffs[k] = k < 3 ? 0 : 0xffff; continue; }
+        o->noffs[k] = (unsigned short)pos;
+        pos += ndr_xlate_proc(o->s, procs + offs[k], o->nprocs + pos);
+    }
+    return o;
+}
+
+typedef struct { const void *orig; void *copy; } NDR_PF;
+static NDR_PF g_ndr_pf[32];
+static int g_ndr_npf;
+
+static void *ndr_xlate_pfi(const u8 *pfi)   /* one ProxyFileInfo; NULL = nothing to change */
+{
+    const u8 *const *pl = *(const u8 *const *const *)pfi, *const *sl = *(const u8 *const *const *)(pfi + 4);
+    unsigned n = *(const unsigned short *)(pfi + 0x14), i, changed = 0;
+    u8 *npfi; const u8 **npl, **nsl;
+    if (!pl || !sl || !n || n > 512) return NULL;
+    if (!(npfi = (u8 *)ndr_alloc(0x28 + (n + 1) * 8))) return NULL;
+    memcpy(npfi, pfi, 0x28);
+    npl = (const u8 **)(npfi + 0x28); nsl = npl + n + 1;
+    *(const u8 ***)npfi = npl; *(const u8 ***)(npfi + 4) = nsl;
+    for (i = 0; i < n; i++) {
+        const u8 *pv = pl[i], *sv = sl[i], *pi, *si, *stub; const NDR_OI *o; unsigned cnt; u8 *np, *ns, *npi, *nsi;
+        npl[i] = pv; nsl[i] = sv;
+        if (!pv || !sv) continue;
+        pi = *(const u8 *const *)pv; si = *(const u8 *const *)(sv + 4); cnt = *(const DWORD *)(sv + 8);
+        if (!pi || !(stub = *(const u8 *const *)pi) || *(const DWORD *)(stub + 0x28) <= NDR_OLD_VERSION) continue;
+        if (!(o = ndr_xlate_oif(stub, *(const u8 *const *)(pi + 4), *(const unsigned short *const *)(pi + 8), cnt))) { ndr_note("COM interface", pv); continue; }
+        if (!(np = (u8 *)ndr_alloc(8 + cnt * 4 + 24 + 56 + 0x20))) continue;
+        npi = np + 8 + cnt * 4; ns = npi + 24; nsi = ns + 56;
+        memcpy(np, pv, 8 + cnt * 4);                  /* header + methods (RPCRT4 fills the -1 stubless slots) */
+        *(u8 **)np = npi;
+        *(const void **)npi = o->s->desc; *(const u8 **)(npi + 4) = o->nprocs; *(unsigned short **)(npi + 8) = o->noffs;
+        memcpy(ns, sv, 56);
+        if (si) {
+            memcpy(nsi, si, 0x20);
+            *(const void **)nsi = o->s->desc; *(const u8 **)(nsi + 8) = o->nprocs; *(unsigned short **)(nsi + 12) = o->noffs;
+            memset(nsi + 0x14, 0, 0x0c);              /* NT 5 transfer syntax fields: NT 4 has none */
+            *(u8 **)(ns + 4) = nsi;
+        }
+        npl[i] = np; nsl[i] = ns; changed++;
+    }
+    if (!changed) { ndr_free(npfi); return NULL; }
+    return npfi;
+}
+
+static const void *const *ndr_xlate_pflist(const void *const *list)
+{
+    int i, k, n; const void **nl;
+    if (!list) return list;
+    kex_spin_acquire(&g_ndr_lock);
+    for (i = 0; i < g_ndr_npf; i++) if (g_ndr_pf[i].orig == list) break;
+    if (i == g_ndr_npf && g_ndr_npf < 32) {
+        int changed = 0;
+        for (n = 0; list[n] && n < 64; n++) ;
+        nl = (const void **)ndr_alloc((n + 1) * sizeof(void *));
+        if (nl) for (k = 0; k < n; k++) { void *c = ndr_xlate_pfi((const u8 *)list[k]); nl[k] = c ? c : list[k]; if (c) changed++; }
+        if (nl && !changed) { ndr_free(nl); nl = NULL; }
+        g_ndr_pf[g_ndr_npf].orig = list; g_ndr_pf[g_ndr_npf].copy = nl; g_ndr_npf++;
+    }
+    nl = i < g_ndr_npf ? (const void **)g_ndr_pf[i].copy : NULL;
+    InterlockedExchange(&g_ndr_lock, 0);
+    return nl ? nl : list;
+}
+
+HRESULT KEXAPI kex_NdrDllGetClassObject(const void *clsid, const void *iid, void **ppv, const void *const *list, const void *pclsid, void *factory)
+{
+    typedef HRESULT (WINAPI *T)(const void *, const void *, void **, const void *const *, const void *, void *);
+    static T prev;
+    if (!prev && !(prev = (T)(void *)kex_prev_impl("RPCRT4.DLL", "NdrDllGetClassObject"))) { if (ppv) *ppv = NULL; return E_NOTIMPL; }
+    return prev(clsid, iid, ppv, ndr_xlate_pflist(list), pclsid, factory);
+}
+
 #ifdef NDR5_HOST_TEST
 /* host-side test hook: rewrite a type string (tools: gcc -DNDR5_HOST_TEST ...) */
 u8 *ndr5_test_rewrite(const u8 *in, unsigned corr, unsigned short **map, unsigned *oldlen) { return nx_rewrite(in, corr, map, oldlen); }

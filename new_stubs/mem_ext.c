@@ -734,7 +734,7 @@ DWORD KEXAPI kex_SuspendThread(HANDLE t) { kex_trace("SuspendThread", (DWORD)(UL
 DWORD KEXAPI kex_ResumeThread(HANDLE t) { kex_trace("ResumeThread", (DWORD)(ULONG_PTR)t, 0, 0, 0); return ResumeThread(t); }
 DWORD kex_pid_real(DWORD id);   /* pid_ext.c */
 HANDLE KEXAPI kex_OpenProcess(DWORD acc, BOOL inh, DWORD pid) { HANDLE r; kex_trace("OpenProcess", acc, pid, 0, 0); r = OpenProcess(acc, inh, kex_pid_real(pid)); kex_trace("  ->", (DWORD)(ULONG_PTR)r, r ? 0 : GetLastError(), 0, 0); return r; }
-BOOL KEXAPI kex_DeviceIoControl(HANDLE h, DWORD code, LPVOID in, DWORD nin, LPVOID out, DWORD nout, LPDWORD ret, LPOVERLAPPED ov)
+BOOL KEXAPI kex_DeviceIoControl_0(HANDLE h, DWORD code, LPVOID in, DWORD nin, LPVOID out, DWORD nout, LPDWORD ret, LPOVERLAPPED ov)
 {
     BOOL ok; int kex_link_ioctl(HANDLE h, DWORD code, LPVOID in, DWORD nin, LPVOID out, DWORD nout, LPDWORD ret, BOOL *ok);
     kex_trace("DeviceIoControl", (DWORD)(ULONG_PTR)h, code, nin, nout);

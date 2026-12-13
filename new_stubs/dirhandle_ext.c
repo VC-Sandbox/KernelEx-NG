@@ -112,7 +112,7 @@ static BOOL dir_info(HANDLE h, BY_HANDLE_FILE_INFORMATION *fi)
     return TRUE;
 }
 
-BOOL KEXAPI kex_GetFileInformationByHandle(HANDLE h, BY_HANDLE_FILE_INFORMATION *fi)
+BOOL KEXAPI kex_GetFileInformationByHandle_0(HANDLE h, BY_HANDLE_FILE_INFORMATION *fi)
 {
     if (!fi) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
     if (kex_dir_is(h)) return dir_info(h, fi);
@@ -136,7 +136,7 @@ BOOL KEXAPI kex_SetFileTime(HANDLE h, const FILETIME *c, const FILETIME *a, cons
     return SetFileTime(h, c, a, w);
 }
 
-DWORD KEXAPI kex_GetFileSize(HANDLE h, LPDWORD hi)
+DWORD KEXAPI kex_GetFileSize_0(HANDLE h, LPDWORD hi)
 {
     if (kex_dir_is(h)) { if (hi) *hi = 0; SetLastError(0); return 0; }
     return GetFileSize(h, hi);

@@ -74,7 +74,7 @@ BOOL KEXAPI kex_SetSecurityDescriptorDacl(KSD *sd, BOOL present, KACL *dacl, BOO
  * so closing it simply succeeds; everything else goes to Win98. */
 #define KEX_TOKEN_PLACEHOLDER ((HANDLE)(ULONG_PTR)0xCAFE)
 void kex_crashnote(const char *what, DWORD a, DWORD b, DWORD c, DWORD d);
-BOOL KEXAPI kex_CloseHandle(HANDLE h)
+BOOL KEXAPI kex_CloseHandle_0(HANDLE h)
 {
     void kex_dir_close(HANDLE h);
     void kex_section_forget(HANDLE h);

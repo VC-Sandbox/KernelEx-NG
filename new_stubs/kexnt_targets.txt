@@ -2106,6 +2106,9 @@ GetOverlappedResultEx KERNEL32
 GetSystemCpuSetInformation KERNEL32
 ReOpenFile KERNEL32
 CreatePrivateObjectSecurityEx ADVAPI32
+CreatePrivateObjectSecurity ADVAPI32
+DestroyPrivateObjectSecurity ADVAPI32
+AccessCheck ADVAPI32
 RegRenameKey ADVAPI32
 WSASendMsg WS2_32
 SHGetKnownFolderItem SHELL32
@@ -2283,6 +2286,7 @@ RpcAsyncCompleteCall RPCRT4
 NdrAsyncClientCall RPCRT4
 NdrClientCall2 RPCRT4
 NdrServerCall2 RPCRT4
+NdrDllGetClassObject RPCRT4
 RpcImpersonateClient RPCRT4
 RpcRevertToSelf RPCRT4
 RpcRevertToSelfEx RPCRT4

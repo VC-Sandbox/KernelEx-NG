@@ -758,7 +758,8 @@ BOOL KEXAPI kex_GetOverlappedResultEx(HANDLE h, LPOVERLAPPED ov, LPDWORD n, DWOR
         if (w == WAIT_TIMEOUT) { SetLastError(WAIT_TIMEOUT); return FALSE; }
         if (w == WAIT_IO_COMPLETION) { SetLastError(WAIT_IO_COMPLETION); return FALSE; }
     }
-    return GetOverlappedResult(h, ov, n, ms == INFINITE);
+    {   BOOL KEXAPI kex_GetOverlappedResult(HANDLE, LPOVERLAPPED, LPDWORD, BOOL);   /* build 190: disk files (pipe_ext.c) */
+        return kex_GetOverlappedResult(h, ov, n, ms == INFINITE); }
 }
 BOOL KEXAPI kex_GetSystemCpuSetInformation(PVOID info, ULONG len, PULONG ret, HANDLE p, ULONG flags)
 { if (ret) *ret = 0; SetLastError(ERROR_NOT_SUPPORTED); return FALSE; }   /* callers fall back to the processor count */

@@ -298,7 +298,7 @@ DWORD KEXAPI kex_GetFileAttributesA(LPCSTR name)
     if (link_at(name, ph, NULL)) { a = p(ph); return a == 0xFFFFFFFF ? a : (a | FILE_ATTRIBUTE_REPARSE_POINT); }
     return p(resolve(name, t, 0) ? t : name);
 }
-DWORD KEXAPI kex_GetFileAttributesW(LPCWSTR name)
+DWORD KEXAPI kex_GetFileAttributesW_0(LPCWSTR name)
 {
     typedef DWORD (WINAPI *T)(LPCWSTR); PREVF(T, "GetFileAttributesW");
     char a[MAX_PATH];
@@ -317,7 +317,7 @@ BOOL KEXAPI kex_GetFileAttributesExA(LPCSTR name, GET_FILEEX_INFO_LEVELS lv, LPV
     }
     return p(resolve(name, t, 0) ? t : name, lv, info);
 }
-BOOL KEXAPI kex_GetFileAttributesExW(LPCWSTR name, GET_FILEEX_INFO_LEVELS lv, LPVOID info)
+BOOL KEXAPI kex_GetFileAttributesExW_0(LPCWSTR name, GET_FILEEX_INFO_LEVELS lv, LPVOID info)
 {
     typedef BOOL (WINAPI *T)(LPCWSTR, GET_FILEEX_INFO_LEVELS, LPVOID); PREVF(T, "GetFileAttributesExW");
     char a[MAX_PATH];
@@ -331,7 +331,7 @@ BOOL KEXAPI kex_SetFileAttributesA(LPCSTR name, DWORD attr)
     if (!kex_link_any()) return p(name, attr);
     return p(resolve(name, t, 0) ? t : name, attr & ~FILE_ATTRIBUTE_REPARSE_POINT);
 }
-BOOL KEXAPI kex_SetFileAttributesW(LPCWSTR name, DWORD attr)
+BOOL KEXAPI kex_SetFileAttributesW_0(LPCWSTR name, DWORD attr)
 {
     typedef BOOL (WINAPI *T)(LPCWSTR, DWORD); PREVF(T, "SetFileAttributesW");
     char a[MAX_PATH];
@@ -529,7 +529,7 @@ int kex_link_delete(LPCSTR name, char *t, LPCSTR *use)
     if (resolve(name, t, 0)) *use = t;
     return -1;
 }
-BOOL KEXAPI kex_DeleteFileA(LPCSTR name)
+BOOL KEXAPI kex_DeleteFileA_0(LPCSTR name)
 {
     typedef BOOL (WINAPI *T)(LPCSTR); PREVF(T, "DeleteFileA");
     char t[MAX_PATH]; LPCSTR use; int r = kex_link_delete(name, t, &use);
@@ -545,7 +545,7 @@ int kex_link_move(LPCSTR from, LPCSTR to, char *t1, char *t2, LPCSTR *uf, LPCSTR
     return 1;
 }
 void kex_link_moved(LPCSTR from_phys, LPCSTR to_phys) { moved(from_phys, to_phys); }
-BOOL KEXAPI kex_MoveFileExA(LPCSTR from, LPCSTR to, DWORD fl)
+BOOL KEXAPI kex_MoveFileExA_0(LPCSTR from, LPCSTR to, DWORD fl)
 {
     typedef BOOL (WINAPI *T)(LPCSTR, LPCSTR, DWORD); PREVF(T, "MoveFileExA");
     char t1[MAX_PATH], t2[MAX_PATH]; LPCSTR f, d; BOOL r;
@@ -554,14 +554,14 @@ BOOL KEXAPI kex_MoveFileExA(LPCSTR from, LPCSTR to, DWORD fl)
     if (r && to) { DWORD le = GetLastError(); moved(f, d); SetLastError(le); }
     return r;
 }
-BOOL KEXAPI kex_MoveFileA(LPCSTR from, LPCSTR to) { return kex_MoveFileExA(from, to, MOVEFILE_COPY_ALLOWED); }
+BOOL KEXAPI kex_MoveFileA(LPCSTR from, LPCSTR to) { return kex_MoveFileExA_0(from, to, MOVEFILE_COPY_ALLOWED); }
 BOOL KEXAPI kex_CopyFileA(LPCSTR from, LPCSTR to, BOOL fail)
 {
     typedef BOOL (WINAPI *T)(LPCSTR, LPCSTR, BOOL); PREVF(T, "CopyFileA");
     char t1[MAX_PATH], t2[MAX_PATH];
     return p(kex_link_path(from, t1, 1), kex_link_path(to, t2, 1), fail);
 }
-BOOL KEXAPI kex_CopyFileW(LPCWSTR from, LPCWSTR to, BOOL fail)
+BOOL KEXAPI kex_CopyFileW_0(LPCWSTR from, LPCWSTR to, BOOL fail)
 {
     typedef BOOL (WINAPI *T)(LPCWSTR, LPCWSTR, BOOL); PREVF(T, "CopyFileW");
     char a1[MAX_PATH], a2[MAX_PATH];
@@ -779,6 +779,7 @@ void kex_dir_close(HANDLE h);
 BOOL kex_dir_is(HANDLE h);
 #define NTCALLER caller_is_nt(__builtin_return_address(0))
 
+DWORD KEXAPI kex_GetFileAttributesW(LPCWSTR); BOOL KEXAPI kex_GetFileAttributesExW(LPCWSTR, GET_FILEEX_INFO_LEVELS, LPVOID);   /* ftrace_ext.c */
 HANDLE KEXAPI kex_CreateFileA(LPCSTR, DWORD, DWORD, LPSECURITY_ATTRIBUTES, DWORD, DWORD, HANDLE);
 HANDLE KEXAPI kex_CreateFileW(LPCWSTR, DWORD, DWORD, LPSECURITY_ATTRIBUTES, DWORD, DWORD, HANDLE);
 BOOL KEXAPI kex_CloseHandle(HANDLE);
@@ -830,7 +831,7 @@ FWD1(RemoveDirectoryW, LPCWSTR)
 BOOL KEXAPI kex_KexLink_GetFileAttributesExA(LPCSTR n, GET_FILEEX_INFO_LEVELS l, LPVOID i)
 { typedef BOOL (WINAPI *T)(LPCSTR, GET_FILEEX_INFO_LEVELS, LPVOID); PREVF(T, "GetFileAttributesExA"); return (kex_gate_modern() || NTCALLER) ? kex_GetFileAttributesExA(n, l, i) : p(n, l, i); }
 BOOL KEXAPI kex_KexLink_GetFileAttributesExW(LPCWSTR n, GET_FILEEX_INFO_LEVELS l, LPVOID i)
-{ typedef BOOL (WINAPI *T)(LPCWSTR, GET_FILEEX_INFO_LEVELS, LPVOID); PREVF(T, "GetFileAttributesExW"); return (kex_gate_modern() || NTCALLER) ? kex_GetFileAttributesExW(n, l, i) : p(n, l, i); }
+{ typedef BOOL (WINAPI *T)(LPCWSTR, GET_FILEEX_INFO_LEVELS, LPVOID); PREVF(T, "GetFileAttributesExW"); return (kex_gate_modern() || NTCALLER) ? kex_GetFileAttributesExW_0(n, l, i) : p(n, l, i); }
 BOOLEAN KEXAPI kex_KexLink_CreateSymbolicLinkA(LPCSTR l, LPCSTR t, DWORD f) { return make_symlink(l, t, f); }
 BOOLEAN KEXAPI kex_KexLink_CreateSymbolicLinkW(LPCWSTR l, LPCWSTR t, DWORD f) { return kex_CreateSymbolicLinkW(l, t, f); }
 

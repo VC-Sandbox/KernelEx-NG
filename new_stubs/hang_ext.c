@@ -122,6 +122,22 @@ static void hwhere(DWORD a)
     hhex(a, 8);
 }
 
+/* build 190: KexNG\HangStackMax (DWORD, 49..4096) - more than the default 48 module addresses per thread, to reach the
+ * code under a modal dialog (Outlook 2007's "Cannot open the Outlook window" sat deeper than 48). */
+static int hang_stack_max(void)
+{
+    static int max = -1;
+    if (max < 0) {
+        HKEY k; DWORD v = 0, t, cb = sizeof(v); int m = 48;
+        if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\KexNG", 0, KEY_READ, &k) == ERROR_SUCCESS) {
+            if (RegQueryValueExA(k, "HangStackMax", NULL, &t, (BYTE *)&v, &cb) == ERROR_SUCCESS && t == REG_DWORD && v > 48 && v <= 4096) m = (int)v;
+            RegCloseKey(k);
+        }
+        max = m;
+    }
+    return max;
+}
+
 static void dump_thread(DWORD tid, HANDLE h)
 {
     CONTEXT c; DWORD ok = 0, ebp, *st; const char *nm; int n, i;
@@ -142,7 +158,7 @@ static void dump_thread(DWORD tid, HANDLE h)
     }
     hput("  stack values pointing into modules:\r\n");
     st = (DWORD *)c.Esp; n = 0;
-    for (i = 0; i < 4096 && n < 48 && rd(st + i, 4); i++)
+    for (i = 0; i < 16384 && n < hang_stack_max() && rd(st + i, 4); i++)
         if (image_of(st[i], TRUE)) { hput("    +"); hhex(i * 4, 4); hput(" "); hwhere(st[i]); hput("\r\n"); n++; }
     hflush();
 }

@@ -66,7 +66,7 @@ static BOOL replace_a(LPCSTR replaced, LPCSTR repl, LPCSTR backup)
 }
 BOOL KEXAPI kex_ReplaceFileA(LPCSTR replaced, LPCSTR repl, LPCSTR backup, DWORD flags, LPVOID ex, LPVOID res)
 { (void)flags; (void)ex; (void)res; return replace_a(replaced, repl, backup); }
-BOOL KEXAPI kex_ReplaceFileW(LPCWSTR replaced, LPCWSTR repl, LPCWSTR backup, DWORD flags, LPVOID ex, LPVOID res)
+BOOL KEXAPI kex_ReplaceFileW_0(LPCWSTR replaced, LPCWSTR repl, LPCWSTR backup, DWORD flags, LPVOID ex, LPVOID res)
 {
     char a[MAX_PATH], b[MAX_PATH], c[MAX_PATH];
     (void)flags; (void)ex; (void)res;

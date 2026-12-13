@@ -1186,7 +1186,7 @@ static HANDLE create_file_a_kex(LPCSTR name, DWORD access, DWORD share, LPSECURI
         return h; }
 }
 
-HANDLE KEXAPI kex_CreateFileA(LPCSTR name, DWORD access, DWORD share, LPSECURITY_ATTRIBUTES sa,
+HANDLE KEXAPI kex_CreateFileA_0(LPCSTR name, DWORD access, DWORD share, LPSECURITY_ATTRIBUTES sa,
                               DWORD disp, DWORD flags, HANDLE templ)
 {
     char pn[NP_NAME];
@@ -1202,7 +1202,7 @@ HANDLE KEXAPI kex_CreateFileA(LPCSTR name, DWORD access, DWORD share, LPSECURITY
     }
 }
 
-HANDLE KEXAPI kex_CreateFileW(LPCWSTR name, DWORD access, DWORD share, LPSECURITY_ATTRIBUTES sa,
+HANDLE KEXAPI kex_CreateFileW_0(LPCWSTR name, DWORD access, DWORD share, LPSECURITY_ATTRIBUTES sa,
                               DWORD disp, DWORD flags, HANDLE templ)
 {
     char stack[MAX_PATH * 2], *a = stack; int n; HANDLE h; DWORD le; char pn[NP_NAME];
@@ -1400,7 +1400,7 @@ static void note_not_end(const char *op, HANDLE h)
     kex_crashnote(t, (DWORD)(ULONG_PTR)h, (DWORD)(ULONG_PTR)obj, (DWORD)st, (DWORD)sd);
 }
 
-BOOL KEXAPI kex_ReadFile(HANDLE h, LPVOID buf, DWORD n, LPDWORD got, LPOVERLAPPED ov)
+BOOL KEXAPI kex_ReadFile_0(HANDLE h, LPVOID buf, DWORD n, LPDWORD got, LPOVERLAPPED ov)
 {
     DWORD le = GetLastError();
     if (is_event_handle(h) && arena()) {
@@ -1444,7 +1444,7 @@ BOOL KEXAPI kex_ReadFile(HANDLE h, LPVOID buf, DWORD n, LPDWORD got, LPOVERLAPPE
     return FALSE;
 }
 
-BOOL KEXAPI kex_WriteFile(HANDLE h, LPCVOID buf, DWORD n, LPDWORD put, LPOVERLAPPED ov)
+BOOL KEXAPI kex_WriteFile_0(HANDLE h, LPCVOID buf, DWORD n, LPDWORD put, LPOVERLAPPED ov)
 {
     DWORD le = GetLastError();
     if (is_event_handle(h) && arena()) {
@@ -1494,10 +1494,30 @@ BOOL KEXAPI kex_WriteFile(HANDLE h, LPCVOID buf, DWORD n, LPDWORD put, LPOVERLAP
     return FALSE;
 }
 
-BOOL KEXAPI kex_GetOverlappedResult(HANDLE h, LPOVERLAPPED ov, LPDWORD n, BOOL wait)
+BOOL KEXAPI kex_GetOverlappedResult_0(HANDLE h, LPOVERLAPPED ov, LPDWORD n, BOOL wait)
 {
     DWORD st;
-    if (!is_event_handle(h)) return GetOverlappedResult(h, ov, n, wait);
+    if (!is_event_handle(h)) {
+        /* build 190: Windows 98 has no overlapped I/O on disk files - kexnt's ReadFile/WriteFile above (and LockFileEx)
+         * do those calls synchronously and fill in the OVERLAPPED as NT does (Internal = status, InternalHigh = bytes).
+         * Windows 98's GetOverlappedResult then refuses the file handle: FALSE, error 6, measured with KexNG\FileTrace
+         * after Outlook 2007's MSPST32 wrote its new .pst header (WriteFile TRUE, 0x200 bytes; GetOverlappedResult
+         * FALSE, e=6, OVERLAPPED 0/0x200). Outlook took that as a failed write and deleted the new mail file
+         * ("Properties for this information service must be defined prior to use"). For a disk file the answer is
+         * in the OVERLAPPED itself. */
+        DWORD le = GetLastError(), e;
+        if (GetOverlappedResult(h, ov, n, wait)) return TRUE;
+        e = GetLastError();
+        if (!ov || e != ERROR_INVALID_HANDLE || GetFileType(h) != FILE_TYPE_DISK) { SetLastError(e); return FALSE; }
+        while ((st = (DWORD)ov->Internal) == S_PENDING_K) {
+            if (!wait) { SetLastError(ERROR_IO_INCOMPLETE); return FALSE; }
+            WaitForSingleObject(ov->hEvent ? ov->hEvent : h, 50);
+        }
+        if (n) *n = (DWORD)ov->InternalHigh;
+        if (st == S_OK_K) { SetLastError(le); return TRUE; }
+        SetLastError(status_to_err(st));
+        return FALSE;
+    }
     if (!ov) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
     while ((st = (DWORD)ov->Internal) == S_PENDING_K) {
         if (!wait) { cr_note(4, -1, (DWORD)(ULONG_PTR)ov, ERROR_IO_INCOMPLETE, 0); SetLastError(ERROR_IO_INCOMPLETE); return FALSE; }
@@ -1598,7 +1618,7 @@ static BOOL pipe_io_ex(BOOL wr, HANDLE h, LPVOID buf, DWORD n, LPOVERLAPPED ov, 
         err = GetLastError(); if (e->in.hEvent) CloseHandle(e->in.hEvent); HeapFree(GetProcessHeap(), 0, e); SetLastError(err); return FALSE;
     }
     ov->Internal = S_PENDING_K; ov->InternalHigh = 0;
-    r = wr ? kex_WriteFile(h, buf, n, NULL, &e->in) : kex_ReadFile(h, buf, n, NULL, &e->in);
+    r = wr ? kex_WriteFile_0(h, buf, n, NULL, &e->in) : kex_ReadFile_0(h, buf, n, NULL, &e->in);
     err = GetLastError();
     if (!r && err != ERROR_IO_PENDING && err != ERROR_MORE_DATA) {   /* failed at once: no completion routine (NT) */
         ov->Internal = e->in.Internal;
@@ -1684,7 +1704,7 @@ DWORD KEXAPI kex_GetFileType(HANDLE h)
     return GetFileType(h);
 }
 
-BOOL KEXAPI kex_FlushFileBuffers(HANDLE h)
+BOOL KEXAPI kex_FlushFileBuffers_0(HANDLE h)
 {
     if (is_event_handle(h) && arena()) {             /* pipes: wait until the peer has read everything */
         int side, slot; lock(); slot = find_end(h, &side); unlock();
