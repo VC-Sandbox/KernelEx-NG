@@ -6,7 +6,7 @@ State at build 131–132. For the per-build details, see `new_stubs/ARCHITECTURE
 
 | Program | State |
 |---|---|
-| Chromium/Chrome 159 (ia32) | starts, browses, downloads, file dialogs, translucent menus; Discord web works and voice connects (AVX must be hidden); child processes and IPC work; Crashpad starts and writes crash dumps (build 169); first tab no longer stays blank (build 175); a 10-minute 12-tab session runs without a crash; a browser that crashes while closing now ends instead of blocking the Windows shutdown (build 185); browser and tab processes that hung while closing (abandoned SRW lock, thread created during exit) end, and the rare browser death at platform_channel.cc:71 (error 8) is fixed (build 187); the component updater no longer stops the browser after ~80 s: Chromium reads an NT-only part of the thread block to check COM, and kexnt answers that check (build 188, debug-register breakpoint, no code changed); with SoftGPU's OpenGL (`--use-gl=angle`), SoftGPU's Mesa 23.1 build can abort the browser when it opens a New Tab page - use `--disable-gpu` or SoftGPU's Mesa 25.1 build; still needs `--no-sandbox` |
+| Chromium/Chrome 159 (ia32) | starts, browses, downloads, file dialogs, translucent menus; Discord web works and voice connects (AVX must be hidden); child processes and IPC work; Crashpad starts and writes crash dumps (build 169); first tab no longer stays blank (build 175); a 10-minute 12-tab session runs without a crash; a browser that crashes while closing now ends instead of blocking the Windows shutdown (build 185); browser and tab processes that hung while closing (abandoned SRW lock, thread created during exit) end, and the rare browser death at platform_channel.cc:71 (error 8) is fixed (build 187); the component updater no longer stops the browser after ~80 s: Chromium reads an NT-only part of the thread block to check COM, and kexnt answers that check (build 188, debug-register breakpoint, no code changed); with SoftGPU's OpenGL (`--use-gl=angle`), SoftGPU's Mesa 23.1 build can abort the browser when it opens a New Tab page - use `--disable-gpu` or SoftGPU's Mesa 25.1 build; runs WITHOUT `--no-sandbox` when the experimental sandbox support is switched on (`HKLM\Software\KernelEx\KexNG` `SandboxEnforce`=1, off by default), otherwise still needs `--no-sandbox` |
 | Microsoft Office 2007 Enterprise (build 195) | installs (setup.exe with a Windows XP SP3 rule); Word, Excel, PowerPoint, Access, Publisher start and close; KEXSETUP adds the program rules; needs IE 6 SP1 with Outlook Express; Outlook creates its .pst, opens, runs Send/Receive and lists server errors; OneNote opens and closes; the Setup product-key page and Activation Wizard open; InfoPath works; Groove starts, creates an account, logs in and exits normally (new workspaces need activation) (KernelEx MSFTEDIT.DLL stand-in; low-level keyboard hook accepted but never called, so no keystroke-based idle detection; banner picture shows "Invalid or unsupported"). Without an accepted key Office enters reduced functionality mode once its trial starts are used up |
 | Mypal 29 | works (address bar, history, web fonts); window drags no longer smear (build 165) |
 | Firefox 52.9 ESR | installs; browser start was crashing (older notes) |
@@ -30,8 +30,13 @@ State at build 131–132. For the per-build details, see `new_stubs/ARCHITECTURE
 
 - **AVX** and anything else that needs OS support for CPU state.
 - **More than one CPU.**
-- **Real security:** users, ACLs, integrity levels and sandboxes. They are answered consistently (one user with
-  full rights), not enforced. Browser sandboxes give no protection on Windows 98.
+- **Real security:** users, ACLs and integrity levels are answered consistently (one user with full rights), not
+  enforced - by default. With the experimental `KexNG\SandboxEnforce`=1 a sandboxing program (Chromium's broker) gets
+  real restricted tokens, NT's access check, job limits, UI limits, window stations/desktops and the mitigations it
+  asks for, applied by kexnt and - for files, registry writes, DOS disk access and DPMI - also in ring 0 by
+  KXSBX.VXD. That is enforcement, NOT an isolation boundary: Windows 98 maps KERNEL32's objects and the 0-4 MB area
+  into every process, lets 32-bit code run 16-bit code and reach I/O ports, and has no NX bit, so an exploit written
+  for Windows 9x can still leave the sandbox (measured with probes/sbxprobe.c; details in ARCHITECTURE.md, M5).
 - **DirectX 10+ / Direct3D 11 hardware rendering.** The stub DLLs report "no device", so programs fall back to
   software.
 - **64-bit programs.**
