@@ -644,8 +644,14 @@ All behind KexNG\SandboxEnforce=1 (default 0 = previous answers).
   processes registered with it only. kexnt registers a process (sbxvxd_ext.c) once its primary token is restricted
   and no thread of it impersonates any more (at process start, or at the RevertToSelf that ends Chromium's LowerToken);
   the rules come from kexnt's fixed file and key descriptors for that token: reads denied -> reads only in SYSTEM,
-  KernelEx (with subfolders), FONTS and the files directly in the Windows folder (what the Windows 98 loader needs);
-  writes denied -> writes only to the process's own KernelEx log files; registry reads / writes denied likewise. A
+  KernelEx (with subfolders), FONTS, the files directly in the Windows folder (what the Windows 98 loader needs) and
+  the program's own install folder (Windows 98's KERNEL32 reopens the file of a DLL already loaded when it is asked
+  for again - measured with chrome.dll; NT never does); writes denied -> writes only to KernelEx's log files
+  (KEX*.LOG beside KEXCRASH_<program>.LOG); registry writes denied likewise. Registry READS are not refused in ring 0
+  for kexnt's registrations: KERNEL32 and kexnt's NT layer read the registry inside the process for the program (NT's
+  kernel does that outside it), ring 0 cannot tell those reads from the program's own, and sandboxed Chromium died
+  when they were refused (measured); they stay checked where the program asks (layer 1). HKEY_DYN_DATA (Windows 98's
+  performance counters behind kexnt's NT system information) is always readable. A
   registration cannot be loosened (a second one is refused), ends with the process (DESTROY_PROCESS) and is inherited
   by the process's children (CREATE_PROCESS). The hooks are installed with the first registration:
   - IFSMgr file-system API hook: every path operation (open, create, delete, rename, attributes, directories, search)
@@ -673,7 +679,24 @@ All behind KexNG\SandboxEnforce=1 (default 0 = previous answers).
   the caller's id) and checked at every later one (a mismatch is refused). Switches: KexNG\NoSbxVxd=1 (no registration),
   KexNG\SbxVxdAudit=1 (verdicts logged, nothing refused). probes/sbxvxd.c: 54/54 (audit and enforcing children,
   grandchild inheritance, int 21h, absolute disk read, registry, int 31h, unregistered processes unaffected, hooks
-  removed afterwards).
+  removed afterwards). Sandboxed Chromium 159 with KXSBX enforcing: 6 min, 15 processes, 24 registrations, no FATAL,
+  no crash report; refused in ring 0: attribute queries of C:\, Explorer-key registry creates, a write-open of
+  SYSTEM.INI. sbxprobe with every layer (restricted child): 13 attacks denied (A01-A09, A13, A19, A20, A24); A14 now
+  ends the sandboxed process with C0000005 instead of hanging Windows.
+- S4, shared-arena isolation spike: NO-GO (the outcome the plan defined for this gate). Windows 98 keeps one set of
+  page tables for 80000000h-BFFFFFFFh in every memory context, and VMM's documented page services change that shared
+  entry, i.e. for all processes; a read-only shared arena for one context needs private page directories edited
+  behind VMM's back, which this milestone's rules exclude (documented services only). Measured as well
+  (probes/arenawr.c): every thread's KERNEL32 thread database (fs:[18h]) lies in the shared arena and KERNEL32 writes it
+  on SetLastError (every call that sets a last error), and an accepted write fault costs about 1.2 us before any
+  judging. Neither would S4 reach the other Windows 9x routes: 16-bit code (sbxprobe A15: through KERNEL32's thunks a
+  process can load 16-bit DLLs and build its own code selectors; its int 31h then comes from 16-bit code, which is
+  indistinguishable from USER32/GDI32's own thunking) and port I/O (A16; the system VM's I/O permission map is shared).
+  So the M5 sandbox is ENFORCED - every rule Chromium sets is applied by kexnt and, below it, by KXSBX for files,
+  registry writes, DOS disk access and DPMI from 32-bit code - but it is NOT an isolation boundary against an exploit
+  written for Windows 9x (A10-A12 shared arena, A15 16-bit code, A16 ports, A22 no NX). Mitigations: Chromium 159
+  asks for strict handle checks, dynamic code (API level) and signed-only (folder rule) - all three in force; ASLR and
+  win32k lockdown are never requested here and keep the honest refusal.
 
 ## Build 188 - Chromium's COM apartment check answered by kexnt (component updater)
 
