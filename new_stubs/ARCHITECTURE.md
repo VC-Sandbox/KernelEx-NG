@@ -467,7 +467,7 @@ fmap.cs, d3dnet.cs + d3dp.c (Direct3D 9 from .NET vs a Windows 98 program).
 Results: WPFSTEP 13/14, WPF 4/5 (window with animation/binding, XAML, layout, fonts), XPS 3/4, CORE20 25/25, WCF 6/6.
 Open: WindowsCodecs (WIC) for RenderTargetBitmap/encoders; LocalPrintServer "parameter is incorrect"; WF.
 
-## Build NNN - sandbox switches as .REG files on the CD; CHRVAR removed
+## Build 202 - sandbox switches as .REG files on the CD; CHRVAR removed
 
 - tests/sandbox/ -> CD TOOLS\SANDBOX: SBXON/SBXOFF (SandboxEnforce), AUDITON/AUDITOFF (SbxVxdAudit), VXDOFF/VXDON
   (NoSbxVxd), ACGOFF/ACGON (SandboxACG), SIGOFF/SIGON (SandboxSigPolicy), DEFAULTS, README.TXT, and SBXVXD.EXE built

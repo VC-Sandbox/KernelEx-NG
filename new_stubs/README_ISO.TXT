@@ -62,7 +62,7 @@ Explorer crash diagnosis (EXPLDBG) - independent of KernelEx-NG
   c) The log is appended after each crash. Run EXPLDBG.BAT again after each Windows start.
 
 Build history (most recent first)
-  Build NNN (2026-12-14): the sandbox switches are on the CD as .REG files in TOOLS\SANDBOX (C:\KEXTEST\TOOLS\SANDBOX
+  Build 202 (2026-12-14): the sandbox switches are on the CD as .REG files in TOOLS\SANDBOX (C:\KEXTEST\TOOLS\SANDBOX
     after setup), with a README.TXT and SBXVXD.EXE, which saves what the sandbox driver refused. The CHRVAR test
     launchers (CHRVAR.EXE, CHRVAR1-14.BAT) are no longer on the CD; copies from earlier CDs in C:\KEXTEST\TOOLS can be
     deleted.
