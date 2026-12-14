@@ -924,6 +924,7 @@ VOID KEXAPI kex_ExitProcess(UINT code)
         RaiseException(EXCEPTION_ACCESS_VIOLATION, 0, 0, NULL);
     }
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_IDLE);
+    { void kex_ct_ending(void); kex_ct_ending(); }               /* threadterm_ext.c: no thread half-created now */
     ExitProcess(code);
 }
 
@@ -965,12 +966,14 @@ BOOL KEXAPI kex_TerminateProcess(HANDLE h, UINT code)
             SetLastError(0);
             return TRUE;
         }
+        { void kex_ct_ending(void); kex_ct_ending(); }           /* threadterm_ext.c */
         return TerminateProcess(h, code);
     }
     {   /* build 121: the Web Store tabs that died with "out of memory" right after the browser closed their channel -
          * did the browser try to end them (Chromium's fast shutdown) and did that work? */
         DWORD kex_pid_of(HANDLE ph); void kex_crashnote(const char *what, DWORD a, DWORD b, DWORD c, DWORD d);
-        DWORD pid = kex_pid_of(h); BOOL r = TerminateProcess(h, code); DWORD le = GetLastError();
+        BOOL kex_term_other(HANDLE h, UINT code);           /* threadterm_ext.c: not while it creates a thread */
+        DWORD pid = kex_pid_of(h); BOOL r = kex_term_other(h, code); DWORD le = GetLastError();
         static LONG k; if (InterlockedIncrement(&k) <= 40)
             kex_crashnote("TerminateProcess of another process (process, exit code, ok, error)", pid, code, (DWORD)r, r ? 0 : le);
         {   static LONG kc; void kex_crashlog_callers(const char *what, DWORD ebp, int max);   /* M5: who ends sandboxed children */

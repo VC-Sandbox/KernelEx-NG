@@ -22,6 +22,7 @@
 
 BYTE *kex_k32_object(HANDLE h, int type);          /* chrome_ext.c */
 DWORD kex_pid_of(HANDLE ph);                      /* proctime_ext.c */
+BOOL kex_term_other(HANDLE h, UINT code);          /* threadterm_ext.c */
 FARPROC kex_prev_impl(const char *dll, const char *name);
 void kex_crashnote(const char *what, DWORD a, DWORD b, DWORD c, DWORD d);
 
@@ -209,6 +210,7 @@ static DWORD WINAPI watch_owner(LPVOID hv)
     if (kill) {
         kex_crashnote("job: the process that owned this process's job has ended - ending too, as NT does (kill on job close) (owner)",
                       owner, 0, 0, 0);
+        { void kex_ct_ending(void); kex_ct_ending(); }           /* threadterm_ext.c */
         TerminateProcess(GetCurrentProcess(), 0);
     }
     return 0;
@@ -283,7 +285,7 @@ static int kill_members(JOB *j, UINT code)    /* lock held */
         if (j->mh[k]) {
             if (WaitForSingleObject(j->mh[k], 0) != WAIT_OBJECT_0) {
                 DWORD kex_pid_of(HANDLE ph); void kex_tok_process_ended(DWORD pid); DWORD pid = kex_pid_of(j->mh[k]);
-                if (TerminateProcess(j->mh[k], code)) { WaitForSingleObject(j->mh[k], 2000); kex_tok_process_ended(pid); }   /* M5: its token entries */
+                if (kex_term_other(j->mh[k], code)) { WaitForSingleObject(j->mh[k], 2000); kex_tok_process_ended(pid); }   /* M5: its token entries */
                 n++;
             }
             member_ended(j, k);
@@ -399,7 +401,7 @@ BOOL KEXAPI kex_AssignProcessToJobObject(HANDLE job, HANDLE proc)
         /* M5: NT ends the process and the association fails */
         post(j, JMSG_ACTIVE_PROCESS_LIMIT, 0);
         junlock(); CloseHandle(d);
-        TerminateProcess(proc, 0xC0000044UL);           /* STATUS_QUOTA_EXCEEDED */
+        kex_term_other(proc, 0xC0000044UL);           /* STATUS_QUOTA_EXCEEDED */
         { static LONG c; if (InterlockedIncrement(&c) <= 10) kex_crashnote("job: active process limit reached - process ended, assignment refused (job, process id, limit)", (DWORD)(ULONG_PTR)job, pid, limit_active(j), 0); }
         SetLastError(K_ERROR_NOT_ENOUGH_QUOTA); return FALSE;
     }

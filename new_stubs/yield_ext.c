@@ -68,11 +68,15 @@ HANDLE KEXAPI kex_CreateThread(LPSECURITY_ATTRIBUTES sa, SIZE_T stack, LPTHREAD_
             if (on) { if (tid) *tid = 0; SetLastError(ERROR_ACCESS_DENIED); return NULL; }
         }
     }
-    if (kex_tebole_active()) {                    /* 2026-12-12: arm the COM apartment breakpoint before it runs */
-        h = prev(sa, stack, fn, arg, flags | CREATE_SUSPENDED, tid);
-        if (h) { kex_tebole_new_thread(h); if (!(flags & CREATE_SUSPENDED)) ResumeThread(h); }
-    } else
-        h = prev(sa, stack, fn, arg, flags, tid);
+    {   int kex_ct_enter(void); void kex_ct_leave(void);   /* threadterm_ext.c: not while the process is being ended */
+        if (kex_ct_enter() < 0) { if (tid) *tid = 0; SetLastError(ERROR_ACCESS_DENIED); return NULL; }
+        if (kex_tebole_active()) {                /* 2026-12-12: arm the COM apartment breakpoint before it runs */
+            h = prev(sa, stack, fn, arg, flags | CREATE_SUSPENDED, tid);
+            if (h) { kex_tebole_new_thread(h); if (!(flags & CREATE_SUSPENDED)) ResumeThread(h); }
+        } else
+            h = prev(sa, stack, fn, arg, flags, tid);
+        { DWORD le = GetLastError(); kex_ct_leave(); SetLastError(le); }
+    }
     if (!h) {
         static LONG n; DWORD le = GetLastError();
         if (kex_peb_active() && InterlockedIncrement(&n) <= 20) {
