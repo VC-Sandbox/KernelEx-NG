@@ -1195,7 +1195,7 @@ HANDLE KEXAPI kex_CreateFileA_0(LPCSTR name, DWORD access, DWORD share, LPSECURI
     {
         HANDLE h = create_file_a_kex(name, access, share, sa, disp, flags, templ);
         DWORD le = GetLastError();
-        if (h != INVALID_HANDLE_VALUE && le != ERROR_ALREADY_EXISTS) le = 0;   /* build 190: as NT (see CreateFileW) */
+        if (h != INVALID_HANDLE_VALUE && (le != ERROR_ALREADY_EXISTS || (disp != CREATE_ALWAYS && disp != OPEN_ALWAYS))) le = 0;   /* build 190/191: as NT (see CreateFileW) */
         { void kex_fpath_note(HANDLE h, LPCSTR name); BOOL kex_dir_is(HANDLE h); if (h != INVALID_HANDLE_VALUE && !kex_dir_is(h)) kex_fpath_note(h, name); }   /* build 149: also files opened with BACKUP_SEMANTICS */
         kex_fview_file_opened(h, access);                  /* fview_ext.c: can this handle write? */
         SetLastError(le);
@@ -1222,7 +1222,10 @@ HANDLE KEXAPI kex_CreateFileW_0(LPCWSTR name, DWORD access, DWORD share, LPSECUR
      * (CREATE_NEW, success), then reads GetLastError and takes 2 / 3 as "folder not found" - it still held 2 from the
      * GetFileAttributesW that checked the file did not exist yet ("OneNote was unable to find your documents folder or
      * the folder was read-only", proven with KexNG\FileTrace: CreateFileW r 000000b0 e=2). */
-    if (h != INVALID_HANDLE_VALUE && le != ERROR_ALREADY_EXISTS) le = 0;
+    /* build 191: ERROR_ALREADY_EXISTS only for CREATE_ALWAYS / OPEN_ALWAYS (an existing file was overwritten / opened);
+     * Windows 98 can leave a stale 183 after a CREATE_NEW or OPEN_EXISTING success, and OneNote's unique-file loop then
+     * took its new file as "exists" and threw CFileSystemException(ERROR_FILE_EXISTS) on a worker thread. */
+    if (h != INVALID_HANDLE_VALUE && (le != ERROR_ALREADY_EXISTS || (disp != CREATE_ALWAYS && disp != OPEN_ALWAYS))) le = 0;
     /* build 51: also "not found" when the program wanted to CREATE the file (a missing folder) */
     if (h == INVALID_HANDLE_VALUE && ((le != ERROR_FILE_NOT_FOUND && le != ERROR_PATH_NOT_FOUND && le != ERROR_FILE_EXISTS && le != ERROR_ALREADY_EXISTS) ||
                                       ((le == ERROR_FILE_NOT_FOUND || le == ERROR_PATH_NOT_FOUND) && disp != OPEN_EXISTING && disp != TRUNCATE_EXISTING)))
