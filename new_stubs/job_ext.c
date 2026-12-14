@@ -60,6 +60,7 @@ int kex_tok_on(void);                             /* token_ext.c: KexNG\SandboxE
 DWORD kex_pid_nt(DWORD real); DWORD kex_pid_real(DWORD id);   /* pid_ext.c */
 BOOL KEXAPI kex_PostQueuedCompletionStatus(HANDLE port, DWORD bytes, ULONG_PTR key, LPOVERLAPPED ov);   /* iocp_ext.c */
 #define JOB_LIMIT_ACTIVE_PROCESS 0x00000008UL
+#define JOB_LIMIT_DIE_ON_UNHANDLED 0x00000400UL
 #define JOB_LIMIT_BREAKAWAY_OK 0x00000800UL
 #define JOB_LIMIT_SILENT_BREAKAWAY_OK 0x00001000UL
 #define JMSG_ACTIVE_PROCESS_LIMIT 3
@@ -214,11 +215,15 @@ static DWORD WINAPI watch_owner(LPVOID hv)
 }
 void kex_job_child_init(void)
 {
-    DWORD me = GetCurrentProcessId(), tid; int i; HANDLE hc = NULL;
+    DWORD me = GetCurrentProcessId(), tid, die = 0; int i; HANDLE hc = NULL;
     if (!jw_open(FALSE)) return;
     WaitForSingleObject(g_jw_mtx, 5000);
-    for (i = 0; i < NJW; i++) if (g_jw->e[i].child == me) { hc = (HANDLE)(ULONG_PTR)g_jw->e[i].owner_h; break; }
+    for (i = 0; i < NJW; i++) if (g_jw->e[i].child == me) { hc = (HANDLE)(ULONG_PTR)g_jw->e[i].owner_h; die = g_jw->e[i].flags & JOB_LIMIT_DIE_ON_UNHANDLED; break; }
     ReleaseMutex(g_jw_mtx);
+    if (die && kex_tok_on()) {   /* M5: as NT, SEM_NOGPFAULTERRORBOX for every process of such a job (Windows 98 honours it) */
+        SetErrorMode(SetErrorMode(0) | SEM_NOGPFAULTERRORBOX);
+        kex_crashnote("job: die on unhandled exception - no fault box for this process (-, -, -, -)", 0, 0, 0, 0);
+    }
     if (hc) { HANDLE t = CreateThread(NULL, 0x4000, watch_owner, hc, 0, &tid); if (t) CloseHandle(t); }
 }
 
@@ -559,4 +564,11 @@ int kex_job_member_pid(DWORD pid)
     }
     for (i = 0; i < n; i++) if (set[i] == pid) return 1;
     return 0;
+}
+
+/* M5: crashlog_ext.c - an exception nobody handled in a process whose job says DIE_ON_UNHANDLED_EXCEPTION */
+int kex_job_die_on_unhandled(void)
+{
+    JW e;
+    return kex_tok_on() && jw_self(&e) && (e.flags & JOB_LIMIT_DIE_ON_UNHANDLED);
 }

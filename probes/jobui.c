@@ -2,7 +2,8 @@
  * Chromium 159 sets them for a sandboxed process: KILL_ON_JOB_CLOSE | ACTIVE_PROCESS (1), UI restrictions 0xFF, a
  * completion port for job messages, the child put into the job with PROC_THREAD_ATTRIBUTE_JOB_LIST.
  * The child checks each restriction against a window, clipboard text and a global atom of the parent (outside the
- * job). ExitWindowsEx is not called (if it were not refused, the machine would log off). Subsystem 6.0.
+ * job). ExitWindowsEx is not called (if it were not refused, the machine would log off). Two children fault on purpose
+ * in a job with DIE_ON_UNHANDLED_EXCEPTION: they must end without Windows 98's fault box. Subsystem 6.0.
  * usage: JOBUI <log>      JOBUI <log> off  (SandboxEnforce=0: nothing restricted, as before) */
 #define _WIN32_WINNT 0x0A00
 #include <windows.h>
@@ -108,6 +109,26 @@ static int child_ui(HWND pw, const WCHAR *log, int off)
     return failn;
 }
 
+static LONG WINAPI no_filter(PEXCEPTION_POINTERS ep) { return EXCEPTION_CONTINUE_SEARCH; }
+/* a child that faults in a job with DIE_ON_UNHANDLED_EXCEPTION: ends by itself (no fault box); exit code */
+static int die_case(const WCHAR *mode, DWORD *code)
+{
+    HANDLE j = CreateJobObjectW(NULL, NULL); JOBOBJECT_EXTENDED_LIMIT_INFORMATION li; STARTUPINFOEXW sx; SIZE_T sz = 0;
+    PROCESS_INFORMATION pi; WCHAR cmd[MAX_PATH + 16]; static HANDLE jl[1]; DWORD w;
+    memset(&li, 0, sizeof(li)); li.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION;
+    SetInformationJobObject(j, JobObjectExtendedLimitInformation, &li, sizeof(li));
+    memset(&sx, 0, sizeof(sx)); sx.StartupInfo.cb = sizeof(sx);
+    InitializeProcThreadAttributeList(NULL, 1, 0, &sz);
+    sx.lpAttributeList = HeapAlloc(GetProcessHeap(), 0, sz); InitializeProcThreadAttributeList(sx.lpAttributeList, 1, 0, &sz);
+    jl[0] = j; UpdateProcThreadAttribute(sx.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST, jl, sizeof(jl), NULL, NULL);
+    swprintf(cmd, MAX_PATH + 16, L"\"%ls\" %ls", me, mode);
+    if (!CreateProcessW(NULL, cmd, NULL, NULL, FALSE, EXTENDED_STARTUPINFO_PRESENT, NULL, NULL, &sx.StartupInfo, &pi)) return -1;
+    w = WaitForSingleObject(pi.hProcess, 15000);
+    *code = 0; GetExitCodeProcess(pi.hProcess, code);
+    if (w != WAIT_OBJECT_0) TerminateProcess(pi.hProcess, 1);
+    CloseHandle(pi.hThread); CloseHandle(pi.hProcess); CloseHandle(j);
+    return w == WAIT_OBJECT_0;
+}
 static HANDLE (WINAPI *p_cicp)(HANDLE, HANDLE, ULONG_PTR, DWORD);
 static BOOL (WINAPI *p_gqcs)(HANDLE, LPDWORD, PULONG_PTR, LPOVERLAPPED *, DWORD);
 static void pump(HANDLE h, DWORD ms)   /* wait for h while answering the child's messages */
@@ -129,6 +150,8 @@ int wmain(int argc, WCHAR **argv)
     ATOM pat; char line[256]; FILE *cf; static HANDLE jl[1];
     GetModuleFileNameW(NULL, me, MAX_PATH);
     if (argc >= 2 && !wcscmp(argv[1], L"noop")) return 0;
+    if (argc >= 2 && !wcscmp(argv[1], L"fault")) { *(volatile int *)0 = 1; return 7; }
+    if (argc >= 2 && !wcscmp(argv[1], L"faultf")) { SetUnhandledExceptionFilter(no_filter); *(volatile int *)0 = 1; return 7; }
     if (argc >= 5 && !wcscmp(argv[1], L"ui")) return child_ui((HWND)(ULONG_PTR)wcstoul(argv[2], NULL, 16), argv[3], !wcscmp(argv[4], L"1"));
     if (argc < 2 || !(lg = _wfopen(argv[1], L"w"))) return 2;
     off = argc > 2 && !wcscmp(argv[2], L"off");
@@ -202,6 +225,13 @@ int wmain(int argc, WCHAR **argv)
         check("port: JOB_OBJECT_MSG_ACTIVE_PROCESS_LIMIT for the refused second process", n3 >= 1, n3, 0);
         check("port: JOB_OBJECT_MSG_EXIT_PROCESS for the child", n7 == 1, n7, 0);
         check("port: JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO once", n4 == 1, n4, 0);
+    }
+    if (!off) {   /* (off: the child would sit behind Windows 98's fault box) */
+        int r = die_case(L"faultf", &c);
+        check("DIE_ON_UNHANDLED: faulting child with its own filter ends, exit code C0000005", r == 1 && c == 0xC0000005, r, c);
+        r = die_case(L"fault", &c);
+        check("DIE_ON_UNHANDLED: faulting child without a filter ends by itself (no fault box)", r == 1, r, c);
+        fprintf(lg, "INFO   its exit code %08lx (NT: the exception code)\n", c);
     }
 out:
     CloseHandle(job);

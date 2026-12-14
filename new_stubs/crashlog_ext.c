@@ -580,7 +580,11 @@ static LONG WINAPI unhandled_wrapper(PEXCEPTION_POINTERS ep)
             g_lock_owner = 0; InterlockedExchange((LONG *)&g_lock, 0); }
         kex_prof_report("crash");
     }
-    return g_app_filter ? g_app_filter(ep) : EXCEPTION_CONTINUE_SEARCH;
+    {   LONG r = g_app_filter ? g_app_filter(ep) : EXCEPTION_CONTINUE_SEARCH;
+        int kex_job_die_on_unhandled(void);   /* job_ext.c (M5): NT ends such a process with the exception code */
+        if (r == EXCEPTION_CONTINUE_SEARCH && kex_job_die_on_unhandled()) TerminateProcess(GetCurrentProcess(), ep->ExceptionRecord->ExceptionCode);
+        return r;
+    }
 }
 LPTOP_LEVEL_EXCEPTION_FILTER KEXAPI kex_SetUnhandledExceptionFilter(LPTOP_LEVEL_EXCEPTION_FILTER fn)
 {

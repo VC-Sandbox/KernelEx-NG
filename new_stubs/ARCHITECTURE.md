@@ -606,9 +606,12 @@ All behind KexNG\SandboxEnforce=1 (default 0 = previous answers).
     process's own atom table (now routed through kexnt; otherwise they call what was there before); DESKTOP -
     CreateDesktop / SwitchDesktop fail; EXITWINDOWS - ExitWindowsEx fails. Routes below kexnt (16-bit USER, VxD
     calls) are S3's.
-  - Not enforced yet: DIE_ON_UNHANDLED_EXCEPTION (Windows 98 still shows its fault box), memory limits (Chromium
-    sets none here), CPU-rate and other limit classes (accepted, no effect, as before).
-  - probes/jobui.c: 14 parent + 25 child checks on; 9 + 13 with SandboxEnforce=0 (nothing restricted). The probe takes
+  - DIE_ON_UNHANDLED_EXCEPTION: as NT, every member gets SEM_NOGPFAULTERRORBOX when its kexnt starts (measured:
+    Windows 98 honours it for a Win32 program - the process ends instead of waiting behind the fault box), and when the
+    program's own top-level filter declines, kexnt ends the process with the exception code.
+  - Not enforced: memory limits (Chromium sets none here), CPU-rate and other limit classes (accepted, no effect, as
+    before).
+  - probes/jobui.c: 16 parent + 25 child checks on; 9 + 13 with SandboxEnforce=0 (nothing restricted). The probe takes
     the completion-port functions from kexnt.dll: the KernelEx resolver gives a Default-mode program Windows 98's stub.
 
 ## Build 188 - Chromium's COM apartment check answered by kexnt (component updater)
