@@ -2534,20 +2534,13 @@ DuplicateTokenEx ADVAPI32
 DuplicateToken ADVAPI32
 CreateRestrictedToken ADVAPI32
 CheckTokenMembership ADVAPI32
-AccessCheck ADVAPI32
 AdjustTokenPrivileges ADVAPI32
 CreateEventA KERNEL32
 CreateEventW KERNEL32
-OpenEventA KERNEL32
-OpenEventW KERNEL32
 CreateMutexA KERNEL32
 CreateMutexW KERNEL32
-OpenMutexA KERNEL32
-OpenMutexW KERNEL32
 CreateSemaphoreA KERNEL32
 CreateSemaphoreW KERNEL32
-OpenSemaphoreA KERNEL32
-OpenSemaphoreW KERNEL32
 RegOpenKeyExA ADVAPI32
 RegOpenKeyExW ADVAPI32
 RegCreateKeyExA ADVAPI32
@@ -2556,8 +2549,6 @@ RegOpenKeyA ADVAPI32
 RegOpenKeyW ADVAPI32
 RegCreateKeyA ADVAPI32
 RegCreateKeyW ADVAPI32
-RegDeleteKeyA ADVAPI32
-RegDeleteKeyW ADVAPI32
 socket WS2_32
 # M5 S5a (token_ext.c): window stations, desktops and their security
 GetSecurityInfo ADVAPI32
