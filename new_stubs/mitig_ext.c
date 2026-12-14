@@ -37,10 +37,35 @@
 #include "kexnt_common.h"
 
 int kex_tok_on(void);
+DWORD KEXAPI kex_GetThreadId(HANDLE thread);   /* chrome_ext.c (not in Windows 98 KERNEL32) */
 void kex_crashnote(const char *what, DWORD a, DWORD b, DWORD c, DWORD d);
 
 static volatile LONG g_strict;            /* bit 0 raise on invalid handle, bit 1 permanent */
-static volatile LONG g_acg;               /* ProcessDynamicCodePolicy flags in force (bit 0 ProhibitDynamicCode) */
+static volatile LONG g_acg;               /* ProcessDynamicCodePolicy flags in force (bit 0 ProhibitDynamicCode, bit 1 AllowThreadOptOut) */
+/* ThreadDynamicCodePolicy: a thread's opt-out (SetThreadInformation class 2 = 1), honoured only while the process policy
+ * has AllowThreadOptOut - as on NT. Chromium's browser process asks for ACG with thread opt-out (feature
+ * BrowserDynamicCodeDisabled) and CHECKs the result: refusing it ended the browser before its first window. */
+static int acg_switch(void); static void note(const char *what, DWORD a, DWORD b, DWORD c);
+static DWORD g_optout_tls = TLS_OUT_OF_INDEXES; static volatile LONG g_optout_init;
+static int thread_opted_out(void)
+{
+    if (!(g_acg & 2) || g_optout_tls == TLS_OUT_OF_INDEXES) return 0;
+    return TlsGetValue(g_optout_tls) != NULL;
+}
+/* sysinfo_ext.c: SetThreadInformation(ThreadDynamicCodePolicy) for the calling thread; 0 = not handled here */
+int kex_mitig_thread_optout(HANDLE h, LPVOID info, DWORD size, BOOL *ok)
+{
+    if (!acg_switch() || !kex_tok_on()) return 0;
+    if (size != sizeof(DWORD) || (*(DWORD *)info & ~1UL)) { SetLastError(ERROR_INVALID_PARAMETER); *ok = FALSE; return 1; }
+    if (h != GetCurrentThread() && kex_GetThreadId(h) != GetCurrentThreadId()) { SetLastError(ERROR_NOT_SUPPORTED); *ok = FALSE; return 1; }
+    if (InterlockedCompareExchange(&g_optout_init, 1, 0) == 0) { g_optout_tls = TlsAlloc(); InterlockedExchange(&g_optout_init, 2); }
+    else while (g_optout_init == 1) Sleep(0);
+    if (g_optout_tls == TLS_OUT_OF_INDEXES) { SetLastError(ERROR_NOT_ENOUGH_MEMORY); *ok = FALSE; return 1; }
+    TlsSetValue(g_optout_tls, (LPVOID)(ULONG_PTR)(*(DWORD *)info & 1));
+    note("--- ACG: thread dynamic-code opt-out set (value, process flags, thread)", *(DWORD *)info, (DWORD)g_acg, GetCurrentThreadId());
+    *ok = TRUE; return 1;
+}
+int kex_mitig_thread_optout_get(void) { return g_optout_tls != TLS_OUT_OF_INDEXES && TlsGetValue(g_optout_tls) != NULL; }
 static volatile LONG g_sig;               /* ProcessSignaturePolicy flags in force (bit 0 MicrosoftSignedOnly) */
 #define K_ERROR_INVALID_IMAGE_HASH 577
 #define K_ERROR_DYNAMIC_CODE_BLOCKED 1655
@@ -99,7 +124,7 @@ BOOL kex_mitig_set(int policy, PVOID buf, SIZE_T len)
         DWORD f;
         if (len != sizeof(DWORD)) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
         f = *(DWORD *)buf;
-        if (!acg_switch() || (f & ~5UL)) break;              /* thread opt-out / audit mode: not modelled -> refused */
+        if (!acg_switch() || (f & ~7UL)) break;              /* audit mode: not modelled -> refused */
         if ((g_acg & 1) && !(f & 1)) { SetLastError(ERROR_ACCESS_DENIED); return FALSE; }   /* cannot be turned off */
         InterlockedExchange(&g_acg, (LONG)f);
         note("--- mitigation applied: dynamic code (ACG) prohibited at API level, no NX on Windows 98 (flags, -, -)", f, 0, 0);
@@ -153,7 +178,7 @@ int kex_mitig_acg(void) { return (g_acg & 1) != 0; }
 
 int kex_mitig_acg_alloc(DWORD prot)
 {
-    if (!(g_acg & 1) || !PX(prot)) return 0;
+    if (!(g_acg & 1) || !PX(prot) || thread_opted_out()) return 0;
     return blocked("--- ACG: executable allocation refused (protection, -, caller)", prot, 0, (DWORD)(ULONG_PTR)__builtin_return_address(0));
 }
 
@@ -221,7 +246,7 @@ static int exec_noted(const BYTE *p, SIZE_T n)
 int kex_mitig_acg_protect(LPVOID a, SIZE_T n, DWORD prot)
 {
     MEMORY_BASIC_INFORMATION m; int now_x;
-    if (!(g_acg & 1)) return 0;
+    if (!(g_acg & 1) || thread_opted_out()) return 0;
     now_x = image_exec((const BYTE *)a, n) || exec_noted((const BYTE *)a, n) || (VirtualQuery(a, &m, sizeof(m)) && PX(m.Protect));
     if (PX(prot) && PW(prot)) return blocked("--- ACG: writable+executable protection refused (address, protection, -)", (DWORD)(ULONG_PTR)a, prot, 0);
     if (PX(prot) && !now_x)   return blocked("--- ACG: making memory executable refused (address, protection, -)", (DWORD)(ULONG_PTR)a, prot, 0);
@@ -230,7 +255,7 @@ int kex_mitig_acg_protect(LPVOID a, SIZE_T n, DWORD prot)
 }
 int kex_mitig_acg_map(DWORD access)
 {
-    if (!(g_acg & 1) || !(access & K_FILE_MAP_EXECUTE)) return 0;
+    if (!(g_acg & 1) || !(access & K_FILE_MAP_EXECUTE) || thread_opted_out()) return 0;
     return blocked("--- ACG: executable view of a data section refused (access, -, -)", access, 0, 0);
 }
 

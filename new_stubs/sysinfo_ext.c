@@ -580,6 +580,10 @@ DWORD KEXAPI kex_K32GetProcessImageFileNameA(HANDLE hp, LPSTR b, DWORD n)
 BOOL KEXAPI kex_SetThreadInformation(HANDLE h, int cls, LPVOID info, DWORD size)
 {
     if (!info || cls < 0 || cls > 4) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    if (cls == 2) {   /* ThreadDynamicCodePolicy: the thread's ACG opt-out (mitig_ext.c; with SandboxEnforce=1 and SandboxACG) */
+        int kex_mitig_thread_optout(HANDLE, LPVOID, DWORD, BOOL *); BOOL ok;
+        if (kex_mitig_thread_optout(h, info, size, &ok)) return ok;
+    }
     return TRUE;      /* memory priority / power throttling / dynamic-code hints: no 9x equivalent */
 }
 
@@ -587,6 +591,7 @@ BOOL KEXAPI kex_GetThreadInformation(HANDLE h, int cls, LPVOID info, DWORD size)
 {
     if (!info) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
     if (cls == 0 /*ThreadMemoryPriority*/ && size >= sizeof(ULONG)) { *(ULONG *)info = MEMORY_PRIORITY_NORMAL_K; return TRUE; }
+    if (cls == 2 /*ThreadDynamicCodePolicy*/ && size >= sizeof(DWORD)) { int kex_mitig_thread_optout_get(void); *(DWORD *)info = (DWORD)kex_mitig_thread_optout_get(); return TRUE; }
     SetLastError(ERROR_NOT_SUPPORTED); return FALSE;
 }
 

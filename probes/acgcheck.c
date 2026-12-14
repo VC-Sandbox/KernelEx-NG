@@ -36,8 +36,35 @@ int main(int argc, char **argv)
     check("before ACG: executable allocation allowed", rwx != NULL, (DWORD)(ULONG_PTR)rwx, GetLastError());
     f = 0xFFFF; b = get(GetCurrentProcess(), 2, &f, sizeof(f));
     check("before ACG: policy reads 0", b && f == 0, b, f);
+    if (argc > 2 && !strcmp(argv[2], "optout")) {   /* ProhibitDynamicCode + AllowThreadOptOut (Chromium's browser process) */
+        typedef BOOL (WINAPI *T_STI)(HANDLE, int, LPVOID, DWORD); typedef BOOL (WINAPI *T_GTI)(HANDLE, int, LPVOID, DWORD);
+        T_STI sti = (T_STI)GetProcAddress(k, "SetThreadInformation"); T_GTI gti = (T_GTI)GetProcAddress(k, "GetThreadInformation");
+        DWORD one = 1, zero = 0, got = 9;
+        check("SetThreadInformation / GetThreadInformation resolve", sti && gti, (DWORD)(ULONG_PTR)sti, (DWORD)(ULONG_PTR)gti);
+        if (!sti || !gti) goto out;
+        f = 3; SetLastError(0); b = set(2, &f, sizeof(f)); e = GetLastError();
+        check("ProhibitDynamicCode + AllowThreadOptOut accepted", b, b, e);
+        f = 0xFFFF; b = get(GetCurrentProcess(), 2, &f, sizeof(f));
+        check("policy reads 3", b && f == 3, b, f);
+        SetLastError(0); p = VirtualAlloc(NULL, 4096, MEM_COMMIT, PAGE_EXECUTE_READWRITE); e = GetLastError();
+        check("thread not opted out: RWX allocation blocked", !p && e == DCB, (DWORD)(ULONG_PTR)p, e);
+        b = sti(GetCurrentThread(), 2, &one, sizeof(one));
+        check("SetThreadInformation(ThreadDynamicCodePolicy, 1) on this thread", b, b, GetLastError());
+        b = gti(GetCurrentThread(), 2, &got, sizeof(got));
+        check("GetThreadInformation reads the opt-out", b && got == 1, b, got);
+        SetLastError(0); p = VirtualAlloc(NULL, 4096, MEM_COMMIT, PAGE_EXECUTE_READWRITE); e = GetLastError();
+        check("opted-out thread: RWX allocation allowed", p != NULL, (DWORD)(ULONG_PTR)p, e);
+        if (p) { ((BYTE *)p)[0] = 0xB8; *(DWORD *)((BYTE *)p + 1) = 42; ((BYTE *)p)[5] = 0xC3;
+                 check("opted-out thread: generated code runs", ((int (*)(void))p)() == 42, 0, 0); VirtualFree(p, 0, MEM_RELEASE); }
+        b = sti(GetCurrentThread(), 2, &zero, sizeof(zero));
+        SetLastError(0); p = VirtualAlloc(NULL, 4096, MEM_COMMIT, PAGE_EXECUTE_READWRITE); e = GetLastError();
+        check("opt-out cleared: RWX allocation blocked again", b && !p && e == DCB, b, e);
+        goto out;
+    }
     f = 2; SetLastError(0); b = set(2, &f, sizeof(f)); e = GetLastError();
-    check("AllowThreadOptOut alone: refused (not modelled)", !b && e == ERROR_NOT_SUPPORTED, b, e);
+    check("AllowThreadOptOut alone: accepted, nothing prohibited (as NT)", b, b, e);
+    SetLastError(0); p = VirtualAlloc(NULL, 4096, MEM_COMMIT, PAGE_EXECUTE_READ); e = GetLastError();
+    check("AllowThreadOptOut alone: executable allocation still allowed", p != NULL, (DWORD)(ULONG_PTR)p, e);
     f = 1; SetLastError(0); b = set(2, &f, sizeof(f)); e = GetLastError();
     if (argc > 2 && !strcmp(argv[2], "off")) {
         check("SandboxACG=0: ProhibitDynamicCode refused (ERROR_NOT_SUPPORTED)", !b && e == ERROR_NOT_SUPPORTED, b, e);
