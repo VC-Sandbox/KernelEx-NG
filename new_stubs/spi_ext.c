@@ -78,6 +78,8 @@ static BOOL nt_default(UINT act, PVOID pv)
 
 BOOL KEXAPI kex_SystemParametersInfoW(UINT act, UINT up, PVOID pv, UINT ini)
 {
+    {   /* M5 S5b: JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS - the A form (guarded) checks the action */
+        int kex_ui_spi_set(UINT act); if (kex_ui_spi_set(act)) return FALSE; }
     switch (act) {
     case K_SPI_GETNONCLIENTMETRICS: case K_SPI_SETNONCLIENTMETRICS: {
         K_NCMW *w = (K_NCMW *)pv; K_NCMA a; BOOL r;

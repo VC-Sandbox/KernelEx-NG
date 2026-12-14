@@ -1868,9 +1868,9 @@ HWINSTA KEXAPI kex_CreateWindowStationW(LPCWSTR name, DWORD flags, ACCESS_MASK a
 HWINSTA KEXAPI kex_CreateWindowStationA(LPCSTR name, DWORD flags, ACCESS_MASK access, LPSECURITY_ATTRIBUTES sa)
 { WCHAR w[UO_NAME]; PREVF(T_CWSA, f, "USER32.DLL", "CreateWindowStationA"); if (UOON()) return (HWINSTA)kex_uo_create_winsta(a2w(name, w, UO_NAME), flags, access, sa); return f ? f(name, flags, access, sa) : (HWINSTA)(ULONG_PTR)fail(ERROR_CALL_NOT_IMPLEMENTED); }
 HDESK KEXAPI kex_CreateDesktopW(LPCWSTR name, LPCWSTR dev, LPVOID mode, DWORD flags, ACCESS_MASK access, LPSECURITY_ATTRIBUTES sa)
-{ PREVF(T_CDW, f, "USER32.DLL", "CreateDesktopW"); if (UOON()) return (HDESK)kex_uo_create_desktop(name, flags, access, sa); return f ? f(name, dev, mode, flags, access, sa) : (HDESK)(ULONG_PTR)fail(ERROR_CALL_NOT_IMPLEMENTED); }
+{ { int kex_ui_limit(DWORD, const char *); if (kex_ui_limit(0x40, "--- job UI limit: CreateDesktop refused (limit, -)")) return NULL; } PREVF(T_CDW, f, "USER32.DLL", "CreateDesktopW"); if (UOON()) return (HDESK)kex_uo_create_desktop(name, flags, access, sa); return f ? f(name, dev, mode, flags, access, sa) : (HDESK)(ULONG_PTR)fail(ERROR_CALL_NOT_IMPLEMENTED); }
 HDESK KEXAPI kex_CreateDesktopA(LPCSTR name, LPCSTR dev, LPVOID mode, DWORD flags, ACCESS_MASK access, LPSECURITY_ATTRIBUTES sa)
-{ WCHAR w[UO_NAME]; PREVF(T_CDA, f, "USER32.DLL", "CreateDesktopA"); if (UOON()) return (HDESK)kex_uo_create_desktop(a2w(name, w, UO_NAME), flags, access, sa); return f ? f(name, dev, mode, flags, access, sa) : (HDESK)(ULONG_PTR)fail(ERROR_CALL_NOT_IMPLEMENTED); }
+{ { int kex_ui_limit(DWORD, const char *); if (kex_ui_limit(0x40, "--- job UI limit: CreateDesktop refused (limit, -)")) return NULL; } WCHAR w[UO_NAME]; PREVF(T_CDA, f, "USER32.DLL", "CreateDesktopA"); if (UOON()) return (HDESK)kex_uo_create_desktop(a2w(name, w, UO_NAME), flags, access, sa); return f ? f(name, dev, mode, flags, access, sa) : (HDESK)(ULONG_PTR)fail(ERROR_CALL_NOT_IMPLEMENTED); }
 HDESK KEXAPI kex_OpenDesktopW(LPCWSTR name, DWORD flags, BOOL inherit, ACCESS_MASK access)
 { PREVF(T_ODW, f, "USER32.DLL", "OpenDesktopW"); if (UOON()) return (HDESK)kex_uo_open_desktop(name, access); return f ? f(name, flags, inherit, access) : (HDESK)(ULONG_PTR)fail(ERROR_CALL_NOT_IMPLEMENTED); }
 HDESK KEXAPI kex_OpenDesktopA(LPCSTR name, DWORD flags, BOOL inherit, ACCESS_MASK access)

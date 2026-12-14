@@ -2528,3 +2528,11 @@ socket WS2_32
 # M5 S5a (token_ext.c): window stations, desktops and their security
 GetSecurityInfo ADVAPI32
 SetSecurityInfo ADVAPI32
+# M5 S5b (uilimit_ext.c): global atoms per process for JOB_OBJECT_UILIMIT_GLOBALATOMS
+GlobalAddAtomA KERNEL32
+GlobalAddAtomW KERNEL32
+GlobalFindAtomA KERNEL32
+GlobalFindAtomW KERNEL32
+GlobalGetAtomNameA KERNEL32
+GlobalGetAtomNameW KERNEL32
+GlobalDeleteAtom KERNEL32

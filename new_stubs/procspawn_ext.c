@@ -243,6 +243,7 @@ static DWORD spawn_apply(const SPAWNATTR *a, PROCESS_INFORMATION *pi)   /* child
     if (e) { TerminateProcess(pi->hProcess, e); CloseHandle(pi->hThread); CloseHandle(pi->hProcess); memset(pi, 0, sizeof(*pi)); }
     return e;
 }
+DWORD kex_job_spawn_check(DWORD cflags, int *join); void kex_job_spawn_join(HANDLE child_ph, DWORD child_raw);   /* job_ext.c */
 static int child_blocked(void)
 {
     if (!kex_tok_on() || !kex_tok_child_blocked()) return 0;
@@ -262,13 +263,14 @@ BOOL KEXAPI kex_CreateProcessW(LPCWSTR app, LPWSTR cmd, LPSECURITY_ATTRIBUTES pa
     static T_CPW cp;
     STARTUPINFOW s; char *aenv = NULL; BOOL r; DWORD e;
     const HANDLE *keep = NULL; int nkeep = 0, hidden = 0; BOOL narrowed = FALSE, stdp; WCHAR *mcmd = NULL;
-    WCHAR lk_ab[MAX_PATH], lk_db[MAX_PATH]; SPAWNATTR sa; int sa_x;
+    WCHAR lk_ab[MAX_PATH], lk_db[MAX_PATH]; SPAWNATTR sa; int sa_x, jn = 0;
     if (!cp) cp = (T_CPW)(void *)kex_prev_impl("KERNEL32.DLL", "CreateProcessW");
     if (!cp) { SetLastError(ERROR_PROC_NOT_FOUND); return FALSE; }
     if (!kex_is_win9x()) return cp(app, cmd, pa, ta, inherit, flags, env, dir, si, pi);
     if (!si) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
     if (child_blocked()) return FALSE;                    /* M5: child process policy */
-    sa_x = spawn_attrs(si, flags, sizeof(STARTUPINFOW), &sa);
+    { DWORD je = kex_job_spawn_check(flags, &jn); if (je) { SetLastError(je); return FALSE; } }   /* M5: the caller's job */
+    sa_x = spawn_attrs(si, flags, sizeof(STARTUPINFOW), &sa) | jn;
     memset(&s, 0, sizeof(s));
     memcpy(&s, si, si->cb && si->cb < sizeof(s) ? si->cb : sizeof(s));
     s.cb = sizeof(s);
@@ -317,6 +319,7 @@ BOOL KEXAPI kex_CreateProcessW(LPCWSTR app, LPWSTR cmd, LPSECURITY_ATTRIBUTES pa
             e = GetLastError();
             if (tk & 1) kex_tok_spawn_end(r, r ? pi->dwProcessId : 0);
             if (tk & 2) kex_uo_spawn_end(r, r ? pi->dwProcessId : 0);
+            if (r && jn) { DWORD kex_pid_real(DWORD id); kex_job_spawn_join(pi->hProcess, kex_pid_real(pi->dwProcessId)); }   /* M5: joins the caller's job */
             if (r && (tk & 4) && (e = spawn_apply(&sa, pi)) != 0) r = FALSE;
             if (r && stdp) kex_std_pass(pi->hProcess, pi->dwProcessId, s.hStdInput, s.hStdOutput, s.hStdError);
             if (r && (stdp || tk) && !(flags & CREATE_SUSPENDED)) ResumeThread(pi->hThread);
@@ -375,13 +378,14 @@ BOOL KEXAPI kex_CreateProcessA(LPCSTR app, LPSTR cmd, LPSECURITY_ATTRIBUTES pa, 
                                LPPROCESS_INFORMATION pi)
 {
     static T_CPA cp;
-    STARTUPINFOA s; char *aenv = NULL, *mcmd = NULL; BOOL r; DWORD e; char lk_ab[MAX_PATH], lk_db[MAX_PATH]; SPAWNATTR sa; int sa_x;
+    STARTUPINFOA s; char *aenv = NULL, *mcmd = NULL; BOOL r; DWORD e; char lk_ab[MAX_PATH], lk_db[MAX_PATH]; SPAWNATTR sa; int sa_x, jn = 0;
     if (!cp) cp = (T_CPA)(void *)kex_prev_impl("KERNEL32.DLL", "CreateProcessA");
     if (!cp) { SetLastError(ERROR_PROC_NOT_FOUND); return FALSE; }
     if (!kex_is_win9x()) return cp(app, cmd, pa, ta, inherit, flags, env, dir, si, pi);
     if (!si) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
     if (child_blocked()) return FALSE;                    /* M5: child process policy */
-    sa_x = spawn_attrs(si, flags, sizeof(STARTUPINFOA), &sa);
+    { DWORD je = kex_job_spawn_check(flags, &jn); if (je) { SetLastError(je); return FALSE; } }   /* M5: the caller's job */
+    sa_x = spawn_attrs(si, flags, sizeof(STARTUPINFOA), &sa) | jn;
     memset(&s, 0, sizeof(s));
     memcpy(&s, si, si->cb && si->cb < sizeof(s) ? si->cb : sizeof(s));
     s.cb = sizeof(s);
@@ -407,6 +411,7 @@ BOOL KEXAPI kex_CreateProcessA(LPCSTR app, LPSTR cmd, LPSECURITY_ATTRIBUTES pa, 
             e = GetLastError();
             if (tk & 1) kex_tok_spawn_end(r, r ? pi->dwProcessId : 0);
             if (tk & 2) kex_uo_spawn_end(r, r ? pi->dwProcessId : 0);
+            if (r && jn) { DWORD kex_pid_real(DWORD id); kex_job_spawn_join(pi->hProcess, kex_pid_real(pi->dwProcessId)); }   /* M5: joins the caller's job */
             if (r && (tk & 4) && (e = spawn_apply(&sa, pi)) != 0) r = FALSE;
             if (r && stdp) kex_std_pass(pi->hProcess, pi->dwProcessId, s.hStdInput, s.hStdOutput, s.hStdError);
             if (r && (stdp || tk) && !(flags & CREATE_SUSPENDED)) ResumeThread(pi->hThread);

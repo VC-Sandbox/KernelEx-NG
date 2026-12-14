@@ -585,6 +585,31 @@ All behind KexNG\SandboxEnforce=1 (default 0 = previous answers).
   int 21h exec - are left to S3's KXSBX.VXD). KTM: Windows 98 has none, nothing to block. Ids: CreateProcessW reaches
   KernelEx's CreateProcessW, which calls kexnt's CreateProcessA - that already returns the NT-style id, so the record
   uses kex_pid_real. probes/childpol.c: 10 cases on, 6 with SandboxEnforce=0 (attributes ignored as before).
+- Job limits (S5b, job_ext.c + uilimit_ext.c, SandboxEnforce=1). Measured: Chromium 159 gives every sandboxed process a
+  job with KILL_ON_JOB_CLOSE | DIE_ON_UNHANDLED_EXCEPTION | ACTIVE_PROCESS (limit 1), UI restrictions 0xFF and a
+  completion port. Before, only kill-on-close was enforced; the rest was accepted with no effect.
+  - The shared job table (KXJOB_TABLE2) carries each member's job limits; a member reads its own entry.
+  - Active process limit: AssignProcessToJobObject over the limit ends the process and fails with
+    ERROR_NOT_ENOUGH_QUOTA (NT); a member's CreateProcess over the limit fails the same way. A member's child joins
+    the job (table entry; the owner's kexnt adopts it for kill, lists, limits and messages) unless it breaks away
+    (CREATE_BREAKAWAY_FROM_JOB with BREAKAWAY_OK - else ERROR_ACCESS_DENIED - or SILENT_BREAKAWAY_OK).
+  - Completion port: JOB_OBJECT_MSG_NEW_PROCESS (also for members present when the port is set),
+    ACTIVE_PROCESS_LIMIT, EXIT_PROCESS / ABNORMAL_EXIT_PROCESS (exit code >= C0000000h) and ACTIVE_PROCESS_ZERO, posted
+    by the owner (one waiting thread per owner process). Chromium's broker frees a sandboxed process's policy and job
+    only on these messages.
+  - UI restrictions, checked in kexnt's USER32 entry points (the guard): HANDLES - windows of processes outside the
+    job are invalid handles for every USER32 function that takes a window first (list from the MinGW headers),
+    FindWindow(Ex) / EnumWindows / EnumChildWindows / EnumDesktopWindows / EnumThreadWindows skip them, the desktop
+    window stays usable, HWND_BROADCAST and BroadcastSystemMessage are refused; READ/WRITECLIPBOARD -
+    GetClipboardData / SetClipboardData / EmptyClipboard fail; SYSTEMPARAMETERS - SPI_SET* actions fail;
+    DISPLAYSETTINGS - ChangeDisplaySettings* returns DISP_CHANGE_FAILED; GLOBALATOMS - GlobalAddAtom & co. use the
+    process's own atom table (now routed through kexnt; otherwise they call what was there before); DESKTOP -
+    CreateDesktop / SwitchDesktop fail; EXITWINDOWS - ExitWindowsEx fails. Routes below kexnt (16-bit USER, VxD
+    calls) are S3's.
+  - Not enforced yet: DIE_ON_UNHANDLED_EXCEPTION (Windows 98 still shows its fault box), memory limits (Chromium
+    sets none here), CPU-rate and other limit classes (accepted, no effect, as before).
+  - probes/jobui.c: 14 parent + 25 child checks on; 9 + 13 with SandboxEnforce=0 (nothing restricted). The probe takes
+    the completion-port functions from kexnt.dll: the KernelEx resolver gives a Default-mode program Windows 98's stub.
 
 ## Build 188 - Chromium's COM apartment check answered by kexnt (component updater)
 
