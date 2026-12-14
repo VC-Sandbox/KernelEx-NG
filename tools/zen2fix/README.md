@@ -18,18 +18,26 @@ Test results (Windows 98 SE, crash reproducer, 60 runs per arm unless noted):
 |---|---|
 | unpatched | 20/60 |
 | cpuid at all thunk switches | 59/60 (and 8/8 in an earlier round) |
+| installed with ZEN2FIX format 1 (thunk switches only) | 58/60 |
+
+The few remaining crashes of format 1 were in a 16→32 callback helper that has its own stack switches, which format 1
+did not cover. Format 2 covers every 16↔32 stack switch in KERNEL32 (a long test of format 2 is in progress).
 
 ## What the patch does
 
-Each thunk stack switch is found by its byte pattern and moved into free space at the end of a code section of
+Each 16↔32 bit stack switch is found by its byte pattern and moved into free space at the end of a code section of
 `KERNEL32.DLL`, with a `cpuid` next to it:
 
 * 32→16 bit (`mov ss,dx ; mov esp,esi ; sub ebp,ebx`): `cpuid` (registers saved without touching the stack), then the
   switch, then a jump back.
 * 16→32 bit (`mov ss,di ; lea esp,[ecx+ebx]`): the switch, then `cpuid`, then a jump back.
 
-Windows 98 SE has 5 + 5 such switches, Windows 95 OSR2.5 has 4 + 4. Nothing else in the file changes except the size
-field of the section that receives the new code and an 8-byte marker. Each switch costs one extra VM exit (a few
+The `cpuid` always runs on the side of the switch where the stack is the flat 32-bit one, because on a 16-bit stack
+only SP is valid, not ESP. Required are the `QT_Thunk`/`FT_Thunk` switches (Windows 98 SE 5 + 5, Windows 95 OSR2.5
+4 + 4). The other six switches (the callback helper `mov ss,esi ; mov esp,ecx` ... `lss sp,[esp]` and four more in the
+16↔32 glue) are added while free space lasts: Windows 98 SE gets all 16, Windows 95 has room for only 9. The two stack
+loads in the floating-point exception handler are left alone. Nothing else in the file changes except the size field
+of the section that receives the new code and a 9-byte marker with the format number. Each switch costs one extra VM exit (a few
 microseconds) inside a VM; on real hardware the patch is not meant to be used.
 
 ## Use
@@ -38,6 +46,7 @@ Copy `ZEN2FIX.EXE` into the guest and run it from an MS-DOS prompt:
 
 ```
 ZEN2FIX            check the CPU, write the patched copy, replace KERNEL32.DLL at the next restart
+                   (a copy patched by an older ZEN2FIX is updated: the backup is patched again)
 ZEN2FIX /STATUS    show whether KERNEL32.DLL is patched and what the CPU check says
 ZEN2FIX /UNDO      put the original back at the next restart
 ZEN2FIX /FORCE     patch without the AMD Zen 2 / virtual machine check

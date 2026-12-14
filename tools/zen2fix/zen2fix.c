@@ -93,7 +93,7 @@ static void report(int r, struct z2info *i)
     case Z2_NOTPE: say("not a valid KERNEL32.DLL file\r\n"); break;
     case Z2_PATCHED: say("already patched\r\n"); break;
     case Z2_UNKNOWN: say("unknown KERNEL32 version: found "); saynum(i->pre); say(" + "); saynum(i->post);
-        say(" thunk switches (expected matching counts); nothing changed\r\n"); break;
+        say(" thunk switches (expected matching counts, other switches at most once each); nothing changed\r\n"); break;
     case Z2_NOSPACE: say("not enough free space in the code sections ("); saynum(i->cave_need); say(" bytes needed, ");
         saynum(i->cave_free); say(" free); nothing changed\r\n"); break;
     }
@@ -105,7 +105,10 @@ static int patch_file(const char *in, const char *outp)
     if (!b) { say("cannot read "); say(in); say("\r\n"); return 2; }
     r = z2_patch(b, n, &inf);
     if (r) { report(r, &inf); return r == Z2_PATCHED ? 0 : 3; }
-    for (k = 0; k < inf.sites; k++) { say("  thunk switch "); sayhex(inf.site_va[k]); say(" -> "); sayhex(inf.cave_va[k]); say("\r\n"); }
+    for (k = 0; k < inf.sites; k++) { say("  stack switch "); sayhex(inf.site_va[k]); say(" -> "); sayhex(inf.cave_va[k]); say("\r\n"); }
+    saynum(inf.sites); say(" stack switches patched");
+    if (inf.skipped) { say(", "); saynum(inf.skipped); say(" others left out (no free space in KERNEL32's code sections)"); }
+    say("\r\n");
     if (!save(outp, b, n)) { say("cannot write "); say(outp); say("\r\n"); return 2; }
     return 0;
 }
@@ -126,8 +129,12 @@ static int run(int argc, char **argv)
         unsigned char *b = load(k32, &n); struct z2info inf;
         if (!b) { say("cannot read KERNEL32.DLL\r\n"); return 2; }
         r = z2_status(b, n, &inf);
-        say(r == Z2_PATCHED ? "KERNEL32.DLL is patched\r\n" : r == Z2_OK ? "KERNEL32.DLL is not patched (" : "");
-        if (r == Z2_OK) { saynum(inf.pre); say(" + "); saynum(inf.post); say(" thunk switches found)\r\n"); }
+        if (r == Z2_PATCHED) {
+            say("KERNEL32.DLL is patched (format "); saynum(inf.version); say(")\r\n");
+            if (inf.version < Z2_VERSION) say("an older format: run ZEN2FIX again to update it from the backup\r\n");
+        }
+        if (r == Z2_OK) { say("KERNEL32.DLL is not patched ("); saynum(inf.pre); say(" + "); saynum(inf.post);
+            say(" thunk switches and "); saynum(inf.extra); say(" other stack switches found)\r\n"); }
         if (r != Z2_OK && r != Z2_PATCHED) report(r, &inf);
         why = cpu_check(); say("CPU check: "); say(why ? why : "AMD family 17h in a virtual machine - patch applies"); say("\r\n");
         if (GetFileAttributesA(zbak) != 0xffffffff) { say("backup: "); say(zbak); say("\r\n"); }
@@ -147,6 +154,19 @@ static int run(int argc, char **argv)
         say("not patched: "); say(why); say("\r\n");
         if (has_cpuid()) say("use /FORCE to patch anyway\r\n");
         return 1;
+    }
+    {   /* an older patch format is updated by patching the kept original again */
+        unsigned char *b = load(k32, &n); struct z2info inf;
+        if (b && z2_status(b, n, &inf) == Z2_PATCHED) {
+            if (inf.version >= Z2_VERSION) { say("already patched\r\n"); return 0; }
+            if (GetFileAttributesA(zbak) == 0xffffffff) { say("patched by an older ZEN2FIX but the backup "); say(zbak); say(" is missing; nothing changed\r\n"); return 2; }
+            say("updating the patch from the backup "); say(zbak); say("\r\n");
+            r = patch_file(zbak, znew);
+            if (r) return r;
+            if (!rename_at_boot(k32, znew)) { say("cannot write WININIT.INI\r\n"); DeleteFileA(znew); return 2; }
+            say("updated copy written; restart Windows to use it\r\n");
+            return 0;
+        }
     }
     r = patch_file(k32, znew);
     if (r) return r;

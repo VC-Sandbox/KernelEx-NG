@@ -10,7 +10,7 @@ int main(int argc, char **argv)
     fseek(f, 0, SEEK_END); n = ftell(f); rewind(f);
     b = malloc(n); if (fread(b, 1, n, f) != (size_t)n) return 2; fclose(f);
     r = z2_patch(b, n, &inf);
-    printf("result %d  pre %d post %d patched %d  cave need %lu free %lu\n", r, inf.pre, inf.post, inf.patched,
+    printf("result %d  pre %d post %d extra %d patched %d (v%d) sites %d skipped %d  cave need %lu free %lu\n", r, inf.pre, inf.post, inf.extra, inf.patched, inf.version, inf.sites, inf.skipped,
            inf.cave_need, inf.cave_free);
     for (i = 0; i < inf.sites; i++) printf("  site %08lx -> cave %08lx\n", inf.site_va[i], inf.cave_va[i]);
     if (r) return 1;

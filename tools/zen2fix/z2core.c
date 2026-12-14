@@ -3,32 +3,61 @@
  *
  * Problem: Windows 95/98/ME guests on AMD Zen 2 hosts (KVM, nested KVM) crash at random with impossible stack
  * pointers (EIP 0, "ret" to garbage, ESP shifted by +0x44 or odd amounts). The corruption is tied to the 16<->32 bit
- * thunk stack switches in KERNEL32 (QT_Thunk / FT_Thunk: "mov ss,dx ; mov esp,esi" and "mov ss,di ; lea esp,[ecx+ebx]").
- * A VM exit (cpuid) placed directly at every one of these switches removes the crashes (test rounds 9 and 37: 67/68
- * runs clean vs 20/60 unpatched); serialising without an exit, delays and return-stack refills do not.
+ * stack switches in KERNEL32 (loads of SS together with ESP). A VM exit (cpuid) placed directly at every one of these
+ * switches removes the crashes (test rounds 9, 37, 38: 125/128 runs clean vs 40/120 unpatched); serialising without
+ * an exit, delays and return-stack refills do not.
  *
- * The patch: every switch is moved to a cave in the zero slack at the end of a code section:
- *   32->16  site "8E D2 8B E6 2B EB" (mov ss,dx ; mov esp,esi ; sub ebp,ebx) -> jmp cave ; int3
- *           cave: save eax..edx below ESP ; cpuid ; restore ; mov ss,dx ; mov esp,esi ; sub ebp,ebx ; jmp site+6
- *   16->32  site "8E D7 8D 24 19" (mov ss,di ; lea esp,[ecx+ebx])         -> jmp cave
- *           cave: mov ss,di ; lea esp,[ecx+ebx] ; save ; cpuid ; restore ; jmp site+5
- * The save/restore uses plain mov to [esp-4..-16] (no push/pop). Sites are found by byte signature, so the same code
- * patches Windows 95 (4+4 sites) and 98 SE (5+5 sites). The section VirtualSize is raised to cover the caves.
+ * The patch: the instructions of every switch are moved to a cave in the zero slack at the end of a code section,
+ * with the cpuid on the side of the switch where the stack is flat (32-bit), because a 16-bit stack only has a valid
+ * SP, not a valid ESP:
+ *   32->16 switch ("pre"):  cave = save eax..edx below ESP ; cpuid ; restore ; <switch instructions> ; jmp back
+ *   16->32 switch ("post"): cave = <switch instructions> ; save ; cpuid ; restore ; <rest> ; jmp back
+ * The save/restore uses plain mov to [esp-4..-16] (no push/pop). The site becomes jmp cave + int3 filler. Sites are
+ * found by byte signature, so the same code patches Windows 95 and 98 SE.
+ *   Required: QT_Thunk / FT_Thunk (98 SE 5+5, 95 4+4).
+ *   Extra:    the 16->32 callback helper (mov ss,esi ; mov esp,ecx ... lss sp,[esp]) and the other 16<->32 glue
+ *             switches (6 sites in both). They are applied in this order while cave space lasts (Windows 95 has
+ *             little), and the result says how many were left out.
+ * The two remaining SS loads in KERNEL32 (FPU exception handler) are not patched: their stack is not known to be flat.
  */
 #include "z2core.h"
 #include <string.h>
 
-static const unsigned char SIG_PRE[]  = {0x8e,0xd2,0x8b,0xe6,0x2b,0xeb,0x8c,0xe6,0x66,0xcb};      /* replace 6 */
-static const unsigned char SIG_POST[] = {0x8e,0xd7,0x8d,0x24,0x19,0x33,0xff,0x8e,0xe6,0x8e,0xef}; /* replace 5 */
+struct sig { const unsigned char *b; unsigned char n, move, stub_at, ret, req; };
+
+/* required */
+static const unsigned char S_QT[]  = {0x8e,0xd2,0x8b,0xe6,0x2b,0xeb,0x8c,0xe6,0x66,0xcb};      /* mov ss,dx;mov esp,esi;sub ebp,ebx */
+static const unsigned char S_QTR[] = {0x8e,0xd7,0x8d,0x24,0x19,0x33,0xff,0x8e,0xe6,0x8e,0xef}; /* mov ss,di;lea esp,[ecx+ebx] */
+/* extra, in priority order */
+static const unsigned char S_CB[]  = {0x8e,0xd6,0x8b,0xe1,0x64,0x0f,0xb7,0x0d,0x1e,0,0,0};     /* mov ss,esi;mov esp,ecx;movzx ecx,fs:[1e] */
+static const unsigned char S_CBR[] = {0x66,0x0f,0xb2,0x24,0x24,0x66,0x64,0x89,0x1d,0x1e,0,0,0}; /* lss sp,[esp] */
+static const unsigned char S_G1[]  = {0x0f,0xb7,0xc9,0x0f,0xb2,0x65,0x00,0x66,0x8c,0xd6};      /* movzx ecx,cx;lss esp,[ebp] */
+static const unsigned char S_G2[]  = {0x66,0x8e,0xd7,0x8b,0xe3,0x8e,0x65,0xfa};                /* mov ss,di;mov esp,ebx */
+static const unsigned char S_G3[]  = {0x66,0x8e,0xd2,0x66,0x8b,0xe6,0x66,0xcb};                /* mov ss,dx;mov sp,si;retfw */
+static const unsigned char S_G4[]  = {0x66,0x8e,0xd2,0x66,0x8b,0xe6,0x2b,0xeb,0x66,0xcb};      /* mov ss,dx;mov sp,si;sub ebp,ebx;retfw */
+
+static const struct sig SIGS[] = {
+    /* bytes  len           move stub ret req */
+    { S_QT,  sizeof S_QT,   6,   0,   0,  1 },
+    { S_QTR, sizeof S_QTR,  5,   5,   0,  1 },
+    { S_CB,  sizeof S_CB,  12,   4,   0,  0 },
+    { S_CBR, sizeof S_CBR,  5,   0,   0,  0 },
+    { S_G1,  sizeof S_G1,   7,   7,   0,  0 },   /* a jmp lands on the mov si,ss after the lss */
+    { S_G2,  sizeof S_G2,   5,   5,   0,  0 },
+    { S_G3,  sizeof S_G3,   8,   0,   1,  0 },
+    { S_G4,  sizeof S_G4,  10,   0,   1,  0 },
+};
+#define NSIGS (int)(sizeof SIGS / sizeof SIGS[0])
+
 static const unsigned char CPUID_STUB[] = {
     0x89,0x44,0x24,0xfc, 0x89,0x5c,0x24,0xf8, 0x89,0x4c,0x24,0xf4, 0x89,0x54,0x24,0xf0,   /* mov [esp-4..-16],eax..edx */
     0x0f,0xa2,                                                                           /* cpuid */
     0x8b,0x44,0x24,0xfc, 0x8b,0x5c,0x24,0xf8, 0x8b,0x4c,0x24,0xf4, 0x8b,0x54,0x24,0xf0 }; /* restore */
+/* marker + format version byte (version 1 had no byte: the slack after it is zero) */
 static const unsigned char MARKER[8] = {'K','E','X','Z','2','F','I','X'};
-#define CAVE_PRE  (sizeof CPUID_STUB + 6 + 5)
-#define CAVE_POST (5 + sizeof CPUID_STUB + 5)
-#define MAXSITES 16
 #define MAXSEC 32
+
+static unsigned long cave_size(const struct sig *s) { return s->move + sizeof CPUID_STUB + (s->ret ? 0 : 5); }
 
 static unsigned rd16(const unsigned char *p) { return p[0] | p[1] << 8; }
 static unsigned long rd32(const unsigned char *p) { return p[0] | p[1] << 8 | (unsigned long)p[2] << 16 | (unsigned long)p[3] << 24; }
@@ -67,102 +96,125 @@ static long find(const unsigned char *b, unsigned long from, unsigned long to, c
     return -1;
 }
 
+/* collect the sites: site[] file offsets, kind[] index into SIGS; per-signature counts in cnt[] */
+static int scan(struct pe *p, unsigned long *site, int *kind, int max, int *cnt, int *patched, int *ver)
+{
+    int i, k, ns = 0; unsigned char *b = p->b;
+    for (k = 0; k < NSIGS; k++) cnt[k] = 0;
+    *patched = 0; *ver = 0;
+    for (k = 0; k < NSIGS; k++)
+        for (i = 0; i < p->ns; i++) {
+            struct sec *s = &p->s[i]; long f; unsigned long a;
+            if (!s->code) continue;
+            for (a = s->ro; (f = find(b, a, s->ro + s->rs, SIGS[k].b, SIGS[k].n)) >= 0; a = f + 1) {
+                cnt[k]++;
+                if (ns < max) { site[ns] = f; kind[ns] = k; ns++; }
+            }
+        }
+    for (i = 0; i < p->ns; i++) {
+        struct sec *s = &p->s[i]; long f;
+        if (!s->code) continue;
+        if ((f = find(b, s->ro, s->ro + s->rs, MARKER, sizeof MARKER)) >= 0) {
+            *patched = 1;
+            *ver = (unsigned long)f + 8 < s->ro + s->rs && b[f + 8] ? b[f + 8] : 1;
+        }
+    }
+    return ns;
+}
+
+static int classify(const int *cnt, struct z2info *inf)
+{
+    int k;
+    inf->pre = cnt[0]; inf->post = cnt[1]; inf->extra = 0;
+    for (k = 2; k < NSIGS; k++) inf->extra += cnt[k];
+    if (inf->patched) return Z2_PATCHED;
+    if (!inf->pre || inf->pre != inf->post || inf->pre > 8) return Z2_UNKNOWN;
+    for (k = 2; k < NSIGS; k++) if (cnt[k] > 1) return Z2_UNKNOWN;
+    return Z2_OK;
+}
+
 int z2_status(unsigned char *b, unsigned long len, struct z2info *inf)
 {
-    struct pe p; int i;
+    struct pe p; unsigned long site[Z2_MAXSITES]; int kind[Z2_MAXSITES], cnt[NSIGS];
     memset(inf, 0, sizeof *inf);
     if (!pe_parse(&p, b, len)) return Z2_NOTPE;
-    for (i = 0; i < p.ns; i++) {
-        struct sec *s = &p.s[i]; long f; unsigned long a;
-        if (!s->code) continue;
-        for (a = s->ro; (f = find(b, a, s->ro + s->rs, SIG_PRE, sizeof SIG_PRE)) >= 0; a = f + 1) inf->pre++;
-        for (a = s->ro; (f = find(b, a, s->ro + s->rs, SIG_POST, sizeof SIG_POST)) >= 0; a = f + 1) inf->post++;
-        if (find(b, s->ro, s->ro + s->rs, MARKER, sizeof MARKER) >= 0) inf->patched = 1;
-    }
-    if (inf->patched) return Z2_PATCHED;
-    if (!inf->pre || inf->pre != inf->post || inf->pre > MAXSITES / 2) return Z2_UNKNOWN;
-    return Z2_OK;
+    scan(&p, site, kind, Z2_MAXSITES, cnt, &inf->patched, &inf->version);
+    return classify(cnt, inf);
 }
 
 /* cave allocator over the zero raw slack of the code sections */
 struct cave { int sec; unsigned long cur, end; };
 
-static int cave_take(struct pe *p, struct cave *c, int *nc, unsigned long need, unsigned long *fileoff)
+static int cave_take(struct cave *c, int nc, unsigned long need, unsigned long *fileoff, int align)
 {
     int k;
-    for (k = 0; k < *nc; k++) {
-        unsigned long a = (c[k].cur + 15) & ~15ul;
+    for (k = 0; k < nc; k++) {
+        unsigned long a = align ? (c[k].cur + 15) & ~15ul : c[k].cur;
         if (a + need > c[k].end) a = c[k].cur;           /* no room for alignment: pack */
         if (a + need <= c[k].end) { *fileoff = a; c[k].cur = a + need; return k; }
     }
-    (void)p;
     return -1;
 }
 
 int z2_patch(unsigned char *b, unsigned long len, struct z2info *inf)
 {
-    struct pe p; struct cave c[MAXSEC]; int nc = 0, i, k, st;
-    unsigned long site[MAXSITES]; int kind[MAXSITES], ns = 0;
-    st = z2_status(b, len, inf);
+    struct pe p; struct cave c[MAXSEC], c2[MAXSEC]; int nc = 0, i, k, st, ns, cnt[NSIGS], align;
+    unsigned long site[Z2_MAXSITES], coff[Z2_MAXSITES], moff; int kind[Z2_MAXSITES], take[Z2_MAXSITES];
+    memset(inf, 0, sizeof *inf);
+    if (!pe_parse(&p, b, len)) return Z2_NOTPE;
+    ns = scan(&p, site, kind, Z2_MAXSITES, cnt, &inf->patched, &inf->version);
+    st = classify(cnt, inf);
     if (st != Z2_OK) return st;
-    pe_parse(&p, b, len);
     for (i = 0; i < p.ns; i++) {
-        struct sec *s = &p.s[i]; long f; unsigned long a, lo;
+        struct sec *s = &p.s[i]; unsigned long a, lo;
         if (!s->code) continue;
-        for (a = s->ro; (f = find(b, a, s->ro + s->rs, SIG_PRE, sizeof SIG_PRE)) >= 0; a = f + 1) { site[ns] = f; kind[ns++] = 0; }
-        for (a = s->ro; (f = find(b, a, s->ro + s->rs, SIG_POST, sizeof SIG_POST)) >= 0; a = f + 1) { site[ns] = f; kind[ns++] = 1; }
         lo = s->ro + (s->vs < s->rs ? s->vs : s->rs);
         for (a = lo; a < s->ro + s->rs && !b[a]; a++) ;
         if (a == s->ro + s->rs && s->ro + s->rs > lo) { c[nc].sec = i; c[nc].cur = lo; c[nc].end = s->ro + s->rs; nc++; }
     }
-    /* marker first, so that a lack of space fails before anything is written */
-    {
-        unsigned long need = sizeof MARKER, off;
-        for (i = 0; i < ns; i++) need += kind[i] ? CAVE_POST : CAVE_PRE;
-        inf->cave_need = need;
-        for (k = 0, off = 0; k < nc; k++) off += c[k].end - c[k].cur;
-        inf->cave_free = off;
+    for (k = 0, inf->cave_free = 0; k < nc; k++) inf->cave_free += c[k].end - c[k].cur;
+    inf->cave_need = sizeof MARKER + 1;
+    for (i = 0; i < ns; i++) inf->cave_need += cave_size(&SIGS[kind[i]]);
+    /* plan: marker and all required sites must fit, extras (already in priority order) while space lasts;
+       caves 16-aligned, or packed when alignment would leave a site out */
+    for (align = 1; align >= 0; align--) {
+        int miss = 0;
+        memcpy(c2, c, sizeof c);
+        if (cave_take(c2, nc, sizeof MARKER + 1, &moff, align) < 0) { if (align) continue; return Z2_NOSPACE; }
+        for (i = 0; i < ns; i++) {
+            take[i] = cave_take(c2, nc, cave_size(&SIGS[kind[i]]), &coff[i], align);
+            if (take[i] < 0) { if (SIGS[kind[i]].req) miss = 100; else miss++; }
+        }
+        if (!miss) break;
+        if (!align && miss >= 100) return Z2_NOSPACE;
+        if (align) continue;
     }
-    {
-        unsigned long tmpoff[MAXSITES], moff; int tsec[MAXSITES];
-        struct cave c2[MAXSEC]; memcpy(c2, c, sizeof c);
-        for (i = 0; i < ns; i++) {
-            tsec[i] = cave_take(&p, c2, &nc, kind[i] ? CAVE_POST : CAVE_PRE, &tmpoff[i]);
-            if (tsec[i] < 0) return Z2_NOSPACE;
+    /* all planned: write */
+    for (i = 0; i < ns; i++) {
+        const struct sig *g = &SIGS[kind[i]];
+        struct sec *s, *ss = 0; unsigned long so = site[i], co, cva, sva; unsigned char *q; int j;
+        if (take[i] < 0) { inf->skipped++; continue; }
+        s = &p.s[c[take[i]].sec]; co = coff[i]; q = b + co;
+        cva = p.base + s->va + (co - s->ro);
+        for (j = 0; j < p.ns; j++) if (so >= p.s[j].ro && so < p.s[j].ro + p.s[j].rs) ss = &p.s[j];
+        sva = p.base + ss->va + (so - ss->ro);
+        memcpy(q, b + so, g->stub_at); q += g->stub_at;
+        memcpy(q, CPUID_STUB, sizeof CPUID_STUB); q += sizeof CPUID_STUB;
+        memcpy(q, b + so + g->stub_at, g->move - g->stub_at); q += g->move - g->stub_at;
+        if (!g->ret) { q[0] = 0xe9; wr32(q + 1, (sva + g->move) - (cva + cave_size(g))); }
+        b[so] = 0xe9; wr32(b + so + 1, cva - (sva + 5));
+        for (j = 5; j < g->move; j++) b[so + j] = 0xcc;
+        inf->site_va[inf->sites] = sva; inf->cave_va[inf->sites] = cva; inf->sites++;
+    }
+    memcpy(b + moff, MARKER, sizeof MARKER); b[moff + sizeof MARKER] = Z2_VERSION;
+    inf->version = Z2_VERSION;
+    /* raise VirtualSize of each section that received caves */
+    for (k = 0; k < nc; k++) {
+        struct sec *s = &p.s[c[k].sec];
+        if (c2[k].cur > c[k].cur) {
+            unsigned long nvs = c2[k].cur - s->ro;
+            if (nvs > s->vs) wr32(s->hdr + 8, nvs);
         }
-        if (cave_take(&p, c2, &nc, sizeof MARKER, &moff) < 0) return Z2_NOSPACE;
-        /* all placed: write */
-        for (i = 0; i < ns; i++) {
-            struct sec *s = &p.s[c[tsec[i]].sec];
-            unsigned long co = tmpoff[i], so = site[i];
-            unsigned long cva = p.base + s->va + (co - s->ro);
-            struct sec *ss = 0; int j; unsigned long sva;
-            unsigned char *q = b + co;
-            for (j = 0; j < p.ns; j++) if (so >= p.s[j].ro && so < p.s[j].ro + p.s[j].rs) ss = &p.s[j];
-            sva = p.base + ss->va + (so - ss->ro);
-            if (!kind[i]) {
-                memcpy(q, CPUID_STUB, sizeof CPUID_STUB); q += sizeof CPUID_STUB;
-                memcpy(q, SIG_PRE, 6); q += 6;
-                *q = 0xe9; wr32(q + 1, (sva + 6) - (cva + CAVE_PRE));
-                b[so] = 0xe9; wr32(b + so + 1, cva - (sva + 5)); b[so + 5] = 0xcc;
-            } else {
-                memcpy(q, SIG_POST, 5); q += 5;
-                memcpy(q, CPUID_STUB, sizeof CPUID_STUB); q += sizeof CPUID_STUB;
-                *q = 0xe9; wr32(q + 1, (sva + 5) - (cva + CAVE_POST));
-                b[so] = 0xe9; wr32(b + so + 1, cva - (sva + 5));
-            }
-            inf->site_va[i] = sva; inf->cave_va[i] = cva;
-        }
-        memcpy(b + moff, MARKER, sizeof MARKER);
-        /* raise VirtualSize of each section that received caves */
-        for (k = 0; k < nc; k++) {
-            struct sec *s = &p.s[c[k].sec];
-            if (c2[k].cur > c[k].cur) {
-                unsigned long nvs = c2[k].cur - s->ro;
-                if (nvs > s->vs) wr32(s->hdr + 8, nvs);
-            }
-        }
-        inf->sites = ns;
     }
     return Z2_OK;
 }
