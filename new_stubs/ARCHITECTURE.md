@@ -480,6 +480,23 @@ Open: WindowsCodecs (WIC) for RenderTargetBitmap/encoders; LocalPrintServer "par
 - A 1080p WebRTC stream received in one tab (QEMU test VM, 20 min, ~3000 frames decoded) did not fill the tab's 2 GB:
   the trigger needs Discord's page itself.
 
+## Build 194 - wait-any with the same object twice (OneNote hang)
+
+OneNote's main thread (ONMain+12bf9, see build 191) waits for a child job of Office's MSO job queue (MSO object
+vt 32b01db8, queue manager vt 32b01d3c: pending list +0x38 with the job in state 1, idle workers +0x48). The worker
+threads wait in WaitForMultipleObjectsEx(any) at MSO+1fa65 on their event plus the handle each waiting job watches
+(job +0x20, collected at MSO+1e834). Two jobs watched DuplicateHandle copies of one semaphore: handles 314/31c, both
+K32 object c1d38180. Windows 98 fails any wait listing one object twice with 87 (probe DUPWAIT: semaphore + its
+duplicate, or one handle twice -> WAIT_FAILED 87; distinct -> 258); NT allows duplicates in a wait-any. The worker
+looped on WAIT_FAILED (the queue's run counters rose by thousands per second) and never ran a queued job.
+wait_ext.c kex_WaitForMultipleObjects(Ex): only when Windows fails a wait-any with 87, wait once more on each
+distinct K32 object (kex_k32_object) and map the result to the caller's first index of that object (NT reports the
+lowest signalled index); a wait-all keeps the error (as NT). OneNote: Activation Wizard cancel -> Windows Desktop
+Search prompt -> "no notebooks open"; close -> ExitProcess 0. kextest: semaphore + duplicate -> 258, then index 1.
+Found by: hardware breakpoints on the hang-path wait (object/child/queue dumps), sampling the VM (EIPs in the MSO
+scheduler), a breakpoint at the worker's wait (WAIT_FAILED each time), a temporary kexnt wrapper logging the failing
+call's handles with K32 types and object pointers.
+
 ## Build 193 - KernelEx extended TLS index (Groove exit crash)
 
 KernelEx 4.5.2 TlsAlloc_new (apilibs/kexbasen/kernel32/TlsExt.c): the native scan's inner loop condition is
@@ -509,7 +526,7 @@ kexnt's TLS slots (kextest itself only gets native ones).
   inject the program's DLL into every process. Result: Groove shows its Account Configuration Wizard; cancel shows the
   Activation Wizard; Groove keeps running in the background.
 - CreateFile success: ERROR_ALREADY_EXISTS kept only for CREATE_ALWAYS/OPEN_ALWAYS (as NT).
-- OneNote hang (open): main thread in WaitForMultipleObjectsEx(n, waitAll, INFINITE, alertable) at ONMain+12bf9 via
+- OneNote hang (fixed in build 194): main thread in WaitForMultipleObjectsEx(n, waitAll, INFINITE, alertable) at ONMain+12bf9 via
   1267e <- 2e26c (window-message handler, vt+0x20, msg > 0x1f3); handles come from the op object's vt+0x14
   (ONMain 33ed2702: lazily CreateEventW(manual) at +0x34, initial state from vt+0x10). The same object is waited on
   repeatedly (alertable wake-ups: waitable-timer APCs) and never signalled. Seen on close and on cancelling the

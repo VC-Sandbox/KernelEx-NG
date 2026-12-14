@@ -57,6 +57,10 @@ Explorer crash diagnosis (EXPLDBG) - independent of KernelEx-NG
   c) The log is appended after each crash. Run EXPLDBG.BAT again after each Windows start.
 
 Build history (most recent first)
+  Build 194 (2026-12-14): Office 2007 OneNote no longer hangs when it closes or when its Activation Wizard is
+    cancelled. Cause: Windows 98 refuses a wait on several handles when one object is listed twice (Windows NT
+    allows that when any one of them may end the wait), so Office's background job queue never ran its jobs.
+    KernelEx-NG now waits on each object once in that case.
   Build 193 (2026-12-14): Office 2007 Groove: an account can be created and logged into, and Groove exits normally
     (it crashed on every exit). The cause was in KernelEx 4.5.2's extra TLS slots (used once a program has taken
     Windows 98's own 80): freeing such a slot always failed; KernelEx-NG now hands out the slot numbers KernelEx's own
@@ -71,8 +75,7 @@ Build history (most recent first)
     code and uses the Rich Edit that came with Office (or Windows' own), and is installed only where no MSFTEDIT.DLL
     exists. Programs that ask for Windows NT's low-level keyboard or mouse hook now get one that is never called
     (Windows 98 has none); Groove therefore does not see keystrokes for its idle detection. InfoPath works (its
-    start-screen freeze from build 190 was a slow online-content download). Still open: OneNote hangs when it closes
-    or when its Activation Wizard is cancelled (end it with Ctrl+Alt+Del); Outlook can crash while it shows a
+    start-screen freeze from build 190 was a slow online-content download). Still open: Outlook can crash while it shows a
     mail-server error; Groove's wizard banner shows "Invalid or unsupported" instead of its picture.
   Build 190 (2026-12-14): more of Microsoft Office 2007. Outlook creates its mail file (.pst), opens its main window
     and runs Send/Receive; Office's own Setup can now take a product key ("Enter your Product Key", the Activation

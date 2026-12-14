@@ -2221,6 +2221,19 @@ static void test_gdiguard(void)
             if (sdc) ReleaseDC(NULL, sdc);
         }
     }
+    {   /* build 194: the same object twice in a wait-any (Office 2007 MSO job queue): NT accepts it, Windows 98 fails 87 */
+        typedef DWORD (WINAPI *T_WFMO)(DWORD, const HANDLE *, BOOL, DWORD);
+        T_WFMO wf = (T_WFMO)(void *)GetProcAddress(kx, "WaitForMultipleObjects");
+        HANDLE sem = CreateSemaphoreA(NULL, 0, 4, NULL), dup = NULL, ev = CreateEventA(NULL, TRUE, FALSE, NULL), hl[3];
+        DWORD r1 = 0, r2 = 0;
+        DuplicateHandle(GetCurrentProcess(), sem, GetCurrentProcess(), &dup, 0, FALSE, DUPLICATE_SAME_ACCESS);
+        hl[0] = ev; hl[1] = sem; hl[2] = dup;
+        if (wf) { r1 = wf(3, hl, FALSE, 0); ReleaseSemaphore(sem, 1, NULL); r2 = wf(3, hl, FALSE, 0); }
+        LOG("    wait-any with a semaphore and its duplicate: %lu (empty), %lu (after release)\n", r1, r2);
+        CHECK(wf && r1 == WAIT_TIMEOUT, "WaitForMultipleObjects wait-any with the same object twice times out like NT (%lu)", r1);
+        CHECK(wf && r2 == WAIT_OBJECT_0 + 1, "... and reports the first index of the signalled object (%lu)", r2);
+        if (dup) CloseHandle(dup); CloseHandle(sem); CloseHandle(ev);
+    }
     {   /* kexnt's TlsAlloc for programs: a working slot (KernelEx extended when available), native slots left free */
         typedef DWORD (WINAPI *T_TA)(void);
         T_TA ta = (T_TA)(void *)GetProcAddress(kx, "TlsAlloc");

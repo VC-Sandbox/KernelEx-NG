@@ -2520,3 +2520,5 @@ QuerySecurityPackageInfoA SECUR32,SECURITY,SSPICLI
 InitSecurityInterfaceW SECUR32,SECURITY,SSPICLI
 InitSecurityInterfaceA SECUR32,SECURITY,SSPICLI
 CertGetCertificateChain CRYPT32
+WaitForMultipleObjectsEx KERNEL32
+WaitForMultipleObjects KERNEL32
