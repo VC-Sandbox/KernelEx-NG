@@ -36,6 +36,10 @@ Windows 10 API level. It plugs into KernelEx as an extra *API library* (`kexnt.d
 - **Modern TLS for modern programs**: `KEXSCHAN.DLL`, a TLS 1.2/1.3 security package with SChannel's interface (Mbed TLS
   inside), used by programs that call Windows' SSPI (.NET, curl's schannel build, WinHTTP); and a real `winhttp.dll`.
   Windows 98 programs keep Windows 98's own SChannel.
+- **GDI+** (`gdiplus.dll`): Wine's GDI+ (LGPL, `new_stubs/third_party/wine-gdiplus`), installed where Windows has
+  none. Microsoft's own GDI+ is the reference and the better choice where available: install Microsoft's GDI+
+  redistributable for Windows 98 (or copy `gdiplus.dll` from Windows XP to `C:\WINDOWS\SYSTEM`). KEXSETUP never
+  replaces it and its uninstall never deletes it. Without Microsoft's Windows Imaging Component only PNG and BMP load.
 - **Stub DLLs** for Windows libraries that do not exist on 98 (`dwmapi`, `bcrypt`, `avrt`, ...). Each
   does the safe, documented "not available" thing, or a small real implementation.
 - **Version profiles** (Windows 7 … Windows 11 / Server 2025) that you choose per program on the KernelEx tab.
@@ -54,6 +58,7 @@ The full story of how each part works, and why it was built that way, is in the 
 | Program | State |
 |---|---|
 | Chromium / Chrome 159 (32-bit), Discord in the browser | Starts and browses; Discord runs and voice connects (needs AVX hidden); with SoftGPU OpenGL use `--disable-gpu` or SoftGPU's Mesa 25.1 build (Mesa 23.1 can abort it); the component updater works since build 188 (no need for `--disable-component-update`) |
+| Microsoft Office 2007 (build 195) | Installs; Word, Excel, PowerPoint, Access and Publisher start and work; Outlook creates its mail file and opens; OneNote opens and closes; Setup takes a product key; needs Internet Explorer 6 with Outlook Express; InfoPath works; Groove creates an account, logs in and exits |
 | Mypal 29 | Works |
 | Pale Moon 35 | Installs, starts, loads pages; address bar, bookmarks and history work |
 | Firefox 115 ESR | Starts, draws its UI, address bar works, loads HTTPS pages (slow under QEMU PIO disk) |

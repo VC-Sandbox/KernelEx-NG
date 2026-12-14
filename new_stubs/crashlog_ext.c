@@ -518,7 +518,7 @@ static void put_str_at(DWORD p)
     for (n = 0; n < 200 && !IsBadReadPtr(a + n, 1) && (BYTE)a[n] >= 0x20 && (BYTE)a[n] < 0x7F; n++) ;
     if (n >= 4 && (IsBadReadPtr(a + n, 1) || !a[n])) { put(" \""); putn(a, n < 160 ? n : 160); put("\""); }
 }
-static void cxx_throw_line(PEXCEPTION_RECORD er)
+static void cxx_throw_line(PEXCEPTION_RECORD er, PCONTEXT cx)
 {
     static volatile LONG count;
     DWORD obj = (DWORD)er->ExceptionInformation[1], ti = (DWORD)er->ExceptionInformation[2], i;
@@ -542,6 +542,16 @@ static void cxx_throw_line(PEXCEPTION_RECORD er)
             put_str_at(v);
             if (v >= 0x10000 && !IsBadReadPtr((void *)(ULONG_PTR)v, 8)) put_str_at(*(DWORD *)(ULONG_PTR)v);   /* string behind a pointer */
         }
+    if (cx) {   /* build 189: return addresses along the EBP chain - which routine threw (exception objects without text) */
+        DWORD bp = cx->Ebp, k;
+        put(" calls");
+        for (k = 0; k < 8 && bp >= 0x10000 && !(bp & 3) && !IsBadReadPtr((void *)(ULONG_PTR)bp, 8); k++) {
+            DWORD nb = ((DWORD *)(ULONG_PTR)bp)[0];
+            put(" "); hex(((DWORD *)(ULONG_PTR)bp)[1], 8);
+            if (nb <= bp) break;
+            bp = nb;
+        }
+    }
     put("  thread "); hex(me, 8); put("\r\n");
     flush();
     g_lock_owner = 0; InterlockedExchange((LONG *)&g_lock, 0);
@@ -550,7 +560,7 @@ static void cxx_throw_line(PEXCEPTION_RECORD er)
 static LONG CALLBACK crash_logger(PEXCEPTION_POINTERS ep)
 {
     DWORD code = ep->ExceptionRecord->ExceptionCode, addr = (DWORD)ep->ExceptionRecord->ExceptionAddress;
-    if (code == 0xE06D7363UL && ep->ExceptionRecord->NumberParameters >= 3 && g_armed) cxx_throw_line(ep->ExceptionRecord);
+    if (code == 0xE06D7363UL && ep->ExceptionRecord->NumberParameters >= 3 && g_armed) cxx_throw_line(ep->ExceptionRecord, ep->ContextRecord);
     /* not worth a report: thread naming, debug output; faults inside KERNEL32 (IsBadReadPtr & co. probe
      * memory that way and handle it themselves) */
     if (code == 0x406D1388 || code == 0x40010006 || code == 0x4001000A) return EXCEPTION_CONTINUE_SEARCH;

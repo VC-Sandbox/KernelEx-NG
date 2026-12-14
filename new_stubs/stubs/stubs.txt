@@ -160,6 +160,9 @@ ndfapi.dll NdfCloseIncident hr:80004001
 tbs.dll Tbsi_GetDeviceInfo val:0x8028400F
 tbs.dll Tbsip_Submit_Command val:0x8028400F
 credui.dll CredUIPromptForWindowsCredentialsW val:50
+# build 189: Outlook 2007 imports these two statically. Prompt: the user cancelled (ERROR_CANCELLED); confirm: NO_ERROR
+credui.dll CredUIPromptForCredentialsW val:1223
+credui.dll CredUIConfirmCredentialsW val:0
 bthprops.cpl BluetoothFindFirstRadio ptr:259:2
 bthprops.cpl BluetoothFindRadioClose val:1
 bthprops.cpl BluetoothFindFirstDevice ptr:259
@@ -187,20 +190,6 @@ xinput9_1_0.dll XInputGetState val:1167
 xinput9_1_0.dll XInputSetState val:1167
 xinput9_1_0.dll XInputGetCapabilities val:1167
 xinput9_1_0.dll XInputGetDSoundAudioDeviceGuids val:1167
-# gdiplus.dll (build 125): a small GDI+ (PNG/BMP bitmaps, HBITMAP export) for WiX Burn's setup UI - stubs/gdiplus.c
-gdiplus.dll GdiplusStartup custom
-gdiplus.dll GdiplusShutdown custom
-gdiplus.dll GdipAlloc custom
-gdiplus.dll GdipFree custom
-gdiplus.dll GdipCreateBitmapFromStream custom
-gdiplus.dll GdipCreateBitmapFromFile custom
-gdiplus.dll GdipLoadImageFromStream custom
-gdiplus.dll GdipLoadImageFromFile custom
-gdiplus.dll GdipDisposeImage custom
-gdiplus.dll GdipCloneImage custom
-gdiplus.dll GdipGetImageWidth custom
-gdiplus.dll GdipGetImageHeight custom
-gdiplus.dll GdipCreateHBITMAPFromBitmap custom
 # build 128: MMDevAPI.DLL - Chrome delay-loads ActivateAudioInterfaceAsync (#17) for "share system audio"
 # (process loopback); KEXAUDIO.DLL implements it.
 mmdevapi.dll ActivateAudioInterfaceAsync@20%17 custom

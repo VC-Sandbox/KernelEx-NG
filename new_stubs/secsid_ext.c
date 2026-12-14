@@ -316,3 +316,172 @@ BOOL KEXAPI kex_ConvertStringSidToSidW(LPCWSTR str, PSID *out)
     t[i] = 0;
     return string_to_sid(t, out);
 }
+
+/* Build 190: CreatePrivateObjectSecurity / DestroyPrivateObjectSecurity. Windows 98's ADVAPI32 exports both as stubs
+ * (FALSE, error 120). Outlook 2007's connection manager (OLMAPI32!HrCreateConnectionManager) builds the security
+ * descriptor of its object with CreatePrivateObjectSecurity(NULL, NULL, &sd, FALSE, token, mapping) and gives up on
+ * failure: HRESULT 0x80070078 up the chain, "Cannot start Microsoft Office Outlook. Cannot open the Outlook window."
+ * (found with a gdbstub step-over trace of HrCreateConnectionManager: the ADVAPI32 call, then GetLastError = 120).
+ * As on NT: a new self-relative descriptor from the process heap; owner, group and DACL from the creator descriptor
+ * where it has them, otherwise from the token (kexnt's token: owner S-1-5-21-0-0-0-1000, group ...-513, no default
+ * DACL); no DACL at all then gives Everyone full access (GenericAll through the mapping) - Windows 98 checks nothing
+ * against it anyway (AccessCheck grants what is asked). No SACL, no inheritance from the parent (none is used). */
+/* parsed by hand: Windows 98's ADVAPI32 SID / descriptor helpers are stubs. which: 0 owner, 1 group, 2 DACL */
+static BOOL sd_part(PSECURITY_DESCRIPTOR sd, int which, PVOID *out)
+{
+    const BYTE *b = (const BYTE *)sd; WORD ctl; DWORD v;
+    *out = NULL;
+    if (!b || IsBadReadPtr(b, 20) || b[0] != SECURITY_DESCRIPTOR_REVISION) return FALSE;
+    ctl = *(const WORD *)(b + 2);
+    if (which == 2 && !(ctl & SE_DACL_PRESENT)) return FALSE;
+    if (ctl & SE_SELF_RELATIVE) {
+        v = *(const DWORD *)(b + (which == 0 ? 4 : which == 1 ? 8 : 16));
+        if (!v) return FALSE;
+        *out = (PVOID)(b + v);
+    } else {
+        v = *(const DWORD *)(b + (which == 0 ? 4 : which == 1 ? 8 : 16));   /* SECURITY_DESCRIPTOR: pointers */
+        if (!v) return FALSE;
+        *out = (PVOID)(ULONG_PTR)v;
+    }
+    return TRUE;
+}
+static DWORD psec_sid_len(PSID sid)
+{
+    const BYTE *b = (const BYTE *)sid;
+    if (!b || IsBadReadPtr(b, 8) || b[0] != 1 || b[1] > 15) return 0;
+    return 8 + 4u * b[1];
+}
+BOOL KEXAPI kex_CreatePrivateObjectSecurity(PSECURITY_DESCRIPTOR parent, PSECURITY_DESCRIPTOR creator, PSECURITY_DESCRIPTOR *out,
+                                            BOOL isdir, HANDLE token, PGENERIC_MAPPING map)
+{
+    BYTE ownbuf[64], grpbuf[64], aclbuf[64]; PSID owner = NULL, group = NULL; PACL dacl = NULL; DWORD got, lo, lg, la, n;
+    BYTE *p;
+    (void)parent; (void)isdir;
+    if (!out) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    *out = NULL;
+    if (!sd_part(creator, 0, (PVOID *)&owner)) {
+        if (!kex_GetTokenInformation(token ? token : (HANDLE)1, 4 /* TokenOwner */, ownbuf, sizeof(ownbuf), &got)) return FALSE;
+        owner = *(PSID *)ownbuf;
+    }
+    if (!sd_part(creator, 1, (PVOID *)&group)) {
+        if (!kex_GetTokenInformation(token ? token : (HANDLE)1, 5 /* TokenPrimaryGroup */, grpbuf, sizeof(grpbuf), &got)) return FALSE;
+        group = *(PSID *)grpbuf;
+    }
+    if (!sd_part(creator, 2, (PVOID *)&dacl)) {
+        /* Everyone (S-1-1-0): GENERIC_ALL mapped through the object's mapping */
+        static const BYTE everyone[12] = { 1, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0 };
+        DWORD mask = map ? map->GenericAll : GENERIC_ALL;
+        ACL *a = (ACL *)aclbuf; BYTE *ace = aclbuf + sizeof(ACL);
+        a->AclRevision = ACL_REVISION; a->Sbz1 = 0; a->AclSize = (WORD)(sizeof(ACL) + 8 + 12); a->AceCount = 1; a->Sbz2 = 0;
+        ace[0] = ACCESS_ALLOWED_ACE_TYPE; ace[1] = 0; *(WORD *)(ace + 2) = 8 + 12; *(DWORD *)(ace + 4) = mask;
+        memcpy(ace + 8, everyone, 12);
+        dacl = a;
+    }
+    lo = psec_sid_len(owner); lg = psec_sid_len(group); la = dacl->AclSize;
+    if (!lo || !lg || la < sizeof(ACL)) { SetLastError(ERROR_INVALID_SID); return FALSE; }
+    n = 20 + lo + lg + la;
+    p = (BYTE *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, n);
+    if (!p) { SetLastError(ERROR_NOT_ENOUGH_MEMORY); return FALSE; }
+    p[0] = SECURITY_DESCRIPTOR_REVISION;
+    *(WORD *)(p + 2) = SE_SELF_RELATIVE | SE_DACL_PRESENT;
+    *(DWORD *)(p + 4) = 20;                       /* owner */
+    *(DWORD *)(p + 8) = 20 + lo;                  /* group */
+    *(DWORD *)(p + 12) = 0;                       /* no SACL */
+    *(DWORD *)(p + 16) = 20 + lo + lg;            /* DACL */
+    memcpy(p + 20, owner, lo); memcpy(p + 20 + lo, group, lg); memcpy(p + 20 + lo + lg, dacl, la);
+    *out = (PSECURITY_DESCRIPTOR)p;
+    SetLastError(0);
+    return TRUE;
+}
+BOOL KEXAPI kex_DestroyPrivateObjectSecurity(PSECURITY_DESCRIPTOR *sd)
+{
+    if (!sd) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    if (*sd) HeapFree(GetProcessHeap(), 0, *sd);
+    *sd = NULL;
+    return TRUE;
+}
+
+/* Build 190: AccessCheck. Base KernelEx's version (kexbases, from Wine's stub) sets *AccessStatus = TRUE but never
+ * writes *GrantedAccess. Outlook 2007's OLMAPI32 checks the write access it needs on its mail store (desired
+ * 0x120116 = FILE_GENERIC_WRITE) and got GrantedAccess 0 (left as initialised; gdbstub breakpoint after the call):
+ * the store counted as read-only and every "New" command (mail, folder, appointment ...) stayed disabled.
+ * Windows 98 has no object security, so everything asked for is granted: generic rights mapped through the
+ * caller's mapping, MAXIMUM_ALLOWED as the mapping's GenericAll. No privileges used (PrivilegeCount 0). */
+/* M5: the export is token_ext.c's kex_AccessCheck (NT's check for kexnt's real tokens); this is its answer for any other token */
+BOOL KEXAPI kexb_AccessCheck(PSECURITY_DESCRIPTOR sd, HANDLE token, DWORD desired, PGENERIC_MAPPING map,
+                            PPRIVILEGE_SET privs, LPDWORD privlen, LPDWORD granted, LPBOOL status)
+{
+    DWORD g = desired;
+    if (!sd || !granted || !status) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    if (!token) { SetLastError(ERROR_NO_IMPERSONATION_TOKEN); return FALSE; }
+    if (map) {
+        if (g & GENERIC_READ) g |= map->GenericRead;
+        if (g & GENERIC_WRITE) g |= map->GenericWrite;
+        if (g & GENERIC_EXECUTE) g |= map->GenericExecute;
+        if (g & GENERIC_ALL) g |= map->GenericAll;
+        if (g & MAXIMUM_ALLOWED) g |= map->GenericAll;
+    } else if (g & MAXIMUM_ALLOWED) g |= 0x001F0FFF;
+    g &= ~(GENERIC_READ | GENERIC_WRITE | GENERIC_EXECUTE | GENERIC_ALL | MAXIMUM_ALLOWED);
+    if (privlen) {
+        if (*privlen >= sizeof(DWORD) * 2 && privs && !IsBadWritePtr(privs, 8)) { privs->PrivilegeCount = 0; privs->Control = 0; }
+    }
+    *granted = g;
+    *status = TRUE;
+    SetLastError(0);
+    return TRUE;
+}
+
+/* Build 190: LookupAccountNameA/W. Windows 98's ADVAPI32 exports stubs (FALSE, 120). Office 2007's Setup Controller
+ * ("Enter a Product Key") looks up the SID of the current user ("COMPUTER\user" from GetUserNameEx) and stopped with
+ * return code 30015. Names answered: the logged-on user, bare or as COMPUTER\user (the SID kexnt's token reports,
+ * S-1-5-21-0-0-0-1000, domain = computer name, SidTypeUser) and Everyone (S-1-1-0, no domain, SidTypeWellKnownGroup);
+ * anything else ERROR_NONE_MAPPED, as for an unknown name on Windows XP. System names other than this computer:
+ * ERROR_NONE_MAPPED too (no network accounts). */
+static BOOL lan_put(const BYTE *sid, DWORD sl, const char *dom, BOOL wide, PSID out, LPDWORD cbsid, LPVOID domout,
+                    LPDWORD cchdom, PSID_NAME_USE use, SID_NAME_USE u)
+{
+    DWORD dl = (DWORD)lstrlenA(dom), need_d = wide ? (DWORD)MultiByteToWideChar(CP_ACP, 0, dom, -1, NULL, 0) : dl + 1;
+    if (!cbsid || !cchdom) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    if (*cbsid < sl || *cchdom < need_d || !out || (!domout && need_d > 1)) {
+        *cbsid = sl; *cchdom = need_d; SetLastError(ERROR_INSUFFICIENT_BUFFER); return FALSE;
+    }
+    memcpy(out, sid, sl); *cbsid = sl;
+    if (domout) { if (wide) MultiByteToWideChar(CP_ACP, 0, dom, -1, (LPWSTR)domout, need_d); else lstrcpyA((LPSTR)domout, dom); }
+    *cchdom = need_d - 1;
+    if (use) *use = u;
+    SetLastError(0);
+    return TRUE;
+}
+static BOOL lan_core(const char *sys, const char *acct, BOOL wide, PSID out, LPDWORD cbsid, LPVOID dom, LPDWORD cchdom, PSID_NAME_USE use)
+{
+    static const BYTE user[28] = { 1, 5, 0, 0, 0, 0, 0, 5, 21, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xe8, 3, 0, 0 };
+    static const BYTE everyone[12] = { 1, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0 };
+    char comp[MAX_COMPUTERNAME_LENGTH + 2], me[260]; DWORD nc = sizeof(comp), nu = sizeof(me); const char *bs, *nm = acct;
+    if (!acct) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    comp[0] = 0; GetComputerNameA(comp, &nc);
+    if (sys && sys[0]) { const char *s = sys; while (*s == '\\') s++; if (lstrcmpiA(s, comp)) { SetLastError(1332); return FALSE; } }
+    for (bs = acct; *bs && *bs != '\\'; bs++) ;
+    if (!*bs) bs = NULL;
+    if (bs) {
+        char d[260]; int l = (int)(bs - acct);
+        if (l >= (int)sizeof(d)) { SetLastError(1332); return FALSE; }
+        memcpy(d, acct, l); d[l] = 0; nm = bs + 1;
+        if (lstrcmpiA(d, comp)) { SetLastError(1332); return FALSE; }
+    }
+    if (!lstrcmpiA(nm, "Everyone")) return lan_put(everyone, 12, "", wide, out, cbsid, dom, cchdom, use, SidTypeWellKnownGroup);
+    if (GetUserNameA(me, &nu) && me[0] && !lstrcmpiA(nm, me)) return lan_put(user, 28, comp, wide, out, cbsid, dom, cchdom, use, SidTypeUser);
+    SetLastError(1332 /* ERROR_NONE_MAPPED */);
+    return FALSE;
+}
+BOOL KEXAPI kex_LookupAccountNameA(LPCSTR sys, LPCSTR acct, PSID sid, LPDWORD cbsid, LPSTR dom, LPDWORD cchdom, PSID_NAME_USE use)
+{
+    return lan_core(sys, acct, FALSE, sid, cbsid, dom, cchdom, use);
+}
+BOOL KEXAPI kex_LookupAccountNameW(LPCWSTR sys, LPCWSTR acct, PSID sid, LPDWORD cbsid, LPWSTR dom, LPDWORD cchdom, PSID_NAME_USE use)
+{
+    char s[260], a[600];
+    s[0] = 0; if (sys) WideCharToMultiByte(CP_ACP, 0, sys, -1, s, sizeof(s), NULL, NULL);
+    if (!acct) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    if (!WideCharToMultiByte(CP_ACP, 0, acct, -1, a, sizeof(a), NULL, NULL)) { SetLastError(1332); return FALSE; }
+    return lan_core(sys ? s : NULL, a, TRUE, sid, cbsid, dom, cchdom, use);
+}

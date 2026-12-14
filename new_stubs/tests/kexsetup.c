@@ -514,7 +514,41 @@ static const char *g_gecko_exes[] = { "*\\MYPAL.EXE", "*\\PALEMOON.EXE", "*\\BAS
                                       /* build 174: KEXMSI.EXE (the .msi Open verb) installs packages made for Windows 7+ /
                                        * Windows Installer 3+ (Java 17/21: "Windows 7 or later is required"); msicompat's
                                        * launch-condition values follow this profile */
-                                      "*\\KERNELEX\\KEXMSI.EXE" };
+                                      "*\\KERNELEX\\KEXMSI.EXE",
+                                      /* build 189: Office 2007's Groove DLLs. Setup registers Groove's icon-overlay shell
+                                       * extension (InprocServer32 C:\PROGRA~1\MICROS~1\OFFICE12\GROOV~25.DLL, so the rule
+                                       * also matches 8.3 names), and Windows 98's Explorer loads it. GrooveUtil.dll's start-up
+                                       * code checks GetVersionExW for VER_PLATFORM_WIN32_NT; on Windows 98 the check fails,
+                                       * building the error report checks again, and the recursion overflowed Explorer's stack
+                                       * (page fault in GROOVEUTIL.DLL at every Explorer start). Module rule only: Explorer
+                                       * itself keeps Windows 98. */
+                                      "*\\OFFICE12\\GROOV*.DLL",
+                                      /* build 189: Office 2007's Setup Controller. The first start of an Office program runs
+                                       * Common Files\Microsoft Shared\OFFICE12\Office Setup Controller\SETUP.EXE (a
+                                       * Windows 95-subsystem program) to finish the per-user setup; it checks
+                                       * MinOSRequirement VersionNT from GetVersionEx and stopped with "The specified program
+                                       * requires a newer version of Windows". Office 2007 needs XP SP2 or later. */
+                                      "*\\OFFICE SETUP CONTROLLER\\SETUP.EXE",
+                                      /* build 189: Office 2007's programs (built for XP SP2+, Windows 95 subsystem). Each first
+                                       * start runs Office's per-user setup (REINSTALL=ProductNonBootFiles) through Windows
+                                       * Installer 2.0 INSIDE the program. As a Windows 9x process it failed every time:
+                                       * custom action CA_ExportTempHxDs got Windows 98's CryptAcquireContextW stub (0x78), then
+                                       * InstallServices / ExecSecureObjects (odserv, ose) found no services (error 1923) -
+                                       * 1603 and rollback. Word then could not open Building Blocks.dotx, hung at close
+                                       * ("Contacting ... for information"); Excel stayed at its splash screen. With an NT
+                                       * profile the setup ran as in Office's own installer ("Configuration completed
+                                       * successfully") and Word, Excel, PowerPoint and Access start and close (measured on the
+                                       * test VM). */
+                                      "*\\OFFICE12\\WINWORD.EXE", "*\\OFFICE12\\EXCEL.EXE", "*\\OFFICE12\\POWERPNT.EXE",
+                                      "*\\OFFICE12\\MSACCESS.EXE", "*\\OFFICE12\\MSPUB.EXE", "*\\OFFICE12\\ONENOTE.EXE",
+                                      "*\\OFFICE12\\OUTLOOK.EXE", "*\\OFFICE12\\INFOPATH.EXE", "*\\OFFICE12\\GROOVE.EXE",
+                                      /* build 189: Office 2007's own Uniscribe. KernelEx 4.5.2 installs the flag *\USP10.DLL = 1
+                                       * (KernelEx off) for Windows 98's USP10, which kexbasen itself uses; Office's copy (built
+                                       * for XP, imports RegOpenKeyExW & co.) then could not load at all (error 31) and kexbasen's
+                                       * delay-load of it raised c06d007e - Publisher crashed at start and at exit. KernelEx takes
+                                       * the first matching wildcard in sorted order: *\OFFICE12\USP10.DLL comes before
+                                       * *\USP10.DLL, so only Office's copy gets the extensions. */
+                                      "*\\OFFICE12\\USP10.DLL" };
 /* build 144: rules this setup wrote in earlier builds and removes now (only when still the value it wrote):
  *   *\SETUPENGINE.DLL = WINXPSP3 (build 124) pinned every version of the setup engine to XP SP3, also .NET 4.8's, whose
  *   Setup.exe then said "not supported on this OS". The setups that load it have rules of their own (DOTNETFX40*.EXE,
@@ -547,6 +581,8 @@ static const char *default_profile(const char *exe)
     if (!strcmp(exe, "*\\JAVA\\*\\BIN\\JQS.EXE")) return "WINXPSP3";
     if (!strncmp(exe, "*\\JAVA\\", 7) || !strcmp(exe, "*\\MSI*.TMP")) return "WIN98VER";   /* build 149: Java deployment modules (truthful version) */
     if (is_jdk_tool(exe)) return "WIN98VER";   /* build 168: Java 9+ tools (kexver.c shows them Windows 8.1, as java.exe) */
+    if (!strcmp(exe, "*\\OFFICE SETUP CONTROLLER\\SETUP.EXE") ||
+        (!strncmp(exe, "*\\OFFICE12\\", 11) && strstr(exe, ".EXE"))) return "WINXPSP3";   /* build 189 */
     return "WINXP";
 }
 /* build 144: .NET Framework 4.8's WPF draws with Direct3D 9 when it can and then compiles shaders with D3DCompiler_47.dll
@@ -795,6 +831,8 @@ static void msxml3_note(void)
 /* build 152: SYSTEM\PIDGEN.DLL and SYSTEM\HAL.DLL, data-only DLLs of ours that the Windows XP hotfix engine reads
  * (the edition from PIDGEN's "BINK" resource, the HAL type from HAL's version InternalName; ntdata/dataonly.c).
  * Each is installed only where SYSTEM has no file of that name; removed by /u only if it is still exactly ours. */
+/* build 191: also SYSTEM\MSFTEDIT.DLL (msftedit/msftedit.c), Rich Edit 4.1's name on top of an installed Rich Edit - same
+ * rule: only where SYSTEM has none, removed by /u only if still exactly ours. */
 static void nt_data_dll(BOOL add, const char *name)
 {
     char src[MAX_PATH], dst[MAX_PATH];
@@ -1378,12 +1416,15 @@ static void apisets_remove(void)
     while (fgets(name, sizeof(name), l)) {
         char *nl = strpbrk(name, "\r\n");
         if (nl) *nl = 0;
-        if (!strnicmp(name, "stub:", 5)) memmove(name, name + 5, strlen(name + 5) + 1);   /* our stub DLLs */
+        int ours = 0;
+        if (!strnicmp(name, "stub:", 5)) { memmove(name, name + 5, strlen(name + 5) + 1); ours = 1; }  /* our stub DLLs */
         else if (!strnicmp(name, "w10:", 4)) { memmove(name, name + 4, strlen(name + 4) + 1);  /* Windows 10 drop-ins we copied */
             if (!stricmp(name, "DWrite.dll")) apiset_known(name, FALSE); }                     /* build 131 */
         else if (strnicmp(name, "api-ms-win-", 11) && strnicmp(name, "ext-ms-win-", 11)) continue;  /* never delete anything else */
         else apiset_known(name, FALSE);                                                       /* build 126 */
         join(path, g_sysdir, name);
+        /* build 189: a Microsoft DLL the user put over one of ours (the GDI+ redistributable's gdiplus.dll) stays */
+        if (ours && is_microsoft_dll(path)) { LOG("  kept     %s (Microsoft's own, not ours)\n", path); continue; }
         make_writable(path);
         if (DeleteFileA(path)) n++;
         else if (GetFileAttributesA(path) != 0xFFFFFFFF) {
@@ -1574,7 +1615,7 @@ int main(int argc, char **argv)
         join(path, g_kexdir, "KEXNT.DLL");
         install_file(src, path);
         if (g_err) goto done;                 /* don't point core.ini at a DLL that isn't there */
-        known_dll(TRUE); xul_rule(TRUE); wpf_software(TRUE); loader_boot(TRUE); nt_csd(TRUE); nt_curtype(TRUE); nls_casing(TRUE); nt_data_dll(TRUE, "PIDGEN.DLL"); nt_data_dll(TRUE, "HAL.DLL"); shared_mscoree(TRUE); msxml3_note();
+        known_dll(TRUE); xul_rule(TRUE); wpf_software(TRUE); loader_boot(TRUE); nt_csd(TRUE); nt_curtype(TRUE); nls_casing(TRUE); nt_data_dll(TRUE, "PIDGEN.DLL"); nt_data_dll(TRUE, "HAL.DLL"); nt_data_dll(TRUE, "MSFTEDIT.DLL"); shared_mscoree(TRUE); msxml3_note();
         read_old_list();
         apisets_install();
         stubs_install();
@@ -1677,7 +1718,7 @@ int main(int argc, char **argv)
         if (GetFileAttributesA(path) != 0xFFFFFFFF) remove_file(path);
         join(path, g_kexdir, "KXSBX.VXD");
         if (GetFileAttributesA(path) != 0xFFFFFFFF) remove_file(path);
-        known_dll(FALSE); xul_rule(FALSE); wpf_software(FALSE); root_cert(FALSE); loader_boot(FALSE); nt_csd(FALSE); nt_curtype(FALSE); nls_casing(FALSE); nt_data_dll(FALSE, "PIDGEN.DLL"); nt_data_dll(FALSE, "HAL.DLL"); shared_mscoree(FALSE);
+        known_dll(FALSE); xul_rule(FALSE); wpf_software(FALSE); root_cert(FALSE); loader_boot(FALSE); nt_csd(FALSE); nt_curtype(FALSE); nls_casing(FALSE); nt_data_dll(FALSE, "PIDGEN.DLL"); nt_data_dll(FALSE, "HAL.DLL"); nt_data_dll(FALSE, "MSFTEDIT.DLL"); shared_mscoree(FALSE);
         msi_open_verb(FALSE, NULL);
         join(path, g_kexdir, "KEXMSI.EXE");
         if (GetFileAttributesA(path) != 0xFFFFFFFF) remove_file(path);

@@ -68,6 +68,7 @@ static const GUID kPKEY_DeviceFmtid       = {0xA45C254E,0xDF1C,0x4EFD,{0x80,0x20
 #define K_ALREADY_INIT      ((HRESULT)0x88890002L)
 #define K_WRONG_TYPE        ((HRESULT)0x88890003L)
 #define K_DEVICE_INVALID    ((HRESULT)0x88890004L)
+#define K_DEVICE_IN_USE     ((HRESULT)0x8889000AL)          /* AUDCLNT_E_DEVICE_IN_USE */
 #define K_NOT_STOPPED       ((HRESULT)0x88890005L)
 #define K_BUFFER_TOO_LARGE  ((HRESULT)0x88890006L)
 #define K_OUT_OF_ORDER      ((HRESULT)0x88890007L)
@@ -353,7 +354,7 @@ struct CLIENT {
     BYTE *stage; UINT32 pending;               /* GetBuffer area, frames handed out */
     HANDLE cev, wev, quit, thread;
     HWAVEOUT wo;
-    WAVEHDR hdr[NBLK]; short *blk[NBLK]; BOOL busy[NBLK]; UINT32 blk_n[NBLK]; ULONGLONG blk_start[NBLK]; DWORD blk_seq[NBLK];
+    WAVEHDR hdr[NBLK]; short *blk[NBLK]; BOOL busy[NBLK]; BOOL prep[NBLK];   /* prep: build 196, header prepared once */ UINT32 blk_n[NBLK]; ULONGLONG blk_start[NBLK]; DWORD blk_seq[NBLK];
     DWORD seq; ULONGLONG submitted, played;     /* device frames submitted since reset, client frames played */
     ULONGLONG wpos; BOOL wvalid;               /* render: bus position of the next frame given to waveOut */
     /* capture / loopback */
@@ -375,10 +376,26 @@ static void reap(CLIENT *c)                    /* lock held: finished blocks */
     int i;
     for (i = 0; i < NBLK; i++)
         if (c->busy[i] && (c->hdr[i].dwFlags & WHDR_DONE)) {
-            waveOutUnprepareHeader(c->wo, &c->hdr[i], sizeof(WAVEHDR));
             c->played += c->blk_n[i];
             c->busy[i] = FALSE;
         }
+}
+/* build 196: WINMM.DLL's open / close / prepare / unprepare paths share one lock and lists in memory shared by every
+ * process (WINMM+a13c). Measured: with two VLCs, the second (device busy) re-ran IAudioClient::Initialize ~65 times a
+ * second - two failing waveOutOpen each - while the first one played (prepare + unprepare per block); after minutes the
+ * player crashed in waveOutPrepareHeader (KERNEL32+b9a6 rejecting WINMM's lock, or WINMM+4a96 on a broken list entry),
+ * here and on a user's machine (twice two VLCs). So kexaudio keeps out of those paths during playback: each header is
+ * prepared ONCE (full block) and reused (waveOutWrite copies the new length), and a busy device is not asked again
+ * for a second (see cl_init). waveOutWrite / waveInAddBuffer do not take that lock. */
+static BOOL out_prep(CLIENT *c, int i)
+{
+    if (c->prep[i]) return TRUE;
+    memset(&c->hdr[i], 0, sizeof(WAVEHDR));
+    c->hdr[i].lpData = (LPSTR)c->blk[i];
+    c->hdr[i].dwBufferLength = c->period * c->ch * sizeof(short);
+    if (waveOutPrepareHeader(c->wo, &c->hdr[i], sizeof(WAVEHDR)) != MMSYSERR_NOERROR) return FALSE;
+    c->prep[i] = TRUE;
+    return TRUE;
 }
 static volatile float g_sess_vol = 1.0f;          /* the process's audio session (build 157, see below) */
 static volatile LONG g_sess_mute;
@@ -411,15 +428,12 @@ static void feed(CLIENT *c)                    /* lock held */
             if (b->mute) memset(c->blk[i], 0, n * c->ch * sizeof(short));   /* render endpoint muted (loopback-with-mute) */
             else if (b->vol < 1000) { UINT32 k; for (k = 0; k < n * c->ch; k++) c->blk[i][k] = (short)((LONG)c->blk[i][k] * b->vol / 1000); }
         }
-        memset(&c->hdr[i], 0, sizeof(WAVEHDR));
-        c->hdr[i].lpData = (LPSTR)c->blk[i];
-        c->hdr[i].dwBufferLength = n * c->ch * sizeof(short);
-        if (waveOutPrepareHeader(c->wo, &c->hdr[i], sizeof(WAVEHDR)) != MMSYSERR_NOERROR) break;
+        if (!out_prep(c, i)) break;
+        c->hdr[i].dwBufferLength = n * c->ch * sizeof(short);   /* at most the prepared length (one period) */
+        c->hdr[i].dwFlags &= ~(DWORD)WHDR_DONE;
         c->blk_n[i] = n; c->blk_start[i] = c->submitted; c->blk_seq[i] = ++c->seq;
         c->busy[i] = TRUE;
-        if (waveOutWrite(c->wo, &c->hdr[i], sizeof(WAVEHDR)) != MMSYSERR_NOERROR) {
-            waveOutUnprepareHeader(c->wo, &c->hdr[i], sizeof(WAVEHDR)); c->busy[i] = FALSE; break;
-        }
+        if (waveOutWrite(c->wo, &c->hdr[i], sizeof(WAVEHDR)) != MMSYSERR_NOERROR) { c->busy[i] = FALSE; break; }
         c->submitted += n;
         inflight++;
     }
@@ -452,15 +466,17 @@ static void convert_in(CLIENT *c, const short *in, UINT32 n, UINT32 in_ch, UINT3
         c->rs_last[0] = l; c->rs_last[1] = r;
     }
 }
-static void in_requeue(CLIENT *c, int i)
+static void in_requeue(CLIENT *c, int i)       /* build 196: prepared once (see out_prep) */
 {
-    memset(&c->hdr[i], 0, sizeof(WAVEHDR));
-    c->hdr[i].lpData = (LPSTR)c->blk[i];
-    c->hdr[i].dwBufferLength = c->in_frames * c->in_ch * sizeof(short);
-    if (waveInPrepareHeader(c->wi, &c->hdr[i], sizeof(WAVEHDR)) == MMSYSERR_NOERROR) {
-        if (waveInAddBuffer(c->wi, &c->hdr[i], sizeof(WAVEHDR)) == MMSYSERR_NOERROR) c->busy[i] = TRUE;
-        else waveInUnprepareHeader(c->wi, &c->hdr[i], sizeof(WAVEHDR));
+    if (!c->prep[i]) {
+        memset(&c->hdr[i], 0, sizeof(WAVEHDR));
+        c->hdr[i].lpData = (LPSTR)c->blk[i];
+        c->hdr[i].dwBufferLength = c->in_frames * c->in_ch * sizeof(short);
+        if (waveInPrepareHeader(c->wi, &c->hdr[i], sizeof(WAVEHDR)) != MMSYSERR_NOERROR) return;
+        c->prep[i] = TRUE;
     }
+    c->hdr[i].dwFlags &= ~(DWORD)WHDR_DONE; c->hdr[i].dwBytesRecorded = 0;
+    if (waveInAddBuffer(c->wi, &c->hdr[i], sizeof(WAVEHDR)) == MMSYSERR_NOERROR) c->busy[i] = TRUE;
 }
 static void capture_reap(CLIENT *c)            /* lock held */
 {
@@ -471,7 +487,6 @@ static void capture_reap(CLIENT *c)            /* lock held */
             if (c->busy[i] && (c->hdr[i].dwFlags & WHDR_DONE) && (best < 0 || c->blk_seq[i] < c->blk_seq[best])) best = i;
         if (best < 0) break;
         i = best;
-        waveInUnprepareHeader(c->wi, &c->hdr[i], sizeof(WAVEHDR));
         c->busy[i] = FALSE;
         c->st_blocks++;
         c->last_blk = c->fill_t = GetTickCount();
@@ -561,12 +576,12 @@ static ULONG STDMETHODCALLTYPE cl_release(IAudioClient *t)
     }
     if (c->wo) {
         waveOutReset(c->wo);
-        for (i = 0; i < NBLK; i++) if (c->busy[i]) waveOutUnprepareHeader(c->wo, &c->hdr[i], sizeof(WAVEHDR));
+        for (i = 0; i < NBLK; i++) if (c->prep[i]) waveOutUnprepareHeader(c->wo, &c->hdr[i], sizeof(WAVEHDR));
         waveOutClose(c->wo);
     }
     if (c->wi) {
         waveInReset(c->wi);
-        for (i = 0; i < NBLK; i++) if (c->busy[i]) waveInUnprepareHeader(c->wi, &c->hdr[i], sizeof(WAVEHDR));
+        for (i = 0; i < NBLK; i++) if (c->prep[i]) waveInUnprepareHeader(c->wi, &c->hdr[i], sizeof(WAVEHDR));
         waveInClose(c->wi);
     }
     for (i = 0; i < NBLK; i++) if (c->blk[i]) HeapFree(GetProcessHeap(), 0, c->blk[i]);
@@ -627,11 +642,22 @@ static HRESULT STDMETHODCALLTYPE cl_init(IAudioClient *t, AUDCLNT_SHAREMODE mode
         wf.wFormatTag = WAVE_FORMAT_PCM; wf.nChannels = (WORD)c->ch; wf.nSamplesPerSec = c->rate; wf.wBitsPerSample = 16;
         wf.nBlockAlign = (WORD)(c->ch * 2); wf.nAvgBytesPerSec = c->rate * wf.nBlockAlign; wf.cbSize = 0;
         mix_rate();
-        if (waveOutOpen(&c->wo, g_wdev, &wf, (DWORD_PTR)c->wev, 0, CALLBACK_EVENT | g_open_flags) != MMSYSERR_NOERROR &&
-            waveOutOpen(&c->wo, WAVE_MAPPER, &wf, (DWORD_PTR)c->wev, 0, CALLBACK_EVENT) != MMSYSERR_NOERROR) {
-            c->wo = NULL; hr = K_DEVICE_INVALID; goto out;
+        {   /* build 196: a device another process holds is not asked again for a second (see out_prep) */
+            static volatile LONG busy_tick; MMRESULT r1, r2 = MMSYSERR_NOERROR; DWORD now = GetTickCount();
+            if (busy_tick && now - (DWORD)busy_tick < 1000) { c->wo = NULL; hr = K_DEVICE_IN_USE; goto out; }
+            if ((r1 = waveOutOpen(&c->wo, g_wdev, &wf, (DWORD_PTR)c->wev, 0, CALLBACK_EVENT | g_open_flags)) != MMSYSERR_NOERROR &&
+                (r2 = waveOutOpen(&c->wo, WAVE_MAPPER, &wf, (DWORD_PTR)c->wev, 0, CALLBACK_EVENT)) != MMSYSERR_NOERROR) {
+                c->wo = NULL;
+                if (r1 == MMSYSERR_ALLOCATED || r2 == MMSYSERR_ALLOCATED) {
+                    static LONG nb; if (InterlockedIncrement(&nb) <= 5) alog("waveOutOpen: device in use by another program (%u / %u)", r1, r2);
+                    InterlockedExchange(&busy_tick, (LONG)(now ? now : 1)); hr = K_DEVICE_IN_USE;
+                } else hr = K_DEVICE_INVALID;
+                goto out;
+            }
+            InterlockedExchange(&busy_tick, 0);
         }
         waveOutPause(c->wo);                                   /* nothing plays before Start */
+        for (i = 0; i < NBLK; i++) out_prep(c, i);            /* build 196: all headers prepared now, once */
     } else {
         c->cring = (float *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, c->buf * c->ch * sizeof(float));
         if (!c->cring) { hr = E_OUTOFMEMORY; goto out; }

@@ -218,7 +218,7 @@ BOOL kex_lockfile_eof_retry(HANDLE h)
     return ok;
 }
 
-BOOL KEXAPI kex_LockFileEx(HANDLE h, DWORD flags, DWORD reserved, DWORD lenLo, DWORD lenHi, LPOVERLAPPED ov)
+BOOL KEXAPI kex_LockFileEx_0(HANDLE h, DWORD flags, DWORD reserved, DWORD lenLo, DWORD lenHi, LPOVERLAPPED ov)
 {
     ULONGLONG off, len = ((ULONGLONG)lenHi << 32) | lenLo, byte;
     BOOL excl = (flags & LOCKFILE_EXCLUSIVE_LOCK_) != 0, ok;
@@ -262,7 +262,7 @@ BOOL KEXAPI kex_LockFileEx(HANDLE h, DWORD flags, DWORD reserved, DWORD lenLo, D
     }
 }
 
-BOOL KEXAPI kex_UnlockFileEx(HANDLE h, DWORD reserved, DWORD lenLo, DWORD lenHi, LPOVERLAPPED ov)
+BOOL KEXAPI kex_UnlockFileEx_0(HANDLE h, DWORD reserved, DWORD lenLo, DWORD lenHi, LPOVERLAPPED ov)
 {
     ULONGLONG off, len = ((ULONGLONG)lenHi << 32) | lenLo;
     int i; BOOL ok;

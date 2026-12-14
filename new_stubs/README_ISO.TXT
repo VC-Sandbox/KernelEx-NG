@@ -57,6 +57,52 @@ Explorer crash diagnosis (EXPLDBG) - independent of KernelEx-NG
   c) The log is appended after each crash. Run EXPLDBG.BAT again after each Windows start.
 
 Build history (most recent first)
+  Build 196 (2026-12-14): VLC (and other programs that play sound through KernelEx-NG's audio) no longer crash
+    when two of them play at the same time. Windows 98's sound library keeps one lock and its lists in memory that all
+    programs share; KernelEx-NG's audio went through it many times a second (two VLCs: one player preparing every
+    sound block, the other retrying to open the busy sound card over 100 times a second), and after minutes the
+    player crashed in KERNEL32. Sound blocks are now prepared once, and a busy sound card is asked again only once a
+    second. KernelEx tab: "Report real OS version to websites" shows only for browsers again (it showed for any
+    program next to a folder with a Chromium copy, e.g. on the Desktop).
+  Build 195 (2026-12-14): Office 2007 Outlook no longer crashes when it shows a mail-server error; the
+    Send/Receive window lists the error text. Cause: in an owner-drawn list that keeps its own strings, Windows 98
+    hands the program a 16-bit address of its copy of an item's text when the item is measured, where Windows NT
+    hands back the program's own text. KernelEx-NG now passes the program's text, as NT does.
+  Build 194 (2026-12-14): Office 2007 OneNote no longer hangs when it closes or when its Activation Wizard is
+    cancelled. Cause: Windows 98 refuses a wait on several handles when one object is listed twice (Windows NT
+    allows that when any one of them may end the wait), so Office's background job queue never ran its jobs.
+    KernelEx-NG now waits on each object once in that case.
+  Build 193 (2026-12-14): Office 2007 Groove: an account can be created and logged into, and Groove exits normally
+    (it crashed on every exit). The cause was in KernelEx 4.5.2's extra TLS slots (used once a program has taken
+    Windows 98's own 80): freeing such a slot always failed; KernelEx-NG now hands out the slot numbers KernelEx's own
+    functions expect. New workspaces need an activated Office (reduced functionality mode), as on Windows XP.
+  Build 192 (2026-12-14): diagnostic build for Chromium tabs that run out of memory (a Discord tab receiving a
+    screen share in a voice call). Nothing behaves differently; KernelEx-NG's crash log (KEXCRASH_chrome.LOG next to
+    chrome.exe) now records every reason a memory block above 2 GB could not be given to the tab, instead of only
+    the first 20 of all reasons together. To help: run one Discord call with a shared screen until the tab dies,
+    then send KEXCRASH_chrome.LOG and debug.log from the chrome-win folder.
+  Build 191 (2026-12-14): Office 2007 Groove starts and shows its Account Configuration Wizard. New on the CD:
+    SYSTEM\MSFTEDIT.DLL, KernelEx's stand-in for the Windows XP Rich Edit 4.1 library name; it contains no Microsoft
+    code and uses the Rich Edit that came with Office (or Windows' own), and is installed only where no MSFTEDIT.DLL
+    exists. Programs that ask for Windows NT's low-level keyboard or mouse hook now get one that is never called
+    (Windows 98 has none); Groove therefore does not see keystrokes for its idle detection. InfoPath works (its
+    start-screen freeze from build 190 was a slow online-content download). Still open: Groove's wizard banner shows "Invalid or unsupported" instead of its picture.
+  Build 190 (2026-12-14): more of Microsoft Office 2007. Outlook creates its mail file (.pst), opens its main window
+    and runs Send/Receive; Office's own Setup can now take a product key ("Enter your Product Key", the Activation
+    Wizard opens); OneNote finds its documents folder and opens its main window. Fixes for programs in general: waiting
+    for the result of a disk write, security descriptors and access checks, user and account names, a newer Windows
+    Installer function, COM calls between threads made with newer Microsoft compilers, the last error after creating a
+    file. Outlook and InfoPath need Internet Explorer 6 (with Outlook Express) installed, as on Windows XP. Not finished:
+    OneNote does not close (end it with Ctrl+Alt+Del), InfoPath freezes on its start screen, Groove shows no window,
+    Outlook can crash while it shows a mail-server error. An Office copy without an accepted product key runs in
+    reduced functionality mode (no new documents) once its trial starts are used up, as on Windows XP.
+  Build 189 (2026-12-13): Microsoft Office 2007. The setup installs, and Word, Excel, PowerPoint, Access and Publisher
+    start and close normally. Windows Explorer no longer crashes at every start after Office 2007 is installed (Groove's
+    icon add-on). The "requires a newer version of Windows" message at the first start of an Office program is gone.
+    KEXSETUP gives the Office 2007 programs a Windows XP SP3 setting automatically. Outlook and OneNote now start but
+    are not finished (Outlook cannot yet create its mail file, OneNote complains about the documents folder); InfoPath
+    needs Internet Explorer 6. The included GDI+ (gdiplus.dll) is now Wine's GDI+; Microsoft's GDI+ redistributable,
+    when you install it, is kept and is still the better choice.
   Build 188 (2026-12-12): Chromium's component updater works. Chromium reads a part of the Windows NT thread block
     that Windows 98 does not have when it checks how a thread uses COM; the browser then stopped about 80-100 seconds
     after start (also while a video played) unless it was started with --disable-component-update. KernelEx now

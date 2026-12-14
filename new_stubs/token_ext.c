@@ -1416,10 +1416,9 @@ typedef BOOL (WINAPI *T_AC)(PSECURITY_DESCRIPTOR, HANDLE, DWORD, PGENERIC_MAPPIN
 BOOL KEXAPI kex_AccessCheck(PSECURITY_DESCRIPTOR sd, HANDLE tok, DWORD desired, PGENERIC_MAPPING gm, PPRIVILEGE_SET ps,
                             LPDWORD pslen, LPDWORD granted, LPBOOL status)
 {
-    PREVF(T_AC, f, "ADVAPI32.DLL", "AccessCheck");
+    BOOL KEXAPI kexb_AccessCheck(PSECURITY_DESCRIPTOR, HANDLE, DWORD, PGENERIC_MAPPING, PPRIVILEGE_SET, LPDWORD, LPDWORD, LPBOOL);   /* secsid_ext.c */
     if (kex_tok_on() && kex_tok_is(tok)) return kex_tok_accesscheck(sd, tok, desired, gm, ps, pslen, granted, status);
-    if (f) return f(sd, tok, desired, gm, ps, pslen, granted, status);
-    return fail(ERROR_CALL_NOT_IMPLEMENTED);
+    return kexb_AccessCheck(sd, tok, desired, gm, ps, pslen, granted, status);
 }
 typedef BOOL (WINAPI *T_ATP)(HANDLE, BOOL, PTOKEN_PRIVILEGES, DWORD, PTOKEN_PRIVILEGES, PDWORD);
 BOOL KEXAPI kex_AdjustTokenPrivileges(HANDLE tok, BOOL all, PTOKEN_PRIVILEGES nw, DWORD len, PTOKEN_PRIVILEGES prev, PDWORD ret)
@@ -1444,26 +1443,32 @@ HANDLE KEXAPI kex_CreateEventA(LPSECURITY_ATTRIBUTES sa, BOOL manual, BOOL initi
 { PREVF(T_CEA, f, "KERNEL32.DLL", "CreateEventA"); if (!f) NOFN; return kex_tok_after_create(f(sa, manual, initial, name), 1, sa, name && *name, EVENT_ALL_ACCESS); }
 HANDLE KEXAPI kex_CreateEventW(LPSECURITY_ATTRIBUTES sa, BOOL manual, BOOL initial, LPCWSTR name)
 { PREVF(T_CEW, f, "KERNEL32.DLL", "CreateEventW"); if (!f) NOFN; return kex_tok_after_create(f(sa, manual, initial, name), 1, sa, name && *name, EVENT_ALL_ACCESS); }
+HANDLE KEXAPI kexb_OpenEventA(DWORD, BOOL, LPCSTR);   /* w10_ext.c: NT's error for a missing name */
 HANDLE KEXAPI kex_OpenEventA(DWORD access, BOOL inherit, LPCSTR name)
-{ PREVF(T_OA, f, "KERNEL32.DLL", "OpenEventA"); if (!f) NOFN; return kex_tok_after_open(f(access, inherit, name), 1, access); }
+{ return kex_tok_after_open(kexb_OpenEventA(access, inherit, name), 1, access); }
+HANDLE KEXAPI kexb_OpenEventW(DWORD, BOOL, LPCWSTR);   /* w10_ext.c: NT's error for a missing name */
 HANDLE KEXAPI kex_OpenEventW(DWORD access, BOOL inherit, LPCWSTR name)
-{ PREVF(T_OW, f, "KERNEL32.DLL", "OpenEventW"); if (!f) NOFN; return kex_tok_after_open(f(access, inherit, name), 1, access); }
+{ return kex_tok_after_open(kexb_OpenEventW(access, inherit, name), 1, access); }
 HANDLE KEXAPI kex_CreateMutexA(LPSECURITY_ATTRIBUTES sa, BOOL own, LPCSTR name)
 { PREVF(T_CMA, f, "KERNEL32.DLL", "CreateMutexA"); if (!f) NOFN; return kex_tok_after_create(f(sa, own, name), 2, sa, name && *name, MUTEX_ALL_ACCESS); }
 HANDLE KEXAPI kex_CreateMutexW(LPSECURITY_ATTRIBUTES sa, BOOL own, LPCWSTR name)
 { PREVF(T_CMW, f, "KERNEL32.DLL", "CreateMutexW"); if (!f) NOFN; return kex_tok_after_create(f(sa, own, name), 2, sa, name && *name, MUTEX_ALL_ACCESS); }
+HANDLE KEXAPI kexb_OpenMutexA(DWORD, BOOL, LPCSTR);   /* w10_ext.c: NT's error for a missing name */
 HANDLE KEXAPI kex_OpenMutexA(DWORD access, BOOL inherit, LPCSTR name)
-{ PREVF(T_OA, f, "KERNEL32.DLL", "OpenMutexA"); if (!f) NOFN; return kex_tok_after_open(f(access, inherit, name), 2, access); }
+{ return kex_tok_after_open(kexb_OpenMutexA(access, inherit, name), 2, access); }
+HANDLE KEXAPI kexb_OpenMutexW(DWORD, BOOL, LPCWSTR);   /* w10_ext.c: NT's error for a missing name */
 HANDLE KEXAPI kex_OpenMutexW(DWORD access, BOOL inherit, LPCWSTR name)
-{ PREVF(T_OW, f, "KERNEL32.DLL", "OpenMutexW"); if (!f) NOFN; return kex_tok_after_open(f(access, inherit, name), 2, access); }
+{ return kex_tok_after_open(kexb_OpenMutexW(access, inherit, name), 2, access); }
 HANDLE KEXAPI kex_CreateSemaphoreA(LPSECURITY_ATTRIBUTES sa, LONG init, LONG max, LPCSTR name)
 { PREVF(T_CSA, f, "KERNEL32.DLL", "CreateSemaphoreA"); if (!f) NOFN; return kex_tok_after_create(f(sa, init, max, name), 3, sa, name && *name, SEMAPHORE_ALL_ACCESS); }
 HANDLE KEXAPI kex_CreateSemaphoreW(LPSECURITY_ATTRIBUTES sa, LONG init, LONG max, LPCWSTR name)
 { PREVF(T_CSW, f, "KERNEL32.DLL", "CreateSemaphoreW"); if (!f) NOFN; return kex_tok_after_create(f(sa, init, max, name), 3, sa, name && *name, SEMAPHORE_ALL_ACCESS); }
+HANDLE KEXAPI kexb_OpenSemaphoreA(DWORD, BOOL, LPCSTR);   /* w10_ext.c: NT's error for a missing name */
 HANDLE KEXAPI kex_OpenSemaphoreA(DWORD access, BOOL inherit, LPCSTR name)
-{ PREVF(T_OA, f, "KERNEL32.DLL", "OpenSemaphoreA"); if (!f) NOFN; return kex_tok_after_open(f(access, inherit, name), 3, access); }
+{ return kex_tok_after_open(kexb_OpenSemaphoreA(access, inherit, name), 3, access); }
+HANDLE KEXAPI kexb_OpenSemaphoreW(DWORD, BOOL, LPCWSTR);   /* w10_ext.c: NT's error for a missing name */
 HANDLE KEXAPI kex_OpenSemaphoreW(DWORD access, BOOL inherit, LPCWSTR name)
-{ PREVF(T_OW, f, "KERNEL32.DLL", "OpenSemaphoreW"); if (!f) NOFN; return kex_tok_after_open(f(access, inherit, name), 3, access); }
+{ return kex_tok_after_open(kexb_OpenSemaphoreW(access, inherit, name), 3, access); }
 
 /* ---- registry keys (one fixed descriptor; KEY_WOW64_* are not rights) */
 #define KEYACC(a) ((a) & ~0x300UL)
@@ -1499,10 +1504,9 @@ LONG KEXAPI kex_RegCreateKeyA(HKEY k, LPCSTR sub, PHKEY out)
 { PREVF(T_ROA, f, "ADVAPI32.DLL", "RegCreateKeyA"); KEYCHECK(MAXIMUM_ALLOWED | KEY_CREATE_SUB_KEY); return f ? f(k, sub, out) : ERROR_CALL_NOT_IMPLEMENTED; }
 LONG KEXAPI kex_RegCreateKeyW(HKEY k, LPCWSTR sub, PHKEY out)
 { PREVF(T_ROW, f, "ADVAPI32.DLL", "RegCreateKeyW"); KEYCHECK(MAXIMUM_ALLOWED | KEY_CREATE_SUB_KEY); return f ? f(k, sub, out) : ERROR_CALL_NOT_IMPLEMENTED; }
-LONG KEXAPI kex_RegDeleteKeyA(HKEY k, LPCSTR sub)
-{ PREVF(T_RDA, f, "ADVAPI32.DLL", "RegDeleteKeyA"); KEYCHECK(DELETE); return f ? f(k, sub) : ERROR_CALL_NOT_IMPLEMENTED; }
-LONG KEXAPI kex_RegDeleteKeyW(HKEY k, LPCWSTR sub)
-{ PREVF(T_RDW, f, "ADVAPI32.DLL", "RegDeleteKeyW"); KEYCHECK(DELETE); return f ? f(k, sub) : ERROR_CALL_NOT_IMPLEMENTED; }
+LONG KEXAPI kexb_RegDeleteKeyA(HKEY, LPCSTR); LONG KEXAPI kexb_RegDeleteKeyW(HKEY, LPCWSTR);   /* ntreg_ext.c: NT's delete */
+LONG KEXAPI kex_RegDeleteKeyA(HKEY k, LPCSTR sub) { KEYCHECK(DELETE); return kexb_RegDeleteKeyA(k, sub); }
+LONG KEXAPI kex_RegDeleteKeyW(HKEY k, LPCWSTR sub) { KEYCHECK(DELETE); return kexb_RegDeleteKeyW(k, sub); }
 
 /* ================================================================ M5 S5a: window stations and desktops
  * Windows 98 has one screen and no window stations or desktops; USER32 has no such objects. Chromium's broker needs

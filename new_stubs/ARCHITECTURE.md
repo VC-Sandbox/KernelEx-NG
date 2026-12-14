@@ -467,6 +467,183 @@ fmap.cs, d3dnet.cs + d3dp.c (Direct3D 9 from .NET vs a Windows 98 program).
 Results: WPFSTEP 13/14, WPF 4/5 (window with animation/binding, XAML, layout, fonts), XPS 3/4, CORE20 25/25, WCF 6/6.
 Open: WindowsCodecs (WIC) for RenderTargetBitmap/encoders; LocalPrintServer "parameter is incorrect"; WF.
 
+## Build 192 - out-of-memory diagnostics for a Discord tab (no behaviour change)
+
+- A user's Discord tab (Chromium 159, receiving a screen share in a voice call) ended with Chrome's out-of-memory
+  exception E0000008 twice (allocations of 2.6 MB and 9.5 MB). Its 2 GB were full: ~950 MB in Chrome allocator blocks
+  of ~2 MB with ~20% in use, Chrome's 512 MB emergency reserve, chrome.dll; kexnt had placed 9.5 MB frame buffers
+  above 2 GB (laa_ext.c) many times before the last one was refused - and the reason was not logged: Chrome's
+  repeated 1 GB / 772 MB reservation tries ("too big") had used up the shared budget of 20 refusal notes.
+- laa_ext.c: a note budget per refusal reason (too big: 20, others: 100); kex_laa_lend_at notes its refusals that
+  were silent (5 the 2 GB are not tight, 6 the address is not free, 7 Windows refused). mem_ext.c: reservation
+  failures under 32 MB have their own budget of 60; "refused in the shared arena" notes 40 instead of 10.
+- A 1080p WebRTC stream received in one tab (QEMU test VM, 20 min, ~3000 frames decoded) did not fill the tab's 2 GB:
+  the trigger needs Discord's page itself.
+
+## Build 196 - kexaudio out of WINMM's shared lock during playback (VLC crashes); KernelEx tab browser check
+
+User report (own machine, build 190): VLC crashed three times while playing - "invalid page fault in KERNEL32 at
+bff7b9a6" = EnterCriticalSection raising for an invalid lock (ESI bfdfa13c = WINMM+a13c), twice WINMM+4a96 reading
+47d / 588 (a broken list entry inside that lock); always kexaudio's engine thread in waveOutPrepareHeader
+(WINMM+4c3b -> +4a76 / +4a96, through kexnt's guard). Every crash session had two VLCs running. Reproduced in the 98e
+VM: two VLCs playing the user's MP4 -> the first crashed after ~18 min with the same registers; the second (device
+busy) re-ran IAudioClient::Initialize ~65 times a second (KEXCRASH counts: ~4000 waveOutOpen per 30 s, two failing
+opens per attempt). WINMM.DLL's waveOutOpen/Close/PrepareHeader/UnprepareHeader share the lock WINMM+a13c (with +a120,
++a188) in memory shared by all processes; waveOutWrite / waveInAddBuffer do not take it (WINMM+5d2e: copies the
+caller's dwBufferLength into its shadow header on every write). Not reproduced with single-process probes (tight
+prepare loops with 1000 WINMM-loading processes, with ReinitializeCriticalSection on the lock, with another process
+opening in a loop) - the exact interleaving inside WINMM is not known. kexaudio now (a) prepares each waveOut / waveIn
+header once at full block size when the device opens and reuses it (length per write), unprepares at close only;
+(b) after a waveOutOpen fails with MMSYSERR_ALLOCATED, answers AUDCLNT_E_DEVICE_IN_USE for one second without
+calling WINMM. Result: two VLCs 40 min, both playing (waveOutWrite ~250 per 30 s each), no crash; with the card held
+by another process VLC's retries reach WINMM once a second ("device in use" in KEXAUDIO.LOG).
+sheet.dll is_browser: a subfolder counts only when its name is a version number (Chrome: chrome.exe +
+150.0.7871.255\chrome.dll); before, any folder with chrome.dll made every program beside it a "browser".
+
+## Build 195 - WM_MEASUREITEM item data of HASSTRINGS owner-draw lists (Outlook error display)
+
+Outlook 2007's Send/Receive Progress dialog lists errors in an owner-draw variable list box with LBS_HASSTRINGS
+(control 0x1221). On LB_ADDSTRING it gets WM_MEASUREITEM (msg 0x2C via OUTLOOK+6f57f0 -> vt+0x68 -> OUTLOOK+27d027)
+and measures the item with DrawTextW(itemData, -1, DT_CALCRECT|DT_WORDBREAK|DT_NOPREFIX): on NT itemData is the
+program's string pointer. Windows 98's 16-bit list box passes a 16:16 pointer to its own copy (seen: 110f0000,
+0eff0000; probe lbmeas.c: ANSI and W, HASSTRINGS -> 1b270000 for 0040a144; without HASSTRINGS the program's value),
+UNICOWS read it -> crash at UNICOWS+af19. gdiguard_ext.c: kex_SendMessageW (was a plain UG pass-through) and the
+guard dispatcher for SendMessageA / SendDlgItemMessageA/W: for LB_ADDSTRING/LB_INSERTSTRING/CB_ADDSTRING/
+CB_INSERTSTRING to an owner-draw ListBox/ComboLBox/ComboBox with HASSTRINGS, a WH_CALLWNDPROC hook on the calling
+thread for that call only replaces a WM_MEASUREITEM itemData that is not the program's pointer and has offset 0
+(16:16) by the program's pointer (per-thread state in a TLS slot, nested calls chain). kextest: W and A adds measure
+with the passed pointer (859/0). Outlook: Send/Receive -> Errors tab shows the server error text; no crash.
+
+## Build 194 - wait-any with the same object twice (OneNote hang)
+
+OneNote's main thread (ONMain+12bf9, see build 191) waits for a child job of Office's MSO job queue (MSO object
+vt 32b01db8, queue manager vt 32b01d3c: pending list +0x38 with the job in state 1, idle workers +0x48). The worker
+threads wait in WaitForMultipleObjectsEx(any) at MSO+1fa65 on their event plus the handle each waiting job watches
+(job +0x20, collected at MSO+1e834). Two jobs watched DuplicateHandle copies of one semaphore: handles 314/31c, both
+K32 object c1d38180. Windows 98 fails any wait listing one object twice with 87 (probe DUPWAIT: semaphore + its
+duplicate, or one handle twice -> WAIT_FAILED 87; distinct -> 258); NT allows duplicates in a wait-any. The worker
+looped on WAIT_FAILED (the queue's run counters rose by thousands per second) and never ran a queued job.
+wait_ext.c kex_WaitForMultipleObjects(Ex): only when Windows fails a wait-any with 87, wait once more on each
+distinct K32 object (kex_k32_object) and map the result to the caller's first index of that object (NT reports the
+lowest signalled index); a wait-all keeps the error (as NT). OneNote: Activation Wizard cancel -> Windows Desktop
+Search prompt -> "no notebooks open"; close -> ExitProcess 0. kextest: semaphore + duplicate -> 258, then index 1.
+Found by: hardware breakpoints on the hang-path wait (object/child/queue dumps), sampling the VM (EIPs in the MSO
+scheduler), a breakpoint at the worker's wait (WAIT_FAILED each time), a temporary kexnt wrapper logging the failing
+call's handles with K32 types and object pointers.
+
+## Build 193 - KernelEx extended TLS index (Groove exit crash)
+
+KernelEx 4.5.2 TlsAlloc_new (apilibs/kexbasen/kernel32/TlsExt.c): the native scan's inner loop condition is
+`j < 32, index < TLS_SIZE-1` (comma: only the index test counts), so with natives full it leaves word 2 at index 79
+and the outer `index += 32` makes the extended scan start at 111: bit b is returned as 111 + b. TlsFree_new,
+TlsGetValue_new and TlsSetValue_new use index - 79 = b. Every free failed with 87 (measured in Groove: all of
+0x7f..0x8b, also 0x88 freed right after its alloc). Groove's CRYPTOPP.DLL throws ThreadLocalStorage::Err from
+DLL_PROCESS_DETACH -> unhandled at KERNEL32+2dfff on every exit. veh_ext.c kex_TlsAlloc (programs kexnt serves; prev
+= KEXBASEN TlsAlloc_new) now returns r - 32 for 111 <= r < 1135, i.e. 79 + b, consistent with KernelEx's own
+TlsFree/TlsGetValue/TlsSetValue. Modules that call KernelEx's TlsAlloc directly still get 111 + b (unchanged).
+Groove: account created (test values), login, Launchbar, File > Exit -> ExitProcess 0. kextest checks TlsFree of
+kexnt's TLS slots (kextest itself only gets native ones).
+
+## Build 191 - Office 2007 Groove: MSFTEDIT.DLL stand-in, low-level hooks
+
+- Groove (GROOVE.EXE): GrooveTextTools LoadLibraryW("MSFTEDIT.DLL") for CreateTextServices (Rich Edit 4.1, an XP SP1+
+  system DLL) failed -> E_FAIL -> GCError -> TerminateProcess. New `msftedit/msftedit.c` -> SYSTEM\MSFTEDIT.DLL (no
+  Microsoft code): loads Common Files\Microsoft Shared\OFFICE12/OFFICE14/OFFICE11\RICHED20.DLL, else RICHED20.DLL,
+  forwards CreateTextServices, ShutdownTextServices, REExtendedRegisterClass, RichEditANSIWndProc,
+  RichEdit10ANSIWndProc, exports the IID_ITextServices/ITextHost/ITextHost2/IRichEditOle/IRichEditOleCallback data and
+  registers RICHEDIT50W as a copy of the newest Rich Edit class. KEXSETUP installs it like PIDGEN/HAL (nt_data_dll:
+  only where SYSTEM has none, /u removes it only if still ours); a program's own MSFTEDIT.DLL in its folder wins.
+- Then GrooveTransceiver: SetWindowsHookExW(13 = WH_KEYBOARD_LL) at GROOVETRANSCEIVER+ecb8 returned NULL on 98 ->
+  E_FAIL -> TerminateProcess (its hook only records the last keystroke time). gdiguard_ext.c kexg_dispatch: types 13/14
+  (WH_KEYBOARD_LL / WH_MOUSE_LL) get a kexnt handle (16 slots) that Windows never calls; UnhookWindowsHookEx of it
+  returns TRUE. 98 has no system-wide input hook that runs in the installing thread; a global WH_KEYBOARD hook would
+  inject the program's DLL into every process. Result: Groove shows its Account Configuration Wizard; cancel shows the
+  Activation Wizard; Groove keeps running in the background.
+- CreateFile success: ERROR_ALREADY_EXISTS kept only for CREATE_ALWAYS/OPEN_ALWAYS (as NT).
+- OneNote hang (fixed in build 194): main thread in WaitForMultipleObjectsEx(n, waitAll, INFINITE, alertable) at ONMain+12bf9 via
+  1267e <- 2e26c (window-message handler, vt+0x20, msg > 0x1f3); handles come from the op object's vt+0x14
+  (ONMain 33ed2702: lazily CreateEventW(manual) at +0x34, initial state from vt+0x10). The same object is waited on
+  repeatedly (alertable wake-ups: waitable-timer APCs) and never signalled. Seen on close and on cancelling the
+  Activation Wizard. Not overlapped I/O (OVP probe), not ONENOTEM.EXE.
+- Groove banner "Invalid or unsupported" (open): not a string in GrooveUIFramework/Util/CommonComponents/AccountMgr.
+
+## Build 190 - Office 2007: Outlook, OneNote, Setup product key; NT 5 COM proxies
+
+Found with the new diagnostics: KexNG\FileTrace (+FileTraceExe) logs every routed file call to KEXFT_<program>.LOG
+(ftrace_ext.c: the real implementations are kex_<api>_0, the exported kex_<api> adds the log line); KEXDUMP (hang_ext.c)
+with KexNG\HangStackMax, each EBP frame's arguments and, for a wait, its handles' Windows 98 object types; QEMU gdbstub
+step-over traces of the failing function.
+- GetOverlappedResult on a disk file: Windows 98 refuses the handle (error 6) although kexnt completed the emulated
+  overlapped read/write and filled the OVERLAPPED; answered from the OVERLAPPED (pipe_ext.c). Outlook's MSPST32 took
+  the failed check as a failed header write and deleted every new .pst. Directory handles too (ReadDirectoryChangesW
+  is kexnt's); CancelIo on a directory handle completes its pending watches as cancelled.
+- CreatePrivateObjectSecurity / DestroyPrivateObjectSecurity (98 stubs, 120): self-relative descriptor from the creator
+  or kexnt's token (secsid_ext.c). Outlook's connection manager - "Cannot open the Outlook window".
+- AccessCheck sets GrantedAccess (base KernelEx left it 0): everything asked is granted, generic rights mapped.
+- NdrDllGetClassObject (ndr5_ext.c): COM proxy/stub DLLs built by MIDL 6 (/Oicf, stub version 0x50002 - OLMAPI32, MSO)
+  get translated copies of their ProxyFileInfo, proxy and stub vtables (procedures translated as for plain RPC). Windows
+  98's RPCRT4 runs stubless proxies internally (ObjectStublessClientN -> NdrClientCall2 inside RPCRT4), where the old
+  engine misread the procedures and returned a wrong stack size; Outlook crashed at a "push ebx" with ESP above EBP.
+- MsiIsProductElevatedA/W (MSI ordinals 214/215, 9x stubs): answered from MsiQueryProductState. GetUserNameExA/W:
+  NameSamCompatible as on a non-domain XP. LookupAccountNameA/W: the logged-on user and Everyone. Office's Setup
+  Controller ("Enter a Product Key") needs all three.
+- CreateFileA/W set the last error on success (0 / ERROR_ALREADY_EXISTS) and kexnt's GetFileType keeps it: OneNote's
+  My Documents write test reads GetLastError after a successful CreateFile + GetFileType.
+- CryptAcquireContext: "Microsoft Strong Cryptographic Provider" -> the Enhanced provider (both are rsaenh.dll on NT).
+- Environment, not KernelEx: Outlook's account settings need Outlook Express's account manager (MSOEACCT.DLL) and
+  InfoPath IE 6 - install IE 6 SP1 with Outlook Express. Office without an accepted key enters reduced functionality
+  mode after its trial starts (New/Save/Options disabled) - licensing, not a bug.
+Open: OneNote's main thread waits at close for an event no thread signals (its notebook-folder watcher stays in its
+wait); InfoPath spins in CDLMSO.DLL's PeekMessage loop on its start screen; Outlook can draw a mail-server error with
+a junk string pointer (DrawTextW at OUTLOOK+27d06f); Groove shows no window.
+
+## Build 189 - Microsoft Office 2007 installs and runs; Wine's GDI+; NT 5 RPC stubs
+
+Office 2007 Enterprise (setup.exe with a KernelEx rule WINXPSP3) installs, and Word, Excel, PowerPoint, Access and
+Publisher start and exit cleanly. Each cause was proven before the change (KEXIMP, MSI logs, QEMU gdbstub breakpoints):
+- Setup: ndr5_ext.c runs NT 5 RPC stubs (NDR 0x50002, MIDL /robust, widl) on Windows 98's NDR 2.0 engine - a translated
+  MIDL_STUB_DESC (Version 0x20000, NT 5 fields cleared, fCheckBounds off: RPCRT4 4.71 checks MaxCount instead of
+  ActualCount for conformant strings) and the type format string rebuilt in the NT 4 form (6-byte correlation
+  descriptors -> 4, FC_RANGE -> FC_STRUCT, offsets moved); procedures without the Oi2 extension. Office's Source Engine
+  (OSE.EXE) answers. RpcImpersonateClient/RpcRevertToSelf(Ex) succeed (OpenThreadToken gives a token); Open* of a
+  missing named object -> ERROR_FILE_NOT_FOUND as on NT (98: ERROR_INVALID_NAME); SetWindowTextW reports success;
+  RegDeleteKey refuses keys with subkeys for modern callers (98 deletes the tree; system DLLs such as msi.dll keep 98's).
+- kexver.c: an MSI custom action (*\MSI*.TMP, WIN98VER) inside a MODERN process answers the version calls with that
+  process's NT profile (kexnt KexGateProfile); Office's ProcessBranding otherwise took its 9x path ("XmlSignature
+  Verification failed for branding.xml", 1603). In Windows 98's own msiexec and for Java nothing changes.
+- KEXSETUP default rules (WINXPSP3 unless noted):
+  - *\OFFICE12\GROOV*.DLL = WINXP (module rule): Groove's icon overlay, loaded by Windows 98's Explorer. GrooveUtil's
+    start-up code checks GetVersionExW for NT; on 98 the failed check builds an error report that checks again ->
+    endless recursion, Explorer's stack overflowed at every start (hardware breakpoint at GrooveUtil 68f1bf02, the chain
+    68f08e74 68f449a2 68f44a6c ... repeating). Explorer itself keeps Windows 98; the rule also matches GROOV~25.DLL.
+  - *\OFFICE SETUP CONTROLLER\SETUP.EXE: Office's first-run setup controller (subsystem 4.0) checks MinOSRequirement
+    VersionNT ("The specified program requires a newer version of Windows").
+  - *\OFFICE12\WINWORD/EXCEL/POWERPNT/MSACCESS/MSPUB/ONENOTE/OUTLOOK/INFOPATH/GROOVE.EXE: every first start runs
+    Office's per-user setup (REINSTALL=ProductNonBootFiles) through Windows Installer 2.0 INSIDE the program. As a 9x
+    process it failed every time: CA_ExportTempHxDs (an NT DLL) got Windows 98's CryptAcquireContextW stub (0x78), then
+    InstallServices / ExecSecureObjects found no services (1923) -> 1603 and rollback; Word could not open
+    Building Blocks.dotx and hung at close ("Contacting ... for information"), Excel stayed at its splash screen. As a
+    modern process the same setup completes ("Configuration completed successfully").
+  - *\OFFICE12\USP10.DLL = WINXP (module rule): KernelEx 4.5.2 installs the flag *\USP10.DLL = 1 (KernelEx off) for
+    Windows 98's USP10, which kexbasen uses. Office's own Uniscribe (imports RegOpenKeyExW & co.) then failed to load
+    (LoadLibrary error 31; a renamed copy loaded), kexbasen's delay-load of USP10 (ScriptGetCMap, from the program's own
+    folder first) raised c06d007e and Publisher crashed at start and exit. KernelEx takes the first matching wildcard in
+    sorted order: *\OFFICE12\USP10.DLL sorts before *\USP10.DLL.
+- kexnt for OneNote and Outlook (KEXIMP in WINXPSP3 mode; they failed with CreateProcess error 31):
+  SHCreateFileExtractIconW (SHELL32 #743, E_NOTIMPL), NetShareDel; CredReadW/CredWriteW (nothing stored, as CredReadA);
+  SystemFunction040/041 = RtlEncryptMemory/RtlDecryptMemory (in place, size multiple of 8, ChaCha20 keystream: a
+  per-process random key, or the user's DPAPI key for CROSS_PROCESS/SAME_LOGON); the delay-loads GetBestInterfaceEx,
+  WSANSPIoctl, RasGetEntryPropertiesW, DsGetSiteNameW answer as NT without the feature; credui stub
+  CredUIPromptForCredentialsW (ERROR_CANCELLED), CredUIConfirmCredentialsW.
+- GDI+: gdiplus.dll is now a port of Wine 9.0's GDI+ (LGPL, third_party/wine-gdiplus) instead of the stub; PolyDraw
+  falls back to lines/beziers (98's GDI32: error 120); font_cs set up with InitializeCriticalSection (98 hung on Wine's
+  NT-layout static initialiser); %WINDIR%\GDIPDBG.TXT, when present, receives Wine's debug messages. KEXSETUP keeps a
+  Microsoft gdiplus.dll the user installed (also at uninstall). Office 2007 installs and runs the same with both.
+- Crash log: C++ throw lines list the return addresses along the EBP chain.
+Open: Outlook's startup wizard cannot create its data file ("This information service has not been configured");
+OneNote says it cannot find the documents folder or it is read-only; InfoPath needs Internet Explorer 6 or 7; Groove
+shows no window. Explorer crashed once (EIP 0) while a hung 9x-mode Word closed - not seen with the rules.
+
 ## Chromium sandbox work (M5, branch chrome, not yet in a build) - real tokens and access checks (S1)
 
 Off by default: HKLM\Software\KernelEx\KexNG SandboxEnforce=1 turns it on. With it off nothing below runs.

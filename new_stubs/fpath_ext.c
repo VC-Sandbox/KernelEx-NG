@@ -105,7 +105,7 @@ static void note_move(const char *api, LPCWSTR from, LPCWSTR to, BOOL ok, DWORD 
 }
 /* M5 S1: token checks (token_ext.c) */
 BOOL kex_tok_check_fixed(int kind, DWORD desired);
-BOOL KEXAPI kex_MoveFileExW(LPCWSTR from, LPCWSTR to, DWORD flags)
+BOOL KEXAPI kex_MoveFileExW_0(LPCWSTR from, LPCWSTR to, DWORD flags)
 {
     typedef BOOL (WINAPI *T)(LPCWSTR, LPCWSTR, DWORD); static T p; BOOL r; DWORD le;
     if (!p) p = (T)(void *)kex_prev_impl("KERNEL32.DLL", "MoveFileExW");
@@ -122,7 +122,7 @@ BOOL KEXAPI kex_MoveFileExW(LPCWSTR from, LPCWSTR to, DWORD flags)
     { char a[MAX_PATH]; w2a(to, a, MAX_PATH); kex_dl_note("MoveFileExW (to)", a, r, le, flags); }
     SetLastError(le); return r;
 }
-BOOL KEXAPI kex_MoveFileW(LPCWSTR from, LPCWSTR to)
+BOOL KEXAPI kex_MoveFileW_0(LPCWSTR from, LPCWSTR to)
 {
     typedef BOOL (WINAPI *T)(LPCWSTR, LPCWSTR); static T p; BOOL r; DWORD le;
     if (!p) p = (T)(void *)kex_prev_impl("KERNEL32.DLL", "MoveFileW");
@@ -136,7 +136,7 @@ BOOL KEXAPI kex_MoveFileW(LPCWSTR from, LPCWSTR to)
     note_move("MoveFileW", from, to, r, le, 0);
     SetLastError(le); return r;
 }
-BOOL KEXAPI kex_DeleteFileW(LPCWSTR name)
+BOOL KEXAPI kex_DeleteFileW_0(LPCWSTR name)
 {
     typedef BOOL (WINAPI *T)(LPCWSTR); static T p; BOOL r; DWORD le;
     if (!p) p = (T)(void *)kex_prev_impl("KERNEL32.DLL", "DeleteFileW");

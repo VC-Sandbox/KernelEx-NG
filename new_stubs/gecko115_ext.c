@@ -603,7 +603,10 @@ NTSTATUS KEXAPI kex_NtQueryDirectoryObject(HANDLE h, PVOID buf, ULONG len, BOOLE
 
 /* Credential Manager (Windows XP+): nothing is stored on 98 */
 BOOL KEXAPI kex_CredReadA(LPCSTR target, DWORD type, DWORD flags, PVOID *cred) { if (cred) *cred = NULL; SetLastError(1168 /* ERROR_NOT_FOUND */); return FALSE; }
+/* build 189: Outlook 2007 imports CredReadW statically (OUTLOOK.EXE would not start: CreateProcess error 31) */
+BOOL KEXAPI kex_CredReadW(LPCWSTR target, DWORD type, DWORD flags, PVOID *cred) { if (cred) *cred = NULL; SetLastError(1168 /* ERROR_NOT_FOUND */); return FALSE; }
 BOOL KEXAPI kex_CredWriteA(PVOID cred, DWORD flags) { SetLastError(ERROR_NOT_SUPPORTED); return FALSE; }
+BOOL KEXAPI kex_CredWriteW(PVOID cred, DWORD flags) { SetLastError(ERROR_NOT_SUPPORTED); return FALSE; }   /* build 189: Outlook 2007 OLMAPI32 */
 BOOL KEXAPI kex_CredDeleteA(LPCSTR target, DWORD type, DWORD flags) { SetLastError(1168); return FALSE; }
 VOID KEXAPI kex_CredFree(PVOID p) { }
 LONG KEXAPI kex_RegCreateKeyTransactedW(HKEY k, LPCWSTR sub, DWORD r, LPWSTR cls, DWORD opt, REGSAM sam, PVOID sa,
@@ -772,7 +775,8 @@ BOOL KEXAPI kex_GetOverlappedResultEx(HANDLE h, LPOVERLAPPED ov, LPDWORD n, DWOR
         if (w == WAIT_TIMEOUT) { SetLastError(WAIT_TIMEOUT); return FALSE; }
         if (w == WAIT_IO_COMPLETION) { SetLastError(WAIT_IO_COMPLETION); return FALSE; }
     }
-    return GetOverlappedResult(h, ov, n, ms == INFINITE);
+    {   BOOL KEXAPI kex_GetOverlappedResult(HANDLE, LPOVERLAPPED, LPDWORD, BOOL);   /* build 190: disk files (pipe_ext.c) */
+        return kex_GetOverlappedResult(h, ov, n, ms == INFINITE); }
 }
 BOOL KEXAPI kex_GetSystemCpuSetInformation(PVOID info, ULONG len, PULONG ret, HANDLE p, ULONG flags)
 { if (ret) *ret = 0; SetLastError(ERROR_NOT_SUPPORTED); return FALSE; }   /* callers fall back to the processor count */

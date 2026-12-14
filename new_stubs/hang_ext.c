@@ -122,6 +122,22 @@ static void hwhere(DWORD a)
     hhex(a, 8);
 }
 
+/* build 190: KexNG\HangStackMax (DWORD, 49..4096) - more than the default 48 module addresses per thread, to reach the
+ * code under a modal dialog (Outlook 2007's "Cannot open the Outlook window" sat deeper than 48). */
+static int hang_stack_max(void)
+{
+    static int max = -1;
+    if (max < 0) {
+        HKEY k; DWORD v = 0, t, cb = sizeof(v); int m = 48;
+        if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\KexNG", 0, KEY_READ, &k) == ERROR_SUCCESS) {
+            if (RegQueryValueExA(k, "HangStackMax", NULL, &t, (BYTE *)&v, &cb) == ERROR_SUCCESS && t == REG_DWORD && v > 48 && v <= 4096) m = (int)v;
+            RegCloseKey(k);
+        }
+        max = m;
+    }
+    return max;
+}
+
 static void dump_thread(DWORD tid, HANDLE h)
 {
     CONTEXT c; DWORD ok = 0, ebp, *st; const char *nm; int n, i;
@@ -135,14 +151,33 @@ static void dump_thread(DWORD tid, HANDLE h)
     hput(" ESI="); hhex(c.Esi, 8); hput(" EDI="); hhex(c.Edi, 8); hput("\r\n  EBP frames:\r\n");
     ebp = c.Ebp;
     for (n = 0; n < 32 && rd((void *)ebp, 8); n++) {
-        DWORD *f = (DWORD *)ebp;
-        hput("    "); hwhere(f[1]); hput("\r\n");
+        DWORD *f = (DWORD *)ebp; int k;
+        hput("    "); hwhere(f[1]);
+        if (rd(f + 2, 16)) {                                                                   /* build 190 */
+            hput("  args"); for (k = 2; k < 6; k++) { hput(" "); hhex(f[k], 8); }
+            /* a wait's handle list (count, array): each handle with its Windows 98 object type (2 event, 5 process,
+             * 6 thread, 7 file, 8 change notification ...) */
+            if (f[2] >= 1 && f[2] <= 8 && rd((void *)f[3], f[2] * 4)) {
+                BYTE *kex_k32_object(HANDLE h, int type); DWORD *hl = (DWORD *)f[3]; DWORD j; int t;
+                hput(" ="); for (j = 0; j < f[2]; j++) {
+                    hput(" "); hhex(hl[j], 4); hput(":");
+                    for (t = 1; t < 0x18; t++) if (kex_k32_object((HANDLE)(ULONG_PTR)hl[j], t)) break;
+                    hhex(t < 0x18 ? (DWORD)t : 0xff, 2);
+                }
+            }
+        }
+        hput("\r\n");
         if (f[0] <= ebp) break;
         ebp = f[0];
     }
+    {   /* build 190: the first 32 raw stack words (arguments of the call a thread waits in: handle arrays, counts) */
+        int k; hput("  raw stack at ESP:");
+        for (k = 0; k < 32 && rd((DWORD *)c.Esp + k, 4); k++) { if (!(k & 7)) hput("\r\n   "); hput(" "); hhex(((DWORD *)c.Esp)[k], 8); }
+        hput("\r\n");
+    }
     hput("  stack values pointing into modules:\r\n");
     st = (DWORD *)c.Esp; n = 0;
-    for (i = 0; i < 4096 && n < 48 && rd(st + i, 4); i++)
+    for (i = 0; i < 16384 && n < hang_stack_max() && rd(st + i, 4); i++)
         if (image_of(st[i], TRUE)) { hput("    +"); hhex(i * 4, 4); hput(" "); hwhere(st[i]); hput("\r\n"); n++; }
     hflush();
 }

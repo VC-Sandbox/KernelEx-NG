@@ -1,15 +1,11 @@
-/* gdiplus.dll for Windows 98 SE (build 125) - a small GDI+: start-up, bitmaps from PNG/BMP files and streams,
- * HBITMAP export, clone, dispose. Written from the GDI+ flat API documentation and the PNG / zlib (RFC 1950/1951)
- * specifications; no Microsoft code. Installed by KEXSETUP only when Windows has no gdiplus.dll.
- * Why: WiX Burn's standard bootstrapper UI (wixstdba.dll - Visual C++ 2013-2022 redistributables, many other
- * setups) imports GDI+ statically to load its PNG logo; without gdiplus.dll the setup cannot start its UI.
- * Everything else in GDI+ is missing on purpose: programs that need real GDI+ drawing will see missing exports. */
+/* kxdecode.c - KernelEx-NG: PNG and BMP for Wine's gdiplus when Windows has no Windows Imaging Component (WIC).
+ * Wine's gdiplus decodes every image format through WIC (windowscodecs.dll), which Windows 98 does not have unless the
+ * user installs Microsoft's WIC package. These decoders are KernelEx-NG's own (stubs/gdiplus.c, build 125: written from
+ * the PNG and zlib (RFC 1950/1951) specifications; BMP through Windows 98's own LoadImage), so WiX Burn setups (their
+ * PNG logo) and other programs that only load PNG/BMP work without WIC. GPL-2.0 like the rest of KernelEx-NG. */
 #include <windows.h>
 #include <objidl.h>
-
-typedef int GpStatus;
-enum { Ok = 0, GenericError = 1, InvalidParameter = 2, OutOfMemory = 3, NotImplemented = 6, Win32Error = 7,
-       FileNotFound = 10, UnknownImageFormat = 13 };
+#include "gdiplus.h"
 #define IMG_MAGIC 0x4B58494DUL   /* "MIXK" */
 typedef struct { DWORD magic; UINT w, h; DWORD *px; } KIMG;   /* px: w*h premultiplied BGRA, top row first */
 
@@ -223,87 +219,28 @@ static KIMG *gdi_decode(const BYTE *d, SIZE_T n)
 }
 static KIMG *decode_any(const BYTE *d, SIZE_T n) { KIMG *i = png_decode(d, n); return i ? i : gdi_decode(d, n); }
 
-/* ---------------- exports ---------------- */
-typedef struct { UINT32 ver; void *debug; BOOL nothread; BOOL nocodecs; } GSI;
-typedef struct { void *hook; void *unhook; } GSO;
-static GpStatus WINAPI hook_proc(ULONG_PTR *t) { if (t) *t = 0; return Ok; }
-static void WINAPI unhook_proc(ULONG_PTR t) { (void)t; }
-GpStatus WINAPI GdiplusStartup(ULONG_PTR *token, const GSI *in, GSO *out)
+/* the whole stream -> PNG/BMP decoder -> a 32bppPARGB GpBitmap; format = ImageFormatPNG / ImageFormatBMP */
+GpStatus kx_decode_fallback(IStream *st, GpImage **image, GUID *format)
 {
-    if (!token || !in || in->ver < 1 || in->ver > 3) return InvalidParameter;
-    *token = 1;
-    if (in->nothread) { if (!out) return InvalidParameter; out->hook = (void *)hook_proc; out->unhook = (void *)unhook_proc; }
-    return Ok;
-}
-VOID WINAPI GdiplusShutdown(ULONG_PTR token) { (void)token; }
-void *WINAPI GdipAlloc(SIZE_T n) { return zalloc(n ? n : 1); }
-void WINAPI GdipFree(void *p) { zfree(p); }
-
-GpStatus WINAPI GdipCreateBitmapFromStream(IStream *st, KIMG **out)
-{
-    BYTE *buf = NULL; SIZE_T cap = 0, len = 0; ULONG got; HRESULT hr;
-    if (!st || !out) return InvalidParameter;
-    *out = NULL;
-    for (;;) {
-        if (len + 65536 > cap) { BYTE *nb = (BYTE *)zalloc(cap = (cap ? cap * 2 : 131072)); if (!nb) { zfree(buf); return OutOfMemory; }
-                                  if (buf) { cpy(nb, buf, len); zfree(buf); } buf = nb; }
-        got = 0; hr = st->lpVtbl->Read(st, buf + len, 65536, &got);
-        len += got;
-        if (FAILED(hr) || !got) break;
-        if (len > (64u << 20)) { zfree(buf); return OutOfMemory; }
-    }
-    *out = decode_any(buf, len);
+    STATSTG ss; LARGE_INTEGER z; ULONG got; BYTE *buf; KIMG *img; GpBitmap *bmp = NULL; BitmapData bd; GpRect r; UINT y;
+    static const GUID png = {0xb96b3caf,0x0728,0x11d3,{0x9d,0x7b,0x00,0x00,0xf8,0x1e,0xf3,0x2e}};
+    static const GUID bmpf = {0xb96b3cab,0x0728,0x11d3,{0x9d,0x7b,0x00,0x00,0xf8,0x1e,0xf3,0x2e}};
+    if (FAILED(IStream_Stat(st, &ss, STATFLAG_NONAME)) || !ss.cbSize.LowPart || ss.cbSize.HighPart) return UnknownImageFormat;
+    z.QuadPart = 0;
+    if (FAILED(IStream_Seek(st, z, STREAM_SEEK_SET, NULL))) return UnknownImageFormat;
+    if (!(buf = (BYTE *)zalloc(ss.cbSize.LowPart))) return OutOfMemory;
+    if (FAILED(IStream_Read(st, buf, ss.cbSize.LowPart, &got)) || got != ss.cbSize.LowPart) { zfree(buf); return UnknownImageFormat; }
+    img = decode_any(buf, got);
+    if (img && format) *format = (got > 1 && buf[0] == 'B' && buf[1] == 'M') ? bmpf : png;
     zfree(buf);
-    return *out ? Ok : UnknownImageFormat;
-}
-GpStatus WINAPI GdipCreateBitmapFromFile(const WCHAR *path, KIMG **out)
-{
-    HANDLE f; DWORD n, got = 0; BYTE *buf; char a[MAX_PATH];
-    if (!path || !out) return InvalidParameter;
-    *out = NULL;
-    if (!WideCharToMultiByte(CP_ACP, 0, path, -1, a, MAX_PATH, NULL, NULL)) return InvalidParameter;
-    f = CreateFileA(a, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
-    if (f == INVALID_HANDLE_VALUE) return FileNotFound;
-    n = GetFileSize(f, NULL);
-    if (n == INVALID_FILE_SIZE || n > (64u << 20) || !(buf = (BYTE *)zalloc(n + 1))) { CloseHandle(f); return OutOfMemory; }
-    ReadFile(f, buf, n, &got, NULL); CloseHandle(f);
-    *out = decode_any(buf, got);
-    zfree(buf);
-    return *out ? Ok : UnknownImageFormat;
-}
-GpStatus WINAPI GdipLoadImageFromStream(IStream *st, KIMG **out) { return GdipCreateBitmapFromStream(st, out); }
-GpStatus WINAPI GdipLoadImageFromFile(const WCHAR *p, KIMG **out) { return GdipCreateBitmapFromFile(p, out); }
-static BOOL valid(const KIMG *i) { return i && !IsBadReadPtr(i, sizeof(*i)) && i->magic == IMG_MAGIC; }
-GpStatus WINAPI GdipDisposeImage(KIMG *i) { if (!valid(i)) return InvalidParameter; i->magic = 0; zfree(i->px); zfree(i); return Ok; }
-GpStatus WINAPI GdipCloneImage(KIMG *i, KIMG **out)
-{
-    KIMG *c;
-    if (!valid(i) || !out) return InvalidParameter;
-    if (!(c = (KIMG *)zalloc(sizeof(KIMG))) || !(c->px = (DWORD *)zalloc((SIZE_T)i->w * i->h * 4))) { zfree(c); return OutOfMemory; }
-    c->magic = IMG_MAGIC; c->w = i->w; c->h = i->h; cpy(c->px, i->px, (SIZE_T)i->w * i->h * 4);
-    *out = c; return Ok;
-}
-GpStatus WINAPI GdipGetImageWidth(KIMG *i, UINT *w) { if (!valid(i) || !w) return InvalidParameter; *w = i->w; return Ok; }
-GpStatus WINAPI GdipGetImageHeight(KIMG *i, UINT *h) { if (!valid(i) || !h) return InvalidParameter; *h = i->h; return Ok; }
-/* 32-bit top-down DIB section. Background with alpha 0: pixels as they are (premultiplied alpha kept);
- * otherwise blended onto the background colour, opaque. */
-GpStatus WINAPI GdipCreateHBITMAPFromBitmap(KIMG *i, HBITMAP *out, DWORD argb)
-{
-    BITMAPINFO bi; void *bits = NULL; HBITMAP hb; UINT k, n; DWORD *p;
-    if (!valid(i) || !out) return InvalidParameter;
-    ZeroMemory(&bi, sizeof(bi)); bi.bmiHeader.biSize = sizeof(bi.bmiHeader); bi.bmiHeader.biWidth = (LONG)i->w;
-    bi.bmiHeader.biHeight = -(LONG)i->h; bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 32;
-    hb = CreateDIBSection(NULL, &bi, DIB_RGB_COLORS, &bits, NULL, 0);
-    if (!hb || !bits) { if (hb) DeleteObject(hb); return Win32Error; }
-    n = i->w * i->h; p = (DWORD *)bits;
-    for (k = 0; k < n; k++) {
-        DWORD s = i->px[k], a = s >> 24;
-        if (argb >> 24) {
-            DWORD br = (argb >> 16) & 255, bg = (argb >> 8) & 255, bb = argb & 255;
-            p[k] = 0xFF000000UL | ((((s >> 16) & 255) + br * (255 - a) / 255) << 16) |
-                   ((((s >> 8) & 255) + bg * (255 - a) / 255) << 8) | ((s & 255) + bb * (255 - a) / 255);
-        } else p[k] = s;
+    if (!img) return UnknownImageFormat;
+    if (GdipCreateBitmapFromScan0((INT)img->w, (INT)img->h, 0, PixelFormat32bppPARGB, NULL, &bmp) != Ok) { zfree(img->px); zfree(img); return OutOfMemory; }
+    r.X = 0; r.Y = 0; r.Width = (INT)img->w; r.Height = (INT)img->h;
+    if (GdipBitmapLockBits(bmp, &r, ImageLockModeWrite, PixelFormat32bppPARGB, &bd) == Ok) {
+        for (y = 0; y < img->h; y++) cpy((BYTE *)bd.Scan0 + (SIZE_T)y * bd.Stride, img->px + (SIZE_T)y * img->w, (SIZE_T)img->w * 4);
+        GdipBitmapUnlockBits(bmp, &bd);
     }
-    *out = hb;
+    zfree(img->px); zfree(img);
+    *image = (GpImage *)bmp;
     return Ok;
 }

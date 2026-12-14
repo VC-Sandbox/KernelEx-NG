@@ -19,6 +19,12 @@
 #include <stdlib.h>
 #include <string.h>
 
+static ULONG_PTR g_meas_data; static int g_meas_n;   /* build 195: WM_MEASUREITEM item data test */
+static LRESULT CALLBACK meas_wp(HWND h, UINT m, WPARAM w, LPARAM l)
+{
+    if (m == WM_MEASUREITEM && l) { MEASUREITEMSTRUCT *mi = (MEASUREITEMSTRUCT *)l; g_meas_data = mi->itemData; g_meas_n++; mi->itemHeight = 16; return TRUE; }
+    return DefWindowProcA(h, m, w, l);
+}
 static FARPROC native_k32(const char *name)   /* KERNEL32's own export, found by walking its export table */
 {
     BYTE *b = (BYTE *)GetModuleHandleA("KERNEL32.DLL");
@@ -2221,6 +2227,39 @@ static void test_gdiguard(void)
             if (sdc) ReleaseDC(NULL, sdc);
         }
     }
+    {   /* build 195: WM_MEASUREITEM item data of an owner-draw HASSTRINGS list box = the program's pointer (Outlook 2007) */
+        typedef LRESULT (WINAPI *T_SM)(HWND, UINT, WPARAM, LPARAM);
+        T_SM smw = (T_SM)(void *)GetProcAddress(kx, "SendMessageW"), sma = (T_SM)(void *)GetProcAddress(kx, "SendMessageA");
+        static const WCHAR wtxt[] = L"Measured item"; static const char atxt[] = "Measured item";
+        WNDCLASSA wc; HWND par, lb; ULONG_PTR dw = 0, da = 0; int nw = 0, na = 0;
+        memset(&wc, 0, sizeof(wc)); wc.lpfnWndProc = meas_wp; wc.hInstance = GetModuleHandleA(NULL); wc.lpszClassName = "KexMeasTest";
+        RegisterClassA(&wc);
+        par = CreateWindowExA(0, "KexMeasTest", "", WS_OVERLAPPEDWINDOW, 0, 0, 200, 150, NULL, NULL, wc.hInstance, NULL);
+        lb = par ? CreateWindowExA(0, "LISTBOX", "", WS_CHILD | LBS_OWNERDRAWVARIABLE | LBS_HASSTRINGS, 0, 0, 180, 100, par, (HMENU)0x1221, wc.hInstance, NULL) : NULL;
+        if (lb && smw && sma) {
+            g_meas_n = 0; g_meas_data = 0; smw(lb, LB_ADDSTRING, 0, (LPARAM)wtxt); dw = g_meas_data; nw = g_meas_n;
+            g_meas_n = 0; g_meas_data = 0; sma(lb, LB_ADDSTRING, 0, (LPARAM)atxt); da = g_meas_data; na = g_meas_n;
+        }
+        LOG("    owner-draw HASSTRINGS list box, WM_MEASUREITEM item data: W %08lx (passed %08lx, %d), A %08lx (passed %08lx, %d)\n",
+            (DWORD)dw, (DWORD)(ULONG_PTR)wtxt, nw, (DWORD)da, (DWORD)(ULONG_PTR)atxt, na);
+        CHECK(nw == 1 && dw == (ULONG_PTR)wtxt, "WM_MEASUREITEM item data is the SendMessageW string pointer, as on NT");
+        CHECK(na == 1 && da == (ULONG_PTR)atxt, "WM_MEASUREITEM item data is the SendMessageA string pointer, as on NT");
+        if (par) DestroyWindow(par);
+        UnregisterClassA("KexMeasTest", wc.hInstance);
+    }
+    {   /* build 194: the same object twice in a wait-any (Office 2007 MSO job queue): NT accepts it, Windows 98 fails 87 */
+        typedef DWORD (WINAPI *T_WFMO)(DWORD, const HANDLE *, BOOL, DWORD);
+        T_WFMO wf = (T_WFMO)(void *)GetProcAddress(kx, "WaitForMultipleObjects");
+        HANDLE sem = CreateSemaphoreA(NULL, 0, 4, NULL), dup = NULL, ev = CreateEventA(NULL, TRUE, FALSE, NULL), hl[3];
+        DWORD r1 = 0, r2 = 0;
+        DuplicateHandle(GetCurrentProcess(), sem, GetCurrentProcess(), &dup, 0, FALSE, DUPLICATE_SAME_ACCESS);
+        hl[0] = ev; hl[1] = sem; hl[2] = dup;
+        if (wf) { r1 = wf(3, hl, FALSE, 0); ReleaseSemaphore(sem, 1, NULL); r2 = wf(3, hl, FALSE, 0); }
+        LOG("    wait-any with a semaphore and its duplicate: %lu (empty), %lu (after release)\n", r1, r2);
+        CHECK(wf && r1 == WAIT_TIMEOUT, "WaitForMultipleObjects wait-any with the same object twice times out like NT (%lu)", r1);
+        CHECK(wf && r2 == WAIT_OBJECT_0 + 1, "... and reports the first index of the signalled object (%lu)", r2);
+        if (dup) CloseHandle(dup); CloseHandle(sem); CloseHandle(ev);
+    }
     {   /* kexnt's TlsAlloc for programs: a working slot (KernelEx extended when available), native slots left free */
         typedef DWORD (WINAPI *T_TA)(void);
         T_TA ta = (T_TA)(void *)GetProcAddress(kx, "TlsAlloc");
@@ -2228,8 +2267,26 @@ static void test_gdiguard(void)
         BOOL ok = t != TLS_OUT_OF_INDEXES && TlsSetValue(t, (LPVOID)0x5A5A1234) && TlsGetValue(t) == (LPVOID)0x5A5A1234;
         LOG("    kexnt TlsAlloc gave slot %lu (79 and up = KernelEx extended)\n", t);
         CHECK(ok, "TlsAlloc through kexnt gives a usable slot");
-        if (t != TLS_OUT_OF_INDEXES) TlsFree(t);
+        if (t != TLS_OUT_OF_INDEXES) {   /* build 192: Groove's CRYPTOPP.DLL throws when TlsFree of its slot fails */
+            typedef BOOL (WINAPI *T_TF)(DWORD);
+            T_TF tf = (T_TF)(void *)GetProcAddress(kx, "TlsFree");
+            BOOL fr = tf ? tf(t) : TlsFree(t); DWORD fe = fr ? 0 : GetLastError();
+            LOG("    TlsFree(%lu) = %d, error %lu\n", t, fr, fe);
+            CHECK(fr, "TlsFree of the slot kexnt's TlsAlloc gave succeeds");
+        }
         if (nat != TLS_OUT_OF_INDEXES) TlsFree(nat);
+        {   /* an extended slot (79 and up): hold native ones until kexnt's TlsAlloc hands out an extended one */
+            typedef BOOL (WINAPI *T_TF)(DWORD);
+            T_TF tf = (T_TF)(void *)GetProcAddress(kx, "TlsFree");
+            DWORD held[96], x = TLS_OUT_OF_INDEXES; int nh = 0, k;
+            while (ta && nh < 96) { DWORD y = ta(); if (y == TLS_OUT_OF_INDEXES) break; if (y >= 79) { x = y; break; } held[nh++] = y; }
+            if (x != TLS_OUT_OF_INDEXES) {
+                BOOL fr = tf ? tf(x) : TlsFree(x); DWORD fe = fr ? 0 : GetLastError();
+                LOG("    extended slot %lu (after %d native): TlsFree = %d, error %lu\n", x, nh, fr, fe);
+                CHECK(fr, "TlsFree of a KernelEx extended TLS slot succeeds");
+            } else LOG("    no extended slot obtained (%d native)\n", nh);
+            for (k = 0; k < nh; k++) { if (tf) tf(held[k]); else TlsFree(held[k]); }
+        }
     }
 }
 

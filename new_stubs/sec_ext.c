@@ -78,7 +78,7 @@ static DWORD kex_closediag_kind;   /* M5 diagnostics, see below (last value only
 /* M5 diagnostics: the last 256 successful closes of this process (handle, caller, caller's caller) - a failed close
  * then shows whether the same handle value was closed before and from where (double close) */
 static struct { HANDLE h; DWORD c1, c2, tick; } g_closering[256]; static LONG g_closepos;
-BOOL KEXAPI kex_CloseHandle(HANDLE h)
+BOOL KEXAPI kex_CloseHandle_0(HANDLE h)
 {
     void kex_dir_close(HANDLE h);
     void kex_section_forget(HANDLE h);

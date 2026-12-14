@@ -241,7 +241,7 @@ BOOL KEXAPI kex_FlushViewOfFile(LPCVOID a, SIZE_T n)
 /* SetEndOfFile (build 24). With a mapping of the file open, NT refuses with ERROR_USER_MAPPED_FILE, which SQLite's
  * winTruncate expects and ignores (it truncates later). Win98 refuses with its own error code, which SQLite turns
  * into SQLITE_IOERR_TRUNCATE. For files that have one of our read-only mappings, report NT's code. */
-BOOL KEXAPI kex_SetEndOfFile(HANDLE h)
+BOOL KEXAPI kex_SetEndOfFile_0(HANDLE h)
 {
     int i; BOOL mapped = FALSE; DWORD le;
     { void kex_zero_to_pos(HANDLE h); kex_zero_to_pos(h); }   /* build 92: growing = zeros, as on NT */

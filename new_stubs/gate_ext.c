@@ -62,7 +62,10 @@ static BOOL wild(const char *p, const char *s)
 
 /* the KernelEx rule for an EXE path (upper case): 0 none, 1 a Windows 9x configuration, 2 an NT profile.
  * *noinh = its AppSettings\Flags value has LDR_NO_INHERIT (16). */
-static int profile_rule(const char *exe, BOOL *noinh)
+static char g_conf[32];   /* build 189: the NT profile that made this a modern process (own or inherited rule) */
+static int profile_rule_c(const char *exe, BOOL *noinh, char *confout);
+static int profile_rule(const char *exe, BOOL *noinh) { return profile_rule_c(exe, noinh, NULL); }
+static int profile_rule_c(const char *exe, BOOL *noinh, char *confout)
 {
     HKEY k; DWORD i, nl, dl, t; char nm[MAX_PATH], ex[MAX_PATH], conf[64]; int r = 0;
     if (noinh) *noinh = FALSE;
@@ -78,6 +81,7 @@ static int profile_rule(const char *exe, BOOL *noinh)
             r = (lstrcmpA(conf, "DCFG1") && lstrcmpA(conf, "WIN95") && lstrcmpA(conf, "WIN98") &&
                  lstrcmpA(conf, "WINME") && lstrcmpA(conf, "NOHEAP") &&
                  lstrcmpA(conf, "WIN98VER")) ? 2 : 1;   /* build 149: Default mode + version API (Java): a 9x program stays one */
+            if (r == 2 && confout) lstrcpynA(confout, conf, sizeof(g_conf));
         }
         RegCloseKey(k);
     }
@@ -139,8 +143,8 @@ static BOOL inherited_nt_profile(void)
         CloseHandle(sn);
         if (!parent || !exe[0]) return FALSE;              /* no living parent: KernelEx's defaults */
         upc(exe);
-        switch (profile_rule(exe, &noinh)) {
-        case 2: return !noinh;
+        switch (profile_rule_c(exe, &noinh, g_conf)) {
+        case 2: if (noinh) g_conf[0] = 0; return !noinh;
         case 1: return FALSE;
         }
         if (noinh) return FALSE;
@@ -173,7 +177,7 @@ static LONG decide(void)
     if (st == 1 && GetModuleFileNameA(NULL, exe, MAX_PATH)) {
         BOOL noinh; int r;
         upc(exe);
-        if ((r = profile_rule(exe, &noinh)) == 2) { g_why = 2; st = 2; }
+        if ((r = profile_rule_c(exe, &noinh, g_conf)) == 2) { g_why = 2; st = 2; }
         else if (!r && !in_windows_dirs(exe) && inherited_nt_profile()) { g_why = 6; st = 2; }
     }
     return st;
@@ -328,6 +332,15 @@ VOID KEXAPI kex_KexGateInfo(PDWORD state, PDWORD why)
     LONG s = kex_gate_decide();
     if (state) *state = (DWORD)s;
     if (why) *why = (DWORD)g_why;
+}
+
+/* build 189: the name of the NT profile (KernelEx configuration) that made this process modern - its own rule or the
+ * one it inherited - or "" (no such rule: an NT-built EXE, a .NET program, ...). kexver.c answers the version calls of
+ * an MSI custom action (WIN98VER rule *\MSI*.TMP) in a modern process with this profile (Office 2007's ProcessBranding). */
+VOID KEXAPI kex_KexGateProfile(LPSTR buf, DWORD cb)
+{
+    kex_gate_decide();
+    if (buf && cb) lstrcpynA(buf, g_conf, (int)cb);
 }
 
 /* build 132: what Windows XP's loader does for an EXE with a CLR header before it starts the process: it calls

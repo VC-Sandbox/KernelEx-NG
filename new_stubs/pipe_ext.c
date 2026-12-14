@@ -1213,7 +1213,7 @@ static HANDLE create_file_a_kex(LPCSTR name, DWORD access, DWORD share, LPSECURI
         return h; }
 }
 
-HANDLE KEXAPI kex_CreateFileA(LPCSTR name, DWORD access, DWORD share, LPSECURITY_ATTRIBUTES sa,
+HANDLE KEXAPI kex_CreateFileA_0(LPCSTR name, DWORD access, DWORD share, LPSECURITY_ATTRIBUTES sa,
                               DWORD disp, DWORD flags, HANDLE templ)
 {
     char pn[NP_NAME];
@@ -1227,6 +1227,7 @@ HANDLE KEXAPI kex_CreateFileA(LPCSTR name, DWORD access, DWORD share, LPSECURITY
     {
         HANDLE h = create_file_a_kex(name, access, share, sa, disp, flags, templ);
         DWORD le = GetLastError();
+        if (h != INVALID_HANDLE_VALUE && (le != ERROR_ALREADY_EXISTS || (disp != CREATE_ALWAYS && disp != OPEN_ALWAYS))) le = 0;   /* build 190/191: as NT (see CreateFileW) */
         { void kex_fpath_note(HANDLE h, LPCSTR name); BOOL kex_dir_is(HANDLE h); if (h != INVALID_HANDLE_VALUE && !kex_dir_is(h)) kex_fpath_note(h, name); }   /* build 149: also files opened with BACKUP_SEMANTICS */
         kex_fview_file_opened(h, access);                  /* fview_ext.c: can this handle write? */
         SetLastError(le);
@@ -1234,7 +1235,7 @@ HANDLE KEXAPI kex_CreateFileA(LPCSTR name, DWORD access, DWORD share, LPSECURITY
     }
 }
 
-HANDLE KEXAPI kex_CreateFileW(LPCWSTR name, DWORD access, DWORD share, LPSECURITY_ATTRIBUTES sa,
+HANDLE KEXAPI kex_CreateFileW_0(LPCWSTR name, DWORD access, DWORD share, LPSECURITY_ATTRIBUTES sa,
                               DWORD disp, DWORD flags, HANDLE templ)
 {
     char stack[MAX_PATH * 2], *a = stack; int n; HANDLE h; DWORD le; char pn[NP_NAME];
@@ -1252,6 +1253,15 @@ HANDLE KEXAPI kex_CreateFileW(LPCWSTR name, DWORD access, DWORD share, LPSECURIT
     WideCharToMultiByte(cp, 0, name, -1, a, n, NULL, NULL);
     h = create_file_a_kex(a, access, share, sa, disp, flags, templ);
     le = GetLastError();
+    /* build 190: on success NT always sets the last error - ERROR_ALREADY_EXISTS when CREATE_ALWAYS / OPEN_ALWAYS met an
+     * existing file, otherwise 0. Windows 98 leaves the previous value: OneNote 2007 creates a test file in My Documents
+     * (CREATE_NEW, success), then reads GetLastError and takes 2 / 3 as "folder not found" - it still held 2 from the
+     * GetFileAttributesW that checked the file did not exist yet ("OneNote was unable to find your documents folder or
+     * the folder was read-only", proven with KexNG\FileTrace: CreateFileW r 000000b0 e=2). */
+    /* build 191: ERROR_ALREADY_EXISTS only for CREATE_ALWAYS / OPEN_ALWAYS (an existing file was overwritten / opened);
+     * Windows 98 can leave a stale 183 after a CREATE_NEW or OPEN_EXISTING success, and OneNote's unique-file loop then
+     * took its new file as "exists" and threw CFileSystemException(ERROR_FILE_EXISTS) on a worker thread. */
+    if (h != INVALID_HANDLE_VALUE && (le != ERROR_ALREADY_EXISTS || (disp != CREATE_ALWAYS && disp != OPEN_ALWAYS))) le = 0;
     /* build 51: also "not found" when the program wanted to CREATE the file (a missing folder) */
     if (h == INVALID_HANDLE_VALUE && ((le != ERROR_FILE_NOT_FOUND && le != ERROR_PATH_NOT_FOUND && le != ERROR_FILE_EXISTS && le != ERROR_ALREADY_EXISTS) ||
                                       ((le == ERROR_FILE_NOT_FOUND || le == ERROR_PATH_NOT_FOUND) && disp != OPEN_EXISTING && disp != TRUNCATE_EXISTING)))
@@ -1436,7 +1446,7 @@ static void note_not_end(const char *op, HANDLE h)
     kex_crashnote(t, (DWORD)(ULONG_PTR)h, (DWORD)(ULONG_PTR)obj, (DWORD)st, (DWORD)sd);
 }
 
-BOOL KEXAPI kex_ReadFile(HANDLE h, LPVOID buf, DWORD n, LPDWORD got, LPOVERLAPPED ov)
+BOOL KEXAPI kex_ReadFile_0(HANDLE h, LPVOID buf, DWORD n, LPDWORD got, LPOVERLAPPED ov)
 {
     DWORD le = GetLastError();
     if (is_event_handle(h) && arena()) {
@@ -1480,7 +1490,7 @@ BOOL KEXAPI kex_ReadFile(HANDLE h, LPVOID buf, DWORD n, LPDWORD got, LPOVERLAPPE
     return FALSE;
 }
 
-BOOL KEXAPI kex_WriteFile(HANDLE h, LPCVOID buf, DWORD n, LPDWORD put, LPOVERLAPPED ov)
+BOOL KEXAPI kex_WriteFile_0(HANDLE h, LPCVOID buf, DWORD n, LPDWORD put, LPOVERLAPPED ov)
 {
     DWORD le = GetLastError();
     if (is_event_handle(h) && arena()) {
@@ -1530,10 +1540,33 @@ BOOL KEXAPI kex_WriteFile(HANDLE h, LPCVOID buf, DWORD n, LPDWORD put, LPOVERLAP
     return FALSE;
 }
 
-BOOL KEXAPI kex_GetOverlappedResult(HANDLE h, LPOVERLAPPED ov, LPDWORD n, BOOL wait)
+BOOL KEXAPI kex_GetOverlappedResult_0(HANDLE h, LPOVERLAPPED ov, LPDWORD n, BOOL wait)
 {
     DWORD st;
-    if (!is_event_handle(h)) return GetOverlappedResult(h, ov, n, wait);
+    if (!is_event_handle(h)) {
+        /* build 190: Windows 98 has no overlapped I/O on disk files - kexnt's ReadFile/WriteFile above (and LockFileEx)
+         * do those calls synchronously and fill in the OVERLAPPED as NT does (Internal = status, InternalHigh = bytes).
+         * Windows 98's GetOverlappedResult then refuses the file handle: FALSE, error 6, measured with KexNG\FileTrace
+         * after Outlook 2007's MSPST32 wrote its new .pst header (WriteFile TRUE, 0x200 bytes; GetOverlappedResult
+         * FALSE, e=6, OVERLAPPED 0/0x200). Outlook took that as a failed write and deleted the new mail file
+         * ("Properties for this information service must be defined prior to use"). For a disk file the answer is
+         * in the OVERLAPPED itself. */
+        DWORD le = GetLastError(), e; BOOL kex_dir_is(HANDLE h);
+        if (ov && kex_dir_is(h)) e = ERROR_INVALID_HANDLE;   /* kexnt's directory handles: ReadDirectoryChangesW is ours too */
+        else {
+            if (GetOverlappedResult(h, ov, n, wait)) return TRUE;
+            e = GetLastError();
+            if (!ov || e != ERROR_INVALID_HANDLE || GetFileType(h) != FILE_TYPE_DISK) { SetLastError(e); return FALSE; }
+        }
+        while ((st = (DWORD)ov->Internal) == S_PENDING_K) {
+            if (!wait) { SetLastError(ERROR_IO_INCOMPLETE); return FALSE; }
+            WaitForSingleObject(ov->hEvent ? ov->hEvent : h, 50);
+        }
+        if (n) *n = (DWORD)ov->InternalHigh;
+        if (st == S_OK_K) { SetLastError(le); return TRUE; }
+        SetLastError(status_to_err(st));
+        return FALSE;
+    }
     if (!ov) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
     while ((st = (DWORD)ov->Internal) == S_PENDING_K) {
         if (!wait) { cr_note(4, -1, (DWORD)(ULONG_PTR)ov, ERROR_IO_INCOMPLETE, 0); SetLastError(ERROR_IO_INCOMPLETE); return FALSE; }
@@ -1634,7 +1667,7 @@ static BOOL pipe_io_ex(BOOL wr, HANDLE h, LPVOID buf, DWORD n, LPOVERLAPPED ov, 
         err = GetLastError(); if (e->in.hEvent) CloseHandle(e->in.hEvent); HeapFree(GetProcessHeap(), 0, e); SetLastError(err); return FALSE;
     }
     ov->Internal = S_PENDING_K; ov->InternalHigh = 0;
-    r = wr ? kex_WriteFile(h, buf, n, NULL, &e->in) : kex_ReadFile(h, buf, n, NULL, &e->in);
+    r = wr ? kex_WriteFile_0(h, buf, n, NULL, &e->in) : kex_ReadFile_0(h, buf, n, NULL, &e->in);
     err = GetLastError();
     if (!r && err != ERROR_IO_PENDING && err != ERROR_MORE_DATA) {   /* failed at once: no completion routine (NT) */
         ov->Internal = e->in.Internal;
@@ -1670,9 +1703,11 @@ static LPOVERLAPPED exr_inner(HANDLE h, LPOVERLAPPED ov)
     return in;
 }
 
-BOOL KEXAPI kex_CancelIo(HANDLE h)
+BOOL KEXAPI kex_CancelIo_0(HANDLE h)
 {
+    int kex_dir_cancel(HANDLE h);                /* build 190: directory watches (dirhandle_ext.c) */
     if (is_event_handle(h)) { cancel_ops(h, NULL); return TRUE; }
+    if (kex_dir_cancel(h) >= 0) { SetLastError(0); return TRUE; }
     return CancelIo(h);
 }
 
@@ -1739,17 +1774,26 @@ BOOL kex_pipe_name(HANDLE h, char *out, int cb)
     return ok;
 }
 
+/* build 190: kexnt's own handle checks (directory handles, pipe ends) left ERROR_INVALID_HANDLE (6) behind for an
+ * ordinary file. Office 2007's MSO calls GetFileType right after CreateFile, and OneNote then reads GetLastError for
+ * its My Documents write test: 6 -> "unable to find your documents folder or the folder was read-only" (gdbstub:
+ * GetLastError = 6 at ONMAIN after the test file was created). The caller's last error is kept unless Windows' own
+ * GetFileType reports a failure (FILE_TYPE_UNKNOWN with an error). */
 DWORD KEXAPI kex_GetFileType(HANDLE h)
 {
-    { BOOL kex_dir_is(HANDLE h); if (kex_dir_is(h)) return FILE_TYPE_DISK; }
+    DWORD le = GetLastError(), t;
+    { BOOL kex_dir_is(HANDLE h); if (kex_dir_is(h)) { SetLastError(le); return FILE_TYPE_DISK; } }
     if (is_event_handle(h) && arena()) {
         int side, slot; lock(); slot = find_end(h, &side); unlock();
-        if (slot >= 0) return FILE_TYPE_PIPE;
+        if (slot >= 0) { SetLastError(le); return FILE_TYPE_PIPE; }
     }
-    return GetFileType(h);
+    SetLastError(le);
+    t = GetFileType(h);
+    if (t != FILE_TYPE_UNKNOWN) SetLastError(le);
+    return t;
 }
 
-BOOL KEXAPI kex_FlushFileBuffers(HANDLE h)
+BOOL KEXAPI kex_FlushFileBuffers_0(HANDLE h)
 {
     if (is_event_handle(h) && arena()) {             /* pipes: wait until the peer has read everything */
         int side, slot; lock(); slot = find_end(h, &side); unlock();

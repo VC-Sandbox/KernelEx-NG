@@ -190,11 +190,38 @@ NTSTATUS KEXAPI kex_NtQuerySection(HANDLE section, ULONG cls, PVOID buf, SIZE_T 
  * initialize" for every WebClient / WinForms program). A Windows 98 thread never impersonates - it always runs as the
  * one local user - so these answer as NT does for a thread that is not impersonating: reverting and "impersonating"
  * succeed (nothing changes), and OpenThreadToken reports ERROR_NO_TOKEN (as NtOpenThreadToken above). */
-BOOL KEXAPI kex_RevertToSelf(void) { if (kex_tok_on()) return kex_tok_revert(); SetLastError(ERROR_SUCCESS); return TRUE; }
+/* build 187: a thread inside RpcImpersonateClient (rpc_ext.c) is impersonating as far as the program can tell, so
+ * OpenThreadToken gives it the placeholder token, as NT gives an impersonating thread its token (Office 2007's OSE:
+ * RpcImpersonateClient, then OpenThreadToken + DuplicateToken; ERROR_NO_TOKEN -> "create download" 0x800703F0).
+ * Reverting (RpcRevertToSelf, RevertToSelf, SetThreadToken(NULL)) ends it. Up to 64 threads at a time. */
+static volatile LONG g_imp_lock;
+static DWORD g_imp_tid[64];
+void kex_rpc_impersonating(DWORD tid, BOOL on)
+{
+    int i, free_slot = -1;
+    { int n = 0; while (InterlockedExchange((LONG *)&g_imp_lock, 1)) { if (++n < 200) Sleep(0); else Sleep(1); } }
+    for (i = 0; i < 64; i++) {
+        if (g_imp_tid[i] == tid) { if (!on) g_imp_tid[i] = 0; free_slot = -2; break; }
+        if (!g_imp_tid[i] && free_slot == -1) free_slot = i;
+    }
+    if (on && free_slot >= 0) g_imp_tid[free_slot] = tid;
+    InterlockedExchange(&g_imp_lock, 0);
+}
+static BOOL imp_active(DWORD tid)
+{
+    int i; BOOL r = FALSE;
+    if (!tid) return FALSE;
+    { int n = 0; while (InterlockedExchange((LONG *)&g_imp_lock, 1)) { if (++n < 200) Sleep(0); else Sleep(1); } }
+    for (i = 0; i < 64; i++) if (g_imp_tid[i] == tid) { r = TRUE; break; }
+    InterlockedExchange(&g_imp_lock, 0);
+    return r;
+}
+BOOL KEXAPI kex_RevertToSelf(void) { kex_rpc_impersonating(GetCurrentThreadId(), FALSE); if (kex_tok_on()) return kex_tok_revert(); SetLastError(ERROR_SUCCESS); return TRUE; }
 BOOL KEXAPI kex_SetThreadToken(PHANDLE thread, HANDLE token)
 {
-    if (kex_tok_on()) return kex_tok_set_thread(thread ? *thread : NULL, token);
-    (void)thread; (void)token; SetLastError(ERROR_SUCCESS); return TRUE;
+    if (!token && (!thread || !*thread || *thread == GetCurrentThread())) kex_rpc_impersonating(GetCurrentThreadId(), FALSE);
+    if (kex_tok_on()) return kex_tok_set_thread(thread ? *thread : NULL, token);   /* M5 S1 */
+    SetLastError(ERROR_SUCCESS); return TRUE;
 }
 BOOL KEXAPI kex_ImpersonateSelf(DWORD level) { if (kex_tok_on()) return kex_tok_impersonate_self(level); SetLastError(ERROR_SUCCESS); return TRUE; }
 BOOL KEXAPI kex_ImpersonateLoggedOnUser(HANDLE token)
@@ -204,10 +231,15 @@ BOOL KEXAPI kex_ImpersonateLoggedOnUser(HANDLE token)
 }
 BOOL KEXAPI kex_OpenThreadToken(HANDLE thread, DWORD access, BOOL as_self, PHANDLE token)
 {
+    DWORD KEXAPI kex_GetThreadId(HANDLE thread);
     int kex_ntroute_open_token(int thread, HANDLE obj, DWORD access, BOOL self, PHANDLE out, BOOL *ok);   /* ntroute_ext.c (M5 S2) */
     BOOL ok;
     if (kex_tok_on()) { if (kex_ntroute_open_token(1, thread, access, as_self, token, &ok)) return ok; return kex_tok_open_thread(thread, access, as_self, token); }
-    (void)thread; (void)access; (void)as_self;
+    (void)access; (void)as_self;
+    if (token && imp_active(thread == GetCurrentThread() ? GetCurrentThreadId() : kex_GetThreadId(thread))) {
+        *token = (HANDLE)(ULONG_PTR)0xCAFE;   /* sec_ext.c KEX_TOKEN_PLACEHOLDER */
+        SetLastError(ERROR_SUCCESS); return TRUE;
+    }
     if (token) *token = NULL;
     SetLastError(ERROR_NO_TOKEN); return FALSE;
 }

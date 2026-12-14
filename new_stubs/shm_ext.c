@@ -113,7 +113,7 @@ static LPCSTR ro_share_name(HANDLE file, DWORD protect, DWORD size_hi, DWORD siz
 
 static HANDLE create_mapping_a(HANDLE file, LPSECURITY_ATTRIBUTES sa, DWORD protect, DWORD size_hi, DWORD size_lo, LPCSTR name);
 HANDLE kex_tok_after_create(HANDLE h, int kind, LPSECURITY_ATTRIBUTES sa, BOOL named, DWORD access);   /* token_ext.c (M5 S1) */
-HANDLE KEXAPI kex_CreateFileMappingA(HANDLE file, LPSECURITY_ATTRIBUTES sa, DWORD protect,
+HANDLE KEXAPI kex_CreateFileMappingA_0(HANDLE file, LPSECURITY_ATTRIBUTES sa, DWORD protect,
                                      DWORD size_hi, DWORD size_lo, LPCSTR name)
 { return kex_tok_after_create(create_mapping_a(file, sa, protect, size_hi, size_lo, name), 4, sa, name && *name, SECTION_ALL_ACCESS); }
 static HANDLE create_mapping_a(HANDLE file, LPSECURITY_ATTRIBUTES sa, DWORD protect, DWORD size_hi, DWORD size_lo, LPCSTR name)
@@ -177,7 +177,7 @@ static HANDLE create_mapping_a(HANDLE file, LPSECURITY_ATTRIBUTES sa, DWORD prot
     return h;
 }
 
-HANDLE KEXAPI kex_CreateFileMappingW(HANDLE file, LPSECURITY_ATTRIBUTES sa, DWORD protect,
+HANDLE KEXAPI kex_CreateFileMappingW_0(HANDLE file, LPSECURITY_ATTRIBUTES sa, DWORD protect,
                                      DWORD size_hi, DWORD size_lo, LPCWSTR name)
 {
     char buf[MAX_PATH * 2], *a = NULL;
@@ -187,7 +187,7 @@ HANDLE KEXAPI kex_CreateFileMappingW(HANDLE file, LPSECURITY_ATTRIBUTES sa, DWOR
         }
         a = buf;
     }
-    return kex_CreateFileMappingA(file, sa, protect, size_hi, size_lo, a);
+    return kex_CreateFileMappingA_0(file, sa, protect, size_hi, size_lo, a);
 }
 
 /* ---------------------------------------------------------------- section handle access (2026-11-02)
@@ -314,6 +314,7 @@ HANDLE KEXAPI kex_OpenFileMappingA(DWORD access, BOOL inherit, LPCSTR name)
 {
     HANDLE h = kex_tok_after_open(OpenFileMappingA(access, inherit, strip_ns(name)), 4, access);
     if (h) sech_set(h, section_rights(access));
+    else if (name && name[0] && GetLastError() == ERROR_INVALID_NAME) SetLastError(ERROR_FILE_NOT_FOUND);   /* NT (w10_ext.c) */
     return h;
 }
 HANDLE KEXAPI kex_OpenFileMappingW(DWORD access, BOOL inherit, LPCWSTR name)
@@ -757,7 +758,7 @@ BOOL kex_alias_query(LPCVOID a, PMEMORY_BASIC_INFORMATION m)
     return r;
 }
 
-LPVOID KEXAPI kex_MapViewOfFileEx(HANDLE h, DWORD access, DWORD hi, DWORD lo, SIZE_T n, LPVOID base)
+LPVOID KEXAPI kex_MapViewOfFileEx_0(HANDLE h, DWORD access, DWORD hi, DWORD lo, SIZE_T n, LPVOID base)
 {
     typedef LPVOID (WINAPI *T_MVX)(HANDLE, DWORD, DWORD, DWORD, SIZE_T, LPVOID);
     static T_MVX f;
@@ -813,9 +814,9 @@ LPVOID KEXAPI kex_MapViewOfFileEx(HANDLE h, DWORD access, DWORD hi, DWORD lo, SI
     }
     return r;
 }
-LPVOID KEXAPI kex_MapViewOfFile(HANDLE h, DWORD access, DWORD hi, DWORD lo, SIZE_T n)
+LPVOID KEXAPI kex_MapViewOfFile_0(HANDLE h, DWORD access, DWORD hi, DWORD lo, SIZE_T n)
 {
-    return kex_MapViewOfFileEx(h, access, hi, lo, n, NULL);
+    return kex_MapViewOfFileEx_0(h, access, hi, lo, n, NULL);
 }
 
 /* ---------------------------------------------------------------- build 37: report helpers for crashlog_ext.c */

@@ -1129,14 +1129,111 @@ DWORD KEXAPI kex_MsgWaitForMultipleObjectsEx(DWORD n, const HANDLE *h, DWORD ms,
 }
 /* M5 S5b: JOB_OBJECT_UILIMIT_HANDLES (uilimit_ext.c) */
 int kex_ui_hwnd_ok(HWND w); int kex_ui_limit(DWORD bit, const char *what); DWORD kex_job_ui(void);
+/* build 195: WM_MEASUREITEM.itemData for an owner-draw list box / combo box with LBS_HASSTRINGS / CBS_HASSTRINGS.
+ * NT passes the pointer the program gave with LB_ADDSTRING / LB_INSERTSTRING / CB_ADDSTRING / CB_INSERTSTRING. Windows
+ * 98's 16-bit list box passes a 16:16 pointer to its own (ANSI) copy instead (probe lbmeas.c: itemData 1b270000 for
+ * a passed 0040a144; without HASSTRINGS the program's value). Outlook 2007 measures its Send/Receive error text
+ * (WM_MEASUREITEM, control 1221) with DrawTextW(itemData, DT_CALCRECT) at OUTLOOK+27d06f and crashed reading
+ * 110f0000. For the duration of such a call from a program kexnt serves, a WH_CALLWNDPROC hook on the calling thread
+ * puts the program's pointer back when the item data it sees is not it (WM_MEASUREITEM is sent within the call). */
+typedef struct { LPARAM want; HHOOK hk; } MEASFIX;
+static DWORD g_meas_tls = TLS_OUT_OF_INDEXES;
+static LRESULT CALLBACK meas_hook(int code, WPARAM wp, LPARAM lp)
+{
+    typedef LRESULT (WINAPI *T_CNH)(HHOOK, int, WPARAM, LPARAM);
+    static T_CNH cnh; MEASFIX *f = g_meas_tls != TLS_OUT_OF_INDEXES ? (MEASFIX *)TlsGetValue(g_meas_tls) : NULL;
+    if (code >= 0 && lp && f) {
+        const CWPSTRUCT *c = (const CWPSTRUCT *)lp;
+        if (c->message == WM_MEASUREITEM && c->lParam) {
+            MEASUREITEMSTRUCT *mi = (MEASUREITEMSTRUCT *)c->lParam;
+            if ((mi->CtlType == ODT_LISTBOX || mi->CtlType == ODT_COMBOBOX) && mi->itemData != (ULONG_PTR)f->want
+                    && !(mi->itemData & 0xFFFF) && mi->itemData) {
+                static LONG nl; if (InterlockedIncrement(&nl) <= 5) kex_trace("WM_MEASUREITEM: 16:16 item data of a HASSTRINGS list replaced by the program's pointer (was, now, control id)", (DWORD)mi->itemData, (DWORD)f->want, mi->CtlID, 0);
+                mi->itemData = (ULONG_PTR)f->want;
+            }
+        }
+    }
+    if (!cnh) cnh = (T_CNH)(void *)kex_sysproc("USER32.DLL", "CallNextHookEx");
+    return cnh ? cnh(f ? f->hk : NULL, code, wp, lp) : 0;
+}
+/* the control gets strings and owner-draw items: an add/insert of one sends WM_MEASUREITEM (variable height) */
+static BOOL meas_needed(HWND ctl, UINT m, LPARAM lp)
+{
+    typedef LONG (WINAPI *T_GWL)(HWND, int); typedef int (WINAPI *T_GCN)(HWND, LPSTR, int);
+    static T_GWL gwl; static T_GCN gcn; char cls[16]; LONG st; int lb;
+    if (!lp || !ctl || (m != LB_ADDSTRING && m != LB_INSERTSTRING && m != CB_ADDSTRING && m != CB_INSERTSTRING)) return FALSE;
+    if (!gwl) { gwl = (T_GWL)(void *)kex_sysproc("USER32.DLL", "GetWindowLongA"); gcn = (T_GCN)(void *)kex_sysproc("USER32.DLL", "GetClassNameA"); }
+    if (!gwl || !gcn || !gcn(ctl, cls, sizeof(cls))) return FALSE;
+    lb = !lstrcmpiA(cls, "ListBox") || !lstrcmpiA(cls, "ComboLBox");
+    if (!lb && lstrcmpiA(cls, "ComboBox")) return FALSE;
+    if ((m == LB_ADDSTRING || m == LB_INSERTSTRING) != lb) return FALSE;
+    st = gwl(ctl, GWL_STYLE);
+    return lb ? (st & (LBS_OWNERDRAWFIXED | LBS_OWNERDRAWVARIABLE)) && (st & LBS_HASSTRINGS)
+              : (st & (CBS_OWNERDRAWFIXED | CBS_OWNERDRAWVARIABLE)) && (st & CBS_HASSTRINGS);
+}
+static void meas_begin(MEASFIX *f, MEASFIX **prev, LPARAM lp)
+{
+    typedef HHOOK (WINAPI *T_SWH)(int, HOOKPROC, HINSTANCE, DWORD);
+    static T_SWH swh;
+    if (g_meas_tls == TLS_OUT_OF_INDEXES) { DWORD t = TlsAlloc(); if (InterlockedCompareExchange((LONG *)&g_meas_tls, (LONG)t, (LONG)TLS_OUT_OF_INDEXES) != (LONG)TLS_OUT_OF_INDEXES && t != TLS_OUT_OF_INDEXES) TlsFree(t); }
+    *prev = NULL; f->want = lp; f->hk = NULL;
+    if (g_meas_tls == TLS_OUT_OF_INDEXES) return;
+    if (!swh) swh = (T_SWH)(void *)kex_sysproc("USER32.DLL", "SetWindowsHookExA");
+    *prev = (MEASFIX *)TlsGetValue(g_meas_tls);
+    f->hk = swh ? swh(WH_CALLWNDPROC, meas_hook, NULL, GetCurrentThreadId()) : NULL;
+    TlsSetValue(g_meas_tls, f);
+}
+static void meas_end(MEASFIX *f, MEASFIX *prev)
+{
+    typedef BOOL (WINAPI *T_UWH)(HHOOK); static T_UWH uwh; DWORD le = GetLastError();
+    if (g_meas_tls == TLS_OUT_OF_INDEXES) return;
+    if (!uwh) uwh = (T_UWH)(void *)kex_sysproc("USER32.DLL", "UnhookWindowsHookEx");
+    if (f->hk && uwh) uwh(f->hk);
+    TlsSetValue(g_meas_tls, prev);
+    SetLastError(le);
+}
 static FARPROC c_SendMessageW;
 LRESULT KEXAPI kex_SendMessageW(HWND w, UINT m, WPARAM wp, LPARAM lp)
 {
-    DWORD a[4] = { D(w), m, wp, lp };
-    if (kex_job_ui() && !kex_ui_hwnd_ok(w)) return 0;
-    return (LRESULT)guarded_in("USER32.DLL", "SendMessageW", &c_SendMessageW, 4, a);
+    DWORD a[5] = { D(w), m, wp, lp }; MEASFIX f, *prev; LRESULT r;
+    if (kex_job_ui() && !kex_ui_hwnd_ok(w)) return 0;                  /* M5 S5b */
+    if (!meas_needed(w, m, lp)) return (LRESULT)guarded_in("USER32.DLL", "SendMessageW", &c_SendMessageW, 4, a);
+    meas_begin(&f, &prev, lp);
+    r = (LRESULT)guarded_in("USER32.DLL", "SendMessageW", &c_SendMessageW, 4, a);
+    meas_end(&f, prev);
+    return r;
 }
-UG(LRESULT, DefWindowProcW, 4, (HWND w, UINT m, WPARAM wp, LPARAM lp), D(w), m, wp, lp)
+/* build 185: WM_SETTEXT answered as NT does. Windows 98's DefWindowProc returns 0 for it (the 16-bit USER behaviour), and
+ * KernelEx's Unicode layer passes that on, so SetWindowTextW returned FALSE although the title was set (probe swtext.c:
+ * every window class). Office 2007's setup checks it - "Error: Failed to set window title to: 2007 Microsoft Office
+ * system. ErrorCode: 0", return code 30015. NT's DefWindowProc returns TRUE once the text is stored. Modern programs
+ * only (kexnt); Windows 9x programs keep Windows 98's answer. */
+static FARPROC c_DefWindowProcW, c_DefWindowProcA, c_SetWindowTextW, c_GetWindowTextW;
+LRESULT KEXAPI kex_DefWindowProcW(HWND w, UINT m, WPARAM wp, LPARAM lp)
+{
+    DWORD a[5] = { D(w), m, wp, lp };
+    LRESULT r = (LRESULT)guarded_in("USER32.DLL", "DefWindowProcW", &c_DefWindowProcW, 4, a);
+    return m == WM_SETTEXT ? TRUE : r;
+}
+LRESULT KEXAPI kex_DefWindowProcA(HWND w, UINT m, WPARAM wp, LPARAM lp)
+{
+    DWORD a[5] = { D(w), m, wp, lp };
+    LRESULT r = (LRESULT)guarded_in("USER32.DLL", "DefWindowProcA", &c_DefWindowProcA, 4, a);
+    return m == WM_SETTEXT ? TRUE : r;
+}
+/* the system's own window classes (buttons, statics, ...) answer WM_SETTEXT through Windows 98's DefWindowProc too:
+ * FALSE from Windows while the window now holds the new text counts as success */
+BOOL KEXAPI kex_SetWindowTextW(HWND w, LPCWSTR s)
+{
+    DWORD a[3] = { D(w), D(s) }; BOOL r; DWORD le;
+    r = (BOOL)guarded_in("USER32.DLL", "SetWindowTextW", &c_SetWindowTextW, 2, a);
+    if (r || !w || !s) return r;
+    le = GetLastError();
+    {   WCHAR buf[256]; int n = lstrlenW(s); DWORD g[4] = { D(w), D(buf), 256 };
+        if (n < 255 && (int)guarded_in("USER32.DLL", "GetWindowTextW", &c_GetWindowTextW, 3, g) == n && !lstrcmpW(buf, s)) return TRUE; }
+    SetLastError(le);
+    return r;
+}
 UG(LRESULT, CallWindowProcW, 5, (WNDPROC f, HWND w, UINT m, WPARAM wp, LPARAM lp), D(f), D(w), m, wp, lp)
 static FARPROC c_PostMessageW;
 BOOL KEXAPI kex_PostMessageW(HWND w, UINT m, WPARAM wp, LPARAM lp)
@@ -1171,6 +1268,9 @@ static int g_ix_bblt = -1, g_ix_sblt = -1;
 static int g_ix_enw = -1, g_ix_gqs = -1, g_ix_liw = -1, g_ix_lia = -1, g_ix_gwdc = -1, g_ix_gdc = -1, g_ix_gdcx = -1;
 static int g_ix_cwa = -2, g_ix_cww, g_ix_setp, g_ix_fwa, g_ix_fww, g_ix_rcw, g_ix_rcxw, g_ix_rca, g_ix_rcxa, g_ix_eds[4];
 static int g_ix_ef[6] = { -1, -1, -1, -1, -1, -1 };   /* build 162: EnumFontFamiliesA/W, ExA/ExW, EnumFontsA/W */
+static int g_ix_swha = -1, g_ix_swhw = -1, g_ix_uwh = -1;   /* build 191: low-level hooks (below) */
+static int g_ix_sma = -1, g_ix_sdma = -1, g_ix_sdmw = -1;    /* build 195: WM_MEASUREITEM item data (above) */
+static volatile LONG g_ll_used[16];
 static void ix_init(void)
 {
     int i;
@@ -1179,6 +1279,12 @@ static void ix_init(void)
     for (i = 0; i < kexg_count; i++) {
         const char *n = kexg_names[i];
         if (!lstrcmpA(n, "CreateWindowExA")) g_ix_cwa = i;
+        else if (!lstrcmpA(n, "SetWindowsHookExA")) g_ix_swha = i;
+        else if (!lstrcmpA(n, "SetWindowsHookExW")) g_ix_swhw = i;
+        else if (!lstrcmpA(n, "UnhookWindowsHookEx")) g_ix_uwh = i;
+        else if (!lstrcmpA(n, "SendMessageA")) g_ix_sma = i;
+        else if (!lstrcmpA(n, "SendDlgItemMessageA")) g_ix_sdma = i;
+        else if (!lstrcmpA(n, "SendDlgItemMessageW")) g_ix_sdmw = i;
         else if (!lstrcmpA(n, "EnableWindow")) g_ix_enw = i;
         else if (!lstrcmpA(n, "GetQueueStatus")) g_ix_gqs = i;
         else if (!lstrcmpA(n, "BitBlt")) g_ix_bblt = i;
@@ -1382,6 +1488,40 @@ DWORD kexg_dispatch(int idx, const DWORD *args)
             SetLastError(ERROR_INVALID_WINDOW_HANDLE);
             return 0;
         }
+    }
+    if ((idx == g_ix_sma || idx == g_ix_sdma || idx == g_ix_sdmw) && args) {   /* build 195: WM_MEASUREITEM item data */
+        typedef HWND (WINAPI *T_GDI)(HWND, int); static T_GDI gdi;
+        HWND ctl; UINT m; LPARAM lp;
+        if (idx == g_ix_sma) { ctl = (HWND)(ULONG_PTR)args[0]; m = args[1]; lp = (LPARAM)args[3]; }
+        else { if (!gdi) gdi = (T_GDI)(void *)kex_sysproc("USER32.DLL", "GetDlgItem");
+               m = args[2]; lp = (LPARAM)args[4]; ctl = (gdi && (m == LB_ADDSTRING || m == LB_INSERTSTRING || m == CB_ADDSTRING || m == CB_INSERTSTRING)) ? gdi((HWND)(ULONG_PTR)args[0], (int)args[1]) : NULL; }
+        if (meas_needed(ctl, m, lp)) {
+            MEASFIX f, *prev;
+            meas_begin(&f, &prev, lp);
+            r = guarded_in(kexg_dlls[kexg_dll[idx]], n, &kexg_cache[idx], kexg_nargs[idx], args);
+            meas_end(&f, prev);
+            return r;
+        }
+    }
+    /* build 191: WH_KEYBOARD_LL (13) and WH_MOUSE_LL (14), NT 4 SP3+. Windows 98 refuses them (NULL), and Office 2007's
+     * GrooveTransceiver treats that as fatal (SetWindowsHookExW(13) at GROOVETRANSCEIVER+ecb8 -> E_FAIL -> GCError ->
+     * TerminateProcess); its hook only records the time of the last keystroke for its idle detection. Windows 98 has no
+     * system-wide input hook that runs in the installing thread, and a global WH_KEYBOARD hook would load the program's
+     * code into every other process. So the hook is accepted with a handle of kexnt's own that Windows never calls:
+     * the program runs, without keystroke-based idle detection. UnhookWindowsHookEx of such a handle succeeds. */
+    if ((idx == g_ix_swha || idx == g_ix_swhw) && (args[0] == 13 || args[0] == 14)) {
+        int k;
+        for (k = 0; k < 16; k++)
+            if (InterlockedCompareExchange(&g_ll_used[k], 1, 0) == 0) {
+                static LONG nl; if (InterlockedIncrement(&nl) <= 10)
+                    kex_crashnote("SetWindowsHookEx: low-level hook (Windows NT) accepted but never called - Windows 98 has none (type, proc, caller)", args[0], args[1], caller, 0);
+                return (DWORD)(ULONG_PTR)&g_ll_used[k];
+            }
+        SetLastError(ERROR_NOT_ENOUGH_MEMORY); return 0;
+    }
+    if (idx == g_ix_uwh && args[0] >= (DWORD)(ULONG_PTR)&g_ll_used[0] && args[0] < (DWORD)(ULONG_PTR)&g_ll_used[16]) {
+        InterlockedExchange((LONG *)(ULONG_PTR)args[0], 0);
+        return TRUE;
     }
     if (idx == g_ix_gqs && (args[0] & ~0xFFu)) { fixed[0] = args[0] & 0xFFu; args = fixed; }   /* build 63: 98 wake bits only */
     if (args && (idx == g_ix_ef[0] || idx == g_ix_ef[1] || idx == g_ix_ef[2] || idx == g_ix_ef[3] || idx == g_ix_ef[4] || idx == g_ix_ef[5]) && args[2]) {

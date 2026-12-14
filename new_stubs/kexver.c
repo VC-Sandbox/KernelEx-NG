@@ -187,12 +187,50 @@ static int java9_process(void)
     }
     return v;
 }
-static DWORD WINAPI GetVersion_16(void) { return java9_process() ? GetVersion_4() : GetVersion(); }
-static BOOL WINAPI GetVersionExA_16(LPOSVERSIONINFOA v) { return java9_process() ? GetVersionExA_4(v) : GetVersionExA(v); }
-static BOOL WINAPI GetVersionExW_16(LPOSVERSIONINFOW v)
+/* build 189: an MSI custom action (rule *\MSI*.TMP -> this profile) inside a MODERN process answers as that process.
+ * Office 2007's setup.exe (profile WINXPSP3) runs Windows Installer in its own process; its ProcessBranding action
+ * (OCFXCA, extracted to TEMP\MSIxxxx.TMP) asked GetVersion, got Windows 98 (probe gvexe.c: EXE 0a280105, the TMP DLL
+ * c0000a04), took its Windows 9x string path and failed "XmlSignature Verification failed for branding.xml" -> 1603.
+ * Custom actions inside Windows 98's own msiexec (Java's) keep the real Windows 98, as do Java's own modules. */
+static const char *const PNAMES[] = { "WIN7", "WIN2K8R2", "WIN8", "WIN2K12", "WIN81", "WIN2K12R2", "WIN10_1511",
+    "WIN10_1607", "WIN2K16", "WIN10_1809", "WIN2K19", "WIN10_21H2", "WIN2K22", "WIN11", "WIN2K25", "WINXPSP3" };
+static FARPROC kexnt_proc(const char *n);
+static int process_modern(void);
+static int msi_ca(void *ra)
+{
+    MEMORY_BASIC_INFORMATION m; char f[MAX_PATH], *b, *p; int n;
+    if (!VirtualQuery(ra, &m, sizeof(m)) || !m.AllocationBase) return 0;
+    if (!(n = (int)GetModuleFileNameA((HMODULE)m.AllocationBase, f, MAX_PATH))) return 0;
+    for (b = p = f; *p; p++) { if (*p == '\\' || *p == ':') b = p + 1; else if (*p >= 'a' && *p <= 'z') *p -= 32; }
+    return n > 7 && b[0] == 'M' && b[1] == 'S' && b[2] == 'I' && lstrlenA(b) > 7 && !lstrcmpA(b + lstrlenA(b) - 4, ".TMP");
+}
+static int host_profile(void)
+{
+    static int h = -2;
+    if (h == -2) {
+        typedef VOID (WINAPI *T_GP)(LPSTR, DWORD); T_GP gp; char c[32] = ""; int i;
+        h = -1;
+        if (process_modern() && (gp = (T_GP)(void *)kexnt_proc("KexGateProfile"))) {
+            gp(c, sizeof(c));
+            for (i = 0; i < (int)(sizeof(PNAMES) / sizeof(PNAMES[0])) && i < (int)NPROF; i++)
+                if (!lstrcmpiA(c, PNAMES[i])) { h = i; break; }
+        }
+    }
+    return h;
+}
+/* the profile a WIN98VER caller answers with: -1 = the real Windows 98 */
+static int pick(void *ra)
+{
+    if (java9_process()) return 4;
+    return msi_ca(ra) ? host_profile() : -1;
+}
+static DWORD WINAPI GetVersion_16(void)
+    { int i = pick(__builtin_return_address(0)); return i >= 0 ? get_version(&PROFILES[i]) : GetVersion(); }
+static BOOL WINAPI GetVersionExA_16(LPOSVERSIONINFOA v)
+    { int i = pick(__builtin_return_address(0)); return i >= 0 ? get_version_ex(&PROFILES[i], v, FALSE) : GetVersionExA(v); }
+static BOOL real98_versionexw(LPOSVERSIONINFOW v)
 {
     OSVERSIONINFOEXA a; DWORD size = v ? v->dwOSVersionInfoSize : 0;
-    if (java9_process()) return GetVersionExW_4(v);
     if (size != sizeof(OSVERSIONINFOW) && size != sizeof(OSVERSIONINFOEXW)) { SetLastError(ERROR_INSUFFICIENT_BUFFER); return FALSE; }
     ZeroMemory(&a, sizeof(a)); a.dwOSVersionInfoSize = sizeof(OSVERSIONINFOA);
     if (!GetVersionExA((LPOSVERSIONINFOA)&a)) return FALSE;
@@ -205,26 +243,39 @@ static BOOL WINAPI GetVersionExW_16(LPOSVERSIONINFOW v)
     }
     return TRUE;
 }
-static BOOL WINAPI VerifyVersionInfoA_16(LPOSVERSIONINFOEXA v, DWORD t, ULONGLONG m) { return java9_process() ? VerifyVersionInfoA_4(v, t, m) : verify_version_ex(real98(), v, FALSE, t, m); }
-static BOOL WINAPI VerifyVersionInfoW_16(LPOSVERSIONINFOEXW v, DWORD t, ULONGLONG m) { return java9_process() ? VerifyVersionInfoW_4(v, t, m) : verify_version_ex(real98(), v, TRUE, t, m); }
+static BOOL WINAPI GetVersionExW_16(LPOSVERSIONINFOW v)
+    { int i = pick(__builtin_return_address(0)); return i >= 0 ? get_version_ex(&PROFILES[i], v, TRUE) : real98_versionexw(v); }
+static BOOL WINAPI VerifyVersionInfoA_16(LPOSVERSIONINFOEXA v, DWORD t, ULONGLONG m)
+    { int i = pick(__builtin_return_address(0)); return verify_version_ex(i >= 0 ? &PROFILES[i] : real98(), v, FALSE, t, m); }
+static BOOL WINAPI VerifyVersionInfoW_16(LPOSVERSIONINFOEXW v, DWORD t, ULONGLONG m)
+    { int i = pick(__builtin_return_address(0)); return verify_version_ex(i >= 0 ? &PROFILES[i] : real98(), v, TRUE, t, m); }
 static BOOL WINAPI GetProductInfo_16(DWORD a, DWORD b, DWORD c, DWORD d, PDWORD t)
-    { if (java9_process()) return GetProductInfo_4(a, b, c, d, t); (void)a; (void)b; (void)c; (void)d; if (t) *t = 0; SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
-static NTSTATUS WINAPI RtlGetVersion_16(PVOID v) { if (java9_process()) return RtlGetVersion_4(v); return GetVersionExW_16((LPOSVERSIONINFOW)v) ? STATUS_SUCCESS : STATUS_INVALID_PARAMETER; }
+{
+    int i = pick(__builtin_return_address(0));
+    if (i >= 0) return get_product_info(&PROFILES[i], a, b, c, d, t);
+    (void)a; (void)b; (void)c; (void)d; if (t) *t = 0; SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE;
+}
+static NTSTATUS WINAPI RtlGetVersion_16(PVOID v)
+{
+    int i = pick(__builtin_return_address(0));
+    if (i >= 0) return rtl_get_version(&PROFILES[i], v);
+    return real98_versionexw((LPOSVERSIONINFOW)v) ? STATUS_SUCCESS : STATUS_INVALID_PARAMETER;
+}
 static NTSTATUS WINAPI RtlVerifyVersionInfo_16(PVOID v, ULONG t, ULONGLONG m)
 {
-    if (java9_process()) return RtlVerifyVersionInfo_4(v, t, m);
+    int i = pick(__builtin_return_address(0));
     const OSVERSIONINFOEXW *w = (const OSVERSIONINFOEXW *)v;
     if (!w) return STATUS_INVALID_PARAMETER;
-    return verify_version(real98(), w->dwMajorVersion, w->dwMinorVersion, w->dwBuildNumber, w->dwPlatformId,
-                          w->wServicePackMajor, w->wServicePackMinor, w->wSuiteMask, w->wProductType, t, m);
+    return verify_version(i >= 0 ? &PROFILES[i] : real98(), w->dwMajorVersion, w->dwMinorVersion, w->dwBuildNumber,
+                          w->dwPlatformId, w->wServicePackMajor, w->wServicePackMinor, w->wSuiteMask, w->wProductType, t, m);
 }
 static VOID WINAPI RtlGetNtVersionNumbers_16(PDWORD maj, PDWORD min, PDWORD build)
 {
-    if (java9_process()) { RtlGetNtVersionNumbers_4(maj, min, build); return; }
-    const kex_profile *p = real98();
+    int i = pick(__builtin_return_address(0));
+    const kex_profile *p = i >= 0 ? &PROFILES[i] : real98();
     if (maj) *maj = p->major;
     if (min) *min = p->minor;
-    if (build) *build = p->build;
+    if (build) *build = p->build | (i >= 0 ? 0xF0000000UL : 0);
 }
 
 /* Profile 16 also has CreateProcessAsUserA/W (ADVAPI32): Windows 98 has one user and no tokens, so the child is made

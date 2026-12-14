@@ -206,17 +206,7 @@ BOOL KEXAPI kex_ImpersonateAnonymousToken(HANDLE thread) { SetLastError(ERROR_CA
 NTSTATUS KEXAPI kex_LsaAddAccountRights(HANDLE pol, PSID sid, PVOID rights, ULONG n) { return STATUS_NOT_IMPLEMENTED; }
 NTSTATUS KEXAPI kex_LsaRemoveAccountRights(HANDLE pol, PSID sid, BOOLEAN all, PVOID rights, ULONG n) { return STATUS_NOT_IMPLEMENTED; }   /* build 145 */
 
-LONG KEXAPI kex_RegDeleteKeyExA(HKEY key, LPCSTR sub, REGSAM sam, DWORD res)
-{
-    return RegDeleteKeyA(key, sub);                              /* WOW64 view flags: one view on 9x */
-}
-LONG KEXAPI kex_RegDeleteKeyExW(HKEY key, LPCWSTR sub, REGSAM sam, DWORD res)
-{
-    char *a; LONG r;
-    if (!sub) return ERROR_INVALID_PARAMETER;
-    if (!(a = w2a_heap(sub))) return ERROR_NOT_ENOUGH_MEMORY;
-    r = RegDeleteKeyA(key, a); hfree(a); return r;
-}
+/* RegDeleteKeyExA/W: ntreg_ext.c (NT semantics: a key with subkeys is refused) */
 
 /* RegGetValue: RRF_RT_* type filter, REG_EXPAND_SZ expansion, guaranteed string termination. */
 #define RRF_NOEXPAND       0x10000000
@@ -962,6 +952,16 @@ DWORD KEXAPI kex_NetWkstaGetInfo(LPWSTR server, DWORD level, LPBYTE *buf) { if (
 /* build 183: no shared folders to list (Qt5Core imports it for UNC paths; Windows 98's NETAPI32 lacks it) */
 DWORD KEXAPI kex_NetShareEnum(LPWSTR server, DWORD level, LPBYTE *buf, DWORD pref, LPDWORD read, LPDWORD total, LPDWORD resume)
 { (void)server; (void)level; (void)pref; (void)resume; if (buf) *buf = NULL; if (read) *read = 0; if (total) *total = 0; return ERROR_NOT_SUPPORTED; }
+/* build 189: OneNote 2007's ONMAIN.DLL imports NetShareDel statically (ONENOTE.EXE: CreateProcess error 31); no shares here */
+DWORD KEXAPI kex_NetShareDel(LPWSTR server, LPWSTR share, DWORD reserved) { (void)server; (void)share; (void)reserved; return ERROR_NOT_SUPPORTED; }
+/* build 189: functions Outlook 2007's OLMAPI32.DLL delay-loads (a missing one ends the program with c06d007f when first
+ * used). Windows 98 has none of these services; each answers as NT does when the feature is absent. */
+DWORD KEXAPI kex_GetBestInterfaceEx(PVOID dest, PDWORD index) { (void)dest; if (index) *index = 0; return ERROR_NOT_SUPPORTED; }
+int KEXAPI kex_WSANSPIoctl(HANDLE lookup, DWORD code, PVOID in, DWORD nin, PVOID out, DWORD nout, LPDWORD ret, PVOID compl)
+{ (void)lookup; (void)code; (void)in; (void)nin; (void)out; (void)nout; (void)compl; if (ret) *ret = 0; SetLastError(10045 /* WSAEOPNOTSUPP */); return -1; }
+DWORD KEXAPI kex_RasGetEntryPropertiesW(LPCWSTR book, LPCWSTR entry, PVOID ras, LPDWORD size, LPBYTE dev, LPDWORD devsize)
+{ (void)book; (void)entry; (void)ras; (void)size; (void)dev; (void)devsize; return 623; /* ERROR_CANNOT_FIND_PHONEBOOK_ENTRY */ }
+DWORD KEXAPI kex_DsGetSiteNameW(LPCWSTR computer, LPWSTR *site) { (void)computer; if (site) *site = NULL; return 1919; /* ERROR_NO_SITENAME */ }
 /* build 145: the account functions ASP.NET's webengine4.dll delay-loads (aspnet_regiis: NetUserModalsGet c06d007f in its
  * worker thread left the tool waiting forever). Windows 98 has no NT account database: not supported, no buffer. */
 DWORD KEXAPI kex_NetUserModalsGet(LPCWSTR server, DWORD level, LPBYTE *buf) { if (buf) *buf = NULL; return ERROR_NOT_SUPPORTED; }
@@ -1011,8 +1011,37 @@ DWORD KEXAPI kex_NetServerGetInfo(LPWSTR server, DWORD level, LPBYTE *buf)
 #define K_SEC_NOPKG  ((LONG)0x80090305L)   /* SEC_E_SECPKG_NOT_FOUND */
 #define K_SEC_BADH   ((LONG)0x80090301L)   /* SEC_E_INVALID_HANDLE */
 /* SSPI (AcquireCredentialsHandle, InitSecurityInterface, ...): sspi_ext.c (build 184) */
-BOOLEAN KEXAPI kex_GetUserNameExW(int fmt, LPWSTR name, PULONG size) { SetLastError(1332 /*ERROR_NONE_MAPPED*/); return FALSE; }
-BOOLEAN KEXAPI kex_GetUserNameExA(int fmt, LPSTR name, PULONG size) { SetLastError(1332); return FALSE; }
+/* build 190: GetUserNameEx as on a Windows XP computer outside a domain: only NameSamCompatible (2) answers,
+ * "COMPUTER\user" (computer name + the Windows 98 logon name); every other format fails with ERROR_NONE_MAPPED, as
+ * there. Office 2007's Setup Controller ("Enter a Product Key") stopped with "Failed to get current username. 1332"
+ * (return code 30015) when every format failed. No logon name (nobody logged on): ERROR_NONE_MAPPED as before. */
+static int sam_name(char *out, int cap)
+{
+    char c[MAX_COMPUTERNAME_LENGTH + 2], u[260]; DWORD nc = sizeof(c), nu = sizeof(u);
+    if (!GetComputerNameA(c, &nc) || !GetUserNameA(u, &nu) || !u[0]) return 0;
+    if (lstrlenA(c) + lstrlenA(u) + 2 > cap) return -1;
+    lstrcpyA(out, c); lstrcatA(out, "\\"); lstrcatA(out, u);
+    return lstrlenA(out);
+}
+BOOLEAN KEXAPI kex_GetUserNameExA(int fmt, LPSTR name, PULONG size)
+{
+    char b[600]; int n;
+    if (!size) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    if (fmt != 2 /* NameSamCompatible */ || (n = sam_name(b, sizeof(b))) <= 0) { SetLastError(1332 /*ERROR_NONE_MAPPED*/); return FALSE; }
+    if (!name || *size < (ULONG)n + 1) { *size = n + 1; SetLastError(ERROR_MORE_DATA); return FALSE; }
+    lstrcpyA(name, b); *size = n;
+    return TRUE;
+}
+BOOLEAN KEXAPI kex_GetUserNameExW(int fmt, LPWSTR name, PULONG size)
+{
+    char b[600]; int n, w;
+    if (!size) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    if (fmt != 2 || (n = sam_name(b, sizeof(b))) <= 0) { SetLastError(1332); return FALSE; }
+    w = MultiByteToWideChar(CP_ACP, 0, b, -1, NULL, 0);
+    if (!name || *size < (ULONG)w) { *size = w; SetLastError(ERROR_MORE_DATA); return FALSE; }
+    MultiByteToWideChar(CP_ACP, 0, b, -1, name, w); *size = w - 1;
+    return TRUE;
+}
 NTSTATUS KEXAPI kex_LsaConnectUntrusted(PHANDLE h) { if (h) *h = NULL; return STATUS_NOT_IMPLEMENTED; }
 NTSTATUS KEXAPI kex_LsaDeregisterLogonProcess(HANDLE h) { return STATUS_SUCCESS; }
 NTSTATUS KEXAPI kex_LsaFreeReturnBuffer(PVOID p) { if (p) LocalFree(p); return STATUS_SUCCESS; }   /* build 138: LsaGetLogonSessionData blocks */

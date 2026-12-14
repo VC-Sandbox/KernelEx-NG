@@ -70,3 +70,37 @@ void *__cdecl kex_c_NdrAsyncClientCall(void *stub, void *format, ...)
     RaiseException(K_RPC_S_SERVER_UNAVAILABLE, EXCEPTION_NONCONTINUABLE, 0, &arg);
     return NULL;
 }
+
+/* RpcImpersonateClient / RpcRevertToSelf: Windows 98's RPCRT4 answers RPC_S_CANNOT_SUPPORT (1764) for both, also
+ * inside a server call (probes/ndr5.c Imp). Windows 98 runs everything in one security context, so impersonating the
+ * local caller changes nothing: NT's answer for that, RPC_S_OK. Office 2007's OSE impersonates the setup program
+ * for every "create download" call and gave up with 0x800706E4. Other errors pass through unchanged. While a thread
+ * is impersonating, OpenThreadToken gives it a token (nttoken_ext.c), as on NT. */
+#define K_RPC_S_CANNOT_SUPPORT 1764
+FARPROC kex_prev_impl(const char *dll, const char *name);   /* gdiguard_ext.c */
+void kex_rpc_impersonating(DWORD tid, BOOL on);             /* nttoken_ext.c */
+long KEXAPI kex_RpcImpersonateClient(void *binding)
+{
+    typedef long (WINAPI *T)(void *); static T prev; long r;
+    if (!prev && !(prev = (T)(void *)kex_prev_impl("RPCRT4.DLL", "RpcImpersonateClient"))) return K_RPC_S_OK;
+    r = prev(binding);
+    if (r == K_RPC_S_CANNOT_SUPPORT) r = K_RPC_S_OK;
+    if (r == K_RPC_S_OK) kex_rpc_impersonating(GetCurrentThreadId(), TRUE);   /* nttoken_ext.c: OpenThreadToken */
+    return r;
+}
+long KEXAPI kex_RpcRevertToSelf(void)
+{
+    typedef long (WINAPI *T)(void); static T prev; long r;
+    kex_rpc_impersonating(GetCurrentThreadId(), FALSE);
+    if (!prev && !(prev = (T)(void *)kex_prev_impl("RPCRT4.DLL", "RpcRevertToSelf"))) return K_RPC_S_OK;
+    r = prev();
+    return r == K_RPC_S_CANNOT_SUPPORT ? K_RPC_S_OK : r;
+}
+long KEXAPI kex_RpcRevertToSelfEx(void *binding)
+{
+    typedef long (WINAPI *T)(void *); static T prev; long r;
+    kex_rpc_impersonating(GetCurrentThreadId(), FALSE);   /* (the calling thread: binding NULL is the usual case) */
+    if (!prev && !(prev = (T)(void *)kex_prev_impl("RPCRT4.DLL", "RpcRevertToSelfEx"))) return K_RPC_S_OK;
+    r = prev(binding);
+    return r == K_RPC_S_CANNOT_SUPPORT ? K_RPC_S_OK : r;
+}

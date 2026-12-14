@@ -690,3 +690,84 @@ LONG KEXAPI kex_RegQueryValueExW(HKEY h, LPCWSTR name, LPDWORD res, LPDWORD type
     if (!f || (void *)f == (void *)kex_RegQueryValueExW) return ERROR_CALL_NOT_IMPLEMENTED;
     return f(h, name, res, type, data, cb);
 }
+
+/* ---------------------------------------------------------------- RegDeleteKey (build 187)
+ * NT deletes only a key without subkeys (RegDeleteKey: "The subkey to be deleted must not have subkeys";
+ * ERROR_ACCESS_DENIED otherwise); Windows 98's RegDeleteKey deletes the key with everything below it. NT programs
+ * rely on the refusal: a cleanup that deletes "its" key on the way up stops at the first one still in use.
+ * After Office 2007 setup rolled back on Windows 98, HKEY_LOCAL_MACHINE\Software was gone but for three keys the
+ * boot recreated (offline read of SYSTEM.DAT: 2727 reachable keys instead of 20265) and Windows 98 started its setup
+ * wizard at every boot. Modern programs now get NT's answer; every refusal is noted in KEXCRASH (key, caller).
+ * Windows' own DLLs (system folder: msi.dll of Windows Installer 2.0 deletes a product's key tree this way, error 1404
+ * when refused) and RegDeleteTree / SHDeleteKey, which are meant to delete whole trees, keep Windows 98's behaviour. */
+void kex_crashnote(const char *what, DWORD a, DWORD b, DWORD c, DWORD d);
+void kex_crashlog_text(const char *s);
+/* refusals also go to %WINDIR%\\KEXREGDEL.LOG (KEXCRASH exists only for traced processes): which program relied on
+ * Windows 98's whole-tree delete */
+static void regdel_note(const char *line)
+{
+    char p[MAX_PATH], exe[MAX_PATH]; HANDLE h; DWORD w; SYSTEMTIME t; char ts[32];
+    if (!GetWindowsDirectoryA(p, MAX_PATH - 16)) return;
+    lstrcatA(p, "\\KEXREGDEL.LOG");
+    h = CreateFileA(p, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return;
+    if (GetFileSize(h, NULL) > 256 * 1024) { CloseHandle(h); return; }
+    SetFilePointer(h, 0, NULL, FILE_END);
+    GetLocalTime(&t);
+    ts[0] = '0' + t.wHour / 10; ts[1] = '0' + t.wHour % 10; ts[2] = ':'; ts[3] = '0' + t.wMinute / 10; ts[4] = '0' + t.wMinute % 10;
+    ts[5] = ':'; ts[6] = '0' + t.wSecond / 10; ts[7] = '0' + t.wSecond % 10; ts[8] = ' '; ts[9] = 0;
+    if (!GetModuleFileNameA(NULL, exe, MAX_PATH)) exe[0] = 0;
+    WriteFile(h, ts, lstrlenA(ts), &w, NULL); WriteFile(h, exe, lstrlenA(exe), &w, NULL);
+    WriteFile(h, " refused (has subkeys):", 23, &w, NULL); WriteFile(h, line, lstrlenA(line), &w, NULL);
+    WriteFile(h, "\r\n", 2, &w, NULL);
+    CloseHandle(h);
+}
+static BOOL caller_is_system(DWORD caller, char *mod, int cb)   /* a Windows DLL (system folder) keeps 98 semantics */
+{
+    MEMORY_BASIC_INFORMATION m; char sys[MAX_PATH]; int n;
+    mod[0] = 0;
+    if (!VirtualQuery((LPCVOID)(ULONG_PTR)caller, &m, sizeof(m)) || !m.AllocationBase) return FALSE;
+    if (!GetModuleFileNameA((HMODULE)m.AllocationBase, mod, cb)) { mod[0] = 0; return FALSE; }
+    n = (int)GetSystemDirectoryA(sys, sizeof(sys));
+    if (n <= 0 || lstrlenA(mod) <= n || mod[n] != '\\') return FALSE;
+    return CompareStringA(LOCALE_SYSTEM_DEFAULT, NORM_IGNORECASE, mod, n, sys, n) == CSTR_EQUAL;
+}
+static LONG nt_regdelete(HKEY k, LPCSTR sub, DWORD caller)
+{
+    HKEY t; DWORD nsub = 0;
+    if (RegOpenKeyExA(k, sub ? sub : "", 0, KEY_READ, &t) == ERROR_SUCCESS) {
+        LONG e = RegQueryInfoKeyA(t, NULL, NULL, NULL, &nsub, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
+        RegCloseKey(t);
+        if (e == ERROR_SUCCESS && nsub) {
+            static LONG n; char mod[MAX_PATH]; BOOL sys = caller_is_system(caller, mod, sizeof(mod));
+            if (InterlockedIncrement(&n) <= 200) {
+                char line[2 * MAX_PATH + 64];
+                kex_crashnote(sys ? "RegDeleteKey of a key with subkeys by a Windows DLL: whole tree (98) (root/handle, subkeys, caller)"
+                                  : "RegDeleteKey refused as on NT: the key has subkeys (root/handle, subkeys, caller)",
+                              (DWORD)(ULONG_PTR)k, nsub, caller, 0);
+                lstrcpyA(line, "  key: "); lstrcpynA(line + 7, sub ? sub : "(itself)", MAX_PATH);
+                lstrcatA(line, "  caller: "); lstrcatA(line, mod[0] ? mod : "?");
+                kex_crashlog_text(line);
+                if (!sys) regdel_note(line);
+            }
+            if (!sys) return ERROR_ACCESS_DENIED;
+        }
+    }
+    return RegDeleteKeyA(k, sub);
+}
+static LONG nt_regdeleteW(HKEY k, LPCWSTR sub, DWORD caller)
+{
+    char a[MAX_PATH * 2];
+    if (!sub) return ERROR_INVALID_PARAMETER;
+    if (!WideCharToMultiByte(CP_ACP, 0, sub, -1, a, sizeof(a), NULL, NULL)) return ERROR_FILENAME_EXCED_RANGE;
+    return nt_regdelete(k, a, caller);
+}
+/* M5: the exports are token_ext.c's (key access check), which call these */
+LONG KEXAPI kexb_RegDeleteKeyA(HKEY k, LPCSTR sub)
+{ return sub ? nt_regdelete(k, sub, (DWORD)(ULONG_PTR)__builtin_return_address(0)) : ERROR_INVALID_PARAMETER; }
+LONG KEXAPI kexb_RegDeleteKeyW(HKEY k, LPCWSTR sub)
+{ return nt_regdeleteW(k, sub, (DWORD)(ULONG_PTR)__builtin_return_address(0)); }
+LONG KEXAPI kex_RegDeleteKeyExA(HKEY k, LPCSTR sub, REGSAM sam, DWORD res)
+{ (void)sam; (void)res; return sub ? nt_regdelete(k, sub, (DWORD)(ULONG_PTR)__builtin_return_address(0)) : ERROR_INVALID_PARAMETER; }
+LONG KEXAPI kex_RegDeleteKeyExW(HKEY k, LPCWSTR sub, REGSAM sam, DWORD res)
+{ (void)sam; (void)res; return nt_regdeleteW(k, sub, (DWORD)(ULONG_PTR)__builtin_return_address(0)); }
