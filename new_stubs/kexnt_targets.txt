@@ -1834,6 +1834,8 @@ MsiEnumPatchesExW MSI,MSI@270
 MsiSetExternalUIRecord MSI,MSI@281
 MsiSourceListAddSourceExA MSI
 MsiSourceListAddSourceExW MSI
+MsiSourceListEnumSourcesA MSI,MSI@263
+MsiSourceListEnumSourcesW MSI,MSI@264
 MsiIsProductElevatedA MSI,MSI@214
 MsiIsProductElevatedW MSI,MSI@215
 QueryDosDeviceA KERNEL32

@@ -95,8 +95,8 @@ BOOLEAN KEXAPI kex_GetComputerObjectNameA(int format, LPSTR name, PULONG size)
 typedef struct { LPCWSTR data; int type; DWORD order; UINT status; } KEX_MSIPATCHSEQINFOW;
 static void msi_note(int i, const char *what)
 {
-    static volatile LONG seen[12];
-    if (i >= 0 && i < 12 && !InterlockedExchange((LONG *)&seen[i], 1))
+    static volatile LONG seen[16];
+    if (i >= 0 && i < 16 && !InterlockedExchange((LONG *)&seen[i], 1))
         kex_crashnote(what, 0, 0, 0, 0);
 }
 
@@ -186,6 +186,76 @@ UINT KEXAPI kex_MsiSourceListAddSourceExA(LPCSTR code, LPCSTR sid, DWORD ctx, DW
     if (!f) f = (T_SLASA)(void *)kex_sysproc("MSI.DLL", "MsiSourceListAddSourceA");
     if (!f) return ERROR_CALL_NOT_IMPLEMENTED;
     return f(code, NULL, 0, src);
+}
+
+/* MsiSourceListEnumSourcesA/W (Windows Installer 3.0, msi.dll #263/#264; build 205). Office 2010's OSETUP.DLL imports
+ * #264 statically, so setup said "A required ...\OSETUP.DLL cannot be loaded" (KEXIMP: msi.dll!#264 missing).
+ * Windows Installer 2.0 keeps a product's sources under HKCR\Installer\Products\<packed product code>\SourceList:
+ * subkey Net (network/folder sources) and URL, values "1", "2", ... = the sources in order. MSISOURCETYPE_NETWORK (1) or
+ * MSISOURCETYPE_URL (2) picks the list; dwIndex counts from 0. Patches (MSICODE_PATCH) are unknown to 2.0. Returns as
+ * documented: ERROR_NO_MORE_ITEMS past the end, ERROR_MORE_DATA (needed length without the terminator in *pcch) for a
+ * short buffer, ERROR_UNKNOWN_PRODUCT for a product with no registration. */
+#define K_MSISOURCETYPE_NETWORK 1UL
+#define K_MSISOURCETYPE_URL     2UL
+static BOOL msi_pack_guid(const char *g, char out[33])
+{
+    static const int ord[32] = { 8,7,6,5,4,3,2,1, 13,12,11,10, 18,17,16,15, 21,20,23,22, 26,25,28,27,30,29,32,31,34,33,36,35 };
+    int i;
+    if (!g || lstrlenA(g) != 38 || g[0] != '{' || g[37] != '}' || g[9] != '-' || g[14] != '-' || g[19] != '-' || g[24] != '-') return FALSE;
+    for (i = 0; i < 32; i++) {
+        char c = g[ord[i]];
+        if (!((c >= '0' && c <= '9') || (c >= 'A' && c <= 'F') || (c >= 'a' && c <= 'f'))) return FALSE;
+        out[i] = (c >= 'a' && c <= 'f') ? (char)(c - 32) : c;
+    }
+    out[32] = 0;
+    return TRUE;
+}
+/* the source as ANSI text; returns an error code or ERROR_SUCCESS */
+static UINT msi_source_get(const char *code, DWORD opt, DWORD index, char *val, DWORD cap)
+{
+    char packed[33], key[160], name[16]; HKEY k; DWORD t, n = cap; LONG r;
+    if (opt & K_MSICODE_PATCH) return ERROR_UNKNOWN_PATCH;
+    if (!msi_pack_guid(code, packed)) return ERROR_INVALID_PARAMETER;
+    lstrcpyA(key, "Installer\\Products\\"); lstrcatA(key, packed);
+    if (RegOpenKeyExA(HKEY_CLASSES_ROOT, key, 0, KEY_READ, &k) != ERROR_SUCCESS) return ERROR_UNKNOWN_PRODUCT;
+    RegCloseKey(k);
+    lstrcatA(key, (opt & K_MSISOURCETYPE_URL) ? "\\SourceList\\URL" : "\\SourceList\\Net");
+    if (RegOpenKeyExA(HKEY_CLASSES_ROOT, key, 0, KEY_READ, &k) != ERROR_SUCCESS) return ERROR_NO_MORE_ITEMS;
+    {   DWORD v = index + 1; int i = 15; name[i] = 0; do { name[--i] = (char)('0' + v % 10); v /= 10; } while (v && i); lstrcpyA(name, name + i); }
+    r = RegQueryValueExA(k, name, NULL, &t, (BYTE *)val, &n);
+    RegCloseKey(k);
+    if (r != ERROR_SUCCESS || (t != REG_SZ && t != REG_EXPAND_SZ)) return ERROR_NO_MORE_ITEMS;
+    val[cap - 1] = 0;
+    if (t == REG_EXPAND_SZ) { char tmp[MAX_PATH * 2]; if (ExpandEnvironmentStringsA(val, tmp, sizeof(tmp)) && lstrlenA(tmp) < (int)cap) lstrcpyA(val, tmp); }
+    return ERROR_SUCCESS;
+}
+UINT KEXAPI kex_MsiSourceListEnumSourcesA(LPCSTR code, LPCSTR sid, DWORD ctx, DWORD opt, DWORD index, LPSTR src, LPDWORD pcch)
+{
+    char val[MAX_PATH * 2]; UINT r; int len;
+    (void)sid; (void)ctx;
+    msi_note(12, "MSI: MsiSourceListEnumSources (Windows Installer 3) -> product SourceList of Windows Installer 2.0");
+    if (!code || (src && !pcch) || !(opt & (K_MSISOURCETYPE_NETWORK | K_MSISOURCETYPE_URL))) return ERROR_INVALID_PARAMETER;
+    if ((r = msi_source_get(code, opt, index, val, sizeof(val))) != ERROR_SUCCESS) return r;
+    len = lstrlenA(val);
+    if (!pcch) return ERROR_SUCCESS;
+    if (!src || *pcch <= (DWORD)len) { *pcch = (DWORD)len; return src ? ERROR_MORE_DATA : ERROR_SUCCESS; }
+    lstrcpyA(src, val); *pcch = (DWORD)len;
+    return ERROR_SUCCESS;
+}
+UINT KEXAPI kex_MsiSourceListEnumSourcesW(LPCWSTR code, LPCWSTR sid, DWORD ctx, DWORD opt, DWORD index, LPWSTR src, LPDWORD pcch)
+{
+    char acode[40], val[MAX_PATH * 2]; WCHAR wval[MAX_PATH * 2]; UINT r; int len;
+    (void)sid; (void)ctx;
+    msi_note(12, "MSI: MsiSourceListEnumSources (Windows Installer 3) -> product SourceList of Windows Installer 2.0");
+    if (!code || (src && !pcch) || !(opt & (K_MSISOURCETYPE_NETWORK | K_MSISOURCETYPE_URL))) return ERROR_INVALID_PARAMETER;
+    if (!WideCharToMultiByte(CP_ACP, 0, code, -1, acode, sizeof(acode), NULL, NULL)) return ERROR_INVALID_PARAMETER;
+    if ((r = msi_source_get(acode, opt, index, val, sizeof(val))) != ERROR_SUCCESS) return r;
+    len = MultiByteToWideChar(CP_ACP, 0, val, -1, wval, MAX_PATH * 2) - 1;
+    if (len < 0) return ERROR_FUNCTION_FAILED;
+    if (!pcch) return ERROR_SUCCESS;
+    if (!src || *pcch <= (DWORD)len) { *pcch = (DWORD)len; return src ? ERROR_MORE_DATA : ERROR_SUCCESS; }
+    lstrcpyW(src, wval); *pcch = (DWORD)len;
+    return ERROR_SUCCESS;
 }
 
 /* MsiSetExternalUIRecord (Windows Installer 3.1) on top of Windows Installer 2.0's string UI (build 125).
