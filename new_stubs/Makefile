@@ -144,7 +144,7 @@ $(B)/kexdbg.exe: tests/kexdbg.c | $(B)
 # Import checker: KEXIMP file.dll -> KEXIMP.LOG (which imports cannot be resolved under this KernelEx mode).
 # [TLS DLL via OLE32] (build 197): a Windows 98 program in which OLE32 loads a DLL with static TLS
 $(B)/kxtlsole.exe: tests/kxtlsole.c | $(B)
-	$(CC) -O1 -march=i686 -mno-sse -Wall -std=gnu99 -fno-stack-protector -fno-asynchronous-unwind-tables \
+	$(CC) -O1 -march=i686 -mno-sse -D__USE_MINGW_ANSI_STDIO=0 -Wall -std=gnu99 -fno-stack-protector -fno-asynchronous-unwind-tables \
 	  -Wl,--subsystem,console:4.0 -Wl,--major-os-version,4 -Wl,--minor-os-version,0 -o $@ $< -lole32 -lkernel32
 $(B)/kxlegacy.exe: tests/kxlegacy.c | $(B)
 	$(CC) -O1 -march=i686 -mno-sse -Wall -std=gnu99 -fno-stack-protector -fno-asynchronous-unwind-tables \
@@ -242,7 +242,7 @@ $(B)/kexdump.exe: tests/kexdump.c | $(B)
 # Test DLL with a static TLS directory (kextest [TLS DLL], [TLS DLL via OLE32]; --kill-at: OLE32 asks for DllGetClassObject). -static-libgcc (build 184): a from-scratch build otherwise
 # links its TLS through libgcc_s_dw2-1.dll, which Windows 98 does not have (LoadLibrary error 1157).
 $(B)/kextls.dll: tests/kextls.c | $(B)
-	$(CC) -O2 -shared -static-libgcc -Wl,--kill-at -Wl,--subsystem,windows:4.0 -Wl,--major-os-version,4 -Wl,--minor-os-version,0 -Wl,--image-base,0x63000000 -o $@ $<
+	$(CC) -O2 -march=i686 -mno-sse -shared -static-libgcc -Wl,--kill-at -Wl,--subsystem,windows:4.0 -Wl,--major-os-version,4 -Wl,--minor-os-version,0 -Wl,--image-base,0x63000000 -o $@ $<
 # Same image base, no TLS: loaded and freed first so kextls.dll reuses its address (build 45).
 $(B)/kexnotls.dll: tests/kexnotls.c | $(B)
 	$(CC) -O2 -shared -static-libgcc -Wl,--subsystem,windows:4.0 -Wl,--major-os-version,4 -Wl,--minor-os-version,0 -Wl,--image-base,0x63000000 -o $@ $<

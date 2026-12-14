@@ -483,6 +483,8 @@ enforcement, NOT an isolation boundary (S4 no-go: shared arena, 16-bit code, por
   registration). Two different sandboxed browsers at once would hit the same. Now each registration points to its own
   path set (identical sets shared, NSET 8 at once, none free -> REGISTER fails with 8). probes/sbxvxd.c: two children
   registered at once with different write paths, each may write only its own.
+- Makefile: build 200's kextls.dll (no -mno-sse) and KXTLSOLE.EXE (MinGW's SSE printf) failed check_nosse; both now
+  get the project's no-SSE flags.
 - token_ext.c notes (no behaviour change) when a sandboxed child's token cannot be recorded or CreateProcessAsUser's
   token is not in the table, with the table's usage.
 
