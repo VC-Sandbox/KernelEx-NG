@@ -1974,6 +1974,32 @@ static int tls_child(void)
     return g_tls_moved ? 14 : 0;
 }
 
+/* build 197: KXTLSOLE.EXE, a Windows 98 program (subsystem 4.0) in which OLE32 loads a DLL with static TLS through
+ * Windows' own LoadLibrary after a modern DLL - as DirectShow loads K-Lite's VSFILTER.DLL in Windows Media Player
+ * (std::bad_array_new_length before build 197: its thread-safe statics read another module's TLS slot). */
+static void test_tls_ole(void)
+{
+    STARTUPINFOA si; PROCESS_INFORMATION pi; char cmd[MAX_PATH + 16], *bs; DWORD code = 99;
+    LOG("[TLS DLL via OLE32]\n");
+    GetModuleFileNameA(NULL, cmd, MAX_PATH);
+    if ((bs = strrchr(cmd, '\\'))) strcpy(bs + 1, "KXTLSOLE.EXE");
+    memset(&si, 0, sizeof(si)); si.cb = sizeof(si);
+    if (!CreateProcessA(NULL, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) { CHECK(0, "CreateProcess(KXTLSOLE.EXE) %lu", GetLastError()); return; }
+    WaitForSingleObject(pi.hProcess, 300000);
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hProcess); CloseHandle(pi.hThread);
+    if (code == 26) LOG("    OLE32 loaded the DLL, but its TLS was not set up before DllMain (VSFilter in WMP: bad_array_new_length)\n");
+    else if (code == 27) LOG("    OLE32 loaded the DLL, but its thread_local reads another module's slot\n");
+    else if (code == 28) LOG("    TLS set up on the loading thread only, not on a new thread\n");
+    else if (code == 23) LOG("    CoGetClassObject failed\n");
+    else if (code == 29) LOG("    api-ms-win-core-fibers-l1-1-1.dll did not load\n");
+    else if (code == 20) LOG("    kextls.dll missing next to kextest\n");
+    else if (code == 0) LOG("    thread_local ok in a DLL that OLE32 loaded into a Windows 98 program (inside DllMain, after the load, on a new thread)\n");
+    else if (code > 0x10000) LOG("    KXTLSOLE.EXE crashed (exception %08lx)\n", code);
+    else LOG("    KXTLSOLE.EXE result %lu\n", code);
+    CHECK(code == 0, "a DLL with static TLS loaded by OLE32 in a Windows 98 program gets its TLS (result %lu)", code);
+}
+
 /* ---------------- LockFileEx with shared locks (lockfile_ext.c; SQLite's NT locking) ---------------- */
 typedef BOOL (WINAPI *T_LFX)(HANDLE, DWORD, DWORD, DWORD, DWORD, LPOVERLAPPED);
 typedef BOOL (WINAPI *T_ULFX)(HANDLE, DWORD, DWORD, DWORD, LPOVERLAPPED);
@@ -6297,6 +6323,7 @@ static const struct { const char *n; void (*f)(void); } g_only[] = {
     { "gdiguard", test_gdiguard },
     { "dns", test_dns },
     { "tls_dll", test_tls_dll },
+    { "tls_ole", test_tls_ole },
     { "dwrite", test_dwrite },
     { "coreaudio", test_coreaudio },
     { "capture", test_capture },
@@ -6486,6 +6513,7 @@ int main(int argc, char **argv)
     test_gdiguard();
     test_dns();
     test_tls_dll();
+    test_tls_ole();
     test_dwrite();
     test_coreaudio();
     test_capture();

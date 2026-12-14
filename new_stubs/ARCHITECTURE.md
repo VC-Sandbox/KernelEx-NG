@@ -467,20 +467,7 @@ fmap.cs, d3dnet.cs + d3dp.c (Direct3D 9 from .NET vs a Windows 98 program).
 Results: WPFSTEP 13/14, WPF 4/5 (window with animation/binding, XAML, layout, fonts), XPS 3/4, CORE20 25/25, WCF 6/6.
 Open: WindowsCodecs (WIC) for RenderTargetBitmap/encoders; LocalPrintServer "parameter is incorrect"; WF.
 
-## Build 192 - out-of-memory diagnostics for a Discord tab (no behaviour change)
-
-- A user's Discord tab (Chromium 159, receiving a screen share in a voice call) ended with Chrome's out-of-memory
-  exception E0000008 twice (allocations of 2.6 MB and 9.5 MB). Its 2 GB were full: ~950 MB in Chrome allocator blocks
-  of ~2 MB with ~20% in use, Chrome's 512 MB emergency reserve, chrome.dll; kexnt had placed 9.5 MB frame buffers
-  above 2 GB (laa_ext.c) many times before the last one was refused - and the reason was not logged: Chrome's
-  repeated 1 GB / 772 MB reservation tries ("too big") had used up the shared budget of 20 refusal notes.
-- laa_ext.c: a note budget per refusal reason (too big: 20, others: 100); kex_laa_lend_at notes its refusals that
-  were silent (5 the 2 GB are not tight, 6 the address is not free, 7 Windows refused). mem_ext.c: reservation
-  failures under 32 MB have their own budget of 60; "refused in the shared arena" notes 40 instead of 10.
-- A 1080p WebRTC stream received in one tab (QEMU test VM, 20 min, ~3000 frames decoded) did not fill the tab's 2 GB:
-  the trigger needs Discord's page itself.
-
-## Build 199 - experimental Chromium sandbox support (M5), off by default
+## Build 201 - experimental Chromium sandbox support (M5), off by default
 
 Merges branch chrome (M5 S1-S7, see "Chromium sandbox work" below) into main. With HKLM\Software\KernelEx\KexNG
 SandboxEnforce=1 Chromium 159 runs WITHOUT --no-sandbox: restricted tokens and access checks, window stations and
@@ -498,6 +485,55 @@ enforcement, NOT an isolation boundary (S4 no-go: shared arena, 16-bit code, por
   registered at once with different write paths, each may write only its own.
 - token_ext.c notes (no behaviour change) when a sandboxed child's token cannot be recorded or CreateProcessAsUser's
   token is not in the table, with the table's usage.
+
+## Build 200 - static TLS for DLLs that Windows' own LoadLibrary loads (K-Lite VSFilter in Windows Media Player)
+
+User report (VMware VM, build 190): Windows Media Player 9 answered every MP4 with 0x80040240 ("media type not
+recognized"); a DirectShow RenderFile test (DSHOWTEST) ended with "Microsoft Visual C++ Runtime Library: Runtime
+Error"; KEXCRASH: C++ throw `.?AVbad_array_new_length@std@@` at VSFILTER.DLL+161f60, called from VSFILTER+4b4aa
+(`__scrt_throw_std_bad_array_new_length`) <- +58d8a <- ... <- +75ab5 <- OLE32 <- DEVENUM+4fc4 <- QUARTZ. K-Lite 20.2's
+DirectVobSub (VSFILTER.DLL) is created by DEVENUM while the graph is built and threw inside its constructor path.
+
+Proof chain (probes/vsfprobe.c: CoCreateInstance of DirectVobSub inside its own SEH frame, logs the x87 state of the
+first exception's CONTEXT and VSFilter's TLS index variable):
+- VSFILTER+58d00 is ATL `CAtlMap` growth: bins = (count + 1) / m_fOptimalLoad, a result >= 2^32 or NaN keeps the
+  size at 0xFFFFFFFF -> new[] -> bad_array_new_length. x87 status at the throw = 0024 (ZE + PE): division by zero;
+  m_fOptimalLoad = 0.0 - the map (global at VSFILTER+1c04c4, pointer +1c04f8) was never constructed.
+- VSFILTER+4b700 is an MSVC thread-safe static ("magic static"): it compares the guard with `_Init_thread_epoch`,
+  read as fs:[2Ch][_tls_index]+4. VSFilter's `_tls_index` (VSFILTER+1bf92c) was still 0 (its file value): Windows 98
+  sets up static TLS only for modules loaded at process start, and kexnt's own setup (tls_ext.c) only ran for loads
+  through kexnt's LoadLibrary. OLE32 is a Windows 98 DLL and loads filters with Windows' LoadLibrary. Slot 0 belonged
+  to another module and held 0 -> epoch 0, guard 0 -> "already initialised" -> constructor skipped.
+- Fix: the DLL-entry hook (veh_ext.c entry_inner) now also handles DLL_PROCESS_ATTACH of a DLL that did NOT come
+  through kexnt's LoadLibrary: tls_ext.c kex_tls_foreign sets up its static TLS (TlsAlloc'd slot, blocks for every
+  thread, callbacks) before its DllMain, as Vista+ does, when the module was not in kexnt's module snapshot (taken
+  at the first kexnt LoadLibrary and now also when the DLL-entry hook goes live; every module present then had its
+  TLS from Windows or is left as before) or is one of ours that was freed and loaded again.
+- Coverage: the hook must be live, i.e. a modern DLL loaded before (in WMP: LAV Splitter / LAV's runtime pulls in an
+  api-ms shell -> peb_ext -> kex_ent_ensure). VSFilter alone in a pure Windows 98 program is NOT covered: its own CRT
+  loads api-ms-win-core-fibers inside VSFilter's DllMain, after the point where its TLS would have to exist
+  (vsfprobe `0` still throws; `0a` = shell first: OK).
+- Test: kextest [TLS DLL via OLE32] runs KXTLSOLE.EXE (subsystem 4.0): api-ms shell first, then CoGetClassObject of a
+  copy of kextls.dll registered as an in-process COM server; it reads kextls.c `native_value`, a variable in the .tls
+  template read through fs:[2Ch][_tls_index] (system GCC compiles `__thread` as EMULATED TLS - __emutls_get_address -
+  so the older [TLS DLL] test's tls_value never touches the slot). Before: result 26 (0 inside DllMain); after: pass.
+- Results (run2 SNAP=1 + this ISO): kextest 860/0; VSFilter CoCreateInstance S_OK (both CLSIDs, shell first);
+  DSHOWTEST RenderFile of an H.264 MP4 = S_OK with VSFilter registered (LAV Splitter -> LAV Video/Audio -> renderers);
+  WMP 6.4 plays it (4 plays; one other try crashed once at EIP 00b6b3fc in heap, EBP=1 - the host's Zen 2 stack
+  garbage pattern, not repeated in 3 reruns). WMP 9 itself is not in the test VMs. Built and tested as b200: kextest 864/0.
+
+## Build 192 - out-of-memory diagnostics for a Discord tab (no behaviour change)
+
+- A user's Discord tab (Chromium 159, receiving a screen share in a voice call) ended with Chrome's out-of-memory
+  exception E0000008 twice (allocations of 2.6 MB and 9.5 MB). Its 2 GB were full: ~950 MB in Chrome allocator blocks
+  of ~2 MB with ~20% in use, Chrome's 512 MB emergency reserve, chrome.dll; kexnt had placed 9.5 MB frame buffers
+  above 2 GB (laa_ext.c) many times before the last one was refused - and the reason was not logged: Chrome's
+  repeated 1 GB / 772 MB reservation tries ("too big") had used up the shared budget of 20 refusal notes.
+- laa_ext.c: a note budget per refusal reason (too big: 20, others: 100); kex_laa_lend_at notes its refusals that
+  were silent (5 the 2 GB are not tight, 6 the address is not free, 7 Windows refused). mem_ext.c: reservation
+  failures under 32 MB have their own budget of 60; "refused in the shared arena" notes 40 instead of 10.
+- A 1080p WebRTC stream received in one tab (QEMU test VM, 20 min, ~3000 frames decoded) did not fill the tab's 2 GB:
+  the trigger needs Discord's page itself.
 
 ## Build 198 - EnumDisplaySettings: current mode and refresh rate (Geometry Dash)
 
@@ -678,7 +714,7 @@ Open: Outlook's startup wizard cannot create its data file ("This information se
 OneNote says it cannot find the documents folder or it is read-only; InfoPath needs Internet Explorer 6 or 7; Groove
 shows no window. Explorer crashed once (EIP 0) while a hung 9x-mode Word closed - not seen with the rules.
 
-## Chromium sandbox work (M5, in build 199, off by default) - real tokens and access checks (S1)
+## Chromium sandbox work (M5, in build 201, off by default) - real tokens and access checks (S1)
 
 Off by default: HKLM\Software\KernelEx\KexNG SandboxEnforce=1 turns it on. With it off nothing below runs.
 - Baseline (probes/sbxprobe.c, 24 escape attempts, each in its own child): on build 188 a child set up like a Chromium

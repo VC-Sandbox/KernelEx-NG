@@ -57,7 +57,7 @@ Explorer crash diagnosis (EXPLDBG) - independent of KernelEx-NG
   c) The log is appended after each crash. Run EXPLDBG.BAT again after each Windows start.
 
 Build history (most recent first)
-  Build 199 (2026-12-14): experimental sandbox support for Chromium-based browsers, OFF by default. With it on,
+  Build 201 (2026-12-14): experimental sandbox support for Chromium-based browsers, OFF by default. With it on,
     Chromium 159 runs without --no-sandbox: its tab processes cannot read or write your files outside the allowed
     folders, write the registry or access the disk directly, even through old DOS calls (a new driver, KXSBX.VXD,
     checks those). To turn it on: HKEY_LOCAL_MACHINE\Software\KernelEx\KexNG, DWORD "SandboxEnforce" = 1, remove
@@ -65,6 +65,12 @@ Build history (most recent first)
     only logs); if Windows freezes: DWORD "NoSbxVxd" = 1 (no driver). It raises the bar against ordinary exploits
     but is not a real security boundary: Windows 98 shares memory between all programs and lets any program run
     16-bit code and talk to hardware ports. With it off nothing changes.
+  Build 200 (2026-12-14): Windows Media Player with K-Lite plays MP4/MKV again with K-Lite's subtitle filter
+    (VSFilter / DirectVobSub) installed. Media Player said "the media type of this file is not recognized"
+    (0x80040240) and other DirectShow programs closed with "Runtime Error": DirectShow loads VSFilter through
+    Windows 98's own COM library, so KernelEx-NG never prepared the DLL's per-thread data (static TLS), and
+    VSFilter's start-up skipped building one of its tables. KernelEx-NG now prepares it for such DLLs too, as
+    Windows Vista and later do. New kextest check [TLS DLL via OLE32].
   Build 198 (2026-12-14): Geometry Dash shows its menu background and animations, plays music and sound, and opens
     levels. Windows 98 reports a screen refresh rate of 0 (and an empty "current display mode"); the game timed each
     frame as 1 divided by the refresh rate, so its clock never moved. KernelEx-NG now reports the current mode and the

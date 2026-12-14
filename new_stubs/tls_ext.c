@@ -24,6 +24,11 @@
  * Windows runs a DLL's entry point inside LoadLibrary. When kexnt's DLL-entry hook is live (veh_ext.c),
  * kex_tls_early sets the module up just before its DLL_PROCESS_ATTACH, as NT does; otherwise (hook not
  * installable) the setup happens after LoadLibrary returns.
+ *
+ * Build 200: DLLs that Windows' own LoadLibrary loads (OLE32 creating a DirectShow filter in Windows Media Player -
+ * K-Lite's VSFILTER.DLL) never pass through kexnt's LoadLibrary. When the DLL-entry hook is live, kex_tls_foreign
+ * sets those up before their DllMain too, if they were not in the module snapshot (also taken when the hook goes
+ * live). Not covered: such a DLL in a Windows 98 program before any modern DLL has switched the hook on.
  */
 #include "kexnt_common.h"
 #include <tlhelp32.h>
@@ -332,6 +337,27 @@ void kex_tls_early(HMODULE h)
     TLSMOD m;
     if (!h || !g_snapshot_done || !tls_dir(h)) return;
     lock(); add_known(h); unlock();
+    if (setup_module(h, &m)) run_callbacks(&m, DLL_PROCESS_ATTACH);
+}
+
+/* Build 197: the same for a DLL that Windows 98 itself loaded with its own LoadLibrary, e.g. OLE32 creating a
+ * DirectShow filter for Windows Media Player (K-Lite's VSFILTER.DLL). Nothing of that load went through kexnt, so
+ * kex_tls_early never ran and the DLL's TLS index stayed at its file value 0: MSVC's thread-safe statics then read
+ * another module's slot as their "init epoch", skipped the constructor of a static ATL map (all fields 0) and the
+ * map's size math divided by its 0.0 load factor -> std::bad_array_new_length -> "Runtime Error" (probes/vsfprobe.c).
+ * Called by the DLL-entry hook just before such a DLL's DllMain(DLL_PROCESS_ATTACH). Only modules that were NOT
+ * there when kexnt took its module snapshot are set up - every module present then (all start-up modules, whose
+ * TLS Windows did set up) is left alone - plus a module of ours that was freed and is now loaded again. */
+void kex_tls_foreign(HMODULE h)
+{
+    TLSMOD m; int i, isknown, dead = 0;
+    if (!h || !g_snapshot_done || !tls_dir(h)) return;
+    lock();
+    isknown = known(h);
+    for (i = 0; i < g_nmods; i++) if (g_mods[i].h == h && !g_mods[i].pending && !mod_alive(&g_mods[i])) { dead = 1; break; }
+    if (!isknown) add_known(h);
+    unlock();
+    if (isknown && !dead) return;
     if (setup_module(h, &m)) run_callbacks(&m, DLL_PROCESS_ATTACH);
 }
 

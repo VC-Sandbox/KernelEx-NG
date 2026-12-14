@@ -46,7 +46,7 @@ HDRS := $(wildcard *.h)
 # Win98 SE reference DLLs (extracted from the CD CABs) used by "make verify".
 WIN98_DLLS ?= $(HOME)/cd98
 
-all: $(B)/kexnt.dll $(B)/kexver.dll $(APISET_DLLS) $(STUB_DLLS) $(B)/kextest.exe $(B)/vertest.exe $(B)/kexcfg.exe $(B)/kexroute.exe $(B)/kexsetup.exe $(B)/kexmsi.exe $(B)/ucrtload.exe $(B)/kexdbg.exe $(B)/keximp.exe $(B)/kxlegacy.exe $(B)/kexdump.exe $(B)/chrvar.exe $(B)/thunktst.exe $(B)/sheet.dll $(B)/psapi.dll $(B)/userenv.dll $(B)/pidgen.dll $(B)/hal.dll $(B)/uxtheme.dll $(B)/wtsapi32.dll $(B)/msftedit.dll $(B)/kextls.dll $(B)/kexnotls.dll $(B)/sqltest.exe $(B)/kexaudio.dll $(B)/kexschan.dll $(UCRTTEST)
+all: $(B)/kexnt.dll $(B)/kexver.dll $(APISET_DLLS) $(STUB_DLLS) $(B)/kextest.exe $(B)/vertest.exe $(B)/kexcfg.exe $(B)/kexroute.exe $(B)/kexsetup.exe $(B)/kexmsi.exe $(B)/ucrtload.exe $(B)/kexdbg.exe $(B)/keximp.exe $(B)/kxlegacy.exe $(B)/kxtlsole.exe $(B)/kexdump.exe $(B)/chrvar.exe $(B)/thunktst.exe $(B)/sheet.dll $(B)/psapi.dll $(B)/userenv.dll $(B)/pidgen.dll $(B)/hal.dll $(B)/uxtheme.dll $(B)/wtsapi32.dll $(B)/msftedit.dll $(B)/kextls.dll $(B)/kexnotls.dll $(B)/sqltest.exe $(B)/kexaudio.dll $(B)/kexschan.dll $(UCRTTEST)
 
 $(B):
 	mkdir -p $@
@@ -142,6 +142,10 @@ $(B)/kexdbg.exe: tests/kexdbg.c | $(B)
 	$(CC) $(EXE_FLAGS) -o $@ $< -lkernel32
 
 # Import checker: KEXIMP file.dll -> KEXIMP.LOG (which imports cannot be resolved under this KernelEx mode).
+# [TLS DLL via OLE32] (build 197): a Windows 98 program in which OLE32 loads a DLL with static TLS
+$(B)/kxtlsole.exe: tests/kxtlsole.c | $(B)
+	$(CC) -O1 -march=i686 -mno-sse -Wall -std=gnu99 -fno-stack-protector -fno-asynchronous-unwind-tables \
+	  -Wl,--subsystem,console:4.0 -Wl,--major-os-version,4 -Wl,--minor-os-version,0 -o $@ $< -lole32 -lkernel32
 $(B)/kxlegacy.exe: tests/kxlegacy.c | $(B)
 	$(CC) -O1 -march=i686 -mno-sse -Wall -std=gnu99 -fno-stack-protector -fno-asynchronous-unwind-tables \
 	  -Wl,--subsystem,console:4.0 -Wl,--major-os-version,4 -Wl,--minor-os-version,0 -o $@ $< -lkernel32
@@ -235,10 +239,10 @@ $(B)/segtst.exe: tests/segtst.c | $(B)
 $(B)/kexdump.exe: tests/kexdump.c | $(B)
 	$(CC) $(EXE_FLAGS) -o $@ $< -lkernel32
 
-# Test DLL with a static TLS directory (kextest [TLS DLL]). -static-libgcc (build 184): a from-scratch build otherwise
+# Test DLL with a static TLS directory (kextest [TLS DLL], [TLS DLL via OLE32]; --kill-at: OLE32 asks for DllGetClassObject). -static-libgcc (build 184): a from-scratch build otherwise
 # links its TLS through libgcc_s_dw2-1.dll, which Windows 98 does not have (LoadLibrary error 1157).
 $(B)/kextls.dll: tests/kextls.c | $(B)
-	$(CC) -O2 -shared -static-libgcc -Wl,--subsystem,windows:4.0 -Wl,--major-os-version,4 -Wl,--minor-os-version,0 -Wl,--image-base,0x63000000 -o $@ $<
+	$(CC) -O2 -shared -static-libgcc -Wl,--kill-at -Wl,--subsystem,windows:4.0 -Wl,--major-os-version,4 -Wl,--minor-os-version,0 -Wl,--image-base,0x63000000 -o $@ $<
 # Same image base, no TLS: loaded and freed first so kextls.dll reuses its address (build 45).
 $(B)/kexnotls.dll: tests/kexnotls.c | $(B)
 	$(CC) -O2 -shared -static-libgcc -Wl,--subsystem,windows:4.0 -Wl,--major-os-version,4 -Wl,--minor-os-version,0 -Wl,--image-base,0x63000000 -o $@ $<
@@ -395,7 +399,7 @@ iso: all stubs
 	cp tests/chrome159_shm.bp $(B)/iso/TOOLS/KEXDBG.BP
 	sed 's/$$/\r/' tests/MYPAL_USER.JS > $(B)/iso/TOOLS/USER.JS
 	# kextest finds kexnt.dll (and kexnt its KEXALIAS.VXD), kexver.dll, kextls/kexnotls.dll, KXLEGACY.EXE and stub_dlls.txt next to itself
-	cp $(B)/kextest.exe $(B)/vertest.exe $(B)/thunktst.exe $(B)/sqltest.exe $(B)/ucrtload.exe $(B)/kxlegacy.exe $(B)/kextls.dll $(B)/kexnotls.dll $(B)/kexnt.dll $(B)/kexver.dll $(SB)/stub_dlls.txt $(B)/iso/TESTS/
+	cp $(B)/kextest.exe $(B)/vertest.exe $(B)/thunktst.exe $(B)/sqltest.exe $(B)/ucrtload.exe $(B)/kxlegacy.exe $(B)/kxtlsole.exe $(B)/kextls.dll $(B)/kexnotls.dll $(B)/kexnt.dll $(B)/kexver.dll $(SB)/stub_dlls.txt $(B)/iso/TESTS/
 	cp vxd_alias/kexalias.vxd $(B)/iso/TESTS/KEXALIAS.VXD
 	cp vxd_sbx/kxsbx.vxd $(B)/iso/TESTS/KXSBX.VXD
 	[ ! -f $(B)/ucrttest.exe ] || cp $(B)/ucrttest.exe $(B)/iso/TESTS/
