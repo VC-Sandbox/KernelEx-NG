@@ -467,6 +467,22 @@ fmap.cs, d3dnet.cs + d3dp.c (Direct3D 9 from .NET vs a Windows 98 program).
 Results: WPFSTEP 13/14, WPF 4/5 (window with animation/binding, XAML, layout, fonts), XPS 3/4, CORE20 25/25, WCF 6/6.
 Open: WindowsCodecs (WIC) for RenderTargetBitmap/encoders; LocalPrintServer "parameter is incorrect"; WF.
 
+## Build NNN - no thread half-created while its process is ended (leftover sandboxed Chromium processes)
+
+- Seen since build 201 with SandboxEnforce=1: a Chromium child (GPU process after TerminateProcess(self), renderers
+  ended by the browser) stayed listed with 1 thread until reboot; TerminateProcess on it returned TRUE and changed
+  nothing; KXSBX never got its DESTROY_PROCESS. VM 98d: --no-sandbox 0 leftovers in 3 runs, sandbox with NoSbxVxd=1
+  4 in 3 runs (so not KXSBX). probes/suspterm.c: a suspended thread does not cause it; probes/holders.c: no process
+  holds a handle to the dead one. QEMU monitor on its PDB: +2Ch threads 1 / not terminated 1 / ring-0 threads 1; the
+  one TDB in its thread list has exception list -1, its VMM THCB's client registers are the initial ones (EIP 204h,
+  ESP 1000h), and probes/rpm.c read the top of its stack: KERNEL32+168ec, CHROME.DLL+7142aa0 (Chromium's thread
+  entry) - a thread that was being created when the process was ended and never ran.
+- threadterm_ext.c: one named mutex per process (KXCT_<Windows 98 id>). kex_CreateThread holds it around the real
+  CreateThread (+ TebOle's resume); TerminateProcess(self) / ExitProcess (and the job owner watch) take it and mark the
+  process as ending, a later CreateThread fails with ERROR_ACCESS_DENIED (NT: STATUS_PROCESS_IS_TERMINATING);
+  TerminateProcess of another process and job kill-on-close hold the target's mutex across TerminateProcess and a
+  2 s wait. Bounded waits (3 s). KexNG\ThreadTermGuard=0: as before.
+
 ## Build 203 - ACG with thread opt-out (sandboxed Chromium did not start for a user)
 
 - User report (own VM, build 202, SBXON + AUDITON): Chromium did not start. KEXCRASH_chrome.LOG: the browser process's
