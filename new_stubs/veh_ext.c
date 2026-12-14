@@ -1013,6 +1013,16 @@ DWORD KEXAPI kex_TlsAlloc(void)
         else TlsFree(held[i]);
     }
     InterlockedExchange(&g_tlsalloc_lock, 0);
+    /* build 192: KernelEx 4.5.2's TlsAlloc_new (kexbasen TlsExt.c) leaves its native-slot scan with index 79 and then
+     * adds 32 for the bitmap word, so the extended slot for bit b comes back as 111 + b, while TlsFree_new (and
+     * TlsGetValue/TlsSetValue: slot index - 79) treat an index as 79 + b. Every TlsFree of such a slot failed with
+     * ERROR_INVALID_PARAMETER (measured in Office 2007 Groove: all of 0x7f..0x8b, even one freed right after its
+     * TlsAlloc); Groove's CRYPTOPP.DLL throws on that in its DLL_PROCESS_DETACH and Groove crashed on every exit.
+     * Hand out 79 + b: the index KernelEx's own TlsFree/TlsGetValue/TlsSetValue expect for bit b. */
+    if (r != TLS_OUT_OF_INDEXES && r >= 79 + 32 && r < 79 + 32 + 1024) {
+        static LONG nt; if (InterlockedIncrement(&nt) <= 3) kex_trace("TlsAlloc: KernelEx extended index corrected (from, to, caller)", r, r - 32, (DWORD)(ULONG_PTR)__builtin_return_address(0), 0);
+        r -= 32;
+    }
     return r;
 }
 

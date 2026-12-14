@@ -2228,8 +2228,26 @@ static void test_gdiguard(void)
         BOOL ok = t != TLS_OUT_OF_INDEXES && TlsSetValue(t, (LPVOID)0x5A5A1234) && TlsGetValue(t) == (LPVOID)0x5A5A1234;
         LOG("    kexnt TlsAlloc gave slot %lu (79 and up = KernelEx extended)\n", t);
         CHECK(ok, "TlsAlloc through kexnt gives a usable slot");
-        if (t != TLS_OUT_OF_INDEXES) TlsFree(t);
+        if (t != TLS_OUT_OF_INDEXES) {   /* build 192: Groove's CRYPTOPP.DLL throws when TlsFree of its slot fails */
+            typedef BOOL (WINAPI *T_TF)(DWORD);
+            T_TF tf = (T_TF)(void *)GetProcAddress(kx, "TlsFree");
+            BOOL fr = tf ? tf(t) : TlsFree(t); DWORD fe = fr ? 0 : GetLastError();
+            LOG("    TlsFree(%lu) = %d, error %lu\n", t, fr, fe);
+            CHECK(fr, "TlsFree of the slot kexnt's TlsAlloc gave succeeds");
+        }
         if (nat != TLS_OUT_OF_INDEXES) TlsFree(nat);
+        {   /* an extended slot (79 and up): hold native ones until kexnt's TlsAlloc hands out an extended one */
+            typedef BOOL (WINAPI *T_TF)(DWORD);
+            T_TF tf = (T_TF)(void *)GetProcAddress(kx, "TlsFree");
+            DWORD held[96], x = TLS_OUT_OF_INDEXES; int nh = 0, k;
+            while (ta && nh < 96) { DWORD y = ta(); if (y == TLS_OUT_OF_INDEXES) break; if (y >= 79) { x = y; break; } held[nh++] = y; }
+            if (x != TLS_OUT_OF_INDEXES) {
+                BOOL fr = tf ? tf(x) : TlsFree(x); DWORD fe = fr ? 0 : GetLastError();
+                LOG("    extended slot %lu (after %d native): TlsFree = %d, error %lu\n", x, nh, fr, fe);
+                CHECK(fr, "TlsFree of a KernelEx extended TLS slot succeeds");
+            } else LOG("    no extended slot obtained (%d native)\n", nh);
+            for (k = 0; k < nh; k++) { if (tf) tf(held[k]); else TlsFree(held[k]); }
+        }
     }
 }
 
