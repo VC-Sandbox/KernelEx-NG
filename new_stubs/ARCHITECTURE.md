@@ -480,6 +480,21 @@ Open: WindowsCodecs (WIC) for RenderTargetBitmap/encoders; LocalPrintServer "par
 - A 1080p WebRTC stream received in one tab (QEMU test VM, 20 min, ~3000 frames decoded) did not fill the tab's 2 GB:
   the trigger needs Discord's page itself.
 
+## Build 198 - EnumDisplaySettings: current mode and refresh rate (Geometry Dash)
+
+User report (own VMware VM, SoftGPU): Geometry Dash 2.1 showed no menu background or animations, no music or sound,
+levels never opened, menus slow. Reproduced in 98e (std VGA and QEMU vmware-svga + SoftGPU). Proved in the gdb stub:
+GD's own CCApplication::run (libcocos2d+c1130) computes the frame time as (elapsed QPC intervals) x the frame length,
+and with vsync on (flag +0x90) the frame length is +0x8c = 1/refreshRate = inf; CCDirector::calculateDeltaTime is
+never used. FMOD's output (KEXAUDIO) received only zeros (the music's fade-in never ran) and stayed silent with
+KEXAUDIO unregistered as well; menuLoop.mp3 was streamed at play rate. Probe dfreq.c: Windows 98 EnumDisplaySettings
+reports dmDisplayFrequency 0 for every mode and returns TRUE with an all-zero DEVMODE for ENUM_CURRENT_SETTINGS;
+GLFW takes the refresh rate from there. gdiguard_ext.c devmode_freq (after devmode_fix): for ENUM_CURRENT_SETTINGS /
+ENUM_REGISTRY_SETTINGS missing width/height/depth come from GetDeviceCaps (HORZRES/VERTRES/BITSPIXEL*PLANES); a
+frequency of 0 or 1 becomes GetDeviceCaps(VREFRESH) when above 1, else 60 (listed modes: 60); DM_ bits set. Only when
+the caller's dmSize covers dmDisplayFrequency. Result: menu background, ground and running icons, music (QEMU
+wavcapture peak 23564, before 0), Stereo Madness starts. kextest: current mode = screen, rates > 1.
+
 ## Build 196 - kexaudio out of WINMM's shared lock during playback (VLC crashes); KernelEx tab browser check
 
 User report (own machine, build 190): VLC crashed three times while playing - "invalid page fault in KERNEL32 at
