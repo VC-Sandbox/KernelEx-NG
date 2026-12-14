@@ -1,0 +1,9 @@
+REGEDIT4
+
+[HKEY_LOCAL_MACHINE\Software\KernelEx\KexNG]
+"SandboxEnforce"=dword:00000000
+"SbxVxdAudit"=dword:00000000
+"NoSbxVxd"=dword:00000000
+"SandboxACG"=dword:00000001
+"SandboxSigPolicy"=dword:00000001
+

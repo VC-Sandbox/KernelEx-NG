@@ -46,7 +46,7 @@ HDRS := $(wildcard *.h)
 # Win98 SE reference DLLs (extracted from the CD CABs) used by "make verify".
 WIN98_DLLS ?= $(HOME)/cd98
 
-all: $(B)/kexnt.dll $(B)/kexver.dll $(APISET_DLLS) $(STUB_DLLS) $(B)/kextest.exe $(B)/vertest.exe $(B)/kexcfg.exe $(B)/kexroute.exe $(B)/kexsetup.exe $(B)/kexmsi.exe $(B)/ucrtload.exe $(B)/kexdbg.exe $(B)/keximp.exe $(B)/kxlegacy.exe $(B)/kxtlsole.exe $(B)/kexdump.exe $(B)/chrvar.exe $(B)/thunktst.exe $(B)/sheet.dll $(B)/psapi.dll $(B)/userenv.dll $(B)/pidgen.dll $(B)/hal.dll $(B)/uxtheme.dll $(B)/wtsapi32.dll $(B)/msftedit.dll $(B)/kextls.dll $(B)/kexnotls.dll $(B)/sqltest.exe $(B)/kexaudio.dll $(B)/kexschan.dll $(UCRTTEST)
+all: $(B)/kexnt.dll $(B)/kexver.dll $(APISET_DLLS) $(STUB_DLLS) $(B)/kextest.exe $(B)/vertest.exe $(B)/kexcfg.exe $(B)/kexroute.exe $(B)/kexsetup.exe $(B)/kexmsi.exe $(B)/ucrtload.exe $(B)/kexdbg.exe $(B)/sbxvxd.exe $(B)/keximp.exe $(B)/kxlegacy.exe $(B)/kxtlsole.exe $(B)/kexdump.exe $(B)/thunktst.exe $(B)/sheet.dll $(B)/psapi.dll $(B)/userenv.dll $(B)/pidgen.dll $(B)/hal.dll $(B)/uxtheme.dll $(B)/wtsapi32.dll $(B)/msftedit.dll $(B)/kextls.dll $(B)/kexnotls.dll $(B)/sqltest.exe $(B)/kexaudio.dll $(B)/kexschan.dll $(UCRTTEST)
 
 $(B):
 	mkdir -p $@
@@ -141,6 +141,10 @@ $(B)/kexcfg.exe: tests/kexcfg.c | $(B)
 $(B)/kexdbg.exe: tests/kexdbg.c | $(B)
 	$(CC) $(EXE_FLAGS) -o $@ $< -lkernel32
 
+# Sandbox driver test / log dump (TOOLS\SANDBOX\SBXVXD.EXE): probes/sbxvxd.c - "SBXVXD dump <file>" writes what KXSBX logged.
+$(B)/sbxvxd.exe: ../probes/sbxvxd.c | $(B)
+	$(CC) $(EXE_FLAGS) -o $@ $< -lkernel32
+
 # Import checker: KEXIMP file.dll -> KEXIMP.LOG (which imports cannot be resolved under this KernelEx mode).
 # [TLS DLL via OLE32] (build 197): a Windows 98 program in which OLE32 loads a DLL with static TLS
 $(B)/kxtlsole.exe: tests/kxtlsole.c | $(B)
@@ -154,10 +158,6 @@ $(B)/kxlegacy.exe: tests/kxlegacy.c | $(B)
 # a module built for Windows 9x is told that VerifyVersionInfoA/W do not exist, as on Windows 98)
 $(B)/keximp.exe: tests/keximp.c | $(B)
 	$(CC) $(EXE_FLAGS) -o $@ $< -lkernel32 -Wl,--major-subsystem-version,5,--minor-subsystem-version,0
-
-# Chrome test-mode launcher (CHRVAR1..4.BAT on the CD).
-$(B)/chrvar.exe: tests/chrvar.c kexng_build.h | $(B)
-	$(CC) $(EXE_FLAGS) -mwindows -o $@ $< -lkernel32 -luser32 -lgdi32 -ladvapi32 -lwsock32
 
 # KernelEx tab (KernelEx 4.5.2's sheet.dll, ../sheet) built with MinGW; build 58 adds "Report real OS version to
 # websites" for browsers. kvec instead of std::vector, own operator new/delete (sheet/ngrt.cpp), no C++ runtime.
@@ -392,9 +392,9 @@ iso: all stubs
 	python3 -I gen_l_intl.py $(B)/iso/SYSTEM/L_INTL.NLS   # NT casing table from Unicode data (.NET 2.0-3.5 runtime)
 	cp $(APISET_DLLS) $(B)/iso/APISETS/
 	cp $(STUB_DLLS) $(SB)/stub_dlls.txt $(B)/iso/STUBS/
-	cp $(B)/kexcfg.exe $(B)/kexdbg.exe $(B)/kexdump.exe $(B)/keximp.exe $(B)/kexroute.exe $(B)/chrvar.exe $(B)/iso/TOOLS/
+	cp $(B)/kexcfg.exe $(B)/kexdbg.exe $(B)/kexdump.exe $(B)/keximp.exe $(B)/kexroute.exe $(B)/iso/TOOLS/
 	cp tests/TRACEON.REG tests/TRACEOFF.REG tests/PROFON.REG tests/PROFOFF.REG tests/BOOSTON.REG tests/BOOSTOFF.REG tests/CHRBLOFF.REG tests/GLKEEPOFF.REG tests/GLKEEPON.REG tests/GATEOFF.REG tests/GATEON.REG $(B)/iso/TOOLS/
-	for n in 1 2 3 4 5 6 7 8 9 10 11 12 13 14; do printf '@echo off\r\nC:\\KEXTEST\\TOOLS\\CHRVAR.EXE %s\r\n' $$n > $(B)/iso/TOOLS/CHRVAR$$n.BAT; done
+	mkdir -p $(B)/iso/TOOLS/SANDBOX && cp tests/sandbox/*.REG tests/sandbox/README.TXT $(B)/iso/TOOLS/SANDBOX/ && cp $(B)/sbxvxd.exe $(B)/iso/TOOLS/SANDBOX/SBXVXD.EXE   # M5 sandbox switches + driver log tool
 	printf '@echo off\r\nC:\\KEXTEST\\TOOLS\\KEXDBG.EXE -attach EXPLORER.EXE -log C:\\EXPLDBG.LOG\r\n' > $(B)/iso/TOOLS/EXPLDBG.BAT
 	cp tests/chrome159_shm.bp $(B)/iso/TOOLS/KEXDBG.BP
 	sed 's/$$/\r/' tests/MYPAL_USER.JS > $(B)/iso/TOOLS/USER.JS

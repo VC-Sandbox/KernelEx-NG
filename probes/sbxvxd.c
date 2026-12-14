@@ -23,6 +23,19 @@ static HANDLE dev(void)
     char p[MAX_PATH + 8], *s; HANDLE h;
     lstrcpyA(p, "\\\\.\\"); GetModuleFileNameA(NULL, p + 4, MAX_PATH);
     if ((s = strrchr(p, '\\'))) { lstrcpyA(s + 1, "KXSBX.VXD"); h = CreateFileA(p, 0, 0, NULL, 0, 0, NULL); if (h != INVALID_HANDLE_VALUE) return h; }
+    {   /* the installed copy (KEXSETUP: <KernelEx InstallDir>\KXSBX.VXD) - the one kexnt loads. Windows keeps the first
+         * KXSBX loaded for the whole boot, so a different copy opened first would be used by every program after it. */
+        HKEY k; DWORD t, n = MAX_PATH - 16;
+        if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\KernelEx", 0, KEY_QUERY_VALUE, &k) == ERROR_SUCCESS) {
+            lstrcpyA(p, "\\\\.\\");
+            if (RegQueryValueExA(k, "InstallDir", NULL, &t, (BYTE *)p + 4, &n) == ERROR_SUCCESS && t == REG_SZ) {
+                p[4 + (n < MAX_PATH - 16 ? n : MAX_PATH - 16)] = 0;
+                if (lstrlenA(p) > 4 && p[lstrlenA(p) - 1] != '\\') lstrcatA(p, "\\");
+                lstrcatA(p, "KXSBX.VXD"); RegCloseKey(k);
+                h = CreateFileA(p, 0, 0, NULL, 0, 0, NULL); if (h != INVALID_HANDLE_VALUE) return h;
+            } else RegCloseKey(k);
+        }
+    }
     return CreateFileA("\\\\.\\KXSBX.VXD", 0, 0, NULL, 0, 0, NULL);
 }
 static DWORD ioc(HANDLE d, DWORD code, void *in, DWORD nin, void *out, DWORD nout, DWORD *err)

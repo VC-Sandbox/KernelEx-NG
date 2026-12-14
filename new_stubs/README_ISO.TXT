@@ -49,6 +49,11 @@ Logs
   KEXCRASH_<program>.LOG (crashes, hangs, notes) and KEXTRACE_<program>.LOG (only with TOOLS\TRACEON.REG) are written next
   to the program. TRACEOFF.REG, PROFOFF.REG and BOOSTOFF.REG switch the diagnostic options off for everyday use.
 
+Experimental Chromium sandbox (off by default)
+  C:\KEXTEST\TOOLS\SANDBOX: SBXON.REG / SBXOFF.REG turn it on and off (then remove / put back --no-sandbox in the
+  browser's shortcut); AUDITON.REG, VXDOFF.REG, ACGOFF.REG, SIGOFF.REG and their ...ON/...OFF partners switch its parts;
+  DEFAULTS.REG puts everything back. README.TXT in that folder explains each switch and SBXVXD.EXE (driver log).
+
 Explorer crash diagnosis (EXPLDBG) - independent of KernelEx-NG
   Attaches a debugger to the running Explorer and writes C:\EXPLDBG.LOG with the full state of every crash.
   a) KEXDBG.EXE and EXPLDBG.BAT are in C:\KEXTEST\TOOLS (copied with the CD).
@@ -57,6 +62,10 @@ Explorer crash diagnosis (EXPLDBG) - independent of KernelEx-NG
   c) The log is appended after each crash. Run EXPLDBG.BAT again after each Windows start.
 
 Build history (most recent first)
+  Build NNN (2026-12-14): the sandbox switches are on the CD as .REG files in TOOLS\SANDBOX (C:\KEXTEST\TOOLS\SANDBOX
+    after setup), with a README.TXT and SBXVXD.EXE, which saves what the sandbox driver refused. The CHRVAR test
+    launchers (CHRVAR.EXE, CHRVAR1-14.BAT) are no longer on the CD; copies from earlier CDs in C:\KEXTEST\TOOLS can be
+    deleted.
   Build 201 (2026-12-14): experimental sandbox support for Chromium-based browsers, OFF by default. With it on,
     Chromium 159 runs without --no-sandbox: its tab processes cannot read or write your files outside the allowed
     folders, write the registry or access the disk directly, even through old DOS calls (a new driver, KXSBX.VXD,

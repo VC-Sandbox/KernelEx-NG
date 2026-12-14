@@ -467,6 +467,17 @@ fmap.cs, d3dnet.cs + d3dp.c (Direct3D 9 from .NET vs a Windows 98 program).
 Results: WPFSTEP 13/14, WPF 4/5 (window with animation/binding, XAML, layout, fonts), XPS 3/4, CORE20 25/25, WCF 6/6.
 Open: WindowsCodecs (WIC) for RenderTargetBitmap/encoders; LocalPrintServer "parameter is incorrect"; WF.
 
+## Build NNN - sandbox switches as .REG files on the CD; CHRVAR removed
+
+- tests/sandbox/ -> CD TOOLS\SANDBOX: SBXON/SBXOFF (SandboxEnforce), AUDITON/AUDITOFF (SbxVxdAudit), VXDOFF/VXDON
+  (NoSbxVxd), ACGOFF/ACGON (SandboxACG), SIGOFF/SIGON (SandboxSigPolicy), DEFAULTS, README.TXT, and SBXVXD.EXE built
+  from probes/sbxvxd.c ("SBXVXD dump <file>": the driver's state, events and last 2048 verdicts; without "dump" its
+  self-test). The values are not created by KEXSETUP (a missing value = its default), so regedit shows none of them
+  after a fresh install.
+- probes/sbxvxd.c opens the installed driver (<KernelEx InstallDir>\KXSBX.VXD) when none lies next to it, before
+  \\.\KXSBX.VXD: Windows keeps the first KXSBX loaded for the whole boot, so the tool must not load another copy.
+- tests/chrvar.c and the CHRVAR1-14.BAT launchers removed from the build and the CD (no longer used).
+
 ## Build 201 - experimental Chromium sandbox support (M5), off by default
 
 Merges branch chrome (M5 S1-S7, see "Chromium sandbox work" below) into main. With HKLM\Software\KernelEx\KexNG
