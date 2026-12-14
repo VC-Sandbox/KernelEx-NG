@@ -19,9 +19,10 @@ Test results (Windows 98 SE, crash reproducer, 60 runs per arm unless noted):
 | unpatched | 20/60 |
 | cpuid at all thunk switches | 59/60 (and 8/8 in an earlier round) |
 | installed with ZEN2FIX format 1 (thunk switches only) | 58/60 |
+| installed with ZEN2FIX format 2 (all 16 switches), 180 runs; unpatched in the same round 17/60 | 180/180 |
 
 The few remaining crashes of format 1 were in a 16→32 callback helper that has its own stack switches, which format 1
-did not cover. Format 2 covers every 16↔32 stack switch in KERNEL32 (a long test of format 2 is in progress).
+did not cover. Format 2 covers every 16↔32 stack switch in KERNEL32.
 
 ## What the patch does
 
