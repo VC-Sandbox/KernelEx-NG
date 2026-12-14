@@ -226,8 +226,10 @@ void kex_laa_process_ended(HANDLE ph, DWORD pid)
 static void note_refused(DWORD n, DWORD why, DWORD fr)
 {
     InterlockedIncrement(&g_n_refused);
-    {   static LONG k; if (InterlockedIncrement(&k) <= 20)
-            kex_crashnote("LAA: 2 GB full, block NOT placed above 2 GB (size, reason 1 too big / 2 shared arena would drop below 128 MB / 3 table full / 4 Windows refused, shared free KB, lent so far KB)",
+    {   /* a budget per reason: Chrome's repeated 1 GB / 772 MB tries ("too big") used up a shared budget of 20 and hid
+         * the refusal of the 9.5 MB block that ended a Discord tab (user's VM, build 190) */
+        static LONG k[8]; if (why < 8 && InterlockedIncrement(&k[why]) <= (why == 1 ? 20 : 100))
+            kex_crashnote("LAA: 2 GB full, block NOT placed above 2 GB (size, reason 1 too big / 2 shared arena would drop below 128 MB / 3 table full / 4 Windows refused / 5 at an address: 2 GB not tight / 6 at an address: not free / 7 at an address: Windows refused, shared free KB, lent so far KB)",
                           n, why, fr >> 10, (DWORD)g_kb_lent); }
 }
 static LPVOID lent_note(LPVOID r, DWORD n, DWORD fr, DWORD how)
@@ -290,15 +292,15 @@ LPVOID kex_laa_lend_at(LPVOID a, SIZE_T n, DWORD type, DWORD prot)
             if (q.State == MEM_FREE && q.RegionSize > mx) mx = (DWORD)q.RegionSize;
             at = (DWORD)(ULONG_PTR)q.BaseAddress + (DWORD)q.RegionSize;
         }
-        if (mx >= (64u << 20)) return NULL;
+        if (mx >= (64u << 20)) { note_refused(sz, 5, mx); return NULL; }
     }
-    if (!VirtualQuery(a, &m, sizeof(m)) || m.State != MEM_FREE || (DWORD)(ULONG_PTR)m.BaseAddress + (DWORD)m.RegionSize - x < sz) return NULL;
+    if (!VirtualQuery(a, &m, sizeof(m)) || m.State != MEM_FREE || (DWORD)(ULONG_PTR)m.BaseAddress + (DWORD)m.RegionSize - x < sz) { note_refused(sz, 6, 0); return NULL; }
     tlock();
     fr = shared_free();
     if (fr < sz || fr - sz < LAA_KEEP || g_t->count >= LAA_MAX - 1) { tunlock(); note_refused(sz, fr < sz || fr - sz < LAA_KEEP ? 2 : 3, fr); return NULL; }
     r = VirtualAlloc(a, sz, (type & (MEM_RESERVE | MEM_COMMIT)) | VA_SHARED_K, prot);
-    if (!r || r != a) { if (r) VirtualFree(r, 0, MEM_RELEASE); tunlock(); return NULL; }
-    if (t_add_locked(x, sz) < 0) { VirtualFree(r, 0, MEM_RELEASE); tunlock(); return NULL; }
+    if (!r || r != a) { if (r) VirtualFree(r, 0, MEM_RELEASE); tunlock(); note_refused(sz, 7, fr); return NULL; }
+    if (t_add_locked(x, sz) < 0) { VirtualFree(r, 0, MEM_RELEASE); tunlock(); note_refused(sz, 3, fr); return NULL; }
     own_add(x, sz);
     tunlock();
     return lent_note(r, sz, fr, 1);

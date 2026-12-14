@@ -257,7 +257,7 @@ LPVOID KEXAPI kex_VirtualAlloc(LPVOID a, SIZE_T n, DWORD type, DWORD prot)
         }
         kex_trace("  refused: shared/system arena", 0, 0, 0, 0);
         {   static LONG nr; void kex_crashnote(const char *what, DWORD a, DWORD b, DWORD c, DWORD d);
-            if (InterlockedIncrement(&nr) <= 10) kex_crashnote("VirtualAlloc refused in the shared arena (address, size, type, in own view)",
+            if (InterlockedIncrement(&nr) <= 40) kex_crashnote("VirtualAlloc refused in the shared arena (address, size, type, in own view)",
                                                               (DWORD)(ULONG_PTR)a, (DWORD)n, type, kex_shm_in_view(a, n)); }
         SetLastError(ERROR_INVALID_ADDRESS); return NULL;
     }
@@ -309,7 +309,8 @@ LPVOID KEXAPI kex_VirtualAlloc(LPVOID a, SIZE_T n, DWORD type, DWORD prot)
         }
         {   /* build 60: "Array buffer allocation failed" in Chrome - address space or memory? the crash log says */
             static LONG nf; void kex_crashnote(const char *what, DWORD a, DWORD b, DWORD c, DWORD d);
-            if (kex_peb_active() && InterlockedIncrement(&nf) <= 30) {
+            static LONG nf2;   /* a separate budget for blocks under 32 MB (the 1 GB tries used up the first one) */
+            if (kex_peb_active() && (n >= (32u << 20) ? InterlockedIncrement(&nf) <= 30 : InterlockedIncrement(&nf2) <= 60)) {
                 DWORD free_total = 0, free_max = 0, at = 0x10000; MEMORY_BASIC_INFORMATION m;
                 while (at < SHARED_ARENA && VirtualQuery((LPCVOID)(ULONG_PTR)at, &m, sizeof(m)) >= sizeof(m) && m.RegionSize) {
                     if (m.State == MEM_FREE) { free_total += (DWORD)m.RegionSize; if (m.RegionSize > free_max) free_max = (DWORD)m.RegionSize; }
