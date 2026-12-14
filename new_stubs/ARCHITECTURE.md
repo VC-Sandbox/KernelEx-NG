@@ -480,6 +480,26 @@ Open: WindowsCodecs (WIC) for RenderTargetBitmap/encoders; LocalPrintServer "par
 - A 1080p WebRTC stream received in one tab (QEMU test VM, 20 min, ~3000 frames decoded) did not fill the tab's 2 GB:
   the trigger needs Discord's page itself.
 
+## Build 196 - kexaudio out of WINMM's shared lock during playback (VLC crashes); KernelEx tab browser check
+
+User report (own machine, build 190): VLC crashed three times while playing - "invalid page fault in KERNEL32 at
+bff7b9a6" = EnterCriticalSection raising for an invalid lock (ESI bfdfa13c = WINMM+a13c), twice WINMM+4a96 reading
+47d / 588 (a broken list entry inside that lock); always kexaudio's engine thread in waveOutPrepareHeader
+(WINMM+4c3b -> +4a76 / +4a96, through kexnt's guard). Every crash session had two VLCs running. Reproduced in the 98e
+VM: two VLCs playing the user's MP4 -> the first crashed after ~18 min with the same registers; the second (device
+busy) re-ran IAudioClient::Initialize ~65 times a second (KEXCRASH counts: ~4000 waveOutOpen per 30 s, two failing
+opens per attempt). WINMM.DLL's waveOutOpen/Close/PrepareHeader/UnprepareHeader share the lock WINMM+a13c (with +a120,
++a188) in memory shared by all processes; waveOutWrite / waveInAddBuffer do not take it (WINMM+5d2e: copies the
+caller's dwBufferLength into its shadow header on every write). Not reproduced with single-process probes (tight
+prepare loops with 1000 WINMM-loading processes, with ReinitializeCriticalSection on the lock, with another process
+opening in a loop) - the exact interleaving inside WINMM is not known. kexaudio now (a) prepares each waveOut / waveIn
+header once at full block size when the device opens and reuses it (length per write), unprepares at close only;
+(b) after a waveOutOpen fails with MMSYSERR_ALLOCATED, answers AUDCLNT_E_DEVICE_IN_USE for one second without
+calling WINMM. Result: two VLCs 40 min, both playing (waveOutWrite ~250 per 30 s each), no crash; with the card held
+by another process VLC's retries reach WINMM once a second ("device in use" in KEXAUDIO.LOG).
+sheet.dll is_browser: a subfolder counts only when its name is a version number (Chrome: chrome.exe +
+150.0.7871.255\chrome.dll); before, any folder with chrome.dll made every program beside it a "browser".
+
 ## Build 195 - WM_MEASUREITEM item data of HASSTRINGS owner-draw lists (Outlook error display)
 
 Outlook 2007's Send/Receive Progress dialog lists errors in an owner-draw variable list box with LBS_HASSTRINGS

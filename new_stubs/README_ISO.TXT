@@ -57,6 +57,13 @@ Explorer crash diagnosis (EXPLDBG) - independent of KernelEx-NG
   c) The log is appended after each crash. Run EXPLDBG.BAT again after each Windows start.
 
 Build history (most recent first)
+  Build 196 (2026-12-14): VLC (and other programs that play sound through KernelEx-NG's audio) no longer crash
+    when two of them play at the same time. Windows 98's sound library keeps one lock and its lists in memory that all
+    programs share; KernelEx-NG's audio went through it many times a second (two VLCs: one player preparing every
+    sound block, the other retrying to open the busy sound card over 100 times a second), and after minutes the
+    player crashed in KERNEL32. Sound blocks are now prepared once, and a busy sound card is asked again only once a
+    second. KernelEx tab: "Report real OS version to websites" shows only for browsers again (it showed for any
+    program next to a folder with a Chromium copy, e.g. on the Desktop).
   Build 195 (2026-12-14): Office 2007 Outlook no longer crashes when it shows a mail-server error; the
     Send/Receive window lists the error text. Cause: in an owner-drawn list that keeps its own strings, Windows 98
     hands the program a 16-bit address of its copy of an item's text when the item is measured, where Windows NT
