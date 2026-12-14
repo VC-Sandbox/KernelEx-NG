@@ -57,6 +57,14 @@ Explorer crash diagnosis (EXPLDBG) - independent of KernelEx-NG
   c) The log is appended after each crash. Run EXPLDBG.BAT again after each Windows start.
 
 Build history (most recent first)
+  Build 199 (2026-12-14): experimental sandbox support for Chromium-based browsers, OFF by default. With it on,
+    Chromium 159 runs without --no-sandbox: its tab processes cannot read or write your files outside the allowed
+    folders, write the registry or access the disk directly, even through old DOS calls (a new driver, KXSBX.VXD,
+    checks those). To turn it on: HKEY_LOCAL_MACHINE\Software\KernelEx\KexNG, DWORD "SandboxEnforce" = 1, remove
+    --no-sandbox from the browser's shortcut, restart the browser. If tabs crash: DWORD "SbxVxdAudit" = 1 (the driver
+    only logs); if Windows freezes: DWORD "NoSbxVxd" = 1 (no driver). It raises the bar against ordinary exploits
+    but is not a real security boundary: Windows 98 shares memory between all programs and lets any program run
+    16-bit code and talk to hardware ports. With it off nothing changes.
   Build 198 (2026-12-14): Geometry Dash shows its menu background and animations, plays music and sound, and opens
     levels. Windows 98 reports a screen refresh rate of 0 (and an empty "current display mode"); the game timed each
     frame as 1 divided by the refresh rate, so its clock never moved. KernelEx-NG now reports the current mode and the

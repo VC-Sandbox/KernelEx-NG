@@ -480,6 +480,25 @@ Open: WindowsCodecs (WIC) for RenderTargetBitmap/encoders; LocalPrintServer "par
 - A 1080p WebRTC stream received in one tab (QEMU test VM, 20 min, ~3000 frames decoded) did not fill the tab's 2 GB:
   the trigger needs Discord's page itself.
 
+## Build 199 - experimental Chromium sandbox support (M5), off by default
+
+Merges branch chrome (M5 S1-S7, see "Chromium sandbox work" below) into main. With HKLM\Software\KernelEx\KexNG
+SandboxEnforce=1 Chromium 159 runs WITHOUT --no-sandbox: restricted tokens and access checks, window stations and
+desktops, job limits, the three mitigations Chromium asks for, NT-call routing to the broker, and KXSBX.VXD (ring 0:
+files, registry writes, DOS disk access, DPMI from 32-bit code) - installed by KEXSETUP, used only for processes that
+Chromium has locked down. Switches: NoSbxVxd=1 (no ring-0 part), SbxVxdAudit=1 (ring 0 logs, refuses nothing). It is
+enforcement, NOT an isolation boundary (S4 no-go: shared arena, 16-bit code, ports, no NX). With SandboxEnforce=0
+(default) behaviour is that of build 196.
+- Found while testing this build: KXSBX kept ONE global set of allowed paths, defined by the first registration made
+  while none was active. Each program registers its own folder and log path, so a process registering while another
+  program's registration was still active got that program's paths (measured after kextest + the probes: 14 Chromium
+  processes registered, every write of KEXCRASH_chrome.LOG refused, 965 times; a leftover chrome.exe held a
+  registration). Two different sandboxed browsers at once would hit the same. Now each registration points to its own
+  path set (identical sets shared, NSET 8 at once, none free -> REGISTER fails with 8). probes/sbxvxd.c: two children
+  registered at once with different write paths, each may write only its own.
+- token_ext.c notes (no behaviour change) when a sandboxed child's token cannot be recorded or CreateProcessAsUser's
+  token is not in the table, with the table's usage.
+
 ## Build 198 - EnumDisplaySettings: current mode and refresh rate (Geometry Dash)
 
 User report (own VMware VM, SoftGPU): Geometry Dash 2.1 showed no menu background or animations, no music or sound,
@@ -659,7 +678,7 @@ Open: Outlook's startup wizard cannot create its data file ("This information se
 OneNote says it cannot find the documents folder or it is read-only; InfoPath needs Internet Explorer 6 or 7; Groove
 shows no window. Explorer crashed once (EIP 0) while a hung 9x-mode Word closed - not seen with the rules.
 
-## Chromium sandbox work (M5, branch chrome, not yet in a build) - real tokens and access checks (S1)
+## Chromium sandbox work (M5, in build 199, off by default) - real tokens and access checks (S1)
 
 Off by default: HKLM\Software\KernelEx\KexNG SandboxEnforce=1 turns it on. With it off nothing below runs.
 - Baseline (probes/sbxprobe.c, 24 escape attempts, each in its own child): on build 188 a child set up like a Chromium
