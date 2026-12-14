@@ -57,6 +57,10 @@ Explorer crash diagnosis (EXPLDBG) - independent of KernelEx-NG
   c) The log is appended after each crash. Run EXPLDBG.BAT again after each Windows start.
 
 Build history (most recent first)
+  Build 198 (2026-12-14): Geometry Dash shows its menu background and animations, plays music and sound, and opens
+    levels. Windows 98 reports a screen refresh rate of 0 (and an empty "current display mode"); the game timed each
+    frame as 1 divided by the refresh rate, so its clock never moved. KernelEx-NG now reports the current mode and the
+    screen's refresh rate (60 Hz when the display driver gives none), as Windows 2000 and later do.
   Build 196 (2026-12-14): VLC (and other programs that play sound through KernelEx-NG's audio) no longer crash
     when two of them play at the same time. Windows 98's sound library keeps one lock and its lists in memory that all
     programs share; KernelEx-NG's audio went through it many times a second (two VLCs: one player preparing every
