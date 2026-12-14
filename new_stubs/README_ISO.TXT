@@ -62,10 +62,12 @@ Explorer crash diagnosis (EXPLDBG) - independent of KernelEx-NG
   c) The log is appended after each crash. Run EXPLDBG.BAT again after each Windows start.
 
 Build history (most recent first)
-  Build NNN (2026-12-14): a program process (seen with Chromium's sandboxed tab and GPU processes) could stay
+  Build 205 (2026-12-14): a program process (seen with Chromium's sandboxed tab and GPU processes) could stay
     behind after it ended, unkillable, until Windows restarted: Windows 98 does not end a thread that is being
     created at the moment its process is ended. KernelEx-NG now finishes creating the thread before the process
     is ended, and refuses new threads once it is ending, as Windows NT does.
+  Build 204 (2026-12-14): Groove (Office 2007) shows its pictures again instead of "Invalid or unsupported image
+    format.". KernelEx-NG's GDI+ can now read JPEG pictures on Windows 98, using Windows' own JPEG decoder.
   Build 203 (2026-12-14): with the experimental sandbox switched on (SBXON.REG), Chromium no longer fails to start
     on profiles where Chromium locks its own main process against generated code (feature BrowserDynamicCodeDisabled,
     switched on by Chromium's field trials): the "no dynamic code" policy with per-thread exceptions is now supported

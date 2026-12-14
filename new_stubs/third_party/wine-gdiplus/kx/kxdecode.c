@@ -6,6 +6,7 @@
 #include <windows.h>
 #include <objidl.h>
 #include "gdiplus.h"
+#include <olectl.h>
 #define IMG_MAGIC 0x4B58494DUL   /* "MIXK" */
 typedef struct { DWORD magic; UINT w, h; DWORD *px; } KIMG;   /* px: w*h premultiplied BGRA, top row first */
 
@@ -217,21 +218,54 @@ static KIMG *gdi_decode(const BYTE *d, SIZE_T n)
     DeleteObject(hb);
     return img;
 }
-static KIMG *decode_any(const BYTE *d, SIZE_T n) { KIMG *i = png_decode(d, n); return i ? i : gdi_decode(d, n); }
+/* Build 204: JPEG through Windows' own decoder. Without WIC, Wine's GDI+ cannot read JPEG; Groove (Office 2007) drew
+ * "Invalid or unsupported image format." for every JPEG of its dialogs (GDIPDBG: all failing streams start FF D8 FF).
+ * OleLoadPicture (OLEAUT32, Windows 98 with Internet Explorer) decodes JPEG into a bitmap; GetDIBits copies it out as
+ * 32-bit BGRA, opaque. */
+static KIMG *ole_decode(const BYTE *d, SIZE_T n)
+{
+    HGLOBAL hg; void *p; IStream *st = NULL; IPicture *pic = NULL; KIMG *img = NULL; OLE_HANDLE h = 0; SHORT type = 0;
+    BITMAP bm; BITMAPINFOHEADER bi; HDC dc; UINT i;
+    if (n < 4 || d[0] != 0xFF || d[1] != 0xD8 || d[2] != 0xFF) return NULL;
+    if (!(hg = GlobalAlloc(GMEM_MOVEABLE, n))) return NULL;
+    if (!(p = GlobalLock(hg))) { GlobalFree(hg); return NULL; }
+    cpy(p, d, n); GlobalUnlock(hg);
+    if (FAILED(CreateStreamOnHGlobal(hg, TRUE, &st))) { GlobalFree(hg); return NULL; }
+    if (SUCCEEDED(OleLoadPicture(st, (LONG)n, FALSE, &IID_IPicture, (void **)&pic)) && pic
+        && SUCCEEDED(IPicture_get_Type(pic, &type)) && type == PICTYPE_BITMAP
+        && SUCCEEDED(IPicture_get_Handle(pic, &h)) && h
+        && GetObjectA((HBITMAP)(ULONG_PTR)h, sizeof(bm), &bm) && bm.bmWidth > 0 && bm.bmHeight > 0 && bm.bmWidth < 32768 && bm.bmHeight < 32768
+        && (img = (KIMG *)zalloc(sizeof(KIMG))) != NULL
+        && (img->px = (DWORD *)zalloc((SIZE_T)bm.bmWidth * bm.bmHeight * 4)) != NULL) {
+        img->w = (UINT)bm.bmWidth; img->h = (UINT)bm.bmHeight;
+        memset(&bi, 0, sizeof(bi)); bi.biSize = sizeof(bi); bi.biWidth = bm.bmWidth; bi.biHeight = -bm.bmHeight;
+        bi.biPlanes = 1; bi.biBitCount = 32; bi.biCompression = BI_RGB;
+        dc = GetDC(NULL);
+        if (!dc || GetDIBits(dc, (HBITMAP)(ULONG_PTR)h, 0, (UINT)bm.bmHeight, img->px, (BITMAPINFO *)&bi, DIB_RGB_COLORS) != bm.bmHeight) {
+            zfree(img->px); zfree(img); img = NULL;
+        } else for (i = 0; i < img->w * img->h; i++) img->px[i] |= 0xFF000000;
+        if (dc) ReleaseDC(NULL, dc);
+    } else if (img) { zfree(img); img = NULL; }
+    if (pic) IPicture_Release(pic);
+    IStream_Release(st);
+    return img;
+}
+static KIMG *decode_any(const BYTE *d, SIZE_T n) { KIMG *i = png_decode(d, n); if (!i) i = gdi_decode(d, n); return i ? i : ole_decode(d, n); }
 
-/* the whole stream -> PNG/BMP decoder -> a 32bppPARGB GpBitmap; format = ImageFormatPNG / ImageFormatBMP */
+/* the whole stream -> PNG/BMP/JPEG decoder -> a 32bppPARGB GpBitmap; format = ImageFormatPNG / ImageFormatBMP */
 GpStatus kx_decode_fallback(IStream *st, GpImage **image, GUID *format)
 {
     STATSTG ss; LARGE_INTEGER z; ULONG got; BYTE *buf; KIMG *img; GpBitmap *bmp = NULL; BitmapData bd; GpRect r; UINT y;
     static const GUID png = {0xb96b3caf,0x0728,0x11d3,{0x9d,0x7b,0x00,0x00,0xf8,0x1e,0xf3,0x2e}};
     static const GUID bmpf = {0xb96b3cab,0x0728,0x11d3,{0x9d,0x7b,0x00,0x00,0xf8,0x1e,0xf3,0x2e}};
+    static const GUID jpg = {0xb96b3cae,0x0728,0x11d3,{0x9d,0x7b,0x00,0x00,0xf8,0x1e,0xf3,0x2e}};
     if (FAILED(IStream_Stat(st, &ss, STATFLAG_NONAME)) || !ss.cbSize.LowPart || ss.cbSize.HighPart) return UnknownImageFormat;
     z.QuadPart = 0;
     if (FAILED(IStream_Seek(st, z, STREAM_SEEK_SET, NULL))) return UnknownImageFormat;
     if (!(buf = (BYTE *)zalloc(ss.cbSize.LowPart))) return OutOfMemory;
     if (FAILED(IStream_Read(st, buf, ss.cbSize.LowPart, &got)) || got != ss.cbSize.LowPart) { zfree(buf); return UnknownImageFormat; }
     img = decode_any(buf, got);
-    if (img && format) *format = (got > 1 && buf[0] == 'B' && buf[1] == 'M') ? bmpf : png;
+    if (img && format) *format = (got > 1 && buf[0] == 'B' && buf[1] == 'M') ? bmpf : (got > 1 && buf[0] == 0xFF && buf[1] == 0xD8) ? jpg : png;
     zfree(buf);
     if (!img) return UnknownImageFormat;
     if (GdipCreateBitmapFromScan0((INT)img->w, (INT)img->h, 0, PixelFormat32bppPARGB, NULL, &bmp) != Ok) { zfree(img->px); zfree(img); return OutOfMemory; }
