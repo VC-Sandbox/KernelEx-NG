@@ -57,6 +57,10 @@ Explorer crash diagnosis (EXPLDBG) - independent of KernelEx-NG
   c) The log is appended after each crash. Run EXPLDBG.BAT again after each Windows start.
 
 Build history (most recent first)
+  Build 193 (2026-12-14): Office 2007 Groove: an account can be created and logged into, and Groove exits normally
+    (it crashed on every exit). The cause was in KernelEx 4.5.2's extra TLS slots (used once a program has taken
+    Windows 98's own 80): freeing such a slot always failed; KernelEx-NG now hands out the slot numbers KernelEx's own
+    functions expect. New workspaces need an activated Office (reduced functionality mode), as on Windows XP.
   Build 192 (2026-12-14): diagnostic build for Chromium tabs that run out of memory (a Discord tab receiving a
     screen share in a voice call). Nothing behaves differently; KernelEx-NG's crash log (KEXCRASH_chrome.LOG next to
     chrome.exe) now records every reason a memory block above 2 GB could not be given to the tab, instead of only

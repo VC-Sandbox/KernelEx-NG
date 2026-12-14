@@ -480,6 +480,19 @@ Open: WindowsCodecs (WIC) for RenderTargetBitmap/encoders; LocalPrintServer "par
 - A 1080p WebRTC stream received in one tab (QEMU test VM, 20 min, ~3000 frames decoded) did not fill the tab's 2 GB:
   the trigger needs Discord's page itself.
 
+## Build 193 - KernelEx extended TLS index (Groove exit crash)
+
+KernelEx 4.5.2 TlsAlloc_new (apilibs/kexbasen/kernel32/TlsExt.c): the native scan's inner loop condition is
+`j < 32, index < TLS_SIZE-1` (comma: only the index test counts), so with natives full it leaves word 2 at index 79
+and the outer `index += 32` makes the extended scan start at 111: bit b is returned as 111 + b. TlsFree_new,
+TlsGetValue_new and TlsSetValue_new use index - 79 = b. Every free failed with 87 (measured in Groove: all of
+0x7f..0x8b, also 0x88 freed right after its alloc). Groove's CRYPTOPP.DLL throws ThreadLocalStorage::Err from
+DLL_PROCESS_DETACH -> unhandled at KERNEL32+2dfff on every exit. veh_ext.c kex_TlsAlloc (programs kexnt serves; prev
+= KEXBASEN TlsAlloc_new) now returns r - 32 for 111 <= r < 1135, i.e. 79 + b, consistent with KernelEx's own
+TlsFree/TlsGetValue/TlsSetValue. Modules that call KernelEx's TlsAlloc directly still get 111 + b (unchanged).
+Groove: account created (test values), login, Launchbar, File > Exit -> ExitProcess 0. kextest checks TlsFree of
+kexnt's TLS slots (kextest itself only gets native ones).
+
 ## Build 191 - Office 2007 Groove: MSFTEDIT.DLL stand-in, low-level hooks
 
 - Groove (GROOVE.EXE): GrooveTextTools LoadLibraryW("MSFTEDIT.DLL") for CreateTextServices (Rich Edit 4.1, an XP SP1+
