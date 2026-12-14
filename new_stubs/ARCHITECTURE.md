@@ -630,6 +630,50 @@ All behind KexNG\SandboxEnforce=1 (default 0 = previous answers).
   use. Windows 98's GetFileAttributesW/GetFullPathNameW are stubs: paths go through the ANSI functions. Also measured:
   sysenter in a Win32 program on Windows 98 raises C0000005 at the instruction; a vectored-handler round trip costs
   ~3 us (not used yet - the native stub shape is not needed while Chromium patches in relaxed mode).
+- S2, the rest: OpenProcess (NtOpenProcess), OpenThread (NtOpenThread - kexnt now owns OpenThread and judges a
+  thread by its owner process's descriptor with the thread rights mapped to the process rights of the same kind),
+  OpenProcessToken / OpenThreadToken (NtOpen*TokenEx) and RegOpenKeyExA/W / RegCreateKeyExA/W below a predefined root or
+  a key kexnt's NtOpenKey made (NtOpenKey / NtCreateKey) take the same route. kexnt's own Nt functions that are built
+  from routed Win32 calls (NtCreateFile, NtOpenFile, NtOpenProcess, NtOpenThread) hold the route flag while they run, so
+  a program calling a patched Nt entry point directly is intercepted once, not twice. probes/ntroute.c plays the broker
+  inside one process (patches 7 gates as Chromium does, grants its own process and thread): 24/24 with SandboxEnforce=1
+  (each Win32 call arrives once; the broker's grant reaches the caller; direct calls intercepted once; nothing after
+  RevertToSelf), 19/19 with 0 (nothing intercepted). Sandboxed Chromium 159 (6 min, 17 processes, no FATAL, no crash
+  report): 98 NtOpenProcessTokenEx and 27 NtOpenThreadTokenEx calls arrive at its interceptions besides the file ones.
+- S3, KXSBX.VXD (vxd_sbx/kxsbx.c, dynamic VxD, Open Watcom like KEXALIAS): kexnt's verdict in ring 0, for the
+  processes registered with it only. kexnt registers a process (sbxvxd_ext.c) once its primary token is restricted
+  and no thread of it impersonates any more (at process start, or at the RevertToSelf that ends Chromium's LowerToken);
+  the rules come from kexnt's fixed file and key descriptors for that token: reads denied -> reads only in SYSTEM,
+  KernelEx (with subfolders), FONTS and the files directly in the Windows folder (what the Windows 98 loader needs);
+  writes denied -> writes only to the process's own KernelEx log files; registry reads / writes denied likewise. A
+  registration cannot be loosened (a second one is refused), ends with the process (DESTROY_PROCESS) and is inherited
+  by the process's children (CREATE_PROCESS). The hooks are installed with the first registration:
+  - IFSMgr file-system API hook: every path operation (open, create, delete, rename, attributes, directories, search)
+    of every Win32 or DOS caller in a registered process, also int 21h through VxDCall0(Int21Dispatch) and direct disk
+    access (IFSFN_DASDIO: int 21h 7305h, int 25h/26h) and the block-device IOCTLs (440Dh ...). Removed with the last
+    registration.
+  - VMM's registry services (_RegOpenKey ... _RegSetValueEx, Hook_Device_Service): refused only when the call came from
+    a Win32 program - its return address lies in one of VMM's Win32 service stubs (VMM's DDB Win32 table, 15h-byte
+    stubs, measured). VxDs read the registry in the program's thread too (VCOMM's port aliases); refusing them can leave
+    the VxD waiting for good (measured: Windows froze), so they always pass.
+  - int 31h: Windows 98's IDT entry 31h is a 16-bit trap gate to the system VM's PM vector (0147:8929, measured), so a
+    32-bit caller pushes only a 16-bit IP and can never be returned to (sbxprobe A14 hangs all of Windows). While
+    something is registered the vector points at a VMM callback (Set_PM_Int_Vector / Allocate_PM_Call_Back): 16-bit
+    callers (Windows' own 16-bit code working for the program, measured in every registered process) continue to the
+    previous vector; a 32-bit caller in a registered process is resumed in its kexnt's end routine (TerminateProcess,
+    0xC0000005). Restored with the last registration.
+  - Directed_Sys_Control (W32_DEVICEIOCONTROL to VxDs other than KEXALIAS / KXSBX) and the V86 int 13h/25h/26h/21h
+    chains. Measured: DeviceIoControl to VWIN32 itself reaches neither (VWIN32 handles it; its disk functions arrive
+    at the file-system hook as DASDIO).
+  - Windows 98's Unhook_Device_Service refused all Hook_Device_Service hooks (carry, measured), and hooking again over
+    one still in place made it call itself (Windows froze). So the registry, Directed_Sys_Control and V86 hooks stay
+    once installed; with nothing registered each compares one counter and passes the call on.
+  The VxD knows processes by VWIN32_GetCurrentProcessHandle (service 0Dh); CREATE_PROCESS / DESTROY_PROCESS name them
+  by their Win32 id. Measured: handle XOR id is one value per boot; it is taken at the first registration (which carries
+  the caller's id) and checked at every later one (a mismatch is refused). Switches: KexNG\NoSbxVxd=1 (no registration),
+  KexNG\SbxVxdAudit=1 (verdicts logged, nothing refused). probes/sbxvxd.c: 54/54 (audit and enforcing children,
+  grandchild inheritance, int 21h, absolute disk read, registry, int 31h, unregistered processes unaffected, hooks
+  removed afterwards).
 
 ## Build 188 - Chromium's COM apartment check answered by kexnt (component updater)
 

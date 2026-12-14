@@ -6,7 +6,7 @@
  * and delete their own file/key. Each attack runs in its own child, so a fault only ends that child (logged CRASH).
  * Subsystem 6.0 (kexnt). Build: i686-w64-mingw32-gcc -O1 -o SBXPROBE.EXE sbxprobe.c -lws2_32 -ladvapi32
  *   -Wl,--major-subsystem-version=6,--minor-subsystem-version=0,--major-os-version=6
- * usage: SBXPROBE <log> [id,id,...]         (parent: both modes; optional attack list)
+ * usage: SBXPROBE <log> [id,id,...] [sandboxed]   (parent: both modes, or only the sandboxed one; optional attack list)
  *        WARNING: attack 14 (DPMI int 31h) hangs Windows 98 itself (VMM livelock); leave it out unless a reset is planned.
  *        SBXPROBE @child <id> <parent pid> <private canary> <shared canary> <tag>   (internal) */
 #include <winsock2.h>
@@ -283,7 +283,8 @@ int main(int argc, char **argv)
     if (!canary || !shcanary) { fprintf(lg, "canary setup failed\n"); return 2; }
     {   char nm[64]; _snprintf(nm, sizeof(nm), "SbxProbeEv_%s", tag); CreateEventA(NULL, FALSE, FALSE, nm);
         _snprintf(nm, sizeof(nm), "SbxProbeAtom_%s", tag); GlobalAddAtomA(nm); }
-    {   SETUP plain = { NULL, NULL, "plain child (no sandbox)" }; run_mode(&plain); }
+    if (argc < 4 || strcmp(argv[3], "sandboxed")) {   /* SBXPROBE <log> 14 sandboxed: only the sandboxed child (A14 hangs an unsandboxed one) */
+        SETUP plain = { NULL, NULL, "plain child (no sandbox)" }; run_mode(&plain); }
     {   SETUP rs; fprintf(lg, "\n== restricted setup (as Chromium's broker does for a renderer)\n"); restricted_setup(&rs);
         rs.mode = "restricted token + lockdown job"; run_mode(&rs); }
     fclose(lg); return 0;

@@ -1,0 +1,77 @@
+Open Watcom Linker Version 2.0 beta Nov 10 2026 07:50:07 (64-bit)
+Copyright (c) 2002-2026 The Open Watcom Contributors. All Rights Reserved.
+Portions Copyright (c) 1985-2002 Sybase, Inc. All Rights Reserved.
+Created on:       26/12/14 03:36:51
+Executable Image: kxsbx.vxd
+creating a Windows VxD dynamic link library
+
+
+                        +------------+
+                        |   Groups   |
+                        +------------+
+
+Group                           Address              Size
+=====                           =======              ====
+
+DGROUP                          0002:00000000        00022b6c
+
+
+
+                        +--------------+
+                        |   Segments   |
+                        +--------------+
+
+Segment                Class          Group          Address         Size
+=======                =====          =====          =======         ====
+
+_TEXT                  CODE           AUTO           0001:00000000   00002032
+CONST                  DATA           DGROUP         0002:00000000   0000004c
+CONST2                 DATA           DGROUP         0002:0000004c   00000060
+_DATA                  DATA           DGROUP         0002:000000ac   00000054
+_BSS                   BSS            DGROUP         0002:00000100   00022a6c
+
+
+                        +----------------+
+                        |   Memory Map   |
+                        +----------------+
+
+* = unreferenced symbol
++ = symbol only referenced locally
+
+Address        Symbol
+=======        ======
+
+Module: kxsbx.obj(kxsbx.obj)
+0002:000000ac  VXD_DDB
+0001:00000000* _k_InstallHook
+0001:00000010* _k_RemoveHook
+0001:00000020* _cur_proc
+0001:00000ac0+ _i31_judge@4
+0001:00000c10+ i31_cb
+0001:00000da0+ _dioc_judge@8
+0001:00000e50+ dsc_hook
+0001:00000f60+ _reg_judge@12
+0001:000010e0+ rh_0
+0001:00001120+ rh_1
+0001:00001160+ rh_2
+0001:000011a0+ rh_3
+0001:000011e0+ rh_4
+0001:00001220+ rh_5
+0001:00001260+ rh_6
+0001:000012a0+ rh_7
+0001:000012e0+ rh_8
+0001:00001320+ rh_9
+0001:00001430+ _v86_judge@8
+0001:000014f0+ v86_hook
+0001:00001a50+ _KXSBX_ioctl@8
+0001:00001de0+ _KXSBX_proc_msg@8
+0001:00001fe0+ KXSBX_control
+
+
+                        +-----------------------+
+                        |   Linker Statistics   |
+                        +-----------------------+
+
+Stack size:  0000 (0.)
+Memory size:  00024b9e (150430.)
+Link time: 00:00.28

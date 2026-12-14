@@ -1068,3 +1068,6 @@ void kex_filefail(const char *api, const char *path, DWORD err, DWORD a, DWORD b
     put("\r\n"); flush();
     InterlockedExchange((LONG *)&g_lock, 0);
 }
+
+/* M5 S3 (sbxvxd_ext.c): this process's log files, 0 KEXCRASH, 1 KEXTRACE (empty before the crash log started) */
+const char *kex_crashlog_path(int which) { return which ? g_trace_path : g_path; }
