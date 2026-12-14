@@ -320,6 +320,18 @@ STDMETHODIMP KexShlExt::ReplacePage(UINT, LPFNADDPROPSHEETPAGE, LPARAM)
 
 /* KernelEx-NG: a browser = Chromium (chrome.dll next to the program or one folder below) or Gecko (xul.dll) */
 static bool file_exists(const char* p) { return GetFileAttributes(p) != 0xffffffff; }
+static bool is_version_name(const char* n)   //digits and dots, at least one dot, starting with a digit
+{
+	int dots = 0;
+	if (*n < '0' || *n > '9') return false;
+	for (; *n; n++)
+	{
+		if (*n == '.') dots++;
+		else if (*n < '0' || *n > '9') return false;
+	}
+	return dots > 0;
+}
+
 static bool is_browser(const char* exe)
 {
 	char dir[MAX_PATH], p[MAX_PATH + 32];
@@ -342,6 +354,9 @@ static bool is_browser(const char* exe)
 		{
 			if (++seen > 64) break;
 			if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || fd.cFileName[0] == '.') continue;
+			//build 196: only Chrome's own layout - chrome.exe next to a version folder ("120.0.6099.71\chrome.dll").
+			//Any folder used to count, so every program on a Desktop holding a Chromium copy showed the checkbox.
+			if (!is_version_name(fd.cFileName)) continue;
 			wsprintf(p, "%s\\%s\\chrome.dll", dir, fd.cFileName);
 			if (file_exists(p)) { found = true; break; }
 		} while (FindNextFile(f, &fd));
