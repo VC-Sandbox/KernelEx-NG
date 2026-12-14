@@ -751,6 +751,19 @@ BOOL KEXAPI kex_WriteProcessMemory(HANDLE h, LPVOID a, LPCVOID buf, SIZE_T n, SI
         if (done) *done = 0;
         SetLastError(ERROR_NOACCESS); return FALSE;
     }
+    {   /* M5 S2: what a broker writes into another process (Chromium's sandbox patches ntdll functions this way) */
+        static LONG nw; DWORD pid = kex_process_id(h);
+        if (pid && pid != GetCurrentProcessId() && kex_peb_active() && InterlockedIncrement(&nw) <= 60) {
+            MEMORY_BASIC_INFORMATION m; char f[MAX_PATH], t[160]; int k, sl = -1; DWORD w0 = 0;
+            t[0] = 0;
+            if (n >= 4 && !IsBadReadPtr(buf, 4)) w0 = *(const DWORD *)buf;
+            if (VirtualQuery(a, &m, sizeof(m)) && m.AllocationBase && m.Type == MEM_IMAGE && GetModuleFileNameA((HMODULE)m.AllocationBase, f, MAX_PATH)) {
+                for (k = 0; f[k]; k++) if (f[k] == '\\') sl = k;
+                lstrcpyA(t, "WriteProcessMemory into a module of another process (process, offset, size, first DWORD): "); lstrcpynA(t + lstrlenA(t), f + sl + 1, 40);
+                kex_crashnote(t, pid, (DWORD)((ULONG_PTR)a - (ULONG_PTR)m.AllocationBase), (DWORD)n, w0);
+            } else kex_crashnote("WriteProcessMemory into another process (process, address, size, first DWORD)", pid, (DWORD)(ULONG_PTR)a, (DWORD)n, w0);
+        }
+    }
     return WriteProcessMemory(h, a, buf, n, done);
 }
 

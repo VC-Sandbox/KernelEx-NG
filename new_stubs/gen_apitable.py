@@ -95,7 +95,7 @@ def main(def_path, targets_path, cdecl_path=None):
             out.append(f'    "_kg_{i}:\\n  cmpl $2, _kex_gate_state\\n  je \\"_{sym}\\"\\n  pushl ${i}\\n  jmp _kexgate_slow\\n"')
     # build 131: the service-shaped gates' common tail (see SVC_SHAPED): drop the return address "call edx" pushed,
     # then exactly what a plain gate does - modern process: kexgate_tab[eax].real; Windows 9x program: kexgate_slow
-    out.append('    "_kexsvc_dispatch:\\n  popl %ecx\\n  cmpl $2, _kex_gate_state\\n  jne 1f\\n'
+    out.append('    ".globl _kexsvc_dispatch\\n_kexsvc_dispatch:\\n  popl %ecx\\n  cmpl $2, _kex_gate_state\\n  jne 1f\\n'
                '  leal (%eax,%eax,2), %ecx\\n  jmp *_kexgate_tab+8(,%ecx,4)\\n1:\\n  pushl %eax\\n  jmp _kexgate_slow\\n"')
     out.append(');')
     out += [f'extern void kg_{i}(void) __asm__("_kg_{i}");' for i in range(len(gates))]
@@ -103,6 +103,14 @@ def main(def_path, targets_path, cdecl_path=None):
     out.append(f"const int kexgate_count = {len(gates)};")
     out.append("const kexgate_entry kexgate_tab[] = {")
     out += [f'    {{ "{f}", "{n}", {ident[sym]} }},' for f, n, sym in gates]
+    out.append("};")
+    # M5 S2: the service-shaped gates by name - kexnt calls through them (ntroute_ext.c) so a sandbox broker's patch
+    # of one of them (Chromium's interceptions) sees the call
+    svc = [(n, i) for i, (f, n, sym) in enumerate(gates) if f.upper() == 'NTDLL.DLL' and n in SVC_SHAPED]
+    out.append("typedef struct { const char *name; void (*gate)(void); } kexsvc_gate;")
+    out.append(f"const int kexsvc_gate_count = {len(svc)};")
+    out.append("const kexsvc_gate kexsvc_gates[] = {")
+    out += [f'    {{ "{n}", kg_{i} }},' for n, i in svc]
     out.append("};")
     for dll, names in tables.items():
         out.append(f"\nstatic const apilib_named_api {ident_of(dll)}_apis[] = {{")

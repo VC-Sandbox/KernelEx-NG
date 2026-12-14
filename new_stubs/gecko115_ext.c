@@ -284,6 +284,11 @@ NTSTATUS KEXAPI kex_NtCreateFile(PHANDLE h, ACCESS_MASK acc, K_OA *oa, K_IOSB *i
 static NTSTATUS attrs_of(const K_OA *oa, WIN32_FILE_ATTRIBUTE_DATA *d)
 {
     char pa[MAX_PATH];
+    {   /* M5 S2: as NT's kernel - FILE_READ_ATTRIBUTES on the file for the caller's token (a sandbox broker's
+         * interceptor then asks its broker) */
+        BOOL kex_tok_check_fixed(int kind, DWORD desired);
+        if (!kex_tok_check_fixed(6, FILE_READ_ATTRIBUTES)) return (NTSTATUS)0xC0000022L;
+    }
     if (!path_a(oa, pa, sizeof(pa))) return ST_NAME_INVALID;
     if (!GetFileAttributesExA(pa, GetFileExInfoStandard, d)) return st_last();
     return 0;

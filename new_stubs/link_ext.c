@@ -302,6 +302,12 @@ DWORD KEXAPI kex_GetFileAttributesW(LPCWSTR name)
 {
     typedef DWORD (WINAPI *T)(LPCWSTR); PREVF(T, "GetFileAttributesW");
     char a[MAX_PATH];
+    {   /* M5 S2: in a sandboxed process through a broker's patched NtQueryAttributesFile (ntroute_ext.c), else the
+         * token check NT's kernel makes (FILE_READ_ATTRIBUTES) */
+        int kex_ntroute_attrs(LPCWSTR name, DWORD *attrs); BOOL kex_tok_check_fixed(int kind, DWORD desired); DWORD at;
+        if (kex_ntroute_attrs(name, &at)) return at;
+        if (!kex_tok_check_fixed(6, FILE_READ_ATTRIBUTES)) return 0xFFFFFFFF;
+    }
     if (!kex_link_any() || !w2a(name, a)) return p(name);
     return kex_GetFileAttributesA(a);
 }
@@ -323,6 +329,8 @@ BOOL KEXAPI kex_GetFileAttributesExW(LPCWSTR name, GET_FILEEX_INFO_LEVELS lv, LP
 {
     typedef BOOL (WINAPI *T)(LPCWSTR, GET_FILEEX_INFO_LEVELS, LPVOID); PREVF(T, "GetFileAttributesExW");
     char a[MAX_PATH];
+    {   int kex_ntroute_attrs_ex(LPCWSTR name, WIN32_FILE_ATTRIBUTE_DATA *d, BOOL *ok); BOOL ok;   /* M5 S2 (ntroute_ext.c) */
+        if (lv == GetFileExInfoStandard && kex_ntroute_attrs_ex(name, (WIN32_FILE_ATTRIBUTE_DATA *)info, &ok)) return ok; }
     if (!kex_tok_check_fixed(6, FILE_READ_ATTRIBUTES)) return FALSE;   /* M5 S1 */
     if (!kex_link_any() || !w2a(name, a)) return p(name, lv, info);
     return kex_GetFileAttributesExA(a, lv, info);

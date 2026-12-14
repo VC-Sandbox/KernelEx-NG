@@ -1219,6 +1219,10 @@ HANDLE KEXAPI kex_CreateFileA(LPCSTR name, DWORD access, DWORD share, LPSECURITY
     char pn[NP_NAME];
     if (pipe_name_a(name, pn) && arena())            /* \\.\pipe\x is always local; \\server\pipe\x goes to Win98 */
         return open_client(pn, access, sa);         /* M5: checked against the pipe's own descriptor there */
+    {   /* M5 S2: through a sandbox broker's patched NtCreateFile (ntroute_ext.c) */
+        int kex_ntroute_createfile(LPCWSTR, DWORD, DWORD, LPSECURITY_ATTRIBUTES, DWORD, DWORD, HANDLE, HANDLE *); HANDLE rh; WCHAR w[MAX_PATH];
+        if (name && MultiByteToWideChar(AreFileApisANSI() ? CP_ACP : CP_OEMCP, 0, name, -1, w, MAX_PATH) &&
+            kex_ntroute_createfile(w, access, share, sa, disp, flags, templ, &rh)) return rh; }
     { BOOL kex_tok_file_ok(DWORD, DWORD); if (!kex_tok_file_ok(access, flags)) return INVALID_HANDLE_VALUE; }   /* M5 S1 (token_ext.c) */
     {
         HANDLE h = create_file_a_kex(name, access, share, sa, disp, flags, templ);
@@ -1238,6 +1242,9 @@ HANDLE KEXAPI kex_CreateFileW(LPCWSTR name, DWORD access, DWORD share, LPSECURIT
     if (!name) { SetLastError(ERROR_INVALID_PARAMETER); return INVALID_HANDLE_VALUE; }
     if (pipe_name_w(name, pn) && arena())
         return open_client(pn, access, sa);         /* M5: checked against the pipe's own descriptor there */
+    {   /* M5 S2: through a sandbox broker's patched NtCreateFile (ntroute_ext.c) */
+        int kex_ntroute_createfile(LPCWSTR, DWORD, DWORD, LPSECURITY_ATTRIBUTES, DWORD, DWORD, HANDLE, HANDLE *); HANDLE rh;
+        if (kex_ntroute_createfile(name, access, share, sa, disp, flags, templ, &rh)) return rh; }
     { BOOL kex_tok_file_ok(DWORD, DWORD); if (!kex_tok_file_ok(access, flags)) return INVALID_HANDLE_VALUE; }   /* M5 S1 (token_ext.c) */
     n = WideCharToMultiByte(cp, 0, name, -1, NULL, 0, NULL, NULL);
     if (n <= 0) { SetLastError(ERROR_INVALID_NAME); return INVALID_HANDLE_VALUE; }

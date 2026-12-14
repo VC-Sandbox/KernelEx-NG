@@ -613,6 +613,23 @@ All behind KexNG\SandboxEnforce=1 (default 0 = previous answers).
     before).
   - probes/jobui.c: 16 parent + 25 child checks on; 9 + 13 with SandboxEnforce=0 (nothing restricted). The probe takes
     the completion-port functions from kexnt.dll: the KernelEx resolver gives a Default-mode program Windows 98's stub.
+- S2, NT entry routing (ntroute_ext.c, SandboxEnforce=1). Measured: Chromium's broker patches 11 of kexnt's Nt*
+  entry points in every sandboxed child (file: NtCreateFile, NtOpenFile, NtQueryAttributesFile,
+  NtQueryFullAttributesFile, NtSetInformationFile; process/thread/token opens) - the service-shaped gates of build 131,
+  which Chromium 159 patches in its "relaxed" mode (its strict check wants the native 32-bit sysenter stub; the copy of
+  kexnt's mov eax / mov edx / call edx gate it keeps as the original works anywhere). But kexnt's CreateFileW and
+  GetFileAttributes never went through them, so no interception ever saw a call. Now, in a thread with a restricted
+  token whose process has the gate patched (bytes no longer kexnt's own), a plain disk-file CreateFileW/A is made as
+  NtCreateFile, GetFileAttributesW as NtQueryAttributesFile and GetFileAttributesExW as NtQueryFullAttributesFile
+  through those entry points; the interceptor calls kexnt's original (a per-thread flag keeps it from routing again)
+  and, when that is denied, asks the broker. kexnt's NtQuery(Full)AttributesFile and GetFileAttributes now check
+  FILE_READ_ATTRIBUTES for the caller's token as NT's kernel does (GetFileAttributesW had no check). Measured with
+  sandboxed Chromium 159: renderer file opens and attribute queries go through the patched entry points (reads
+  succeed, appends to debug.log are denied: C0000022); the broker granting an access is not observed - Chromium 159's
+  only file rule is read-only *.pdb next to chrome.exe (non-official builds), which renderers do not open in normal
+  use. Windows 98's GetFileAttributesW/GetFullPathNameW are stubs: paths go through the ANSI functions. Also measured:
+  sysenter in a Win32 program on Windows 98 raises C0000005 at the instruction; a vectored-handler round trip costs
+  ~3 us (not used yet - the native stub shape is not needed while Chromium patches in relaxed mode).
 
 ## Build 188 - Chromium's COM apartment check answered by kexnt (component updater)
 
