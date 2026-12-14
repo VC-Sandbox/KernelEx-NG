@@ -874,6 +874,14 @@ All behind KexNG\SandboxEnforce=1 (default 0 = previous answers).
   written for Windows 9x (A10-A12 shared arena, A15 16-bit code, A16 ports, A22 no NX). Mitigations: Chromium 159
   asks for strict handle checks, dynamic code (API level) and signed-only (folder rule) - all three in force; ASLR and
   win32k lockdown are never requested here and keep the honest refusal.
+- S7, release gate (after merging main b196 into chrome): three 30-minute sessions of sandboxed Chromium 159 (recorded
+  flags minus --no-sandbox, KXSBX enforcing): 17 / 16 / 18 processes at the end, no FATAL, no crash report, 28 / 24 / 30
+  processes registered; ring 0 refused only attribute queries of C:\, Explorer-key registry creates and a write-open
+  of SYSTEM.INI. kextest 859/0; tokcheck 52, deskcheck 19, acgcheck 26, sigcheck 28, childpol 10, jobui 16+25,
+  ntroute 24, sbxvxd 53 - all passed; Chromium with the recorded flags (--no-sandbox, nothing registered): 18
+  processes, no FATAL. Not available: a build of Chromium's own sbox_integration_tests for this Chromium. Still the
+  owner's step: the VMware VM. The sandbox stays OFF by default (SandboxEnforce=0) - it is enforcement, not an
+  isolation boundary (S4).
 
 ## Build 188 - Chromium's COM apartment check answered by kexnt (component updater)
 
