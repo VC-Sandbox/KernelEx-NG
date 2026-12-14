@@ -467,6 +467,22 @@ fmap.cs, d3dnet.cs + d3dp.c (Direct3D 9 from .NET vs a Windows 98 program).
 Results: WPFSTEP 13/14, WPF 4/5 (window with animation/binding, XAML, layout, fonts), XPS 3/4, CORE20 25/25, WCF 6/6.
 Open: WindowsCodecs (WIC) for RenderTargetBitmap/encoders; LocalPrintServer "parameter is incorrect"; WF.
 
+## Build 203 - ACG with thread opt-out (sandboxed Chromium did not start for a user)
+
+- User report (own VM, build 202, SBXON + AUDITON): Chromium did not start. KEXCRASH_chrome.LOG: the browser process's
+  SetProcessMitigationPolicy(ProcessDynamicCodePolicy, flags 3 = ProhibitDynamicCode | AllowThreadOptOut) was refused
+  ("mitigation refused", mitig_ext.c accepted only bits 0 and 2), then int3 = process_mitigations.cc:88 CHECK. Chromium
+  asks for it in the browser process when the feature BrowserDynamicCodeDisabled is on (the user's profile has it from
+  its field-trial seed; fresh test profiles do not). Reproduced in VM 98d with --enable-features=BrowserDynamicCodeDisabled.
+- mitig_ext.c: AllowThreadOptOut accepted; SetThreadInformation(ThreadDynamicCodePolicy) records the calling thread's
+  opt-out in a TLS slot (only the calling thread; other threads ERROR_NOT_SUPPORTED), GetThreadInformation reads it;
+  the ACG checks (VirtualAlloc / VirtualProtect / executable views) pass for an opted-out thread while the process
+  policy has AllowThreadOptOut, as on NT. Only with SandboxEnforce=1 and SandboxACG on; otherwise unchanged.
+- probes/acgcheck.c "optout" mode: flags 3 accepted, a non-opted thread blocked, the opted-out thread allocates RWX and
+  runs generated code, clearing the opt-out blocks again; flags 2 alone accepted as on NT (nothing prohibited).
+- Result (98d, feature on, SBXON + AUDITON): browser starts, ACG flags 3 applied, one browser thread opts out, 17
+  processes, 25 registered with KXSBX, no FATAL.
+
 ## Build 202 - sandbox switches as .REG files on the CD; CHRVAR removed
 
 - tests/sandbox/ -> CD TOOLS\SANDBOX: SBXON/SBXOFF (SandboxEnforce), AUDITON/AUDITOFF (SbxVxdAudit), VXDOFF/VXDON
