@@ -482,6 +482,7 @@ Open: WindowsCodecs (WIC) for RenderTargetBitmap/encoders; LocalPrintServer "par
   process as ending, a later CreateThread fails with ERROR_ACCESS_DENIED (NT: STATUS_PROCESS_IS_TERMINATING);
   TerminateProcess of another process and job kill-on-close hold the target's mutex across TerminateProcess and a
   2 s wait. Bounded waits (3 s). KexNG\ThreadTermGuard=0: as before.
+
 ## Build 204 - GDI+ decodes JPEG without WIC (Groove pictures)
 
 Groove's login dialog and banners showed "Invalid or unsupported image format." (drawn by Groove when
