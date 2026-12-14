@@ -761,27 +761,43 @@ int kex_tok_spawn_begin(void)
     }
     return want;
 }
+/* lock held: how full the shared table is (slots in use, processes, threads, handles) - for the notes below */
+static void tab_usage(DWORD *u)
+{
+    int i;
+    u[0] = u[1] = u[2] = u[3] = 0;
+    for (i = 0; i < NSLOT; i++) if (g_t->slot[i].refs > 0) u[0]++;
+    for (i = 0; i < NPROC; i++) if (g_t->proc[i].pid) u[1]++;
+    for (i = 0; i < NTHR; i++) if (g_t->thr[i].tid) u[2]++;
+    for (i = 0; i < NHND; i++) if (g_t->hnd[i].obj) u[3]++;
+}
 void kex_tok_spawn_end(BOOL ok, DWORD child_pid)
 {
-    LONG s, src = -1;
+    LONG s = -1, src = -1; TPROC *c = NULL; DWORD u[4];
     if (!g_t) return;
     tlock();
     if (g_pending_tid == GetCurrentThreadId() && g_pending_slot >= 0) { src = g_pending_slot; g_pending_slot = -1; g_pending_tid = 0; }
     else { TPROC *p = proc_find(GetCurrentProcessId()); if (p && p->restricted) src = p->slot; }   /* a child gets its parent's primary token */
     if (ok && child_pid && src >= 0 && (s = slot_new(&g_t->slot[src])) >= 0) {
         g_t->slot[s].type = 1;
-        proc_add_child(child_pid, s);
+        c = proc_add_child(child_pid, s);
     }
+    tab_usage(u);
     tunlock();
+    if (ok && child_pid && src >= 0 && !c)
+        kex_crashnote("--- sandbox: child's token NOT recorded - table full (slots, processes, threads, handles in use)", u[0], u[1], u[2], u[3]);
 }
 /* CreateProcessAsUser: the next CreateProcess of this thread uses tok as the child's primary token */
 BOOL kex_tok_spawn_as(HANDLE tok)
 {
     LONG s;
     if (!tab() || !tok) return FALSE;
+    DWORD u[4];
     tlock(); s = slot_of(tok);
     if (s >= 0) { g_pending_slot = s; g_pending_tid = GetCurrentThreadId(); }
+    tab_usage(u);
     tunlock();
+    if (s < 0) kex_crashnote("--- sandbox: CreateProcessAsUser token not found in the table (slots, processes, threads, handles in use)", u[0], u[1], u[2], u[3]);
     return s >= 0;
 }
 

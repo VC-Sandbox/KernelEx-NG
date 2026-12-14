@@ -15,7 +15,8 @@
  *                      flags: 1 reads only below the read prefixes, 2 no writes except the exact write paths,
  *                      4 enforce (else audit: verdicts logged, nothing refused), 8 children inherit the registration.
  *                      strings: uppercase UTF-16, NUL-terminated. A read prefix "C:\X\" covers the subtree, "C:\X\*"
- *                      the files directly in C:\X. A write path is exact or "C:\X\KEX*.LOG" (one star, no subfolder). The first registration (or one while none is active) sets them.
+ *                      the files directly in C:\X. A write path is exact or "C:\X\KEX*.LOG" (one star, no subfolder). Each registration keeps its own set
+ *                      (identical sets are shared, NSET distinct sets at once; none free -> 8).
  *   IOCTL 3  LOG       in: {first sequence number}  out: {next sequence number, count, entries (64 bytes each)}
  *   IOCTL 4  DIAG      out: {current process handle, registrations, hook installed, IDT 21h/30h/31h (2 DWORDs each),
  *                      PM vector 31h (selector, offset), then per registration {process handle, flags, how (1 registered,
@@ -69,7 +70,7 @@ DDB VXD_DDB = {
 
 typedef int (__cdecl *IFSHOOK)(void *fsd, int fn, int drive, int restype, int cp, BYTE *pir);
 
-typedef struct { DWORD proc, flags, how, parent, pid, kill; } REG;
+typedef struct { DWORD proc, flags, how, parent, pid, kill, set; } REG;   /* set: its paths, g_set[] */
 static DWORD g_obf;
 static DWORD g_mask = 31;   /* hooks used: 1 file system, 2 int 31h, 4 DeviceIoControl, 8 registry, 16 V86 DOS disk (IOCTL 7, test only) */   /* VWIN32 process handle XOR Win32 process id: measured at the first registration, checked at every one */
 typedef struct { DWORD seq, proc, extra; BYTE fn, verdict; WORD opt; BYTE flags, drive; WORD pad; char path[44]; } LOGE;
@@ -83,8 +84,12 @@ typedef struct { DWORD seq, kind, cur, a, b; } EVT;   /* kind 1 CREATE_PROCESS, 
 static EVT g_evt[NEVT];
 static DWORD g_eseq;
 static DWORD g_seq;
-static WORD g_pfx[PFX_BYTES / 2];          /* read prefixes, then write paths, each NUL-terminated */
-static DWORD g_nread, g_nwrite;
+/* Paths per registration: each program has its own folder and log path, so one global set (defined by whichever process
+ * registered first) gave a second program - or Chromium after a long-lived registration of another program - the wrong
+ * folder and log path (measured: every write of Chromium's KEXCRASH log refused). Identical sets are shared. */
+#define NSET 8
+typedef struct { DWORD refs, nread, nwrite, words; WORD pfx[PFX_BYTES / 2]; } PSET;   /* read prefixes, then write paths, each NUL-terminated */
+static PSET g_set[NSET];
 
 DWORD __declspec(naked) __cdecl k_InstallHook(IFSHOOK fn) { VxDJmp(IFSMgr, InstallFileSystemApiHook) }
 DWORD __declspec(naked) __cdecl k_RemoveHook(IFSHOOK fn) { VxDJmp(IFSMgr, RemoveFileSystemApiHook) }
@@ -170,10 +175,10 @@ static int full_path(int drive, BYTE *pp, WORD *out, int max)
 
 static const WORD *pfx_next(const WORD *s) { while (*s) s++; return s + 1; }
 
-static int read_ok(const WORD *path, int n)
+static int read_ok(const PSET *ps, const WORD *path, int n)
 {
-	const WORD *s = g_pfx; DWORD i; int k, l;
-	for (i = 0; i < g_nread; i++, s = pfx_next(s)) {
+	const WORD *s = ps->pfx; DWORD i; int k, l;
+	for (i = 0; i < ps->nread; i++, s = pfx_next(s)) {
 		for (l = 0; s[l]; l++) ;
 		if (l >= 2 && s[l - 1] == '*' && s[l - 2] == '\\') {          /* files directly in the folder */
 			if (n <= l - 1) continue;
@@ -193,11 +198,11 @@ static int read_ok(const WORD *path, int n)
 	}
 	return 0;
 }
-static int write_ok(const WORD *path, int n)
+static int write_ok(const PSET *ps, const WORD *path, int n)
 {
-	const WORD *s = g_pfx; DWORD i; int k;
-	for (i = 0; i < g_nread; i++) s = pfx_next(s);
-	for (i = 0; i < g_nwrite; i++, s = pfx_next(s)) {
+	const WORD *s = ps->pfx; DWORD i; int k;
+	for (i = 0; i < ps->nread; i++) s = pfx_next(s);
+	for (i = 0; i < ps->nwrite; i++, s = pfx_next(s)) {
 		int l, st;
 		for (l = 0; s[l]; l++) ;
 		for (st = 0; st < l && s[st] != '*'; st++) ;
@@ -242,13 +247,13 @@ static int judge(REG *r, int fn, int drive, BYTE *pir, DWORD proc)
 	}
 	n = full_path(drive, pp, path, 260);
 	if (n < 0) { path[0] = '?'; path[1] = 0; n = 1; }
-	if (wr && (r->flags & F_WRITE) && (n == 1 || !write_ok(path, n))) verdict = 1;
-	if (!wr && (r->flags & F_READ) && (n == 1 || !read_ok(path, n))) verdict = 1;
+	if (wr && (r->flags & F_WRITE) && (n == 1 || !write_ok(&g_set[r->set], path, n))) verdict = 1;
+	if (!wr && (r->flags & F_READ) && (n == 1 || !read_ok(&g_set[r->set], path, n))) verdict = 1;
 	if (verdict && (r->flags & F_ENFORCE)) verdict = 2;
 	if (verdict) log_add(proc, 0, fn, verdict, opt, fl, (BYTE)drive, path, n);
 	if (fn == FN_RENAME && !verdict && (r->flags & F_WRITE)) {
 		BYTE *pp2 = *(BYTE **)(pir + 0x10);                                              /* the new name */
-		if ((n = full_path(drive, pp2, path, 260)) < 0 || !write_ok(path, n)) verdict = (r->flags & F_ENFORCE) ? 2 : 1;
+		if ((n = full_path(drive, pp2, path, 260)) < 0 || !write_ok(&g_set[r->set], path, n)) verdict = (r->flags & F_ENFORCE) ? 2 : 1;
 	}
 	return verdict;
 }
@@ -860,18 +865,30 @@ static DWORD do_register(DWORD *in, DWORD cb)
 	 * Windows 98 SE: handle XOR id is one value per boot. Checked here every time - a registration that breaks it is refused. */
 	if (!g_obf) g_obf = p ^ in[3];
 	else if ((p ^ in[3]) != g_obf) { evt(16, p, in[3], g_obf); return 1359; }                              /* ERROR_INTERNAL_ERROR */
-	if (!g_nreg) {                                                                     /* (re)define the paths */
-		need = cb - 20;
-		if (need > PFX_BYTES) return 87;
-		s = (const WORD *)(in + 5); end = (const WORD *)((BYTE *)in + cb);
-		for (i = 0; i < in[1] + in[2]; i++) { while (s < end && *s) s++; if (s >= end) return 87; s++; }
-		for (i = 0; i < need / 2; i++) g_pfx[i] = ((WORD *)(in + 5))[i];
-		g_nread = in[1]; g_nwrite = in[2];
+	need = cb - 20;                                                                    /* this registration's paths */
+	if (need > PFX_BYTES) return 87;
+	s = (const WORD *)(in + 5); end = (const WORD *)((BYTE *)in + cb);
+	for (i = 0; i < in[1] + in[2]; i++) { while (s < end && *s) s++; if (s >= end) return 87; s++; }
+	need = (DWORD)(s - (const WORD *)(in + 5));                                        /* words used by the strings */
+	{   /* an identical set in use, else a free one (a free set is read by no registration: filled outside the lock) */
+		DWORD k, w; int same = -1, free = -1; const WORD *src = (const WORD *)(in + 5);
+		for (k = 0; k < NSET && same < 0; k++) {
+			if (!g_set[k].refs) { if (free < 0) free = (int)k; continue; }
+			if (g_set[k].nread != in[1] || g_set[k].nwrite != in[2] || g_set[k].words != need) continue;
+			for (w = 0; w < need && g_set[k].pfx[w] == src[w]; w++) ;
+			if (w == need) same = (int)k;
+		}
+		if (same < 0) {
+			if (free < 0) { evt(3, p, 8, g_nreg); return 8; }                          /* ERROR_NOT_ENOUGH_MEMORY */
+			for (w = 0; w < need; w++) g_set[free].pfx[w] = src[w];
+			g_set[free].nread = in[1]; g_set[free].nwrite = in[2]; g_set[free].words = need;
+			same = free;
+		}
+		f = flags_irq();
+		for (i = 0; i < NREG; i++) if (!g_reg[i].proc) { r = &g_reg[i]; break; }
+		if (r) { r->proc = p; r->pid = in[3]; r->kill = in[4] < 0x80000000UL ? in[4] : 0; r->flags = in[0] & 255; r->how = 1; r->parent = 0; r->set = (DWORD)same; g_set[same].refs++; g_nreg++; }
+		restore_irq(f);
 	}
-	f = flags_irq();
-	for (i = 0; i < NREG; i++) if (!g_reg[i].proc) { r = &g_reg[i]; break; }
-	if (r) { r->proc = p; r->pid = in[3]; r->kill = in[4] < 0x80000000UL ? in[4] : 0; r->flags = in[0] & 255; r->how = 1; r->parent = 0; g_nreg++; }
-	restore_irq(f);
 	evt(3, p, r ? 0 : 8, g_nreg);
 	if (!r) return 8;
 	hook_on();
@@ -1001,7 +1018,7 @@ void __stdcall KXSBX_proc_msg(DWORD msg, DWORD hp)
 		if (g_nreg) log_add(cur, hp, 0x81, 0, 0, r ? (BYTE)r->flags : 0, 0, (const WORD *)L"CREATE", 6);
 		if (r && (r->flags & F_INHERIT) && hp && g_obf && !reg_find(hp ^ g_obf)) {
 			DWORD i; f = flags_irq();
-			for (i = 0; i < NREG; i++) if (!g_reg[i].proc) { g_reg[i].proc = hp ^ g_obf; g_reg[i].pid = hp; g_reg[i].kill = 0; g_reg[i].flags = r->flags; g_reg[i].how = 2; g_reg[i].parent = cur; g_nreg++; break; }
+			for (i = 0; i < NREG; i++) if (!g_reg[i].proc) { g_reg[i].proc = hp ^ g_obf; g_reg[i].pid = hp; g_reg[i].kill = 0; g_reg[i].flags = r->flags; g_reg[i].how = 2; g_reg[i].parent = cur; g_reg[i].set = r->set; g_set[r->set].refs++; g_nreg++; break; }
 			restore_irq(f);
 			evt(4, cur, hp, g_nreg);
 		}
@@ -1009,7 +1026,7 @@ void __stdcall KXSBX_proc_msg(DWORD msg, DWORD hp)
 		f = flags_irq();
 		r = 0;
 		{ DWORD i; for (i = 0; i < NREG; i++) if (g_reg[i].proc && g_reg[i].pid == hp) { r = &g_reg[i]; break; } }
-		if (r) { r->proc = 0; r->pid = 0; r->flags = 0; g_nreg--; }
+		if (r) { if (g_set[r->set].refs) g_set[r->set].refs--; r->proc = 0; r->pid = 0; r->flags = 0; g_nreg--; }
 		restore_irq(f);
 		if (r) { log_add(cur, hp, 0x82, 0, 0, 0, 0, (const WORD *)L"DESTROY", 7); hook_off(); }
 	}

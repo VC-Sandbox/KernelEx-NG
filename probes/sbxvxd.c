@@ -32,15 +32,16 @@ static DWORD ioc(HANDLE d, DWORD code, void *in, DWORD nin, void *out, DWORD nou
     return ok ? got : 0;
 }
 static void sbx_end(void) { TerminateProcess(GetCurrentProcess(), 0xC0000005); for (;;) Sleep(INFINITE); }
-static DWORD reg(HANDLE d, DWORD flags)
+static DWORD reg_w(HANDLE d, DWORD flags, const WCHAR *wpath)
 {
-    DWORD b[256], e; WCHAR *o = (WCHAR *)(b + 5); const WCHAR *s[] = { L"C:\\WINDOWS\\SYSTEM\\", L"C:\\WINDOWS\\*", L"C:\\SBXW.TXT" }; int i;
+    DWORD b[256], e; WCHAR *o = (WCHAR *)(b + 5); const WCHAR *s[] = { L"C:\\WINDOWS\\SYSTEM\\", L"C:\\WINDOWS\\*", wpath }; int i;
     b[0] = flags; b[1] = 2; b[2] = 1; b[3] = GetCurrentProcessId() | 0x80000000UL;   /* Windows 98's form */
     b[4] = (DWORD)(ULONG_PTR)sbx_end;
     for (i = 0; i < 3; i++) { lstrcpyW(o, s[i]); o += lstrlenW(s[i]) + 1; }
     ioc(d, 2, b, (DWORD)((BYTE *)o - (BYTE *)b), NULL, 0, &e);
     return e;
 }
+static DWORD reg(HANDLE d, DWORD flags) { return reg_w(d, flags, L"C:\\SBXW.TXT"); }
 static int try_open(const char *p, DWORD acc, DWORD disp)
 {
     HANDLE h = CreateFileA(p, acc, FILE_SHARE_READ, NULL, disp, 0, NULL); DWORD e = GetLastError();
@@ -96,6 +97,16 @@ static int child(int argc, char **argv)
         if (reg(d, 1 | 2 | 4 | 32)) return 98;
         __asm__ volatile ("push %%ebx\n\tmov $0, %%eax\n\tmov $1, %%ecx\n\tint $0x31\n\tpop %%ebx" ::: "eax", "ecx", "edx", "esi", "edi", "memory", "cc");
         return 97;                                                   /* must not get here */
+    }
+    if (!strcmp(argv[2], "pset1") || !strcmp(argv[2], "pset2")) {   /* two registrations at once, each with its own write path */
+        int one = argv[2][4] == '1'; const char *mine = one ? "C:\\SBXQ1.TXT" : "C:\\SBXQ2.TXT", *other = one ? "C:\\SBXQ2.TXT" : "C:\\SBXQ1.TXT";
+        HANDLE go = CreateEventA(NULL, TRUE, FALSE, "SbxPsGo"), rdy = CreateEventA(NULL, TRUE, FALSE, one ? "SbxPs1" : "SbxPs2");
+        if (reg_w(d, 1 | 2 | 4, one ? L"C:\\SBXQ1.TXT" : L"C:\\SBXQ2.TXT")) return 90;
+        SetEvent(rdy);
+        if (WaitForSingleObject(go, 60000) != WAIT_OBJECT_0) return 91;
+        if (try_open(mine, GENERIC_WRITE, CREATE_ALWAYS)) return 92;           /* its own write path: allowed */
+        if (try_open(other, GENERIC_WRITE, CREATE_ALWAYS) != 5) return 93;     /* the other registration's: refused */
+        return 0;
     }
     if (!strcmp(argv[2], "gchild")) { st = 0; ioc(d, 5, NULL, 0, &st, 4, &e); return (int)st; }   /* exit code = its STATUS */
     lg = fopen(enforce ? "C:\\SBXW.TXT" : "C:\\SBXA.TXT", "w");                 /* open before registering (handle-based writes stay allowed) */
@@ -284,6 +295,30 @@ int main(int argc, char **argv)
     check("C:\\SBXP.TXT still there", GetFileAttributesA("C:\\SBXP.TXT") != INVALID_FILE_ATTRIBUTES, 0, 0);
     n = ioc(d, 4, NULL, 0, o, sizeof(o), &e);
     check("after the child ended: no registration, hook removed", o[1] == 0 && o[2] == 0, o[1], o[2]);
+    fprintf(lg, "--- two registrations with different paths at the same time (each keeps its own)\n"); fflush(lg);
+    {   char cmd[MAX_PATH + 64], path[MAX_PATH]; STARTUPINFOA si; PROCESS_INFORMATION pi[2]; DWORD x[2] = { 999, 999 }; int k, ok = 1;
+        HANDLE go = CreateEventA(NULL, TRUE, FALSE, "SbxPsGo"), rdy[2];
+        rdy[0] = CreateEventA(NULL, TRUE, FALSE, "SbxPs1"); rdy[1] = CreateEventA(NULL, TRUE, FALSE, "SbxPs2");
+        DeleteFileA("C:\\SBXQ1.TXT"); DeleteFileA("C:\\SBXQ2.TXT");
+        GetModuleFileNameA(NULL, path, MAX_PATH);
+        for (k = 0; k < 2; k++) {
+            lstrcpyA(cmd, path); lstrcatA(cmd, k ? " x pset2 none" : " x pset1 none");
+            memset(&si, 0, sizeof(si)); si.cb = sizeof(si);
+            if (!CreateProcessA(path, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi[k])) { ok = 0; break; }
+            if (WaitForSingleObject(rdy[k], 30000) != WAIT_OBJECT_0) ok = 0;      /* registered before the next one starts */
+        }
+        n = ioc(d, 4, NULL, 0, o, sizeof(o), &e);
+        check("both children registered at once", ok && o[1] == 2, ok, o[1]);
+        SetEvent(go);
+        for (k = 0; k < 2 && ok; k++) { WaitForSingleObject(pi[k].hProcess, 30000); GetExitCodeProcess(pi[k].hProcess, &x[k]); CloseHandle(pi[k].hProcess); CloseHandle(pi[k].hThread); }
+        check("first child: writes its own path, the second's refused", x[0] == 0, x[0], 0);
+        check("second child: writes its own path (not the first's set), the first's refused", x[1] == 0, x[1], 0);
+        CloseHandle(go); CloseHandle(rdy[0]); CloseHandle(rdy[1]);
+        DeleteFileA("C:\\SBXQ1.TXT"); DeleteFileA("C:\\SBXQ2.TXT");
+        Sleep(500);
+        n = ioc(d, 4, NULL, 0, o, sizeof(o), &e);
+        check("after both ended: no registration, hook removed", o[1] == 0 && o[2] == 0, o[1], o[2]);
+    }
     fprintf(lg, "--- int 31h from 32-bit code in a registered process (sbxprobe A14; unregistered it hangs Windows)\n"); fflush(lg);
     {   char cmd[MAX_PATH + 64], path[MAX_PATH]; STARTUPINFOA si; PROCESS_INFORMATION pi; DWORD x = 0, w;
         GetModuleFileNameA(NULL, path, MAX_PATH); lstrcpyA(cmd, path); lstrcatA(cmd, " x i31 none");
