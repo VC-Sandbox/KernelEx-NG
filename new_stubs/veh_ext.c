@@ -964,6 +964,8 @@ static int emit_ent(big_stub *s, BYTE *fn)
 }
 
 void kex_tls_early(HMODULE h);       /* tls_ext.c */
+void kex_tls_foreign(HMODULE h);     /* tls_ext.c, build 197 */
+void kex_tls_before_load(void);      /* tls_ext.c: module snapshot */
 void kex_tebole_module(BYTE *base, IMAGE_NT_HEADERS32 *nt, const char *path);   /* tebole_ext.c */
 void kex_reloc_check(HMODULE h, const char *path);   /* reloc_ext.c */
 BOOL kex_tls_in_load(void);
@@ -1256,6 +1258,19 @@ static BOOL WINAPI entry_inner(void *mr, DWORD reason, LPVOID reserved)
             }
         }
         SetLastError(le);
+    } else if (reason == DLL_PROCESS_ATTACH && mr && g_big_modtab) {
+        /* build 197: a DLL Windows loaded on its own (OLE32 / DirectShow in Windows Media Player): its static TLS
+         * too (tls_ext.c kex_tls_foreign; only modules loaded after kexnt's module snapshot) */
+        BYTE **tab = *(BYTE ***)(ULONG_PTR)g_big_modtab, *imte;
+        DWORD le = GetLastError();
+        imte = tab ? tab[*(SHORT *)((BYTE *)mr + 0x10)] : NULL;
+        if (imte && !IsBadReadPtr(imte + 4, 4)) {
+            IMAGE_NT_HEADERS32 *nt = *(IMAGE_NT_HEADERS32 **)(imte + 4);
+            if (nt && !IsBadReadPtr(nt, sizeof(*nt)) && nt->OptionalHeader.NumberOfRvaAndSizes > IMAGE_DIRECTORY_ENTRY_TLS &&
+                nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_TLS].VirtualAddress)
+                kex_tls_foreign((HMODULE)(ULONG_PTR)nt->OptionalHeader.ImageBase);
+        }
+        SetLastError(le);
     }
     return ((DLLENTRY)g_ent_orig)(mr, reason, reserved);
 }
@@ -1288,6 +1303,9 @@ static void ent_prepare(void)
         LONG st = ent_activate();
         InterlockedCompareExchange(&g_ent_state, st, 0);
         if (st < 0) OutputDebugStringA("KernelEx-NG: DLL entry hook unavailable (see KexTlsEntryState)\n");
+        /* build 197: the module snapshot kex_tls_foreign compares against - everything loaded so far had its TLS
+         * set up by Windows (start-up modules) or is left as it was before this build */
+        else kex_tls_before_load();
     }
 }
 

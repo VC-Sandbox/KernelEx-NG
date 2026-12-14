@@ -91,6 +91,12 @@ thread, as NT does. Destructors run on `DLL_THREAD_DETACH`.
 On 98, `fs:[2Ch]` points at the same per-thread slot array that `TlsSetValue` writes, so compiled code finds the
 data.
 
+**Build 200: DLLs that Windows loads by itself.** OLE32 is a Windows 98 DLL and loads COM servers (DirectShow filters
+in Windows Media Player) with Windows' own `LoadLibrary`, so kexnt's `LoadLibrary` never sees them. K-Lite's
+`VSFILTER.DLL` then kept TLS index 0; its MSVC thread-safe statics read another module's slot, skipped a
+constructor, and a later size calculation threw `std::bad_array_new_length`. The DLL-entry hook now sets up such a
+DLL before its `DllMain` as well (`kex_tls_foreign`), when it was not in kexnt's module snapshot.
+
 ## Named pipes
 
 **Problem.** Windows 98 can open pipes on an NT server but cannot create one. Chromium's Mojo IPC and Crashpad

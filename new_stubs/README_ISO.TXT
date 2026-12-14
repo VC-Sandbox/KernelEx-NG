@@ -57,6 +57,12 @@ Explorer crash diagnosis (EXPLDBG) - independent of KernelEx-NG
   c) The log is appended after each crash. Run EXPLDBG.BAT again after each Windows start.
 
 Build history (most recent first)
+  Build 200 (2026-12-14): Windows Media Player with K-Lite plays MP4/MKV again with K-Lite's subtitle filter
+    (VSFilter / DirectVobSub) installed. Media Player said "the media type of this file is not recognized"
+    (0x80040240) and other DirectShow programs closed with "Runtime Error": DirectShow loads VSFilter through
+    Windows 98's own COM library, so KernelEx-NG never prepared the DLL's per-thread data (static TLS), and
+    VSFilter's start-up skipped building one of its tables. KernelEx-NG now prepares it for such DLLs too, as
+    Windows Vista and later do. New kextest check [TLS DLL via OLE32].
   Build 198 (2026-12-14): Geometry Dash shows its menu background and animations, plays music and sound, and opens
     levels. Windows 98 reports a screen refresh rate of 0 (and an empty "current display mode"); the game timed each
     frame as 1 divided by the refresh rate, so its clock never moved. KernelEx-NG now reports the current mode and the

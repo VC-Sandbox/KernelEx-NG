@@ -104,7 +104,7 @@ GetProcAddress with the caller's return address untouched (KernelEx picks the AP
 the caller's address, core/thunks.cpp ExportFromNameDynamic_thunk).
 ```
 
-### `tls_ext.c` (376 lines)
+### `tls_ext.c` (402 lines)
 
 ```text
 tls_ext.c - KernelEx-NG: static (implicit, __declspec(thread) / thread_local) TLS for DLLs loaded
@@ -132,6 +132,11 @@ that also covers the DLLs a loaded DLL pulls in through its imports.
 Windows runs a DLL's entry point inside LoadLibrary. When kexnt's DLL-entry hook is live (veh_ext.c),
 kex_tls_early sets the module up just before its DLL_PROCESS_ATTACH, as NT does; otherwise (hook not
 installable) the setup happens after LoadLibrary returns.
+
+Build 200: DLLs that Windows' own LoadLibrary loads (OLE32 creating a DirectShow filter in Windows Media Player -
+K-Lite's VSFILTER.DLL) never pass through kexnt's LoadLibrary. When the DLL-entry hook is live, kex_tls_foreign
+sets those up before their DllMain too, if they were not in the module snapshot (also taken when the hook goes
+live). Not covered: such a DLL in a Windows 98 program before any modern DLL has switched the hook on.
 ```
 
 ### `reloc_ext.c` (114 lines)
