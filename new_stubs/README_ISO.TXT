@@ -62,6 +62,8 @@ Explorer crash diagnosis (EXPLDBG) - independent of KernelEx-NG
   c) The log is appended after each crash. Run EXPLDBG.BAT again after each Windows start.
 
 Build history (most recent first)
+  Build 204 (2026-12-14): Groove (Office 2007) shows its pictures again instead of "Invalid or unsupported image
+    format.". KernelEx-NG's GDI+ can now read JPEG pictures on Windows 98, using Windows' own JPEG decoder.
   Build 203 (2026-12-14): with the experimental sandbox switched on (SBXON.REG), Chromium no longer fails to start
     on profiles where Chromium locks its own main process against generated code (feature BrowserDynamicCodeDisabled,
     switched on by Chromium's field trials): the "no dynamic code" policy with per-thread exceptions is now supported

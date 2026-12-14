@@ -467,6 +467,15 @@ fmap.cs, d3dnet.cs + d3dp.c (Direct3D 9 from .NET vs a Windows 98 program).
 Results: WPFSTEP 13/14, WPF 4/5 (window with animation/binding, XAML, layout, fonts), XPS 3/4, CORE20 25/25, WCF 6/6.
 Open: WindowsCodecs (WIC) for RenderTargetBitmap/encoders; LocalPrintServer "parameter is incorrect"; WF.
 
+## Build 204 - GDI+ decodes JPEG without WIC (Groove pictures)
+
+Groove's login dialog and banners showed "Invalid or unsupported image format." (drawn by Groove when
+GdipCreateBitmapFromStream fails). GDIPDBG trace + a temporary line in kx_decode_fallback: Wine's WIC decoders are not
+there on 98, the fallback decoded the BMPs but every failing stream was JFIF (FF D8 FF E0, 7-30 KB). kxdecode.c
+ole_decode: JPEG (FF D8 FF) through OLEAUT32 OleLoadPicture (Windows 98 + IE) -> PICTYPE_BITMAP handle -> GetDIBits
+32-bit top-down, alpha 255; raw format ImageFormatJPEG. probes/gdipwine.c: 16x8 JPEG from a stream - size, red/blue
+pixels, raw format. Result: Groove's login dialog shows its green background and logo.
+
 ## Build 203 - ACG with thread opt-out (sandboxed Chromium did not start for a user)
 
 - User report (own VM, build 202, SBXON + AUDITON): Chromium did not start. KEXCRASH_chrome.LOG: the browser process's
