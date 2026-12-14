@@ -1208,16 +1208,20 @@ LRESULT KEXAPI kex_SendMessageW(HWND w, UINT m, WPARAM wp, LPARAM lp)
  * every window class). Office 2007's setup checks it - "Error: Failed to set window title to: 2007 Microsoft Office
  * system. ErrorCode: 0", return code 30015. NT's DefWindowProc returns TRUE once the text is stored. Modern programs
  * only (kexnt); Windows 9x programs keep Windows 98's answer. */
+/* M5 S5b: a window of a process outside the caller's job (JOB_OBJECT_UILIMIT_HANDLES) is not usable, as on NT */
+#define UI_HWND_OR(w, fail) do { if (kex_job_ui() && !kex_ui_hwnd_ok(w)) { SetLastError(ERROR_INVALID_WINDOW_HANDLE); return fail; } } while (0)
 static FARPROC c_DefWindowProcW, c_DefWindowProcA, c_SetWindowTextW, c_GetWindowTextW;
 LRESULT KEXAPI kex_DefWindowProcW(HWND w, UINT m, WPARAM wp, LPARAM lp)
 {
     DWORD a[5] = { D(w), m, wp, lp };
+    UI_HWND_OR(w, 0);
     LRESULT r = (LRESULT)guarded_in("USER32.DLL", "DefWindowProcW", &c_DefWindowProcW, 4, a);
     return m == WM_SETTEXT ? TRUE : r;
 }
 LRESULT KEXAPI kex_DefWindowProcA(HWND w, UINT m, WPARAM wp, LPARAM lp)
 {
     DWORD a[5] = { D(w), m, wp, lp };
+    UI_HWND_OR(w, 0);
     LRESULT r = (LRESULT)guarded_in("USER32.DLL", "DefWindowProcA", &c_DefWindowProcA, 4, a);
     return m == WM_SETTEXT ? TRUE : r;
 }
@@ -1226,6 +1230,7 @@ LRESULT KEXAPI kex_DefWindowProcA(HWND w, UINT m, WPARAM wp, LPARAM lp)
 BOOL KEXAPI kex_SetWindowTextW(HWND w, LPCWSTR s)
 {
     DWORD a[3] = { D(w), D(s) }; BOOL r; DWORD le;
+    UI_HWND_OR(w, FALSE);
     r = (BOOL)guarded_in("USER32.DLL", "SetWindowTextW", &c_SetWindowTextW, 2, a);
     if (r || !w || !s) return r;
     le = GetLastError();
@@ -1724,6 +1729,7 @@ static FARPROC c_gwtp, c_gdw;
 DWORD KEXAPI kex_GetWindowThreadProcessId(HWND w, LPDWORD pid)
 {
     DWORD a[2], r;
+    UI_HWND_OR(w, 0);
     a[0] = (DWORD)(ULONG_PTR)w; a[1] = (DWORD)(ULONG_PTR)pid;
     r = guarded_in("USER32.DLL", "GetWindowThreadProcessId", &c_gwtp, 2, a);
     if (pid && w && w == (HWND)(ULONG_PTR)guarded_in("USER32.DLL", "GetDesktopWindow", &c_gdw, 0, NULL))
@@ -1820,6 +1826,7 @@ static FARPROC c_swrgn;
 int KEXAPI kex_SetWindowRgn(HWND w, HRGN r, BOOL redraw)
 {
     DWORD a[3];
+    UI_HWND_OR(w, 0);
     InterlockedIncrement(&kex_st_swr_prog);
     if (!r) { HRGN kex_glass_region(HWND h); HRGN g = kex_glass_region(w); if (g) r = g; }
     a[0] = (DWORD)(ULONG_PTR)w; a[1] = (DWORD)(ULONG_PTR)r; a[2] = (DWORD)redraw;
