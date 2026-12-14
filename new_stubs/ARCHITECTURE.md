@@ -480,6 +480,20 @@ Open: WindowsCodecs (WIC) for RenderTargetBitmap/encoders; LocalPrintServer "par
 - A 1080p WebRTC stream received in one tab (QEMU test VM, 20 min, ~3000 frames decoded) did not fill the tab's 2 GB:
   the trigger needs Discord's page itself.
 
+## Build 195 - WM_MEASUREITEM item data of HASSTRINGS owner-draw lists (Outlook error display)
+
+Outlook 2007's Send/Receive Progress dialog lists errors in an owner-draw variable list box with LBS_HASSTRINGS
+(control 0x1221). On LB_ADDSTRING it gets WM_MEASUREITEM (msg 0x2C via OUTLOOK+6f57f0 -> vt+0x68 -> OUTLOOK+27d027)
+and measures the item with DrawTextW(itemData, -1, DT_CALCRECT|DT_WORDBREAK|DT_NOPREFIX): on NT itemData is the
+program's string pointer. Windows 98's 16-bit list box passes a 16:16 pointer to its own copy (seen: 110f0000,
+0eff0000; probe lbmeas.c: ANSI and W, HASSTRINGS -> 1b270000 for 0040a144; without HASSTRINGS the program's value),
+UNICOWS read it -> crash at UNICOWS+af19. gdiguard_ext.c: kex_SendMessageW (was a plain UG pass-through) and the
+guard dispatcher for SendMessageA / SendDlgItemMessageA/W: for LB_ADDSTRING/LB_INSERTSTRING/CB_ADDSTRING/
+CB_INSERTSTRING to an owner-draw ListBox/ComboLBox/ComboBox with HASSTRINGS, a WH_CALLWNDPROC hook on the calling
+thread for that call only replaces a WM_MEASUREITEM itemData that is not the program's pointer and has offset 0
+(16:16) by the program's pointer (per-thread state in a TLS slot, nested calls chain). kextest: W and A adds measure
+with the passed pointer (859/0). Outlook: Send/Receive -> Errors tab shows the server error text; no crash.
+
 ## Build 194 - wait-any with the same object twice (OneNote hang)
 
 OneNote's main thread (ONMain+12bf9, see build 191) waits for a child job of Office's MSO job queue (MSO object
