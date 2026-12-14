@@ -467,6 +467,19 @@ fmap.cs, d3dnet.cs + d3dp.c (Direct3D 9 from .NET vs a Windows 98 program).
 Results: WPFSTEP 13/14, WPF 4/5 (window with animation/binding, XAML, layout, fonts), XPS 3/4, CORE20 25/25, WCF 6/6.
 Open: WindowsCodecs (WIC) for RenderTargetBitmap/encoders; LocalPrintServer "parameter is incorrect"; WF.
 
+## Build 192 - out-of-memory diagnostics for a Discord tab (no behaviour change)
+
+- A user's Discord tab (Chromium 159, receiving a screen share in a voice call) ended with Chrome's out-of-memory
+  exception E0000008 twice (allocations of 2.6 MB and 9.5 MB). Its 2 GB were full: ~950 MB in Chrome allocator blocks
+  of ~2 MB with ~20% in use, Chrome's 512 MB emergency reserve, chrome.dll; kexnt had placed 9.5 MB frame buffers
+  above 2 GB (laa_ext.c) many times before the last one was refused - and the reason was not logged: Chrome's
+  repeated 1 GB / 772 MB reservation tries ("too big") had used up the shared budget of 20 refusal notes.
+- laa_ext.c: a note budget per refusal reason (too big: 20, others: 100); kex_laa_lend_at notes its refusals that
+  were silent (5 the 2 GB are not tight, 6 the address is not free, 7 Windows refused). mem_ext.c: reservation
+  failures under 32 MB have their own budget of 60; "refused in the shared arena" notes 40 instead of 10.
+- A 1080p WebRTC stream received in one tab (QEMU test VM, 20 min, ~3000 frames decoded) did not fill the tab's 2 GB:
+  the trigger needs Discord's page itself.
+
 ## Build 191 - Office 2007 Groove: MSFTEDIT.DLL stand-in, low-level hooks
 
 - Groove (GROOVE.EXE): GrooveTextTools LoadLibraryW("MSFTEDIT.DLL") for CreateTextServices (Rich Edit 4.1, an XP SP1+

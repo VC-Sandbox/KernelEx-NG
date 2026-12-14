@@ -57,6 +57,11 @@ Explorer crash diagnosis (EXPLDBG) - independent of KernelEx-NG
   c) The log is appended after each crash. Run EXPLDBG.BAT again after each Windows start.
 
 Build history (most recent first)
+  Build 192 (2026-12-14): diagnostic build for Chromium tabs that run out of memory (a Discord tab receiving a
+    screen share in a voice call). Nothing behaves differently; KernelEx-NG's crash log (KEXCRASH_chrome.LOG next to
+    chrome.exe) now records every reason a memory block above 2 GB could not be given to the tab, instead of only
+    the first 20 of all reasons together. To help: run one Discord call with a shared screen until the tab dies,
+    then send KEXCRASH_chrome.LOG and debug.log from the chrome-win folder.
   Build 191 (2026-12-14): Office 2007 Groove starts and shows its Account Configuration Wizard. New on the CD:
     SYSTEM\MSFTEDIT.DLL, KernelEx's stand-in for the Windows XP Rich Edit 4.1 library name; it contains no Microsoft
     code and uses the Rich Edit that came with Office (or Windows' own), and is installed only where no MSFTEDIT.DLL
