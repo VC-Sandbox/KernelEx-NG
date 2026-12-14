@@ -2227,6 +2227,20 @@ static void test_gdiguard(void)
             if (sdc) ReleaseDC(NULL, sdc);
         }
     }
+    {   /* build 197: EnumDisplaySettings reports the current mode and a refresh rate above 1 (Geometry Dash: 1/rate) */
+        typedef BOOL (WINAPI *T_EDSW)(LPCWSTR, DWORD, DEVMODEW *); typedef BOOL (WINAPI *T_EDSA)(LPCSTR, DWORD, DEVMODEA *);
+        T_EDSW edsw = (T_EDSW)(void *)GetProcAddress(kx, "EnumDisplaySettingsW"); T_EDSA edsa = (T_EDSA)(void *)GetProcAddress(kx, "EnumDisplaySettingsA");
+        DEVMODEW dw; DEVMODEA da;
+        CHECK(edsw && edsa, "kexnt exports EnumDisplaySettingsW/A");
+        if (edsw && edsa) {
+            memset(&dw, 0, sizeof(dw)); dw.dmSize = sizeof(dw);
+            CHECK(edsw(NULL, ENUM_CURRENT_SETTINGS, &dw) && dw.dmPelsWidth == (DWORD)GetSystemMetrics(SM_CXSCREEN) && dw.dmPelsHeight == (DWORD)GetSystemMetrics(SM_CYSCREEN) && dw.dmBitsPerPel >= 4,
+                  "EnumDisplaySettingsW(current) = the screen (%lux%lu %lu bpp)", dw.dmPelsWidth, dw.dmPelsHeight, dw.dmBitsPerPel);
+            CHECK(dw.dmDisplayFrequency > 1 && (dw.dmFields & DM_DISPLAYFREQUENCY), "EnumDisplaySettingsW(current) refresh rate %lu Hz", dw.dmDisplayFrequency);
+            memset(&da, 0, sizeof(da)); da.dmSize = sizeof(da);
+            CHECK(edsa(NULL, 0, &da) && da.dmDisplayFrequency > 1, "EnumDisplaySettingsA(mode 0) refresh rate %lu Hz", da.dmDisplayFrequency);
+        }
+    }
     {   /* build 195: WM_MEASUREITEM item data of an owner-draw HASSTRINGS list box = the program's pointer (Outlook 2007) */
         typedef LRESULT (WINAPI *T_SM)(HWND, UINT, WPARAM, LPARAM);
         T_SM smw = (T_SM)(void *)GetProcAddress(kx, "SendMessageW"), sma = (T_SM)(void *)GetProcAddress(kx, "SendMessageA");

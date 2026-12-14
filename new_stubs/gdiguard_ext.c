@@ -1378,7 +1378,43 @@ static LRESULT CALLBACK wret_hook(int code, WPARAM wp, LPARAM lp)
  * dmDisplayOrientation to a rotation and stops on any value other than 0-3 (ui/display/win/screen_win.cc:176,
  * 2026-11-02). Fields the call did not report (dmFields bits DM_POSITION 0x20, DM_DISPLAYORIENTATION 0x80,
  * DM_DISPLAYFIXEDOUTPUT 0x20000000) are set to the Windows 2000 defaults: position 0,0, DMDO_DEFAULT, DMDFO_DEFAULT. */
-static void devmode_fix(BYTE *dm, int wide)
+/* Build 197: Windows 98 reports dmDisplayFrequency 0 ("adapter default") for every mode, and for ENUM_CURRENT_SETTINGS
+ * (and ENUM_REGISTRY_SETTINGS) it returns TRUE with width, height, depth and frequency all 0 (probe dfreq.c, std VGA
+ * and SoftGPU's VMware SVGA driver). Windows 2000+ reports the mode in use and its real rate. GLFW takes the refresh
+ * rate from here, and Geometry Dash 2.1 (cocos2d-x) with vsync on times each frame as 1/refreshRate: 1/0 = infinity, so
+ * the game's clock never advanced - no menu background or animations, music silent (its fade-in never ran), levels
+ * never opened (user report, 2026-12-14; proved in the debugger: frame time field = inf). Now: for the current/registry
+ * mode, missing width/height/depth come from the screen (GetDeviceCaps); a frequency of 0 or 1 becomes the screen's
+ * VREFRESH if it reports one above 1, otherwise 60 Hz (what Windows 2000+ reports for adapters that give no rate). */
+static void devmode_freq(BYTE *dm, int wide, LONG mode)
+{
+    DWORD *f = (DWORD *)(dm + (wide ? 72 : 40)), *bpp = (DWORD *)(dm + (wide ? 168 : 104));   /* dmBitsPerPel, dmPelsWidth,
+                                                                   dmPelsHeight, dmDisplayFlags, dmDisplayFrequency follow */
+    WORD size = *(WORD *)(dm + (wide ? 68 : 36));
+    typedef HDC (WINAPI *T_GDC)(HWND); typedef int (WINAPI *T_RDC)(HWND, HDC); typedef int (WINAPI *T_GDCAPS)(HDC, int);
+    static int s_rate; static T_GDC GetDC; static T_RDC ReleaseDC; static T_GDCAPS GetDeviceCaps; HDC dc;
+    if (size < (wide ? 188 : 124) || IsBadWritePtr(dm, wide ? 188 : 124)) return;   /* caller's DEVMODE has no frequency */
+    if (!GetDC) {
+        ReleaseDC = (T_RDC)(void *)kex_sysproc("USER32.DLL", "ReleaseDC");
+        GetDeviceCaps = (T_GDCAPS)(void *)kex_sysproc("GDI32.DLL", "GetDeviceCaps");
+        GetDC = (T_GDC)(void *)kex_sysproc("USER32.DLL", "GetDC");
+    }
+    if (!GetDC || !ReleaseDC || !GetDeviceCaps) return;
+    if (!s_rate) {
+        int v = 0;
+        if ((dc = GetDC(NULL)) != NULL) { v = GetDeviceCaps(dc, VREFRESH); ReleaseDC(NULL, dc); }
+        s_rate = v > 1 ? v : 60;
+    }
+    if ((mode == -1 || mode == -2) && (!bpp[1] || !bpp[2] || !bpp[0]) && (dc = GetDC(NULL)) != NULL) {
+        if (!bpp[0]) bpp[0] = (DWORD)GetDeviceCaps(dc, BITSPIXEL) * (DWORD)GetDeviceCaps(dc, PLANES);
+        if (!bpp[1]) bpp[1] = (DWORD)GetDeviceCaps(dc, HORZRES);
+        if (!bpp[2]) bpp[2] = (DWORD)GetDeviceCaps(dc, VERTRES);
+        ReleaseDC(NULL, dc);
+        *f |= 0x40000 | 0x80000 | 0x100000;                      /* DM_BITSPERPEL | DM_PELSWIDTH | DM_PELSHEIGHT */
+    }
+    if (bpp[4] <= 1) { bpp[4] = (mode == -1 || mode == -2) ? (DWORD)s_rate : 60; *f |= 0x400000; }   /* DM_DISPLAYFREQUENCY */
+}
+static void devmode_fix(BYTE *dm, int wide, LONG mode)
 {
     DWORD *f = (DWORD *)(dm + (wide ? 72 : 40));                 /* dmFields; the union follows it */
     LONG *u = (LONG *)(f + 1);                                   /* dmPosition.x, .y, dmDisplayOrientation, dmDisplayFixedOutput */
@@ -1386,6 +1422,7 @@ static void devmode_fix(BYTE *dm, int wide)
     if (!(*f & 0x20)) { u[0] = 0; u[1] = 0; }
     if (!(*f & 0x80) || (DWORD)u[2] > 3) u[2] = 0;
     if (!(*f & 0x20000000) || (DWORD)u[3] > 2) u[3] = 0;
+    devmode_freq(dm, wide, mode);
 }
 /* ---- build 56: what Chromium calls per second (flashing hunt). For the first 16 x 5 s after the first
  * DispatchMessage, KEXCRASH gets "--- calls in 5 s:" with the 24 most-called guarded USER/GDI functions, the
@@ -1617,7 +1654,7 @@ DWORD kexg_dispatch(int idx, const DWORD *args)
         else if (idx == g_ix_rcxw || idx == g_ix_rcxa) { if (wc) cls_record(r, wc[5], (const void *)(ULONG_PTR)wc[10], idx == g_ix_rcxw); }
     }
     if (r && (idx == g_ix_eds[0] || idx == g_ix_eds[1] || idx == g_ix_eds[2] || idx == g_ix_eds[3]) && args[2])
-        devmode_fix((BYTE *)(ULONG_PTR)args[2], idx == g_ix_eds[1] || idx == g_ix_eds[3]);
+        { DWORD le = GetLastError(); devmode_fix((BYTE *)(ULONG_PTR)args[2], idx == g_ix_eds[1] || idx == g_ix_eds[3], (LONG)args[1]); SetLastError(le); }
     if (!r && (idx == g_ix_rcw || idx == g_ix_rcxw) && InterlockedIncrement(&g_create_logs) <= 40) {
         DWORD le = GetLastError();
         kex_trace(n, args[0], le, 0, 0);
