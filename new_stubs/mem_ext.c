@@ -774,7 +774,8 @@ DWORD KEXAPI kex_SuspendThread(HANDLE t) { kex_trace("SuspendThread", (DWORD)(UL
 DWORD KEXAPI kex_ResumeThread(HANDLE t) { kex_trace("ResumeThread", (DWORD)(ULONG_PTR)t, 0, 0, 0); return ResumeThread(t); }
 DWORD kex_pid_real(DWORD id);   /* pid_ext.c */
 BOOL kex_tok_check_process(DWORD real_pid, DWORD desired);   /* token_ext.c (M5 S1) */
-HANDLE KEXAPI kex_OpenProcess(DWORD acc, BOOL inh, DWORD pid) { HANDLE r; kex_trace("OpenProcess", acc, pid, 0, 0); if (!kex_tok_check_process(kex_pid_real(pid), acc)) return NULL; r = OpenProcess(acc, inh, kex_pid_real(pid)); kex_trace("  ->", (DWORD)(ULONG_PTR)r, r ? 0 : GetLastError(), 0, 0); return r; }
+int kex_ntroute_open_pt(int thread, DWORD access, BOOL inh, DWORD id, HANDLE *out);   /* ntroute_ext.c (M5 S2) */
+HANDLE KEXAPI kex_OpenProcess(DWORD acc, BOOL inh, DWORD pid) { HANDLE r; kex_trace("OpenProcess", acc, pid, 0, 0); if (kex_ntroute_open_pt(0, acc, inh, pid, &r)) return r; if (!kex_tok_check_process(kex_pid_real(pid), acc)) return NULL; r = OpenProcess(acc, inh, kex_pid_real(pid)); kex_trace("  ->", (DWORD)(ULONG_PTR)r, r ? 0 : GetLastError(), 0, 0); return r; }
 BOOL KEXAPI kex_DeviceIoControl(HANDLE h, DWORD code, LPVOID in, DWORD nin, LPVOID out, DWORD nout, LPDWORD ret, LPOVERLAPPED ov)
 {
     BOOL ok; int kex_link_ioctl(HANDLE h, DWORD code, LPVOID in, DWORD nin, LPVOID out, DWORD nout, LPDWORD ret, BOOL *ok);

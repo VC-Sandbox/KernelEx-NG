@@ -459,6 +459,7 @@ SetThreadContext KERNEL32
 SuspendThread KERNEL32
 ResumeThread KERNEL32
 OpenProcess KERNEL32
+OpenThread KERNEL32
 DeviceIoControl KERNEL32
 FlushInstructionCache KERNEL32
 SetThreadAffinityMask KERNEL32

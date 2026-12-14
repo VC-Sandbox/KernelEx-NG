@@ -837,6 +837,25 @@ void kex_tok_process_ended(DWORD pid)
     if (ch) bump();
     tunlock();
 }
+/* M5 S3 (sbxvxd_ext.c): 0 = not locked down (primary token unrestricted, or a thread of this process still
+ * impersonates); else 1 | 2 (the fixed file descriptor denies the primary token FILE_GENERIC_READ) | 4 (... WRITE)
+ * | 8 (the fixed key descriptor denies KEY_READ) | 16 (... KEY_WRITE) */
+int kex_tok_lock_state(void)
+{
+    TPROC *p; TOK k; BYTE b[320]; BOOL ok; int i, r = 1; DWORD me = GetCurrentProcessId();
+    if (!kex_tok_on() || !tab()) return 0;
+    tlock();
+    p = proc_find(me);
+    if (!p || !p->restricted) { tunlock(); return 0; }
+    for (i = 0; i < NTHR; i++) if (g_t->thr[i].tid && g_t->thr[i].pid == me) { tunlock(); return 0; }
+    k = g_t->slot[p->slot];
+    tunlock();
+    ac_check(&k, sd_fixed(b, 6), FILE_GENERIC_READ, mapping_of(6), &ok); if (!ok) r |= 2;
+    ac_check(&k, sd_fixed(b, 6), FILE_GENERIC_WRITE, mapping_of(6), &ok); if (!ok) r |= 4;
+    ac_check(&k, sd_fixed(b, 7), KEY_READ, mapping_of(7), &ok); if (!ok) r |= 8;
+    ac_check(&k, sd_fixed(b, 7), KEY_WRITE, mapping_of(7), &ok); if (!ok) r |= 16;
+    return r == 1 ? 0 : r;
+}
 /* kexnt DLL_PROCESS_ATTACH: entries for this process id or its main thread that belong to an earlier instance */
 void kex_tok_process_attach(void)
 {
@@ -862,6 +881,7 @@ void kex_tok_process_attach(void)
     if (ch) bump();
     tunlock();
     if (ch & 1) kex_crashnote("--- sandbox: entries of an earlier process / thread with this id removed (pid, process why, thread why, -; 1 claimed before, 2 other environment block, 3 other process)", me, rp, rt, 0);
+    { void kex_sbx_lock(void); kex_sbx_lock(); }          /* sbxvxd_ext.c (M5 S3) */
 }
 /* kexnt DLL_THREAD_ATTACH: an entry for this thread id from an earlier thread */
 void kex_tok_thread_attach(void)
@@ -1248,6 +1268,7 @@ BOOL kex_tok_set_thread(HANDLE thread, HANDLE tok)
         {   TPROC *tp = proc_find(pid); t->claimed = !(tp && !tp->claimed); }   /* main thread of a child not yet started */
     }
     bump(); tunlock();
+    if (!tok && !thread) { void kex_sbx_lock(void); kex_sbx_lock(); }   /* sbxvxd_ext.c (M5 S3): the last impersonation may have ended */
     SetLastError(ERROR_SUCCESS);
     return TRUE;
 }
@@ -1310,12 +1331,51 @@ static FARPROC prev_or_native(const char *dll, const char *name)
 }
 #define PREVF(T, v, dll, name) static T v; if (!v) v = (T)(void *)prev_or_native(dll, name)
 
+int kex_ntroute_open_token(int thread, HANDLE obj, DWORD access, BOOL self, PHANDLE out, BOOL *ok);   /* ntroute_ext.c (M5 S2) */
+int kex_ntroute_open_pt(int thread, DWORD access, BOOL inh, DWORD id, HANDLE *out);
+int kex_ntroute_regkey(int create, HKEY k, LPCWSTR sub, DWORD opt, REGSAM sam, LPSECURITY_ATTRIBUTES sa, PHKEY out, LPDWORD disp, LONG *err);
+/* ---- threads (M5 S2). NT keeps a descriptor per thread; here a thread is judged by its owner process's descriptor
+ * (kex_tok_check_process) with the thread rights mapped to the process rights of the same kind. */
+#include <tlhelp32.h>
+BOOL kex_tok_check_thread(DWORD tid, DWORD desired)
+{
+    static const DWORD map[][2] = { { 0x1, 0x1 } /* TERMINATE */, { 0x2, 0x800 } /* SUSPEND_RESUME */, { 0x8, 0x10 } /* GET_CONTEXT: VM_READ */,
+        { 0x10, 0x20 } /* SET_CONTEXT: VM_WRITE */, { 0x20, 0x200 } /* SET_INFORMATION */, { 0x40, 0x400 } /* QUERY_INFORMATION */,
+        { 0x80, 0x200 } /* SET_THREAD_TOKEN */, { 0x100, 0x8 } /* IMPERSONATE: VM_OPERATION */, { 0x200, 0x8 } /* DIRECT_IMPERSONATION */,
+        { 0x400, 0x2000 } /* SET_LIMITED_INFORMATION */, { 0x800, 0x1000 } /* QUERY_LIMITED_INFORMATION */ };
+    HANDLE sn; THREADENTRY32 te; DWORD owner = 0, pd = desired & 0xFFFF0000UL; int i;
+    if (!kex_tok_active() || !tid) return TRUE;
+    if ((desired & 0x3FF) == 0x3FF) pd |= 0x1FFF;                    /* THREAD_ALL_ACCESS */
+    else for (i = 0; i < (int)(sizeof(map) / sizeof(map[0])); i++) if (desired & map[i][0]) pd |= map[i][1];
+    if ((sn = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0)) == INVALID_HANDLE_VALUE) return TRUE;
+    te.dwSize = sizeof(te);
+    if (Thread32First(sn, &te)) do {
+        if ((te.th32ThreadID | 0x80000000UL) == (tid | 0x80000000UL)) { owner = te.th32OwnerProcessID; break; }
+        te.dwSize = sizeof(te);
+    } while (Thread32Next(sn, &te));
+    CloseHandle(sn);
+    if (!owner) return TRUE;                                          /* no such thread: OpenThread itself fails */
+    return kex_tok_check_process(kex_pid_real(owner), pd);
+}
+typedef HANDLE (WINAPI *T_OTH)(DWORD, BOOL, DWORD);
+HANDLE KEXAPI kex_OpenThread(DWORD access, BOOL inherit, DWORD tid)
+{
+    T_OTH f = (T_OTH)(void *)kex_prev_impl("KERNEL32.DLL", "OpenThread"); HANDLE h;
+    if (kex_tok_on()) {
+        if (kex_ntroute_open_pt(1, access, inherit, tid, &h)) return h;
+        if (!kex_tok_check_thread(tid, access)) return NULL;
+    }
+    if (!f) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return NULL; }
+    return f(access, inherit, tid);
+}
+
 /* ---- token API */
 typedef BOOL (WINAPI *T_OPT)(HANDLE, DWORD, PHANDLE);
 BOOL KEXAPI kex_OpenProcessToken(HANDLE process, DWORD access, PHANDLE out)
 {
     PREVF(T_OPT, f, "ADVAPI32.DLL", "OpenProcessToken");
-    if (kex_tok_on() && tab()) return kex_tok_open_process(process, access, out);
+    BOOL ok;
+    if (kex_tok_on() && tab()) { if (kex_ntroute_open_token(0, process, access, FALSE, out, &ok)) return ok; return kex_tok_open_process(process, access, out); }
     if (f) return f(process, access, out);
     return fail(ERROR_CALL_NOT_IMPLEMENTED);
 }
@@ -1416,14 +1476,21 @@ typedef LONG (WINAPI *T_ROW)(HKEY, LPCWSTR, PHKEY);
 typedef LONG (WINAPI *T_RDA)(HKEY, LPCSTR);
 typedef LONG (WINAPI *T_RDW)(HKEY, LPCWSTR);
 #define KEYCHECK(a) if (!kex_tok_check_fixed(7, (a))) return ERROR_ACCESS_DENIED
+static int reg_route_a(int create, HKEY k, LPCSTR sub, DWORD opt, REGSAM sam, LPSECURITY_ATTRIBUTES sa, PHKEY out, LPDWORD disp, LONG *e)
+{
+    WCHAR w[MAX_PATH];
+    if (!kex_tok_on() || !kex_tok_active()) return 0;
+    if (sub && !MultiByteToWideChar(CP_ACP, 0, sub, -1, w, MAX_PATH)) return 0;
+    return kex_ntroute_regkey(create, k, sub ? w : NULL, opt, sam, sa, out, disp, e);
+}
 LONG KEXAPI kex_RegOpenKeyExA(HKEY k, LPCSTR sub, DWORD opt, REGSAM sam, PHKEY out)
-{ PREVF(T_ROEA, f, "ADVAPI32.DLL", "RegOpenKeyExA"); KEYCHECK(KEYACC(sam)); return f ? f(k, sub, opt, sam, out) : ERROR_CALL_NOT_IMPLEMENTED; }
+{ PREVF(T_ROEA, f, "ADVAPI32.DLL", "RegOpenKeyExA"); LONG e; if (reg_route_a(0, k, sub, opt, KEYACC(sam), NULL, out, NULL, &e)) return e; KEYCHECK(KEYACC(sam)); return f ? f(k, sub, opt, sam, out) : ERROR_CALL_NOT_IMPLEMENTED; }
 LONG KEXAPI kex_RegOpenKeyExW(HKEY k, LPCWSTR sub, DWORD opt, REGSAM sam, PHKEY out)
-{ PREVF(T_ROEW, f, "ADVAPI32.DLL", "RegOpenKeyExW"); KEYCHECK(KEYACC(sam)); return f ? f(k, sub, opt, sam, out) : ERROR_CALL_NOT_IMPLEMENTED; }
+{ PREVF(T_ROEW, f, "ADVAPI32.DLL", "RegOpenKeyExW"); LONG e; if (kex_ntroute_regkey(0, k, sub, opt, KEYACC(sam), NULL, out, NULL, &e)) return e; KEYCHECK(KEYACC(sam)); return f ? f(k, sub, opt, sam, out) : ERROR_CALL_NOT_IMPLEMENTED; }
 LONG KEXAPI kex_RegCreateKeyExA(HKEY k, LPCSTR sub, DWORD r, LPSTR cls, DWORD opt, REGSAM sam, LPSECURITY_ATTRIBUTES sa, PHKEY out, LPDWORD disp)
-{ PREVF(T_RCEA, f, "ADVAPI32.DLL", "RegCreateKeyExA"); KEYCHECK(KEYACC(sam) | KEY_CREATE_SUB_KEY); return f ? f(k, sub, r, cls, opt, sam, sa, out, disp) : ERROR_CALL_NOT_IMPLEMENTED; }
+{ PREVF(T_RCEA, f, "ADVAPI32.DLL", "RegCreateKeyExA"); LONG e; if (!cls && reg_route_a(1, k, sub, opt, KEYACC(sam), sa, out, disp, &e)) return e; KEYCHECK(KEYACC(sam) | KEY_CREATE_SUB_KEY); return f ? f(k, sub, r, cls, opt, sam, sa, out, disp) : ERROR_CALL_NOT_IMPLEMENTED; }
 LONG KEXAPI kex_RegCreateKeyExW(HKEY k, LPCWSTR sub, DWORD r, LPWSTR cls, DWORD opt, REGSAM sam, LPSECURITY_ATTRIBUTES sa, PHKEY out, LPDWORD disp)
-{ PREVF(T_RCEW, f, "ADVAPI32.DLL", "RegCreateKeyExW"); KEYCHECK(KEYACC(sam) | KEY_CREATE_SUB_KEY); return f ? f(k, sub, r, cls, opt, sam, sa, out, disp) : ERROR_CALL_NOT_IMPLEMENTED; }
+{ PREVF(T_RCEW, f, "ADVAPI32.DLL", "RegCreateKeyExW"); LONG e; if (!cls && kex_ntroute_regkey(1, k, sub, opt, KEYACC(sam), sa, out, disp, &e)) return e; KEYCHECK(KEYACC(sam) | KEY_CREATE_SUB_KEY); return f ? f(k, sub, r, cls, opt, sam, sa, out, disp) : ERROR_CALL_NOT_IMPLEMENTED; }
 LONG KEXAPI kex_RegOpenKeyA(HKEY k, LPCSTR sub, PHKEY out)
 { PREVF(T_ROA, f, "ADVAPI32.DLL", "RegOpenKeyA"); KEYCHECK(MAXIMUM_ALLOWED); return f ? f(k, sub, out) : ERROR_CALL_NOT_IMPLEMENTED; }
 LONG KEXAPI kex_RegOpenKeyW(HKEY k, LPCWSTR sub, PHKEY out)

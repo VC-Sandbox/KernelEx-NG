@@ -204,7 +204,9 @@ BOOL KEXAPI kex_ImpersonateLoggedOnUser(HANDLE token)
 }
 BOOL KEXAPI kex_OpenThreadToken(HANDLE thread, DWORD access, BOOL as_self, PHANDLE token)
 {
-    if (kex_tok_on()) return kex_tok_open_thread(thread, access, as_self, token);
+    int kex_ntroute_open_token(int thread, HANDLE obj, DWORD access, BOOL self, PHANDLE out, BOOL *ok);   /* ntroute_ext.c (M5 S2) */
+    BOOL ok;
+    if (kex_tok_on()) { if (kex_ntroute_open_token(1, thread, access, as_self, token, &ok)) return ok; return kex_tok_open_thread(thread, access, as_self, token); }
     (void)thread; (void)access; (void)as_self;
     if (token) *token = NULL;
     SetLastError(ERROR_NO_TOKEN); return FALSE;

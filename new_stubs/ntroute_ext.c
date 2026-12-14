@@ -142,3 +142,89 @@ int kex_ntroute_attrs_ex(LPCWSTR name, WIN32_FILE_ATTRIBUTE_DATA *d, BOOL *ok)
     }
     return 1;
 }
+
+/* ---------------------------------------------------------------- process, thread, token and registry opens
+ * Same rule as above: restricted thread, entry point patched by a broker, not already inside a routed call. The
+ * original (kexnt's Nt* function) comes back to the kexnt Win32 function with the route flag set and makes the
+ * check there; a broker's interceptor sees each denial as on NT. */
+static int ready(const char *fn, BYTE **g)
+{
+    if (!kex_tok_on() || in_route() || !kex_tok_active()) return 0;
+    if (!patched(*g = gate(fn))) return 0;
+    if (InterlockedCompareExchange(&g_tls_init, 1, 0) == 0) g_tls = TlsAlloc();
+    return g_tls != TLS_OUT_OF_INDEXES;
+}
+static void routed_note(const char *fn, LONG st, DWORD a, DWORD b)
+{
+    static LONG c; char t[120];
+    if (InterlockedIncrement(&c) > 40) return;
+    lstrcpyA(t, "--- sandbox: routed through the patched "); lstrcatA(t, fn); lstrcatA(t, " (status, -, arguments)");
+    kex_crashnote(t, (DWORD)st, 0, a, b);
+}
+typedef struct { HANDLE p, t; } K_CID2;
+typedef LONG (WINAPI *T_OPEN4)(PHANDLE, ACCESS_MASK, K_OA2 *, K_CID2 *);
+/* OpenProcess / OpenThread. 1 = handled (*out and last error set) */
+int kex_ntroute_open_pt(int thread, DWORD access, BOOL inh, DWORD id, HANDLE *out)
+{
+    const char *fn = thread ? "NtOpenThread" : "NtOpenProcess"; BYTE *g; K_OA2 oa; K_CID2 cid; HANDLE h = NULL; LONG st;
+    if (!id || !ready(fn, &g)) return 0;
+    memset(&oa, 0, sizeof(oa)); oa.Length = sizeof(oa); if (inh) oa.Attributes = 0x2;
+    cid.p = thread ? NULL : (HANDLE)(ULONG_PTR)id; cid.t = thread ? (HANDLE)(ULONG_PTR)id : NULL;
+    TlsSetValue(g_tls, (LPVOID)1);
+    st = ((T_OPEN4)(void *)g)(&h, access, &oa, &cid);
+    TlsSetValue(g_tls, NULL);
+    routed_note(fn, st, access, id);
+    if (st < 0) { *out = NULL; SetLastError(st == (LONG)0xC000000BL /* INVALID_CID */ ? ERROR_INVALID_PARAMETER : kex_RtlNtStatusToDosError(st)); return 1; }
+    *out = h; SetLastError(0);
+    return 1;
+}
+typedef LONG (WINAPI *T_OPTE)(HANDLE, ACCESS_MASK, ULONG, PHANDLE);
+typedef LONG (WINAPI *T_OTTE)(HANDLE, ACCESS_MASK, BOOLEAN, ULONG, PHANDLE);
+/* OpenProcessToken (thread 0) / OpenThreadToken (thread 1). 1 = handled, *ok = the Win32 result */
+int kex_ntroute_open_token(int thread, HANDLE obj, DWORD access, BOOL self, PHANDLE out, BOOL *ok)
+{
+    const char *fn = thread ? "NtOpenThreadTokenEx" : "NtOpenProcessTokenEx"; BYTE *g; LONG st; HANDLE h = NULL;
+    if (!out || !ready(fn, &g)) return 0;
+    TlsSetValue(g_tls, (LPVOID)1);
+    st = thread ? ((T_OTTE)(void *)g)(obj, access, (BOOLEAN)(self != 0), 0, &h) : ((T_OPTE)(void *)g)(obj, access, 0, &h);
+    TlsSetValue(g_tls, NULL);
+    routed_note(fn, st, access, (DWORD)(ULONG_PTR)obj);
+    if (st < 0) { *out = NULL; SetLastError(st == (LONG)0xC000007CL ? ERROR_NO_TOKEN : kex_RtlNtStatusToDosError(st)); *ok = FALSE; return 1; }
+    *out = h; SetLastError(0); *ok = TRUE;
+    return 1;
+}
+typedef LONG (WINAPI *T_NTOK)(PHANDLE, ACCESS_MASK, K_OA2 *);
+typedef LONG (WINAPI *T_NTCK)(PHANDLE, ACCESS_MASK, K_OA2 *, ULONG, K_US *, ULONG, PULONG);
+int kex_ntreg_known(HKEY h);   /* ntreg_ext.c */
+/* RegOpenKeyExW / RegCreateKeyExW below a predefined root or a key kexnt's NtOpenKey made. 1 = handled, *err set */
+int kex_ntroute_regkey(int create, HKEY k, LPCWSTR sub, DWORD opt, REGSAM sam, LPSECURITY_ATTRIBUTES sa, PHKEY out, LPDWORD disp, LONG *err)
+{
+    const char *fn = create ? "NtCreateKey" : "NtOpenKey"; BYTE *g; K_US us; K_OA2 oa; HANDLE h = NULL; LONG st; ULONG d = 0;
+    if (!out || (sub && sub[0] == L'\\') || (create && (opt || (sa && sa->lpSecurityDescriptor)))) return 0;
+    if (((ULONG_PTR)k & 0xFFFFFFF0UL) != 0x80000000UL && !kex_ntreg_known(k)) return 0;
+    if (!ready(fn, &g)) return 0;
+    us.Buffer = (PWSTR)(sub ? sub : L""); us.Length = (USHORT)(lstrlenW(us.Buffer) * 2); us.MaximumLength = us.Length + 2;
+    memset(&oa, 0, sizeof(oa)); oa.Length = sizeof(oa); oa.RootDirectory = (HANDLE)k; oa.ObjectName = &us; oa.Attributes = 0x40;
+    if (create && sa && sa->bInheritHandle) oa.Attributes |= 0x2;
+    TlsSetValue(g_tls, (LPVOID)1);
+    st = create ? ((T_NTCK)(void *)g)(&h, sam, &oa, 0, NULL, 0, &d) : ((T_NTOK)(void *)g)(&h, sam, &oa);
+    TlsSetValue(g_tls, NULL);
+    routed_note(fn, st, sam, (DWORD)(ULONG_PTR)k);
+    if (st < 0) { *out = NULL; *err = (LONG)kex_RtlNtStatusToDosError(st); return 1; }
+    *out = (HKEY)h; if (disp) *disp = d ? d : REG_OPENED_EXISTING_KEY; *err = ERROR_SUCCESS;
+    return 1;
+}
+
+/* kexnt's own Nt* functions that are made of routed Win32 calls (NtCreateFile -> CreateFileW, NtOpenProcess ->
+ * OpenProcess ...) hold the route flag while they run: a program that calls the patched Nt entry point itself is
+ * intercepted once, not a second time from inside kexnt. */
+LPVOID kex_ntroute_hold(void)
+{
+    LPVOID o;
+    if (!kex_tok_on()) return (LPVOID)-1;
+    if (InterlockedCompareExchange(&g_tls_init, 1, 0) == 0) g_tls = TlsAlloc();
+    if (g_tls == TLS_OUT_OF_INDEXES) return (LPVOID)-1;
+    o = TlsGetValue(g_tls); TlsSetValue(g_tls, (LPVOID)1);
+    return o;
+}
+void kex_ntroute_release(LPVOID o) { if (o != (LPVOID)-1) TlsSetValue(g_tls, o); }

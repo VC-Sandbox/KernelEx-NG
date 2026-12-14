@@ -185,7 +185,8 @@ static BOOL nt_to_win32(const K_OA *oa, WCHAR *out, int cap)
     return TRUE;
 }
 
-NTSTATUS KEXAPI kex_NtOpenFile(PHANDLE h, ACCESS_MASK acc, K_OA *oa, K_IOSB *io, ULONG share, ULONG opts)
+LPVOID kex_ntroute_hold(void); void kex_ntroute_release(LPVOID);   /* ntroute_ext.c (M5 S2) */
+static NTSTATUS impl_NtOpenFile(PHANDLE h, ACCESS_MASK acc, K_OA *oa, K_IOSB *io, ULONG share, ULONG opts)
 {
     WCHAR p[MAX_PATH + 8]; HANDLE r; DWORD fl = 0, a = acc;
     if (!h || !oa) return (NTSTATUS)0xC000000DL;
@@ -205,6 +206,8 @@ NTSTATUS KEXAPI kex_NtOpenFile(PHANDLE h, ACCESS_MASK acc, K_OA *oa, K_IOSB *io,
     if (io) { io->u.Status = 0; io->Information = 1; /* FILE_OPENED */ }
     return 0;
 }
+NTSTATUS KEXAPI kex_NtOpenFile(PHANDLE h, ACCESS_MASK acc, K_OA *oa, K_IOSB *io, ULONG share, ULONG opts)
+{ LPVOID o = kex_ntroute_hold(); NTSTATUS st = impl_NtOpenFile(h, acc, oa, io, share, opts); kex_ntroute_release(o); return st; }
 
 /* ------------------------------------------------------------------ build 131: the rest of the NT functions Chromium's
  * sandbox intercepts in its children (Firefox 115 content processes) - each is also a real NT function programs call */
@@ -251,7 +254,7 @@ static BOOL obj_name(const K_OA *oa, char *out, int cap, BOOL *named)
     return TRUE;
 }
 
-NTSTATUS KEXAPI kex_NtCreateFile(PHANDLE h, ACCESS_MASK acc, K_OA *oa, K_IOSB *io, PLARGE_INTEGER alloc, ULONG attrs,
+static NTSTATUS impl_NtCreateFile(PHANDLE h, ACCESS_MASK acc, K_OA *oa, K_IOSB *io, PLARGE_INTEGER alloc, ULONG attrs,
                                  ULONG share, ULONG disp, ULONG opts, PVOID ea, ULONG ealen)
 {
     static const DWORD cd[6] = { CREATE_ALWAYS, OPEN_EXISTING, CREATE_NEW, OPEN_ALWAYS, TRUNCATE_EXISTING, CREATE_ALWAYS };
@@ -280,6 +283,9 @@ NTSTATUS KEXAPI kex_NtCreateFile(PHANDLE h, ACCESS_MASK acc, K_OA *oa, K_IOSB *i
     if (io) { io->u.Status = 0; io->Information = info; }
     return 0;
 }
+NTSTATUS KEXAPI kex_NtCreateFile(PHANDLE h, ACCESS_MASK acc, K_OA *oa, K_IOSB *io, PLARGE_INTEGER alloc, ULONG attrs,
+                                 ULONG share, ULONG disp, ULONG opts, PVOID ea, ULONG ealen)
+{ LPVOID o = kex_ntroute_hold(); NTSTATUS st = impl_NtCreateFile(h, acc, oa, io, alloc, attrs, share, disp, opts, ea, ealen); kex_ntroute_release(o); return st; }
 
 static NTSTATUS attrs_of(const K_OA *oa, WIN32_FILE_ATTRIBUTE_DATA *d)
 {
@@ -343,7 +349,7 @@ NTSTATUS KEXAPI kex_NtSetInformationFile(HANDLE h, K_IOSB *io, PVOID buf, ULONG 
     return 0;
 }
 
-NTSTATUS KEXAPI kex_NtOpenProcess(PHANDLE h, ACCESS_MASK acc, K_OA *oa, K_CID *cid)
+static NTSTATUS impl_NtOpenProcess(PHANDLE h, ACCESS_MASK acc, K_OA *oa, K_CID *cid)
 {
     HANDLE r;
     if (!h || !cid || !cid->UniqueProcess) return ST_INVALID_PARAMETER;
@@ -352,17 +358,23 @@ NTSTATUS KEXAPI kex_NtOpenProcess(PHANDLE h, ACCESS_MASK acc, K_OA *oa, K_CID *c
     *h = r;
     return 0;
 }
-NTSTATUS KEXAPI kex_NtOpenThread(PHANDLE h, ACCESS_MASK acc, K_OA *oa, K_CID *cid)
+NTSTATUS KEXAPI kex_NtOpenProcess(PHANDLE h, ACCESS_MASK acc, K_OA *oa, K_CID *cid)
+{ LPVOID o = kex_ntroute_hold(); NTSTATUS st = impl_NtOpenProcess(h, acc, oa, cid); kex_ntroute_release(o); return st; }
+static NTSTATUS impl_NtOpenThread(PHANDLE h, ACCESS_MASK acc, K_OA *oa, K_CID *cid)
 {
     typedef HANDLE (WINAPI *T_OT)(DWORD, BOOL, DWORD); static T_OT ot; HANDLE r;
     if (!ot) ot = (T_OT)(void *)kex_prev_impl("KERNEL32.DLL", "OpenThread");
     if (!h || !cid || !cid->UniqueThread) return ST_INVALID_PARAMETER;
     if (!ot) return ST_NOT_SUPPORTED;
+    {   BOOL kex_tok_check_thread(DWORD tid, DWORD desired);   /* token_ext.c (M5 S2): the owner process's token check */
+        if (!kex_tok_check_thread((DWORD)(ULONG_PTR)cid->UniqueThread, acc)) return (NTSTATUS)0xC0000022L; }
     r = ot(acc, oa_inherit(oa), (DWORD)(ULONG_PTR)cid->UniqueThread);
     if (!r) { NTSTATUS st = st_last(); return st == ST_INVALID_PARAMETER ? ST_INVALID_CID : st; }
     *h = r;
     return 0;
 }
+NTSTATUS KEXAPI kex_NtOpenThread(PHANDLE h, ACCESS_MASK acc, K_OA *oa, K_CID *cid)
+{ LPVOID o = kex_ntroute_hold(); NTSTATUS st = impl_NtOpenThread(h, acc, oa, cid); kex_ntroute_release(o); return st; }
 NTSTATUS KEXAPI kex_NtCreateEvent(PHANDLE h, ACCESS_MASK acc, K_OA *oa, ULONG type, BOOLEAN initial)
 {
     char nm[MAX_PATH]; BOOL named; SECURITY_ATTRIBUTES sa; HANDLE r; DWORD e;

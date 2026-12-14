@@ -71,6 +71,8 @@ static BOOL add_key(HKEY h, HKEY root, const char *path)
     if (!(p = xalloc(n))) return FALSE;
     memcpy(p, path, n);
     lock();
+    {   KEYENT *e = find_key(h);                  /* a handle value Windows reused (the old key was closed with RegCloseKey) */
+        if (e) { char *o = e->path; e->root = root; e->path = p; e->deleted = FALSE; unlock(); xfree(o); return TRUE; } }
     if (g_nkeys == g_capkeys) {
         LONG nc = g_capkeys ? g_capkeys * 2 : 32;
         KEYENT *nk = g_keys ? HeapReAlloc(GetProcessHeap(), 0, g_keys, nc * sizeof(KEYENT))
@@ -83,6 +85,8 @@ static BOOL add_key(HKEY h, HKEY root, const char *path)
     unlock();
     return TRUE;
 }
+
+int kex_ntreg_known(HKEY h) { int r; lock(); r = find_key(h) != NULL; unlock(); return r; }   /* ntroute_ext.c (M5 S2) */
 
 /* Remove h from the table; returns TRUE if it was ours. */
 static BOOL remove_key(HKEY h)
