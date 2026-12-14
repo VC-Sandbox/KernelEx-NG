@@ -831,6 +831,8 @@ static void msxml3_note(void)
 /* build 152: SYSTEM\PIDGEN.DLL and SYSTEM\HAL.DLL, data-only DLLs of ours that the Windows XP hotfix engine reads
  * (the edition from PIDGEN's "BINK" resource, the HAL type from HAL's version InternalName; ntdata/dataonly.c).
  * Each is installed only where SYSTEM has no file of that name; removed by /u only if it is still exactly ours. */
+/* build 191: also SYSTEM\MSFTEDIT.DLL (msftedit/msftedit.c), Rich Edit 4.1's name on top of an installed Rich Edit - same
+ * rule: only where SYSTEM has none, removed by /u only if still exactly ours. */
 static void nt_data_dll(BOOL add, const char *name)
 {
     char src[MAX_PATH], dst[MAX_PATH];
@@ -1603,7 +1605,7 @@ int main(int argc, char **argv)
         join(path, g_kexdir, "KEXNT.DLL");
         install_file(src, path);
         if (g_err) goto done;                 /* don't point core.ini at a DLL that isn't there */
-        known_dll(TRUE); xul_rule(TRUE); wpf_software(TRUE); loader_boot(TRUE); nt_csd(TRUE); nt_curtype(TRUE); nls_casing(TRUE); nt_data_dll(TRUE, "PIDGEN.DLL"); nt_data_dll(TRUE, "HAL.DLL"); shared_mscoree(TRUE); msxml3_note();
+        known_dll(TRUE); xul_rule(TRUE); wpf_software(TRUE); loader_boot(TRUE); nt_csd(TRUE); nt_curtype(TRUE); nls_casing(TRUE); nt_data_dll(TRUE, "PIDGEN.DLL"); nt_data_dll(TRUE, "HAL.DLL"); nt_data_dll(TRUE, "MSFTEDIT.DLL"); shared_mscoree(TRUE); msxml3_note();
         read_old_list();
         apisets_install();
         stubs_install();
@@ -1700,7 +1702,7 @@ int main(int argc, char **argv)
         remove_file(path);
         join(path, g_kexdir, "KEXALIAS.VXD");
         if (GetFileAttributesA(path) != 0xFFFFFFFF) remove_file(path);
-        known_dll(FALSE); xul_rule(FALSE); wpf_software(FALSE); root_cert(FALSE); loader_boot(FALSE); nt_csd(FALSE); nt_curtype(FALSE); nls_casing(FALSE); nt_data_dll(FALSE, "PIDGEN.DLL"); nt_data_dll(FALSE, "HAL.DLL"); shared_mscoree(FALSE);
+        known_dll(FALSE); xul_rule(FALSE); wpf_software(FALSE); root_cert(FALSE); loader_boot(FALSE); nt_csd(FALSE); nt_curtype(FALSE); nls_casing(FALSE); nt_data_dll(FALSE, "PIDGEN.DLL"); nt_data_dll(FALSE, "HAL.DLL"); nt_data_dll(FALSE, "MSFTEDIT.DLL"); shared_mscoree(FALSE);
         msi_open_verb(FALSE, NULL);
         join(path, g_kexdir, "KEXMSI.EXE");
         if (GetFileAttributesA(path) != 0xFFFFFFFF) remove_file(path);

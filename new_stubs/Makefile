@@ -46,7 +46,7 @@ HDRS := $(wildcard *.h)
 # Win98 SE reference DLLs (extracted from the CD CABs) used by "make verify".
 WIN98_DLLS ?= $(HOME)/cd98
 
-all: $(B)/kexnt.dll $(B)/kexver.dll $(APISET_DLLS) $(STUB_DLLS) $(B)/kextest.exe $(B)/vertest.exe $(B)/kexcfg.exe $(B)/kexroute.exe $(B)/kexsetup.exe $(B)/kexmsi.exe $(B)/ucrtload.exe $(B)/kexdbg.exe $(B)/keximp.exe $(B)/kxlegacy.exe $(B)/kexdump.exe $(B)/chrvar.exe $(B)/thunktst.exe $(B)/sheet.dll $(B)/psapi.dll $(B)/userenv.dll $(B)/pidgen.dll $(B)/hal.dll $(B)/uxtheme.dll $(B)/wtsapi32.dll $(B)/kextls.dll $(B)/kexnotls.dll $(B)/sqltest.exe $(B)/kexaudio.dll $(B)/kexschan.dll $(UCRTTEST)
+all: $(B)/kexnt.dll $(B)/kexver.dll $(APISET_DLLS) $(STUB_DLLS) $(B)/kextest.exe $(B)/vertest.exe $(B)/kexcfg.exe $(B)/kexroute.exe $(B)/kexsetup.exe $(B)/kexmsi.exe $(B)/ucrtload.exe $(B)/kexdbg.exe $(B)/keximp.exe $(B)/kxlegacy.exe $(B)/kexdump.exe $(B)/chrvar.exe $(B)/thunktst.exe $(B)/sheet.dll $(B)/psapi.dll $(B)/userenv.dll $(B)/pidgen.dll $(B)/hal.dll $(B)/uxtheme.dll $(B)/wtsapi32.dll $(B)/msftedit.dll $(B)/kextls.dll $(B)/kexnotls.dll $(B)/sqltest.exe $(B)/kexaudio.dll $(B)/kexschan.dll $(UCRTTEST)
 
 $(B):
 	mkdir -p $@
@@ -175,6 +175,13 @@ $(B)/psapi.dll: ../auxiliary/psapi/psapi.c psapi/psapi_ng.c psapi/psapi.def psap
 	  ../auxiliary/psapi/psapi.c psapi/psapi_ng.c psapi/psapi.def $(B)/libkernelex_psapi.a -nostartfiles -Wl,-e,_DllMain@12 \
 	  -Wl,--subsystem,windows:4.0 -Wl,--major-os-version,4 -Wl,--minor-os-version,0 -Wl,--disable-dynamicbase -Wl,--disable-nxcompat \
 	  -Wl,--enable-reloc-section -Wl,--image-base,0x7D020000 -lkernel32
+
+# build 191: MSFTEDIT.DLL (Rich Edit 4.1's name, XP and later) on top of an installed Rich Edit; Office 2007 Groove needs it
+$(B)/msftedit.dll: msftedit/msftedit.c msftedit/msftedit.def | $(B)
+	$(CC) -Os -march=i686 -mno-sse -fno-stack-protector -fno-asynchronous-unwind-tables -w -shared -s -nostdlib -o $@ \
+	  msftedit/msftedit.c msftedit/msftedit.def -lkernel32 -luser32 -ladvapi32 \
+	  -Wl,--enable-stdcall-fixup -Wl,-e,_DllMain@12 -Wl,--subsystem,windows:4.0 -Wl,--major-os-version,4 -Wl,--minor-os-version,0 \
+	  -Wl,--disable-dynamicbase -Wl,--disable-nxcompat -Wl,--enable-reloc-section
 
 # build 140: KernelEx's uxtheme.dll (../auxiliary/uxtheme) built with GCC; its DllMain also loads in programs kexnt's gate
 # calls modern (WPF's UxThemeWrapper failed with ERROR_DLL_INIT_FAILED in .NET programs)
@@ -375,7 +382,7 @@ iso: all stubs
 	# build 150: one folder per kind of file; KEXSETUP.EXE and README.TXT stay in the root
 	rm -rf $(B)/iso && mkdir -p $(B)/iso/SYSTEM $(B)/iso/APISETS $(B)/iso/STUBS $(B)/iso/TOOLS $(B)/iso/TESTS
 	cp $(B)/kexsetup.exe $(B)/iso/KEXSETUP.EXE
-	cp $(B)/kexnt.dll $(B)/kexver.dll $(B)/kexaudio.dll $(B)/kexschan.dll $(B)/kexmsi.exe $(B)/sheet.dll $(B)/psapi.dll $(B)/uxtheme.dll $(B)/wtsapi32.dll $(B)/userenv.dll $(B)/pidgen.dll $(B)/hal.dll $(B)/iso/SYSTEM/
+	cp $(B)/kexnt.dll $(B)/kexver.dll $(B)/kexaudio.dll $(B)/kexschan.dll $(B)/kexmsi.exe $(B)/sheet.dll $(B)/psapi.dll $(B)/uxtheme.dll $(B)/wtsapi32.dll $(B)/userenv.dll $(B)/pidgen.dll $(B)/hal.dll $(B)/msftedit.dll $(B)/iso/SYSTEM/
 	cp vxd_alias/kexalias.vxd $(B)/iso/SYSTEM/KEXALIAS.VXD
 	python3 -I gen_l_intl.py $(B)/iso/SYSTEM/L_INTL.NLS   # NT casing table from Unicode data (.NET 2.0-3.5 runtime)
 	cp $(APISET_DLLS) $(B)/iso/APISETS/

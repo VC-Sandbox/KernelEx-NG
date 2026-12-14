@@ -1186,6 +1186,8 @@ static int g_ix_bblt = -1, g_ix_sblt = -1;
 static int g_ix_enw = -1, g_ix_gqs = -1, g_ix_liw = -1, g_ix_lia = -1, g_ix_gwdc = -1, g_ix_gdc = -1, g_ix_gdcx = -1;
 static int g_ix_cwa = -2, g_ix_cww, g_ix_setp, g_ix_fwa, g_ix_fww, g_ix_rcw, g_ix_rcxw, g_ix_rca, g_ix_rcxa, g_ix_eds[4];
 static int g_ix_ef[6] = { -1, -1, -1, -1, -1, -1 };   /* build 162: EnumFontFamiliesA/W, ExA/ExW, EnumFontsA/W */
+static int g_ix_swha = -1, g_ix_swhw = -1, g_ix_uwh = -1;   /* build 191: low-level hooks (below) */
+static volatile LONG g_ll_used[16];
 static void ix_init(void)
 {
     int i;
@@ -1194,6 +1196,9 @@ static void ix_init(void)
     for (i = 0; i < kexg_count; i++) {
         const char *n = kexg_names[i];
         if (!lstrcmpA(n, "CreateWindowExA")) g_ix_cwa = i;
+        else if (!lstrcmpA(n, "SetWindowsHookExA")) g_ix_swha = i;
+        else if (!lstrcmpA(n, "SetWindowsHookExW")) g_ix_swhw = i;
+        else if (!lstrcmpA(n, "UnhookWindowsHookEx")) g_ix_uwh = i;
         else if (!lstrcmpA(n, "EnableWindow")) g_ix_enw = i;
         else if (!lstrcmpA(n, "GetQueueStatus")) g_ix_gqs = i;
         else if (!lstrcmpA(n, "BitBlt")) g_ix_bblt = i;
@@ -1392,6 +1397,26 @@ DWORD kexg_dispatch(int idx, const DWORD *args)
             SetLastError(ERROR_INVALID_WINDOW_HANDLE);
             return 0;
         }
+    }
+    /* build 191: WH_KEYBOARD_LL (13) and WH_MOUSE_LL (14), NT 4 SP3+. Windows 98 refuses them (NULL), and Office 2007's
+     * GrooveTransceiver treats that as fatal (SetWindowsHookExW(13) at GROOVETRANSCEIVER+ecb8 -> E_FAIL -> GCError ->
+     * TerminateProcess); its hook only records the time of the last keystroke for its idle detection. Windows 98 has no
+     * system-wide input hook that runs in the installing thread, and a global WH_KEYBOARD hook would load the program's
+     * code into every other process. So the hook is accepted with a handle of kexnt's own that Windows never calls:
+     * the program runs, without keystroke-based idle detection. UnhookWindowsHookEx of such a handle succeeds. */
+    if ((idx == g_ix_swha || idx == g_ix_swhw) && (args[0] == 13 || args[0] == 14)) {
+        int k;
+        for (k = 0; k < 16; k++)
+            if (InterlockedCompareExchange(&g_ll_used[k], 1, 0) == 0) {
+                static LONG nl; if (InterlockedIncrement(&nl) <= 10)
+                    kex_crashnote("SetWindowsHookEx: low-level hook (Windows NT) accepted but never called - Windows 98 has none (type, proc, caller)", args[0], args[1], caller, 0);
+                return (DWORD)(ULONG_PTR)&g_ll_used[k];
+            }
+        SetLastError(ERROR_NOT_ENOUGH_MEMORY); return 0;
+    }
+    if (idx == g_ix_uwh && args[0] >= (DWORD)(ULONG_PTR)&g_ll_used[0] && args[0] < (DWORD)(ULONG_PTR)&g_ll_used[16]) {
+        InterlockedExchange((LONG *)(ULONG_PTR)args[0], 0);
+        return TRUE;
     }
     if (idx == g_ix_gqs && (args[0] & ~0xFFu)) { fixed[0] = args[0] & 0xFFu; args = fixed; }   /* build 63: 98 wake bits only */
     if (args && (idx == g_ix_ef[0] || idx == g_ix_ef[1] || idx == g_ix_ef[2] || idx == g_ix_ef[3] || idx == g_ix_ef[4] || idx == g_ix_ef[5]) && args[2]) {

@@ -57,6 +57,14 @@ Explorer crash diagnosis (EXPLDBG) - independent of KernelEx-NG
   c) The log is appended after each crash. Run EXPLDBG.BAT again after each Windows start.
 
 Build history (most recent first)
+  Build 191 (2026-12-14): Office 2007 Groove starts and shows its Account Configuration Wizard. New on the CD:
+    SYSTEM\MSFTEDIT.DLL, KernelEx's stand-in for the Windows XP Rich Edit 4.1 library name; it contains no Microsoft
+    code and uses the Rich Edit that came with Office (or Windows' own), and is installed only where no MSFTEDIT.DLL
+    exists. Programs that ask for Windows NT's low-level keyboard or mouse hook now get one that is never called
+    (Windows 98 has none); Groove therefore does not see keystrokes for its idle detection. InfoPath works (its
+    start-screen freeze from build 190 was a slow online-content download). Still open: OneNote hangs when it closes
+    or when its Activation Wizard is cancelled (end it with Ctrl+Alt+Del); Outlook can crash while it shows a
+    mail-server error; Groove's wizard banner shows "Invalid or unsupported" instead of its picture.
   Build 190 (2026-12-14): more of Microsoft Office 2007. Outlook creates its mail file (.pst), opens its main window
     and runs Send/Receive; Office's own Setup can now take a product key ("Enter your Product Key", the Activation
     Wizard opens); OneNote finds its documents folder and opens its main window. Fixes for programs in general: waiting

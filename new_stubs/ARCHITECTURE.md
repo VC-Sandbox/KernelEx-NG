@@ -467,6 +467,29 @@ fmap.cs, d3dnet.cs + d3dp.c (Direct3D 9 from .NET vs a Windows 98 program).
 Results: WPFSTEP 13/14, WPF 4/5 (window with animation/binding, XAML, layout, fonts), XPS 3/4, CORE20 25/25, WCF 6/6.
 Open: WindowsCodecs (WIC) for RenderTargetBitmap/encoders; LocalPrintServer "parameter is incorrect"; WF.
 
+## Build 191 - Office 2007 Groove: MSFTEDIT.DLL stand-in, low-level hooks
+
+- Groove (GROOVE.EXE): GrooveTextTools LoadLibraryW("MSFTEDIT.DLL") for CreateTextServices (Rich Edit 4.1, an XP SP1+
+  system DLL) failed -> E_FAIL -> GCError -> TerminateProcess. New `msftedit/msftedit.c` -> SYSTEM\MSFTEDIT.DLL (no
+  Microsoft code): loads Common Files\Microsoft Shared\OFFICE12/OFFICE14/OFFICE11\RICHED20.DLL, else RICHED20.DLL,
+  forwards CreateTextServices, ShutdownTextServices, REExtendedRegisterClass, RichEditANSIWndProc,
+  RichEdit10ANSIWndProc, exports the IID_ITextServices/ITextHost/ITextHost2/IRichEditOle/IRichEditOleCallback data and
+  registers RICHEDIT50W as a copy of the newest Rich Edit class. KEXSETUP installs it like PIDGEN/HAL (nt_data_dll:
+  only where SYSTEM has none, /u removes it only if still ours); a program's own MSFTEDIT.DLL in its folder wins.
+- Then GrooveTransceiver: SetWindowsHookExW(13 = WH_KEYBOARD_LL) at GROOVETRANSCEIVER+ecb8 returned NULL on 98 ->
+  E_FAIL -> TerminateProcess (its hook only records the last keystroke time). gdiguard_ext.c kexg_dispatch: types 13/14
+  (WH_KEYBOARD_LL / WH_MOUSE_LL) get a kexnt handle (16 slots) that Windows never calls; UnhookWindowsHookEx of it
+  returns TRUE. 98 has no system-wide input hook that runs in the installing thread; a global WH_KEYBOARD hook would
+  inject the program's DLL into every process. Result: Groove shows its Account Configuration Wizard; cancel shows the
+  Activation Wizard; Groove keeps running in the background.
+- CreateFile success: ERROR_ALREADY_EXISTS kept only for CREATE_ALWAYS/OPEN_ALWAYS (as NT).
+- OneNote hang (open): main thread in WaitForMultipleObjectsEx(n, waitAll, INFINITE, alertable) at ONMain+12bf9 via
+  1267e <- 2e26c (window-message handler, vt+0x20, msg > 0x1f3); handles come from the op object's vt+0x14
+  (ONMain 33ed2702: lazily CreateEventW(manual) at +0x34, initial state from vt+0x10). The same object is waited on
+  repeatedly (alertable wake-ups: waitable-timer APCs) and never signalled. Seen on close and on cancelling the
+  Activation Wizard. Not overlapped I/O (OVP probe), not ONENOTEM.EXE.
+- Groove banner "Invalid or unsupported" (open): not a string in GrooveUIFramework/Util/CommonComponents/AccountMgr.
+
 ## Build 190 - Office 2007: Outlook, OneNote, Setup product key; NT 5 COM proxies
 
 Found with the new diagnostics: KexNG\FileTrace (+FileTraceExe) logs every routed file call to KEXFT_<program>.LOG
