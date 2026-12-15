@@ -132,6 +132,61 @@ static LPCSTR ro_share_name(HANDLE file, DWORD protect, DWORD size_hi, DWORD siz
     return buf;
 }
 
+/* build 206: a read-only mapping of a file handle this process got from ANOTHER process becomes a private copy.
+ * Windows 98 frees a VMM memory-object slot twice when CreateFileMapping runs in several processes on one open file
+ * (one file object handed around) while one of them has a mapping. Measured on plain Windows 98 (probes/xdup.c, no
+ * kexnt): parent maps, 2 children CreateFileMapping the inherited handle -> VMM free count 1 above its real free
+ * slots, 4 children -> 3; children opening the file again themselves -> exact; children making views of the parent's
+ * MAPPING handle -> exact. A shared name does not help (tried: every process used one name, the count was still off;
+ * the CreateFileMapping call itself is the trigger). Google Chrome's browser maps font files and duplicates the same
+ * handles into every renderer, which maps them; the double free was caught at the VMM free (vmharness/dfree2.py)
+ * while such a file mapping object (a 252224-byte font) was destroyed, and the VM froze in the VMM allocator after a
+ * few Chrome sessions or hung at restart. "From another process" = kexnt never saw this handle opened here (no path,
+ * no CreateFile record); files up to 16 MB, PAGE_READONLY / PAGE_EXECUTE_READ, not SEC_IMAGE. The copy is a page-file
+ * section filled through the handle. KexNG\\NoForeignCopy=1: map the handle as before (A/B). */
+static DWORD kexng_dword(const char *value, DWORD def)
+{
+    HKEY hk; DWORD v = def, n = sizeof(v);
+    if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\KexNG", 0, KEY_QUERY_VALUE, &hk) == ERROR_SUCCESS) {
+        if (RegQueryValueExA(hk, value, NULL, NULL, (BYTE *)&v, &n) != ERROR_SUCCESS) v = def;
+        RegCloseKey(hk);
+    }
+    return v;
+}
+static int foreign_copy_off(void) { static LONG off = -1; if (off < 0) off = kexng_dword("NoForeignCopy", 0) != 0; return (int)off; }
+static int map_trace_on(void) { static LONG on = -1; if (on < 0) on = kexng_dword("MapTrace", 0) != 0; return (int)on; }   /* diagnostics */
+static BOOL foreign_copy_wanted(HANDLE file, DWORD protect, DWORD size_hi, DWORD size_lo)
+{
+    char p[8 + MAX_PATH]; DWORD hi = 0, lo;
+    if (foreign_copy_off() || !file || file == INVALID_HANDLE_VALUE || size_hi || (protect & SEC_IMAGE)) return FALSE;
+    if ((protect & 0xFF) != PAGE_READONLY && (protect & 0xFF) != PAGE_EXECUTE_READ) return FALSE;
+    if (kex_fview_access(file) || kex_fpath_get(file, p, MAX_PATH)) return FALSE;       /* opened in this process */
+    if (GetFileType(file) != FILE_TYPE_DISK) return FALSE;
+    lo = GetFileSize(file, &hi);
+    if (lo == 0xFFFFFFFF || hi || !lo || lo > (16u << 20) || (size_lo && size_lo > lo)) return FALSE;
+    return TRUE;
+}
+static HANDLE foreign_copy(HANDLE file, LPSECURITY_ATTRIBUTES ps, DWORD size_lo)
+{
+    void kex_fpos_lock(HANDLE h); void kex_fpos_unlock(HANDLE h); void kex_crashnote(const char *what, DWORD a, DWORD b, DWORD c, DWORD d);
+    DWORD hi = 0, lo = GetFileSize(file, &hi), n = size_lo ? size_lo : lo, done = 0, got, pos; HANDLE m; BYTE *v; BOOL ok = TRUE;
+    if (!(m = CreateFileMappingA(INVALID_HANDLE_VALUE, ps, PAGE_READWRITE, 0, n, NULL))) return NULL;
+    if (!(v = (BYTE *)MapViewOfFile(m, FILE_MAP_WRITE, 0, 0, n))) { CloseHandle(m); return NULL; }
+    kex_fpos_lock(file);
+    pos = SetFilePointer(file, 0, NULL, FILE_CURRENT);
+    if (SetFilePointer(file, 0, NULL, FILE_BEGIN) != 0) ok = FALSE;
+    while (ok && done < n) {
+        if (!ReadFile(file, v + done, n - done > 0x10000 ? 0x10000 : n - done, &got, NULL) || !got) ok = FALSE;
+        else done += got;
+    }
+    if (pos != 0xFFFFFFFF) SetFilePointer(file, (LONG)pos, NULL, FILE_BEGIN);
+    kex_fpos_unlock(file);
+    UnmapViewOfFile(v);
+    if (!ok) { CloseHandle(m); return NULL; }
+    {   static LONG k; if (InterlockedIncrement(&k) <= 10) kex_crashnote("read-only mapping of a file handle from another process: private copy (VMM double free on Windows 98) (mapping, bytes, -, -)", (DWORD)(ULONG_PTR)m, n, 0, 0); }
+    return m;
+}
+
 static HANDLE create_mapping_a(HANDLE file, LPSECURITY_ATTRIBUTES sa, DWORD protect, DWORD size_hi, DWORD size_lo, LPCSTR name);
 HANDLE kex_tok_after_create(HANDLE h, int kind, LPSECURITY_ATTRIBUTES sa, BOOL named, DWORD access);   /* token_ext.c (M5 S1) */
 HANDLE KEXAPI kex_CreateFileMappingA_0(HANDLE file, LPSECURITY_ATTRIBUTES sa, DWORD protect,
@@ -139,7 +194,7 @@ HANDLE KEXAPI kex_CreateFileMappingA_0(HANDLE file, LPSECURITY_ATTRIBUTES sa, DW
 { return kex_tok_after_create(create_mapping_a(file, sa, protect, size_hi, size_lo, name), 4, sa, name && *name, SECTION_ALL_ACCESS); }
 static HANDLE create_mapping_a(HANDLE file, LPSECURITY_ATTRIBUTES sa, DWORD protect, DWORD size_hi, DWORD size_lo, LPCSTR name)
 {
-    SECURITY_ATTRIBUTES s98, *ps = NULL; HANDLE h; DWORD e; char shared[64]; LPCSTR use = strip_ns(name);
+    SECURITY_ATTRIBUTES s98, *ps = NULL; HANDLE h; DWORD e; char shared[64]; LPCSTR use = strip_ns(name); int copied = 0;
     if (sa) { s98.nLength = sizeof(s98); s98.lpSecurityDescriptor = NULL; s98.bInheritHandle = sa->bInheritHandle; ps = &s98; }
     if (!name && ro_share_name(file, protect, size_hi, size_lo, shared)) use = shared;
     /* build 92: a mapping bigger than its file grows the file - NT fills the new part with zeros, 98 does not */
@@ -153,7 +208,9 @@ static HANDLE create_mapping_a(HANDLE file, LPSECURITY_ATTRIBUTES sa, DWORD prot
         kex_fpos_unlock(file);
     }
     SetLastError(ERROR_SUCCESS);
-    h = CreateFileMappingA(file, ps, fix_protect(protect), size_hi, size_lo, use);
+    h = NULL;
+    if (!name && foreign_copy_wanted(file, protect, size_hi, size_lo) && (h = foreign_copy(file, ps, size_lo))) { copied = 1; use = NULL; }
+    if (!h) h = CreateFileMappingA(file, ps, fix_protect(protect), size_hi, size_lo, use);
     if (use == shared) {
         DWORD le = GetLastError();
         static LONG n; if (InterlockedIncrement(&n) <= 8) {
@@ -183,7 +240,16 @@ static HANDLE create_mapping_a(HANDLE file, LPSECURITY_ATTRIBUTES sa, DWORD prot
             InterlockedIncrement((LONG *)&g_n_create);
             if (e != ERROR_ALREADY_EXISTS) sec_created(h, size_lo, (DWORD)(ULONG_PTR)__builtin_frame_address(0));
         }
-        if (!name) kex_fview_section(h, file, protect);
+        if (!name && !copied) kex_fview_section(h, file, protect);
+        if (file != INVALID_HANDLE_VALUE && map_trace_on()) {   /* build 206 diagnostics: KexNG\MapTrace=1 */
+            void kex_crashlog_text(const char *s); char t[MAX_PATH + 96];
+            static const char hx[] = "0123456789ABCDEF"; DWORD v[4]; int k, b, o;
+            v[0] = GetCurrentProcessId(); v[1] = (DWORD)(ULONG_PTR)h; v[2] = protect; v[3] = ((DWORD)kex_fview_access(file) << 28) | (GetFileSize(file, NULL) & 0x0FFFFFFF);
+            lstrcpyA(t, copied ? "map COPY     " : use == shared ? "map named-ro " : use ? "map named    " : "map UNNAMED  "); o = lstrlenA(t);
+            for (k = 0; k < 4; k++) { for (b = 28; b >= 0; b -= 4) t[o++] = hx[(v[k] >> b) & 15]; t[o++] = ' '; }
+            t[o] = 0; if (!kex_fpath_get(file, t + o, MAX_PATH)) lstrcpyA(t + o, "(path unknown)");
+            kex_crashlog_text(t);
+        }
         SetLastError(e == ERROR_ALREADY_EXISTS ? ERROR_ALREADY_EXISTS : ERROR_SUCCESS);
     }
     else {
