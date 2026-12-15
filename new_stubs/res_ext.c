@@ -244,7 +244,10 @@ HGLOBAL KEXAPI kex_LoadResource(HMODULE h, HRSRC x)
     }
     if (!prev) prev = (T_LR)(void *)kex_prev_impl("KERNEL32.DLL", "LoadResource");
     if (!prev) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return NULL; }
-    return prev(h, x);
+    {   void *br_mirror_(HMODULE, void *, const IMAGE_RESOURCE_DATA_ENTRY *);   /* build 206: below */
+        HGLOBAL g = prev(h, x);
+        return g ? (HGLOBAL)br_mirror_(h ? h : GetModuleHandleA(NULL), (void *)g, (const IMAGE_RESOURCE_DATA_ENTRY *)x) : g;
+    }
 }
 typedef DWORD (WINAPI *T_SR)(HMODULE, HRSRC);
 DWORD KEXAPI kex_SizeofResource(HMODULE h, HRSRC x)
@@ -264,6 +267,7 @@ LPVOID KEXAPI kex_LockResource(HGLOBAL g)
     static T_LKR prev; int i, n = g_nknown;
     for (i = 0; i < n && i < 32; i++)
         if (g_known[i].base && (BYTE *)g >= g_known[i].base && (BYTE *)g < g_known[i].base + g_known[i].span) return (LPVOID)g;
+    {   void *br_is_(const void *); if (br_is_(g)) return (LPVOID)g; }   /* build 206: stand-in of a resource past 256 MB */
     if (!prev) prev = (T_LKR)(void *)kex_prev_impl("KERNEL32.DLL", "LockResource");
     if (!prev) return (LPVOID)g;
     return prev(g);
@@ -360,3 +364,109 @@ int kex_res_load_image(const DWORD *args, BOOL wide, DWORD *out)
                           (DWORD)(ULONG_PTR)h, (DWORD)id, (DWORD)(cx & 0xFFFF) | ((DWORD)cy << 16), *out); }
     return 1;
 }
+
+/* ---------------------------------------------------------------- build 206: resources past 256 MB of the program's EXE
+ * Windows 98's image pager keeps a module's file page numbers in 16 bits: image data past the 256 MB file offset reads
+ * back wrong. kexnt maps such sections of DLLs itself (veh_ext.c kex_bigsec_entry), but the EXE is mapped before
+ * kexnt is loaded. Measured: Google Chrome's online install runs 159.0.8154.59_chrome_installer_uncompressed.exe
+ * (443 MB; .rsrc from file offset 3E00h): its BN resources CHROME.7Z (to 1A0F6513h) and SETUP.EXE (1A0F6514h..
+ * 1A6CF3ACh) lie past 256 MB; mini_installer wrote them from LockResource's pointer and the setup.exe it ran was not a
+ * program (CreateProcess 193, installer exit 124, "Installer error: The system call level is not correct"). Probe:
+ * scripts/crxscan-style read of the package (resource table above).
+ * LoadResource of the EXE's own resource whose file data reaches past 256 MB returns a reserved stand-in region instead;
+ * 1 MB pieces of it are read from the EXE file when touched (vectored handler) or when WriteFile is given a buffer in
+ * it (the kernel reads that buffer itself), at most 64 MB committed at a time (older pieces are released and read again
+ * if needed). KexNG\BigResMirror=0: Windows 98's pointer (old). */
+#define BR_LIMIT 0x10000000UL
+#define BR_CHUNK 0x100000UL
+#define BR_CAP   64
+typedef struct { BYTE *base; DWORD size, fileoff, rva; char path[MAX_PATH]; BYTE *chunk_on; DWORD fifo[BR_CAP]; int nfifo, head; } BRM;
+static BRM g_brm[4]; static volatile LONG g_nbrm, g_brm_lock;
+PVOID KEXAPI kex_AddVectoredExceptionHandler(ULONG first, PVECTORED_EXCEPTION_HANDLER fn);
+void kex_spin_acquire(volatile LONG *l);
+static int br_on(void)
+{
+    static LONG on = -1;
+    if (on < 0) {
+        HKEY hk; DWORD v = 1, n = sizeof(v);
+        if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\KexNG", 0, KEY_QUERY_VALUE, &hk) == ERROR_SUCCESS) {
+            if (RegQueryValueExA(hk, "BigResMirror", NULL, NULL, (BYTE *)&v, &n) != ERROR_SUCCESS) v = 1;
+            RegCloseKey(hk);
+        }
+        on = v != 0;
+    }
+    return (int)on;
+}
+static BRM *br_find(const void *p)
+{
+    int i, n = g_nbrm;
+    for (i = 0; i < n && i < 4; i++) if (g_brm[i].base && (BYTE *)p >= g_brm[i].base && (BYTE *)p < g_brm[i].base + g_brm[i].size) return &g_brm[i];
+    return NULL;
+}
+/* make chunk k of m present (caller holds g_brm_lock) */
+static BOOL br_fill(BRM *m, DWORD k)
+{
+    BYTE *at = m->base + k * BR_CHUNK; DWORD len = m->size - k * BR_CHUNK, got = 0; HANDLE f; BOOL ok;
+    if (len > BR_CHUNK) len = BR_CHUNK;
+    if (m->chunk_on[k]) return TRUE;
+    if (m->nfifo == BR_CAP) {                                   /* release the oldest piece */
+        DWORD old = m->fifo[m->head];
+        VirtualFree(m->base + old * BR_CHUNK, BR_CHUNK, MEM_DECOMMIT); m->chunk_on[old] = 0;
+        m->head = (m->head + 1) % BR_CAP; m->nfifo--;
+    }
+    if (!VirtualAlloc(at, (len + 0xFFF) & ~0xFFFUL, MEM_COMMIT, PAGE_READWRITE)) return FALSE;
+    f = CreateFileA(m->path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    if (f == INVALID_HANDLE_VALUE) return FALSE;
+    ok = SetFilePointer(f, m->fileoff + k * BR_CHUNK, NULL, FILE_BEGIN) != 0xFFFFFFFF && ReadFile(f, at, len, &got, NULL) && got == len;
+    CloseHandle(f);
+    if (!ok) return FALSE;
+    m->chunk_on[k] = 1;
+    m->fifo[(m->head + m->nfifo) % BR_CAP] = k; m->nfifo++;
+    return TRUE;
+}
+static LONG CALLBACK br_veh(PEXCEPTION_POINTERS ep)
+{
+    BRM *m; ULONG_PTR a; BOOL ok;
+    if (ep->ExceptionRecord->ExceptionCode != EXCEPTION_ACCESS_VIOLATION || ep->ExceptionRecord->NumberParameters < 2) return EXCEPTION_CONTINUE_SEARCH;
+    a = ep->ExceptionRecord->ExceptionInformation[1];
+    if (!(m = br_find((void *)a))) return EXCEPTION_CONTINUE_SEARCH;
+    kex_spin_acquire(&g_brm_lock);
+    ok = br_fill(m, (DWORD)((BYTE *)a - m->base) / BR_CHUNK);
+    InterlockedExchange(&g_brm_lock, 0);
+    return ok ? EXCEPTION_CONTINUE_EXECUTION : EXCEPTION_CONTINUE_SEARCH;
+}
+/* ftrace_ext.c kex_WriteFile: the kernel reads the buffer itself - its pieces must be present first */
+void kex_bigres_prefill(const void *buf, DWORD n)
+{
+    BRM *m; DWORD k, k1;
+    if (!g_nbrm || !buf || !n || !(m = br_find(buf))) return;
+    if (n > m->base + m->size - (BYTE *)buf) n = (DWORD)(m->base + m->size - (BYTE *)buf);
+    k = (DWORD)((BYTE *)buf - m->base) / BR_CHUNK; k1 = (DWORD)((BYTE *)buf + n - 1 - m->base) / BR_CHUNK;
+    if (k1 - k + 1 > BR_CAP / 2) return;                        /* larger than the window: leave it */
+    kex_spin_acquire(&g_brm_lock);
+    for (; k <= k1; k++) br_fill(m, k);
+    InterlockedExchange(&g_brm_lock, 0);
+}
+static void *br_mirror(HMODULE h, void *p, const IMAGE_RESOURCE_DATA_ENTRY *e)
+{
+    BYTE *b = (BYTE *)h; IMAGE_NT_HEADERS32 *nt; IMAGE_SECTION_HEADER *s; int i; DWORD rva, off = 0; BRM *m; LONG idx;
+    if (!br_on() || !p || !e || h != GetModuleHandleA(NULL) || IsBadReadPtr(e, 8)) return p;
+    rva = (DWORD)((BYTE *)p - b);
+    if (rva != e->OffsetToData || !e->Size) return p;
+    nt = (IMAGE_NT_HEADERS32 *)(b + ((IMAGE_DOS_HEADER *)b)->e_lfanew); s = IMAGE_FIRST_SECTION(nt);
+    for (i = 0; i < nt->FileHeader.NumberOfSections; i++)
+        if (rva >= s[i].VirtualAddress && rva < s[i].VirtualAddress + s[i].SizeOfRawData) { off = s[i].PointerToRawData + (rva - s[i].VirtualAddress); break; }
+    if (!off || off + e->Size <= BR_LIMIT) return p;
+    for (i = 0; i < g_nbrm && i < 4; i++) if (g_brm[i].rva == rva && g_brm[i].base) return g_brm[i].base;
+    if ((idx = InterlockedIncrement(&g_nbrm) - 1) >= 4) return p;
+    m = &g_brm[idx];
+    if (!GetModuleFileNameA(h, m->path, MAX_PATH)) return p;
+    m->chunk_on = (BYTE *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, e->Size / BR_CHUNK + 1);
+    m->size = e->Size; m->fileoff = off; m->rva = rva;
+    if (!m->chunk_on || !(m->base = (BYTE *)VirtualAlloc(NULL, (e->Size + 0xFFFF) & ~0xFFFFUL, MEM_RESERVE, PAGE_READWRITE))) { m->base = NULL; return p; }
+    {   static LONG veh; if (!InterlockedExchange(&veh, 1)) kex_AddVectoredExceptionHandler(1, br_veh); }
+    kex_crashnote("resource of the EXE past 256 MB: served from the file by kexnt (rva, file offset, size, stand-in)", rva, off, e->Size, (DWORD)(ULONG_PTR)m->base);
+    return m->base;
+}
+void *br_mirror_(HMODULE h, void *p, const IMAGE_RESOURCE_DATA_ENTRY *e) { return br_mirror(h, p, e); }
+void *br_is_(const void *p) { return br_find(p) ? (void *)p : NULL; }

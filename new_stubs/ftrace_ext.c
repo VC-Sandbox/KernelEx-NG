@@ -169,9 +169,12 @@ BOOL KEXAPI kex_ReadFile(HANDLE h, LPVOID buf, DWORD n, LPDWORD got, LPOVERLAPPE
     begin(&l, "ReadFile", r, le, RA); px(&l, (DWORD)(ULONG_PTR)h); ps(&l, " at"); px(&l, at); ps(&l, " n"); px(&l, n); ps(&l, " got"); px(&l, got ? *got : 0xFFFFFFFF); ps(&l, ov ? " ov" : ""); end(&l);
     SetLastError(le); return r;
 }
+void kex_bigres_prefill(const void *buf, DWORD n);   /* res_ext.c (build 206) */
 BOOL KEXAPI kex_WriteFile(HANDLE h, LPCVOID buf, DWORD n, LPDWORD put, LPOVERLAPPED ov)
 {
-    BOOL r; DWORD at; PRE return kex_WriteFile_0(h, buf, n, put, ov);
+    BOOL r; DWORD at;
+    kex_bigres_prefill(buf, n);
+    PRE return kex_WriteFile_0(h, buf, n, put, ov);
     at = cur_pos(h, ov);
     r = kex_WriteFile_0(h, buf, n, put, ov); POST;
     begin(&l, "WriteFile", r, le, RA); px(&l, (DWORD)(ULONG_PTR)h); ps(&l, " at"); px(&l, at); ps(&l, " n"); px(&l, n); ps(&l, " put"); px(&l, put ? *put : 0xFFFFFFFF); ps(&l, ov ? " ov" : ""); end(&l);
