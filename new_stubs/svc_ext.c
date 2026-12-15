@@ -27,8 +27,10 @@ typedef struct { DWORD magic; char name[256]; } KSVC;
 static void w2a(LPCWSTR w, char *a, int n) { if (!w) { a[0] = 0; return; } if (!WideCharToMultiByte(CP_ACP, 0, w, -1, a, n, NULL, NULL)) a[0] = 0; a[n - 1] = 0; }
 static int a2w(const char *a, WCHAR *w, int n) { int r = MultiByteToWideChar(CP_ACP, 0, a, -1, w, n); if (!r && n) w[0] = 0; return r; }
 
+const char *kex_svc_name(ULONG_PTR h);
 int kex_svc_is(ULONG_PTR h) { return h && h != 0xCAFE && !IsBadReadPtr((void *)h, sizeof(KSVC)) && ((KSVC *)h)->magic == SVC_MAGIC; }
 
+const char *kex_svc_name(ULONG_PTR h) { return kex_svc_is(h) ? ((KSVC *)h)->name : NULL; }
 static HKEY svc_key(const char *name, BOOL create)
 {
     HKEY k = NULL; char path[300];
@@ -143,8 +145,10 @@ BOOL kex_svc_close(ULONG_PTR h)
 static DWORD svc_type(ULONG_PTR h) { HKEY k = svc_key(((KSVC *)h)->name, FALSE); DWORD t = 0x10; if (k) { t = get_d(k, "Type", 0x10); RegCloseKey(k); } return t; }
 BOOL kex_svc_status(ULONG_PTR h, DWORD *st)        /* SERVICE_STATUS (7 DWORDs) */
 {
+    BOOL kex_svc_run_status(const char *name, DWORD *st);
     if (!kex_svc_is(h)) return FALSE;
     memset(st, 0, 28); st[0] = svc_type(h); st[1] = 1 /* SERVICE_STOPPED */;   /* exit code 0: started and stopped */
+    kex_svc_run_status(((KSVC *)h)->name, st);       /* build 206: started for COM (svcrun_ext.c) and still running */
     return TRUE;
 }
 /* StartService on a recorded service: accepted. Installers start the service they have just installed and fail when

@@ -577,7 +577,16 @@ BOOL KEXAPI kex_StartServiceW(ULONG_PTR h, DWORD argc, LPCWSTR *argv)
 BOOL KEXAPI kex_StartServiceA(ULONG_PTR h, DWORD argc, LPCSTR *argv) { return kex_StartServiceW(h, 0, NULL); }
 BOOL KEXAPI kex_ControlService(ULONG_PTR h, DWORD ctl, DWORD *st)
 {
-    if (kex_svc_is(h)) { if (st) kex_svc_status(h, st); SetLastError(1062 /* ERROR_SERVICE_NOT_ACTIVE */); return FALSE; }
+    if (kex_svc_is(h)) {
+        const char *kex_svc_name(ULONG_PTR h); BOOL kex_svc_run_stop(const char *name); DWORD kex_svc_run_pid(const char *name);
+        const char *n = kex_svc_name(h);
+        if (kex_svc_run_pid(n)) {                       /* build 206: started for COM and running (svcrun_ext.c) */
+            if (ctl == 1 /* SERVICE_CONTROL_STOP */ && kex_svc_run_stop(n)) { if (st) { kex_svc_status(h, st); st[1] = 3 /* STOP_PENDING */; } return TRUE; }
+            if (ctl == 4 /* INTERROGATE */) { if (st) kex_svc_status(h, st); return TRUE; }
+            if (st) kex_svc_status(h, st); SetLastError(1052 /* ERROR_INVALID_SERVICE_CONTROL */); return FALSE;
+        }
+        if (st) kex_svc_status(h, st); SetLastError(1062 /* ERROR_SERVICE_NOT_ACTIVE */); return FALSE;
+    }
     if (h != KEX_MSISERVER) { SetLastError(ERROR_INVALID_HANDLE); return FALSE; }
     if (ctl == 1 /* SERVICE_CONTROL_STOP */) {
         if (!g_msi_running) { if (st) msi_status(st); SetLastError(1062 /* ERROR_SERVICE_NOT_ACTIVE */); return FALSE; }

@@ -692,6 +692,7 @@ extern const GUID kex_CLSID_ApplicationAssociationRegistration;   /* assoc_ext.c
 HRESULT kex_assocreg_new(const GUID *riid, void **out);
 extern const GUID kex_CLSID_ShellLink;   /* assoc_ext.c */
 HRESULT kex_shelllink_wrap(void *real, const GUID *riid, void **out);
+HRESULT kex_svc_com_create(const GUID *clsid, void *outer, DWORD ctx, const GUID *riid, void **out, void *prevfn, HRESULT hr);
 HRESULT KEXAPI kex_CoCreateInstance(const GUID *clsid, void *outer, DWORD ctx, const GUID *riid, void **out)
 {
     static T_CCI prev;
@@ -753,6 +754,8 @@ HRESULT KEXAPI kex_CoCreateInstance(const GUID *clsid, void *outer, DWORD ctx, c
             static LONG n; if (InterlockedIncrement(&n) <= 20) kex_crashnote("CoCreateInstance: retried without the context bits Windows 98 does not know (first result, context, second result)", (DWORD)hr, ctx, (DWORD)h2, 0);
             hr = h2;
         } else if (FAILED(hr)) { static LONG nf; if (InterlockedIncrement(&nf) <= 20) kex_crashnote("CoCreateInstance FAILED (result, context, CLSID first part)", (DWORD)hr, ctx, clsid ? clsid->Data1 : 0, 0); }
+        /* build 206: a class served by a recorded NT service (AppID LocalService): svcrun_ext.c starts the service */
+        if (hr == REGDB_E_CLASSNOTREG) hr = kex_svc_com_create(clsid, outer, ctx, riid, out, (void *)prev, hr);
         return hr;
     }
 }

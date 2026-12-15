@@ -224,6 +224,8 @@ static LONG key_ok(HKEY k)
     if (!q) return ERROR_SUCCESS;
     return q(k, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL);
 }
+/* build 206: token_ext.c GetSecurityInfo / SetSecurityInfo on a registry key handle check the key the same way */
+LONG kex_reg_key_ok(HKEY k) { return key_ok(k); }
 LONG KEXAPI kex_RegSetKeySecurity(HKEY k, DWORD info, PSECURITY_DESCRIPTOR sd)
 {
     if (!sd) return ERROR_INVALID_PARAMETER;

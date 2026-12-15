@@ -2004,9 +2004,50 @@ BOOL KEXAPI kex_SetUserObjectSecurity(HANDLE h, PSECURITY_INFORMATION si, PSECUR
     }
     return f ? f(h, si, sd) : fail(ERROR_CALL_NOT_IMPLEMENTED);
 }
+/* build 206: GetSecurityInfo / SetSecurityInfo on a registry key (SE_REGISTRY_KEY 4). Windows 98's registry has no
+ * security; its ADVAPI32 answers ERROR_CALL_NOT_IMPLEMENTED. Measured: Google Chrome's updater (system scope) gives the
+ * Interactive group access to HKLM\...\ClientStateMedium through ATL's AtlGetDacl / AtlSetDacl; the 120 ended its
+ * service ("CreateClientStateMedium failed: AddAllowedAce returned -2147024776" -> "Shutdown: 75002", setup error
+ * 0x124fb). As RegGetKeySecurity / RegSetKeySecurity (sec_ext.c, build 168): reading returns what Windows 98 enforces -
+ * a DACL that gives Everyone full access to the key; setting succeeds for an open key and changes nothing.
+ * KexNG\NoRegKeySecInfo=1: Windows 98's answer (A/B). */
+static int regsec_off(void)
+{
+    static LONG off = -1;
+    if (off < 0) {
+        HKEY hk; DWORD v = 0, n = sizeof(v);
+        if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\KexNG", 0, KEY_QUERY_VALUE, &hk) == ERROR_SUCCESS) {
+            if (RegQueryValueExA(hk, "NoRegKeySecInfo", NULL, NULL, (BYTE *)&v, &n) != ERROR_SUCCESS) v = 0;
+            RegCloseKey(hk);
+        }
+        off = v != 0;
+    }
+    return (int)off;
+}
+LONG kex_reg_key_ok(HKEY k);   /* sec_ext.c */
+static DWORD regkey_get(HANDLE h, DWORD info, PSID *owner, PSID *group, PACL *dacl, PACL *sacl, PSECURITY_DESCRIPTOR *out)
+{
+    BYTE acl[28]; PSECURITY_DESCRIPTOR sd; LONG e = kex_reg_key_ok((HKEY)h);
+    if (e != ERROR_SUCCESS) return (DWORD)e;
+    memset(acl, 0, sizeof acl);
+    acl[0] = 2; *(WORD *)(acl + 2) = 28; *(WORD *)(acl + 4) = 1;        /* ACL_REVISION, size, 1 ACE */
+    acl[8] = 0; acl[9] = 0; *(WORD *)(acl + 10) = 20;                    /* ACCESS_ALLOWED_ACE, flags, size */
+    *(DWORD *)(acl + 12) = 0xF003F;                                      /* KEY_ALL_ACCESS */
+    acl[16] = 1; acl[17] = 1; acl[23] = 1; *(DWORD *)(acl + 24) = 0;     /* S-1-1-0 (Everyone) */
+    if (!(sd = sd_self(info & 0xF, acl, FALSE, IL_MEDIUM, 1))) return ERROR_NOT_ENOUGH_MEMORY;
+    {   RSD *s = (RSD *)sd;
+        if (owner) *owner = s->owner ? (PSID)((BYTE *)sd + s->owner) : NULL;
+        if (group) *group = s->group ? (PSID)((BYTE *)sd + s->group) : NULL;
+        if (dacl) *dacl = s->dacl ? (PACL)((BYTE *)sd + s->dacl) : NULL;
+        if (sacl) *sacl = s->sacl ? (PACL)((BYTE *)sd + s->sacl) : NULL;
+    }
+    if (out) *out = sd; else LocalFree(sd);
+    return ERROR_SUCCESS;
+}
 DWORD KEXAPI kex_GetSecurityInfo(HANDLE h, DWORD objtype, DWORD info, PSID *owner, PSID *group, PACL *dacl, PACL *sacl, PSECURITY_DESCRIPTOR *sd)
 {
     PREVF(T_GSI, f, "ADVAPI32.DLL", "GetSecurityInfo");
+    if (objtype == 4 /* SE_REGISTRY_KEY */ && !regsec_off()) return regkey_get(h, info, owner, group, dacl, sacl, sd);
     if (UOON()) { DWORD e = kex_sec_get(h, objtype, info, owner, group, dacl, sacl, sd); if (e && e != 0xFFFFFFFF) failnote("--- GetSecurityInfo refused (error, object type, caller, -)", e, objtype); if (e != 0xFFFFFFFF) return e; }
     return f ? f(h, objtype, info, owner, group, dacl, sacl, sd) : ERROR_CALL_NOT_IMPLEMENTED;
 }
@@ -2014,6 +2055,7 @@ DWORD KEXAPI kex_SetSecurityInfo(HANDLE h, DWORD objtype, DWORD info, PSID owner
 {
     PREVF(T_SSI, f, "ADVAPI32.DLL", "SetSecurityInfo");
     DWORD r;
+    if (objtype == 4 /* SE_REGISTRY_KEY */ && !regsec_off()) return (DWORD)kex_reg_key_ok((HKEY)h);   /* build 206: see regkey_get */
     if (UOON()) {
         DWORD e = kex_sec_set(h, objtype, info, owner, group, dacl, sacl);
         {   static LONG n; if (InterlockedIncrement(&n) <= 30) kex_crashnote("--- SetSecurityInfo (handle, object type, info, result; FFFFFFFF = not kexnt's object)", (DWORD)(ULONG_PTR)h, objtype, info, e); }

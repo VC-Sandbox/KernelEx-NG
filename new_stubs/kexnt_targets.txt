@@ -2563,3 +2563,15 @@ GlobalGetAtomNameW KERNEL32
 GlobalDeleteAtom KERNEL32
 WaitForMultipleObjectsEx KERNEL32
 WaitForMultipleObjects KERNEL32
+# svcrun_ext.c (build 206): a recorded service started for COM runs
+StartServiceCtrlDispatcherW ADVAPI32
+StartServiceCtrlDispatcherA ADVAPI32
+RegisterServiceCtrlHandlerW ADVAPI32
+RegisterServiceCtrlHandlerA ADVAPI32
+RegisterServiceCtrlHandlerExW ADVAPI32
+RegisterServiceCtrlHandlerExA ADVAPI32
+SetServiceStatus ADVAPI32
+CoInitializeSecurity OLE32
+CoImpersonateClient OLE32
+CoRevertToSelf OLE32
+CoGetCallContext OLE32

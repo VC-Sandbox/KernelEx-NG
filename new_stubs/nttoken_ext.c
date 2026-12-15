@@ -216,6 +216,7 @@ static BOOL imp_active(DWORD tid)
     InterlockedExchange(&g_imp_lock, 0);
     return r;
 }
+BOOL kex_rpc_imp_active(DWORD tid) { return imp_active(tid); }   /* rpc_ext.c IServerSecurity::IsImpersonating (build 206) */
 BOOL KEXAPI kex_RevertToSelf(void) { kex_rpc_impersonating(GetCurrentThreadId(), FALSE); if (kex_tok_on()) return kex_tok_revert(); SetLastError(ERROR_SUCCESS); return TRUE; }
 BOOL KEXAPI kex_SetThreadToken(PHANDLE thread, HANDLE token)
 {

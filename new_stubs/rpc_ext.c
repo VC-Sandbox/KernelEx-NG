@@ -104,3 +104,114 @@ long KEXAPI kex_RpcRevertToSelfEx(void *binding)
     r = prev(binding);
     return r == K_RPC_S_CANNOT_SUPPORT ? K_RPC_S_OK : r;
 }
+
+/* build 206: CoImpersonateClient / CoRevertToSelf. Windows 98's OLE32 answers E_NOTIMPL (Windows 9x COM has no
+ * impersonation). Measured: Google Chrome's updater service checks every COM caller (IsCOMCallerAdmin: CoImpersonateClient,
+ * then the thread token's Administrators membership) and refused RegisterApp with "IsCOMCallerAdmin failed: 80004001" ->
+ * setup error 0x124fb. As for RpcImpersonateClient above: Windows 98 runs everything as its one user, so the caller's
+ * identity is the server's own - the thread impersonates itself (OpenThreadToken then gives it a token, as on NT) and
+ * the call succeeds. Other answers pass through. KexNG\NoComImpersonate=1: Windows 98's answer (A/B). */
+static int comimp_off(void)
+{
+    static LONG off = -1;
+    if (off < 0) {
+        HKEY hk; DWORD v = 0, n = sizeof(v);
+        if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\KexNG", 0, KEY_QUERY_VALUE, &hk) == ERROR_SUCCESS) {
+            if (RegQueryValueExA(hk, "NoComImpersonate", NULL, NULL, (BYTE *)&v, &n) != ERROR_SUCCESS) v = 0;
+            RegCloseKey(hk);
+        }
+        off = v != 0;
+    }
+    return (int)off;
+}
+BOOL KEXAPI kex_ImpersonateSelf(DWORD level); BOOL KEXAPI kex_RevertToSelf(void);   /* nttoken_ext.c */
+void kex_crashnote(const char *what, DWORD a, DWORD b, DWORD c, DWORD d);
+HRESULT KEXAPI kex_CoImpersonateClient(void)
+{
+    typedef HRESULT (WINAPI *T)(void); static T prev; HRESULT hr;
+    if (!prev && !(prev = (T)(void *)kex_prev_impl("OLE32.DLL", "CoImpersonateClient"))) hr = (HRESULT)0x80004001L;
+    else hr = prev();
+    if (hr != (HRESULT)0x80004001L /* E_NOTIMPL */ || comimp_off()) return hr;
+    kex_rpc_impersonating(GetCurrentThreadId(), TRUE);
+    kex_ImpersonateSelf(2 /* SecurityImpersonation */);
+    {   static LONG n; if (InterlockedIncrement(&n) <= 5) kex_crashnote("CoImpersonateClient: Windows 98 has none - the thread impersonates itself (the one user)", 0, 0, 0, 0); }
+    return S_OK;
+}
+HRESULT KEXAPI kex_CoRevertToSelf(void)
+{
+    typedef HRESULT (WINAPI *T)(void); static T prev; HRESULT hr;
+    if (!prev && !(prev = (T)(void *)kex_prev_impl("OLE32.DLL", "CoRevertToSelf"))) hr = (HRESULT)0x80004001L;
+    else hr = prev();
+    if (hr != (HRESULT)0x80004001L || comimp_off()) return hr;
+    kex_RevertToSelf();
+    return S_OK;
+}
+
+/* build 206: CoGetCallContext(IID_IServerSecurity). Measured: Chromium's service host checks its COM callers with it
+ * (chrome/windows_services/service_program/scoped_client_impersonation.cc: CoGetCallContext(IServerSecurity) ->
+ * ImpersonateClient; the updater's IsCOMCallerAdmin). Windows 98's DCOM gives the call-security object, but its
+ * ImpersonateClient answers E_NOTIMPL (9x COM has no impersonation): "IsCOMCallerAdmin failed: 80004001", every
+ * RegisterApp2 refused with E_ACCESSDENIED, "Installation failed". The object is wrapped: QueryBlanket and
+ * IsImpersonating go to Windows 98's object; ImpersonateClient / RevertToSelf answered E_NOTIMPL there become what
+ * Windows 98 means - one user, so the caller's identity is the server's own: the thread impersonates itself (as
+ * CoImpersonateClient above) and the call succeeds. Same switch: KexNG\NoComImpersonate=1. */
+typedef struct KSS_OBJ { void **vt; LONG refs; void **real; BOOL self; } KSS_OBJ;   /* real: Windows 98's IServerSecurity */
+typedef HRESULT (WINAPI *T_QI)(void *, const GUID *, void **);
+typedef ULONG (WINAPI *T_AR)(void *);
+typedef HRESULT (WINAPI *T_QB)(void *, DWORD *, DWORD *, WCHAR **, DWORD *, DWORD *, void **, DWORD *);
+typedef HRESULT (WINAPI *T_V)(void *);
+typedef BOOL (WINAPI *T_B)(void *);
+#define REALF(o, i, T) ((T)((*(void ***)(o)->real)[i]))
+static const GUID IID_IServerSecurity_ = { 0x0000013E, 0, 0, { 0xC0, 0, 0, 0, 0, 0, 0, 0x46 } };
+static const GUID IID_IUnknown_r = { 0, 0, 0, { 0xC0, 0, 0, 0, 0, 0, 0, 0x46 } };
+static int guid_eq(const GUID *a, const GUID *b) { return a && !memcmp(a, b, sizeof(GUID)); }
+static HRESULT WINAPI ss_qi(KSS_OBJ *t, const GUID *r, void **o)
+{
+    if (!o) return E_POINTER;
+    if (guid_eq(r, &IID_IUnknown_r) || guid_eq(r, &IID_IServerSecurity_)) { *o = t; InterlockedIncrement(&t->refs); return S_OK; }
+    return REALF(t, 0, T_QI)(t->real, r, o);
+}
+static ULONG WINAPI ss_addref(KSS_OBJ *t) { return (ULONG)InterlockedIncrement(&t->refs); }
+static ULONG WINAPI ss_release(KSS_OBJ *t)
+{
+    LONG n = InterlockedDecrement(&t->refs);
+    if (!n) { REALF(t, 2, T_AR)(t->real); HeapFree(GetProcessHeap(), 0, t); }
+    return (ULONG)n;
+}
+static HRESULT WINAPI ss_blanket(KSS_OBJ *t, DWORD *a, DWORD *z, WCHAR **p, DWORD *l, DWORD *i, void **v, DWORD *c)
+{ return REALF(t, 3, T_QB)(t->real, a, z, p, l, i, v, c); }
+static HRESULT WINAPI ss_imp(KSS_OBJ *t)
+{
+    HRESULT hr = REALF(t, 4, T_V)(t->real);
+    if (hr != (HRESULT)0x80004001L) return hr;
+    kex_rpc_impersonating(GetCurrentThreadId(), TRUE);
+    kex_ImpersonateSelf(2 /* SecurityImpersonation */);
+    t->self = TRUE;
+    {   static LONG n; if (InterlockedIncrement(&n) <= 5) kex_crashnote("IServerSecurity::ImpersonateClient: Windows 98 has none - the thread impersonates itself (the one user)", 0, 0, 0, 0); }
+    return S_OK;
+}
+static HRESULT WINAPI ss_revert(KSS_OBJ *t)
+{
+    HRESULT hr;
+    if (t->self) { t->self = FALSE; kex_RevertToSelf(); return S_OK; }
+    hr = REALF(t, 5, T_V)(t->real);
+    return hr;
+}
+static BOOL WINAPI ss_isimp(KSS_OBJ *t) { return t->self || REALF(t, 6, T_B)(t->real); }
+static void *g_ss_vt[7];
+HRESULT KEXAPI kex_CoGetCallContext(const GUID *riid, void **out)
+{
+    typedef HRESULT (WINAPI *T)(const GUID *, void **); static T prev; HRESULT hr; KSS_OBJ *w;
+    if (!prev && !(prev = (T)(void *)kex_prev_impl("OLE32.DLL", "CoGetCallContext"))) return (HRESULT)0x80004001L;
+    hr = prev(riid, out);
+    if (FAILED(hr) || !out || !*out || !guid_eq(riid, &IID_IServerSecurity_) || comimp_off()) return hr;
+    if (!(w = (KSS_OBJ *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof *w))) return hr;
+    if (!g_ss_vt[0]) {
+        g_ss_vt[1] = (void *)ss_addref; g_ss_vt[2] = (void *)ss_release; g_ss_vt[3] = (void *)ss_blanket;
+        g_ss_vt[4] = (void *)ss_imp; g_ss_vt[5] = (void *)ss_revert; g_ss_vt[6] = (void *)ss_isimp;
+        g_ss_vt[0] = (void *)ss_qi;
+    }
+    w->vt = g_ss_vt; w->refs = 1; w->real = (void **)*out;
+    *out = w;
+    return S_OK;
+}
