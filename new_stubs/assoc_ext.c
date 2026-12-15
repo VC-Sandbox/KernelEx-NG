@@ -164,23 +164,77 @@ const GUID kex_CLSID_ShellLink = {0x00021401,0x0000,0x0000,{0xC0,0x00,0x00,0x00,
 typedef struct { GUID fmtid; DWORD pid; } PKEY_;
 typedef struct { WORD vt, r1, r2, r3; DWORD v[2]; } PV_;    /* PROPVARIANT, 16 bytes on x86 */
 #define NPS 8
-typedef struct SLW { void **vt; void **psvt; LONG ref; void *inner; int n; PKEY_ k[NPS]; PV_ v[NPS]; } SLW;
+/* build 206: tear-offs. Measured (probes/lnkprobe.c): the wrapper answered IPropertyStore only through itself; the
+ * IShellLinkW / IPersistFile it handed out were Windows 98's own objects, and a QueryInterface for IPropertyStore on them
+ * failed (80004002). Chromium's base::win::CreateOrUpdateShortcutLink asks the IShellLink for it - Google Chrome's setup
+ * logged "Failed: Creating all-users Desktop/Start menu shortcut" and made none. These interfaces are now small
+ * forwarding objects: every method goes to Windows 98's object, QueryInterface/AddRef/Release to the wrapper. */
+#define NTEAR 4
+typedef struct TEAR { void **vt; void *inner; struct SLW *outer; } TEAR;
+typedef struct SLW { void **vt; void **psvt; LONG ref; void *inner; int n; PKEY_ k[NPS]; PV_ v[NPS]; TEAR tear[NTEAR]; } SLW;
 static void *g_slw_vt[3], *g_ps_vt[8];
 #define PS2SLW(p) ((SLW *)((BYTE *)(p) - offsetof(SLW, psvt)))
 typedef HRESULT (WINAPI *T_QI)(void *, const GUID *, void **);
 typedef ULONG (WINAPI *T_REF)(void *);
+static const GUID g_tear_iid[NTEAR] = {
+    {0x000214EE,0,0,{0xC0,0,0,0,0,0,0,0x46}},     /* IShellLinkA */
+    {0x000214F9,0,0,{0xC0,0,0,0,0,0,0,0x46}},     /* IShellLinkW */
+    {0x0000010B,0,0,{0xC0,0,0,0,0,0,0,0x46}},     /* IPersistFile */
+    {0x00000109,0,0,{0xC0,0,0,0,0,0,0,0x46}} };   /* IPersistStream */
+static void **g_tear_vt;                          /* QI, AddRef, Release + forwarding thunks for slots 3..31 */
+static HRESULT WINAPI slw_qi(SLW *t, const GUID *iid, void **out);
+static ULONG WINAPI slw_addref(SLW *t);
+static ULONG WINAPI slw_release(SLW *t);
+static HRESULT WINAPI tear_qi(TEAR *x, const GUID *iid, void **out) { return slw_qi(x->outer, iid, out); }
+static ULONG WINAPI tear_addref(TEAR *x) { return slw_addref(x->outer); }
+static ULONG WINAPI tear_release(TEAR *x) { return slw_release(x->outer); }
+static void **tear_vt(void)
+{
+    BYTE *code; void **vt; int i;
+    if (g_tear_vt) return g_tear_vt;
+    if (!(vt = (void **)VirtualAlloc(NULL, 4096, MEM_COMMIT, PAGE_EXECUTE_READWRITE))) return NULL;
+    code = (BYTE *)(vt + 32);
+    vt[0] = (void *)tear_qi; vt[1] = (void *)tear_addref; vt[2] = (void *)tear_release;
+    for (i = 3; i < 32; i++, code += 20) {         /* this = TEAR*: replace it with the inner interface, jump to its method */
+        vt[i] = code;
+        code[0] = 0x8B; code[1] = 0x44; code[2] = 0x24; code[3] = 0x04;          /* mov eax,[esp+4] */
+        code[4] = 0x8B; code[5] = 0x40; code[6] = 0x04;                          /* mov eax,[eax+4] (inner) */
+        code[7] = 0x89; code[8] = 0x44; code[9] = 0x24; code[10] = 0x04;         /* mov [esp+4],eax */
+        code[11] = 0x8B; code[12] = 0x08;                                        /* mov ecx,[eax] */
+        code[13] = 0xFF; code[14] = 0xA1; *(DWORD *)(code + 15) = (DWORD)(4 * i);/* jmp [ecx+4*i] */
+        code[19] = 0xCC;
+    }
+    if (InterlockedCompareExchangePointer((void **)&g_tear_vt, vt, NULL) != NULL) VirtualFree(vt, 0, MEM_RELEASE);
+    return g_tear_vt;
+}
 static HRESULT WINAPI slw_qi(SLW *t, const GUID *iid, void **out)
 {
+    int i;
     if (!out) return E_INVALIDARG_;
     if (same_(iid, &IID_IUnknown_a)) { *out = t; InterlockedIncrement(&t->ref); return S_OK; }
     if (same_(iid, &IID_IPropertyStore_)) { *out = &t->psvt; InterlockedIncrement(&t->ref); return S_OK; }
+    for (i = 0; i < NTEAR; i++) if (same_(iid, &g_tear_iid[i])) break;
+    if (i < NTEAR && tear_vt()) {
+        TEAR *x = &t->tear[i];
+        if (!x->inner) {
+            void *in = NULL; HRESULT hr = ((T_QI)(*(void ***)t->inner)[0])(t->inner, iid, &in);
+            if (FAILED(hr) || !in) { *out = NULL; return FAILED(hr) ? hr : (HRESULT)0x80004002L; }
+            if (InterlockedCompareExchangePointer(&x->inner, in, NULL) != NULL) ((T_REF)(*(void ***)in)[2])(in);
+            x->outer = t; x->vt = g_tear_vt;
+        }
+        *out = x; InterlockedIncrement(&t->ref); return S_OK;
+    }
     return ((T_QI)(*(void ***)t->inner)[0])(t->inner, iid, out);
 }
 static ULONG WINAPI slw_addref(SLW *t) { return (ULONG)InterlockedIncrement(&t->ref); }
 static ULONG WINAPI slw_release(SLW *t)
 {
     LONG r = InterlockedDecrement(&t->ref);
-    if (!r) { ((T_REF)(*(void ***)t->inner)[2])(t->inner); HeapFree(GetProcessHeap(), 0, t); }
+    if (!r) {
+        int i;
+        for (i = 0; i < NTEAR; i++) if (t->tear[i].inner) ((T_REF)(*(void ***)t->tear[i].inner)[2])(t->tear[i].inner);
+        ((T_REF)(*(void ***)t->inner)[2])(t->inner); HeapFree(GetProcessHeap(), 0, t);
+    }
     return (ULONG)r;
 }
 static HRESULT WINAPI ps_qi(void *p, const GUID *iid, void **out) { return slw_qi(PS2SLW(p), iid, out); }

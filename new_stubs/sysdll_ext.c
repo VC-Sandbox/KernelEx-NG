@@ -568,7 +568,17 @@ HRESULT KEXAPI kex_SHGetFolderPathW(HWND w, int csidl, HANDLE tok, DWORD flags, 
     }
     if (!f) f = (T_SGFPW)(void *)kex_sysproc("SHELL32.DLL", "SHGetFolderPathW");
     if (!f) f = (T_SGFPW)(void *)kex_sysproc("SHFOLDER.DLL", "SHGetFolderPathW");
-    return f ? f(w, csidl, tok, flags, path) : HR_NOTIMPL;
+    {   HRESULT hr = f ? f(w, csidl, tok, flags, path) : HR_NOTIMPL;
+        /* build 206: Windows 98's SHGetFolderPathW refuses CSIDL_COMMON_DESKTOPDIRECTORY (E_INVALIDARG, probes/lnkprobe.c)
+         * although its shell keeps and shows the all-users desktop (<Windows>\All Users\Desktop - items there appear on
+         * the desktop, and NSIS installers put shortcuts there through SHGetSpecialFolderPath). Google Chrome's setup
+         * could not make its all-users Desktop shortcut. On E_INVALIDARG the shell's own SHGetSpecialFolderPathA is asked. */
+        if (hr == HR_INVALIDARG && path && !tok && !(flags & 1 /* SHGFP_TYPE_DEFAULT */) && special_path(csidl & 0xFF, p, (csidl & 0x8000) != 0)) {
+            MultiByteToWideChar(CP_ACP, 0, p, -1, path, MAX_PATH);
+            return S_OK;
+        }
+        return hr;
+    }
 }
 HRESULT KEXAPI kex_SHGetFolderPathA(HWND w, int csidl, HANDLE tok, DWORD flags, LPSTR path)
 {
@@ -583,7 +593,10 @@ HRESULT KEXAPI kex_SHGetFolderPathA(HWND w, int csidl, HANDLE tok, DWORD flags, 
     }
     if (!f) f = (T_SGFPA)(void *)kex_sysproc("SHELL32.DLL", "SHGetFolderPathA");
     if (!f) f = (T_SGFPA)(void *)kex_sysproc("SHFOLDER.DLL", "SHGetFolderPathA");
-    return f ? f(w, csidl, tok, flags, path) : HR_NOTIMPL;
+    {   HRESULT hr = f ? f(w, csidl, tok, flags, path) : HR_NOTIMPL;   /* build 206: see kex_SHGetFolderPathW */
+        if (hr == HR_INVALIDARG && path && !tok && !(flags & 1) && special_path(csidl & 0xFF, path, (csidl & 0x8000) != 0)) return S_OK;
+        return hr;
+    }
 }
 BOOL KEXAPI kex_SHGetSpecialFolderPathW(HWND w, LPWSTR path, int csidl, BOOL create)
 {
