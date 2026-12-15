@@ -866,6 +866,35 @@ static const char *nt_type_name(HANDLE h, BYTE t)
     default: return NULL;
     }
 }
+static int obj_name_off(void)
+{
+    static LONG off = -1;
+    if (off < 0) {
+        HKEY hk; DWORD v = 0, n = sizeof(v);
+        if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\KexNG", 0, KEY_QUERY_VALUE, &hk) == ERROR_SUCCESS) {
+            if (RegQueryValueExA(hk, "NoObjectFileName", NULL, NULL, (BYTE *)&v, &n) != ERROR_SUCCESS) v = 0;
+            RegCloseKey(hk);
+        }
+        off = v != 0;
+    }
+    return (int)off;
+}
+/* NT name of a file / folder handle kexnt saw opened: "\Device\HarddiskVolumeN\..."; length in WCHARs, 0 = unknown */
+static ULONG file_nt_name(HANDLE h, WCHAR *out, ULONG cap)
+{
+    BOOL kex_fpath_get(HANDLE h, char *buf, DWORD cb); BOOL kex_dir_path_of(HANDLE h, char *out);
+    DWORD KEXAPI kex_QueryDosDeviceA(LPCSTR name, LPSTR buf, DWORD cap);
+    char p[MAX_PATH + 8], dev[64], drv[3], full[MAX_PATH + 72]; int n;
+    if (!kex_fpath_get(h, p, MAX_PATH) && !kex_dir_path_of(h, p)) return 0;
+    if (!(((p[0] | 32) >= 'a' && (p[0] | 32) <= 'z') && p[1] == ':' && p[2] == '\\')) return 0;
+    drv[0] = p[0]; drv[1] = ':'; drv[2] = 0;
+    if (!kex_QueryDosDeviceA(drv, dev, sizeof(dev)) || dev[0] != '\\') return 0;
+    if (lstrlenA(dev) + lstrlenA(p + 2) >= (int)sizeof(full)) return 0;
+    lstrcpyA(full, dev); lstrcatA(full, p + 2);
+    n = lstrlenA(full); if (n > 1 && full[n - 1] == '\\' && p[3]) full[n - 1] = 0;   /* no trailing \ except the root */
+    n = MultiByteToWideChar(CP_ACP, 0, full, -1, out, (int)cap);
+    return n > 1 ? (ULONG)(n - 1) : 0;
+}
 NTSTATUS KEXAPI kex_NtQueryObject(HANDLE h, ULONG cls, PVOID buf, ULONG len, PULONG retlen)
 {
     BYTE t = 0; DWORD acc = 0; BOOL inh = FALSE, ok;
@@ -906,11 +935,20 @@ NTSTATUS KEXAPI kex_NtQueryObject(HANDLE h, ULONG cls, PVOID buf, ULONG len, PUL
         b[2] = 1; b[3] = 2;                     /* HandleCount, PointerCount */
         return STATUS_SUCCESS;
     }
-    case 1: {                                   /* OBJECT_NAME_INFORMATION: no name */
-        WORD *u = (WORD *)buf;
-        if (retlen) *retlen = 8;
-        if (len < 8 || !buf) return STATUS_INFO_LENGTH_MISMATCH;
-        u[0] = 0; u[1] = 0; *(void **)(u + 2) = NULL;
+    case 1: {                                   /* OBJECT_NAME_INFORMATION */
+        WORD *u = (WORD *)buf; WCHAR w[MAX_PATH + 48]; ULONG n = 0, need;
+        /* build 206: a file or folder kexnt knows the path of gets NT's name, "\Device\HarddiskVolumeN\dir\file" (the
+         * device as kex_QueryDosDeviceA names the drive). Chromium's sandbox (signed_policy.cc GenerateRules, via
+         * win_utils.cc GetPathFromHandle) builds the rule that lets a code-integrity process load chrome_elf.dll from
+         * this name; an empty name made AddStringMatch fail, AllowExtraDll return SBOX_ERROR_BAD_PARAMS, and Google
+         * Chrome abandoned every renderer launch (no page ever drew). KexNG\NoObjectFileName=1: no name, as before. */
+        if (!obj_name_off()) n = file_nt_name(h, w, MAX_PATH + 48);
+        need = 8 + (n ? (n + 1) * 2 : 0);
+        if (retlen) *retlen = need;
+        if (len < need || !buf) return STATUS_INFO_LENGTH_MISMATCH;
+        if (!n) { u[0] = 0; u[1] = 0; *(void **)(u + 2) = NULL; return STATUS_SUCCESS; }
+        memcpy((BYTE *)buf + 8, w, (n + 1) * 2);
+        u[0] = (WORD)(n * 2); u[1] = (WORD)((n + 1) * 2); *(void **)(u + 2) = (BYTE *)buf + 8;
         return STATUS_SUCCESS;
     }
     case 2: {                                   /* OBJECT_TYPE_INFORMATION: UNICODE_STRING + 22 ULONGs, then the name */
