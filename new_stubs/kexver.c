@@ -99,15 +99,49 @@ static BOOL get_product_info(const kex_profile *p, DWORD maj, DWORD min, DWORD s
     return TRUE;
 }
 
+/* build 207: the Universal CRT (ucrtbase 10.0.2xxxx, shipped beside Basilisk/Mypal, Temurin ... or in SYSTEM) asks ONE
+ * question once, at its start: VerifyVersionInfoW(>= 10.0). Yes -> it keeps its per-thread data pointer in the Windows 10
+ * TEB at +0xFE8 (ReservedForCrt; ucrtbase+a9601/a95ef read fs:[18h]+0xFE8) and skips FlsGetValue. Windows 98's thread
+ * block is a few hundred bytes, so every such read faults (Basilisk in Windows 10/11 mode: "invalid page fault in
+ * UCRTBASE.DLL", EDX = TIB, fault address TIB+0xFE8; the Windows 8.1 and XP SP3 profiles answer no and take the
+ * FlsGetValue path, which is why only they ran). The answer is "no" for the CRT's own call and only for it: the program
+ * and every other module still see Windows 10/11. */
+#ifndef ERROR_OLD_WIN_VERSION
+#define ERROR_OLD_WIN_VERSION 1150
+#endif
+static int ucrt_caller(void *ra)
+{
+    static void *last_base; static int last_is;
+    MEMORY_BASIC_INFORMATION m; char f[MAX_PATH], *b, *p;
+    if (!VirtualQuery(ra, &m, sizeof(m)) || !m.AllocationBase) return 0;
+    if (m.AllocationBase == last_base) return last_is;
+    last_is = 0;
+    if (GetModuleFileNameA((HMODULE)m.AllocationBase, f, MAX_PATH)) {
+        for (b = p = f; *p; p++) if (*p == '\\' || *p == ':') b = p + 1;
+        last_is = (b[0] | 0x20) == 'u' && (b[1] | 0x20) == 'c' && (b[2] | 0x20) == 'r' && (b[3] | 0x20) == 't' &&
+                  (b[4] | 0x20) == 'b' && (b[5] | 0x20) == 'a' && (b[6] | 0x20) == 's' && (b[7] | 0x20) == 'e' && b[8] == '.';
+    }
+    last_base = m.AllocationBase;
+    return last_is;
+}
+static BOOL ucrt_teb_probe(const kex_profile *p, DWORD major, void *ra)
+{
+    if (p->major < 10 || major < 10 || !ucrt_caller(ra)) return FALSE;
+    SetLastError(ERROR_OLD_WIN_VERSION);
+    return TRUE;
+}
+
 /* ---------------------------------------------------------------- one stdcall set per profile */
 #define PROFILE_FUNCS(i)                                                                                         \
 static DWORD WINAPI GetVersion_##i(void) { return get_version(&PROFILES[i]); }                                  \
 static BOOL WINAPI GetVersionExA_##i(LPOSVERSIONINFOA v) { return get_version_ex(&PROFILES[i], v, FALSE); }     \
 static BOOL WINAPI GetVersionExW_##i(LPOSVERSIONINFOW v) { return get_version_ex(&PROFILES[i], v, TRUE); }      \
 static BOOL WINAPI VerifyVersionInfoA_##i(LPOSVERSIONINFOEXA v, DWORD t, ULONGLONG m)                           \
-    { return verify_version_ex(&PROFILES[i], v, FALSE, t, m); }                                                  \
+    { if (v && ucrt_teb_probe(&PROFILES[i], v->dwMajorVersion, __builtin_return_address(0))) return FALSE;       \
+      return verify_version_ex(&PROFILES[i], v, FALSE, t, m); }                                                  \
 static BOOL WINAPI VerifyVersionInfoW_##i(LPOSVERSIONINFOEXW v, DWORD t, ULONGLONG m)                           \
-    { return verify_version_ex(&PROFILES[i], v, TRUE, t, m); }                                                   \
+    { if (v && ucrt_teb_probe(&PROFILES[i], v->dwMajorVersion, __builtin_return_address(0))) return FALSE;       \
+      return verify_version_ex(&PROFILES[i], v, TRUE, t, m); }                                                   \
 static BOOL WINAPI GetProductInfo_##i(DWORD a, DWORD b, DWORD c, DWORD d, PDWORD t)                             \
     { return get_product_info(&PROFILES[i], a, b, c, d, t); }                                                    \
 static NTSTATUS WINAPI RtlGetVersion_##i(PVOID v) { return rtl_get_version(&PROFILES[i], v); }                  \

@@ -2117,3 +2117,18 @@ WPF's RenderTargetBitmap / encoders failed: only KernelEx-NG's stub windowscodec
 - KEXIMP on the WIC DLLs (Windows 98 mode): MSVCRT ??_U@YAPAXI@Z, _aligned_malloc/_aligned_free, _vscwprintf, _wtof;
   OLE32 HICON_UserFree/Size/Marshal/Unmarshal - added to kexnt (msvcrt_ext.c, sysdll_ext.c).
 Results: WPFSTEP 14/14 (RenderTargetBitmap pixel FFFF0000), WPF 5/5 (PNG), XPS 3/4.
+
+## Build 207 (not released yet) - Basilisk/Mypal in the Windows 10/11 modes
+- Symptom: Basilisk dies at start in every KernelEx mode that reports Windows 10 or later ("invalid page fault in
+  UCRTBASE.DLL", EIP ucrtbase+a9608 = `mov eax,[edx+0FE8h]`, EDX = fs:[18h]); Windows XP SP3 and 8.1 modes ran.
+- Cause (disassembly of the 10.0.26100 ucrtbase shipped with Basilisk + reproduced in a clean VM): ucrtbase asks
+  VerifyVersionInfoW(>= 10.0) once at start (+7e5ba, flag at +42f4). Yes -> its per-thread data pointer lives in the
+  Windows 10 TEB field ReservedForCrt at TEB+0FE8h (+a95ef returns &TEB+0FE8h, +a9601 reads it) instead of FlsGetValue.
+  Windows 98's thread block is far shorter: the read faults (or, when the next page happens to be mapped, returns garbage:
+  ucrtbase+3f808 in one run). Same cause as the Temurin 17 case in kexver.c (java9_process), which dodged it with Win 8.1.
+- Fix (kexver.c ucrt_teb_probe): in profiles >= 10.0 the VerifyVersionInfo call made BY a module named ucrtbase*.dll and
+  asking for major >= 10 answers "no" (error 1150); the program and all other modules still see Windows 10/11. ucrtbase
+  then takes its FlsGetValue path, exactly as on Windows 8.1.
+- Probe probes/ucrtver.c (EXE sees VerifyVersionInfoW(>=10)=1 in WIN11, CRT thread errno works).
+- Verified in VM 98g: b206 + WIN11 rule = crash; fixed build: Basilisk draws a page in WIN11, WIN10_21H2 and WINXP modes
+  (rules are read at boot: reboot after changing one); kextest 864/0.
