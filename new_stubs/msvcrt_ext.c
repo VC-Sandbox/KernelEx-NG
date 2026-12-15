@@ -316,3 +316,43 @@ int __cdecl kex_c__stat64(const char *path, void *out)
     ((LONGLONG *)out)[6] = (LONGLONG)(ULONG)((DWORD *)s)[10];  /* ctime */
     return 0;
 }
+
+/* build 206: _wcstoi64 / _wcstoui64 (msvcrt 7+). Office 2010's licensing client OSPPCEXT.DLL imports them from the
+ * system msvcrt.dll; Windows 98's msvcrt.dll (6.x) has neither. As documented: leading white space, optional sign,
+ * base 0 (prefix 0x -> 16, 0 -> 8, else 10) or 2..36, optional 0x for base 16; *end = the first character not used
+ * (or the start when nothing was converted); overflow saturates (_I64_MAX / _I64_MIN, _UI64_MAX). */
+static unsigned __int64 wcsto64(const wchar_t *s, wchar_t **end, int base, int *neg, int *ovf, int *any)
+{
+    const wchar_t *p = s; unsigned __int64 v = 0, lim; int d;
+    *neg = 0; *ovf = 0; *any = 0;
+    if (!s || base < 0 || base == 1 || base > 36) { if (end) *end = (wchar_t *)s; return 0; }
+    while (*p == L' ' || (*p >= 9 && *p <= 13)) p++;
+    if (*p == L'-') { *neg = 1; p++; } else if (*p == L'+') p++;
+    if ((base == 0 || base == 16) && p[0] == L'0' && (p[1] == L'x' || p[1] == L'X')) { p += 2; base = 16; }
+    else if (base == 0) base = (p[0] == L'0') ? 8 : 10;
+    lim = (~(unsigned __int64)0) / (unsigned)base;
+    for (;; p++) {
+        if (*p >= L'0' && *p <= L'9') d = *p - L'0';
+        else if (*p >= L'a' && *p <= L'z') d = *p - L'a' + 10;
+        else if (*p >= L'A' && *p <= L'Z') d = *p - L'A' + 10;
+        else break;
+        if (d >= base) break;
+        *any = 1;
+        if (v > lim || v * base > ~(unsigned __int64)0 - (unsigned)d) *ovf = 1; else v = v * base + d;
+    }
+    if (end) *end = (wchar_t *)(*any ? p : s);
+    return v;
+}
+__int64 __cdecl kex_c_wcstoi64(const wchar_t *s, wchar_t **end, int base)
+{
+    int neg, ovf, any; unsigned __int64 v = wcsto64(s, end, base, &neg, &ovf, &any);
+    if (ovf || (!neg && v > 0x7FFFFFFFFFFFFFFFULL)) return neg ? (__int64)0x8000000000000000ULL : 0x7FFFFFFFFFFFFFFFLL;
+    if (neg && v > 0x8000000000000000ULL) return (__int64)0x8000000000000000ULL;
+    return neg ? -(__int64)v : (__int64)v;
+}
+unsigned __int64 __cdecl kex_c_wcstoui64(const wchar_t *s, wchar_t **end, int base)
+{
+    int neg, ovf, any; unsigned __int64 v = wcsto64(s, end, base, &neg, &ovf, &any);
+    if (ovf) return ~(unsigned __int64)0;
+    return neg ? (unsigned __int64)(-(__int64)v) : v;
+}

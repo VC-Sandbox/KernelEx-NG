@@ -336,3 +336,12 @@ sspicli.dll QuerySecurityPackageInfoW hr:80090302
 sspicli.dll QuerySecurityPackageInfoA hr:80090302
 sspicli.dll InitSecurityInterfaceW ptr:120
 sspicli.dll InitSecurityInterfaceA ptr:120
+# build 206: Office 2010's licensing client (OSPPCEXT.DLL) imports WinSCard.dll statically; Windows 98 has no smart
+# card subsystem. Answers as Windows does when the Smart Card service is not running: SCARD_E_NO_SERVICE (8010001D).
+winscard.dll SCardEstablishContext hr:8010001D
+winscard.dll SCardReleaseContext val:0
+winscard.dll SCardListReadersW hr:8010001D
+winscard.dll SCardListCardsW hr:8010001D
+winscard.dll SCardGetStatusChangeW hr:8010001D
+winscard.dll SCardGetCardTypeProviderNameW hr:8010001D
+winscard.dll SCardFreeMemory val:0

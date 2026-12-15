@@ -78,6 +78,7 @@ void *__cdecl kex_c_NdrAsyncClientCall(void *stub, void *format, ...)
  * is impersonating, OpenThreadToken gives it a token (nttoken_ext.c), as on NT. */
 #define K_RPC_S_CANNOT_SUPPORT 1764
 FARPROC kex_prev_impl(const char *dll, const char *name);   /* gdiguard_ext.c */
+void kex_crashnote(const char *what, DWORD a, DWORD b, DWORD c, DWORD d);
 void kex_rpc_impersonating(DWORD tid, BOOL on);             /* nttoken_ext.c */
 long KEXAPI kex_RpcImpersonateClient(void *binding)
 {
@@ -214,4 +215,100 @@ HRESULT KEXAPI kex_CoGetCallContext(const GUID *riid, void **out)
     w->vt = g_ss_vt; w->refs = 1; w->real = (void **)*out;
     *out = w;
     return S_OK;
+
+/* build 205: two RPC server queries of Windows Vista that Office 2010's licensing service OSPPSVC.EXE imports (it would
+ * not load: "linked to missing export RPCRT4.DLL:I_RpcBindingInqLocalClientPID"). Windows 98's RPCRT4 serves local RPC
+ * (ncalrpc - Office's Source Engine service answers setup over it), but cannot name the calling process.
+ *   RpcServerInqCallAttributesW/A  V1/V2: a local (LRPC) call; authentication level and service from Windows 98's
+ *                                  RpcBindingInqAuthClient (none when the call is not authenticated); no principal
+ *                                  names (length 0); client process id 0 (unknown); call type "complete"
+ *   I_RpcBindingInqLocalClientPID  RPC_S_CANNOT_SUPPORT, NT's answer where the transport has no process id */
+#define K_RPC_S_INVALID_ARG 87
+long KEXAPI kex_I_RpcBindingInqLocalClientPID(void *binding, unsigned long *pid)
+{
+    if (!pid) return K_RPC_S_INVALID_ARG;
+    *pid = 0;
+    return 1764 /* RPC_S_CANNOT_SUPPORT */;
+}
+static long inq_call_attributes(void *binding, ULONG *a)
+{
+    typedef long (WINAPI *T_AUTH)(void *, void **, void **, unsigned long *, unsigned long *, unsigned long *, unsigned long *);
+    static T_AUTH auth; unsigned long lvl = 1 /* RPC_C_AUTHN_LEVEL_NONE */, svc = 0 /* RPC_C_AUTHN_NONE */;
+    if (!a || (a[0] != 1 && a[0] != 2)) return K_RPC_S_INVALID_ARG;
+    if (!auth) auth = (T_AUTH)(void *)kex_prev_impl("RPCRT4.DLL", "RpcBindingInqAuthClientA");
+    if (auth) { unsigned long l = 0, s = 0, az = 0; if (auth(binding, NULL, NULL, &l, &s, &az, NULL) == 0) { lvl = l; svc = s; } }
+    /* V1: Version, Flags, ServerPrincipalNameBufferLength, ServerPrincipalName, ClientPrincipalNameBufferLength,
+     *     ClientPrincipalName, AuthenticationLevel, AuthenticationService, NullSession */
+    if (a[1] & 2 /* RPC_QUERY_SERVER_PRINCIPAL_NAME */) a[2] = 0;
+    if (a[1] & 4 /* RPC_QUERY_CLIENT_PRINCIPAL_NAME */) a[4] = 0;
+    a[6] = lvl; a[7] = svc; a[8] = FALSE;
+    if (a[0] == 2) {   /* V2: KernelModeCaller, ProtocolSequence, IsClientLocal, ClientPID, CallStatus, CallType,
+                        *     CallLocalAddress, OpNum, InterfaceUuid */
+        a[9] = FALSE; a[10] = 3 /* RPC_PROTSEQ_LRPC */; a[11] = 1 /* rcclLocal */; a[12] = 0; a[13] = 0;
+        a[14] = 0 /* rctNormal */; if (a[1] & 8 /* RPC_QUERY_CALL_LOCAL_ADDRESS */) a[15] = 0;
+    }
+    return K_RPC_S_OK;
+}
+long KEXAPI kex_RpcServerInqCallAttributesW(void *binding, void *attrs) { return inq_call_attributes(binding, (ULONG *)attrs); }
+long KEXAPI kex_RpcServerInqCallAttributesA(void *binding, void *attrs) { return inq_call_attributes(binding, (ULONG *)attrs); }
+
+/* build 205: RpcBindingSetAuthInfo(Ex) with NTLM (RPC_C_AUTHN_WINNT) on a local (ncalrpc) binding. Windows 98's RPCRT4
+ * has no NTLM for local RPC and answers RPC_S_UNKNOWN_AUTHN_SERVICE (1747): Office 2010 setup failed in
+ * CAInstallSppPlugin ("Failed to open Token Store HResult: 0x800706d3" - osppc.dll binds to the licensing service
+ * osppsvc with packet privacy + NTLM). A local call on Windows 98 never leaves the machine and there is one user, so on
+ * an ncalrpc binding, and only after exactly that error, the binding is set without authentication (what Windows 98 can
+ * do). Other transports keep the error. */
+static int is_lrpc_binding(void *b)
+{
+    typedef long (WINAPI *T_TS)(void *, unsigned char **); typedef long (WINAPI *T_FS)(unsigned char **);
+    static T_TS ts; static T_FS fs; unsigned char *s = NULL; int r = 0;
+    if (!ts) ts = (T_TS)(void *)kex_prev_impl("RPCRT4.DLL", "RpcBindingToStringBindingA");
+    if (!fs) fs = (T_FS)(void *)kex_prev_impl("RPCRT4.DLL", "RpcStringFreeA");
+    if (!ts || ts(b, &s) != 0 || !s) return 0;
+    {   const char *p = (const char *)s, *q = "ncalrpc:", *at;
+        for (at = p; *at && *at != '@' && *at != ':'; at++) ;
+        if (*at == '@') p = at + 1;                      /* an object UUID may come first: "uuid@ncalrpc:..." */
+        for (r = 1; *q; q++, p++) { char x = *p; if (x >= 'A' && x <= 'Z') x += 32; if (x != *q) { r = 0; break; } }
+    }
+    if (fs) fs(&s);
+    return r;
+}
+static void lrpc_note(unsigned long svc, unsigned long lvl)
+{
+    static volatile LONG n;
+    if (InterlockedIncrement(&n) <= 3) kex_crashnote("RPC: local binding without the requested authentication (service, level, -, -)", svc, lvl, 0, 0);
+}
+#define AUTH_RETRY(r, b, svc, lvl, call_none) \
+    if ((r) == 1747 /* RPC_S_UNKNOWN_AUTHN_SERVICE */ && (svc) != 0 && is_lrpc_binding(b)) { lrpc_note(svc, lvl); r = (call_none); }
+long KEXAPI kex_RpcBindingSetAuthInfoExW(void *b, void *spn, unsigned long lvl, unsigned long svc, void *id, unsigned long az, void *qos)
+{
+    typedef long (WINAPI *T)(void *, void *, unsigned long, unsigned long, void *, unsigned long, void *); static T p; long r;
+    if (!p && !(p = (T)(void *)kex_prev_impl("RPCRT4.DLL", "RpcBindingSetAuthInfoExW"))) return 1764;
+    r = p(b, spn, lvl, svc, id, az, qos);
+    AUTH_RETRY(r, b, svc, lvl, p(b, NULL, 1 /* RPC_C_AUTHN_LEVEL_NONE */, 0 /* RPC_C_AUTHN_NONE */, NULL, 0, NULL))
+    return r;
+}
+long KEXAPI kex_RpcBindingSetAuthInfoExA(void *b, void *spn, unsigned long lvl, unsigned long svc, void *id, unsigned long az, void *qos)
+{
+    typedef long (WINAPI *T)(void *, void *, unsigned long, unsigned long, void *, unsigned long, void *); static T p; long r;
+    if (!p && !(p = (T)(void *)kex_prev_impl("RPCRT4.DLL", "RpcBindingSetAuthInfoExA"))) return 1764;
+    r = p(b, spn, lvl, svc, id, az, qos);
+    AUTH_RETRY(r, b, svc, lvl, p(b, NULL, 1, 0, NULL, 0, NULL))
+    return r;
+}
+long KEXAPI kex_RpcBindingSetAuthInfoW(void *b, void *spn, unsigned long lvl, unsigned long svc, void *id, unsigned long az)
+{
+    typedef long (WINAPI *T)(void *, void *, unsigned long, unsigned long, void *, unsigned long); static T p; long r;
+    if (!p && !(p = (T)(void *)kex_prev_impl("RPCRT4.DLL", "RpcBindingSetAuthInfoW"))) return 1764;
+    r = p(b, spn, lvl, svc, id, az);
+    AUTH_RETRY(r, b, svc, lvl, p(b, NULL, 1, 0, NULL, 0))
+    return r;
+}
+long KEXAPI kex_RpcBindingSetAuthInfoA(void *b, void *spn, unsigned long lvl, unsigned long svc, void *id, unsigned long az)
+{
+    typedef long (WINAPI *T)(void *, void *, unsigned long, unsigned long, void *, unsigned long); static T p; long r;
+    if (!p && !(p = (T)(void *)kex_prev_impl("RPCRT4.DLL", "RpcBindingSetAuthInfoA"))) return 1764;
+    r = p(b, spn, lvl, svc, id, az);
+    AUTH_RETRY(r, b, svc, lvl, p(b, NULL, 1, 0, NULL, 0))
+    return r;
 }

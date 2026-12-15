@@ -41,6 +41,12 @@ BOOL KEXAPI kex_AddAccessAllowedAceEx(PACL acl, DWORD rev, DWORD aceflags, DWORD
 BOOL KEXAPI kex_AddAccessDeniedAceEx(PACL acl, DWORD rev, DWORD aceflags, DWORD mask, PSID sid)
 { return add_ace(1 /* ACCESS_DENIED_ACE_TYPE */, acl, rev, aceflags, mask, sid); }
 
+/* build 206: Office 2010's setup builds its COM server's DACL with AddAccessDeniedAce; Windows 98's ADVAPI32 has only a
+ * stub (ERROR_CALL_NOT_IMPLEMENTED) -> "Failed to initialize the Security for the COM Server 0x80070078". Same as the
+ * Ex forms without inheritance flags. */
+BOOL KEXAPI kex_AddAccessDeniedAce(PACL acl, DWORD rev, DWORD mask, PSID sid)
+{ return add_ace(1 /* ACCESS_DENIED_ACE_TYPE */, acl, rev, 0, mask, sid); }
+
 BOOL KEXAPI kex_IsTokenRestricted(HANDLE token)
 {
     int kex_tok_on(void); int kex_tok_is(HANDLE); BOOL kex_tok_is_restricted(HANDLE);   /* M5 S1 (token_ext.c) */

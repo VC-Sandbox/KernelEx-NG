@@ -466,9 +466,15 @@ static BOOL lan_core(const char *sys, const char *acct, BOOL wide, PSID out, LPD
         char d[260]; int l = (int)(bs - acct);
         if (l >= (int)sizeof(d)) { SetLastError(1332); return FALSE; }
         memcpy(d, acct, l); d[l] = 0; nm = bs + 1;
-        if (lstrcmpiA(d, comp)) { SetLastError(1332); return FALSE; }
+        if (lstrcmpiA(d, comp) && lstrcmpiA(d, "NT AUTHORITY") && lstrcmpiA(d, "BUILTIN") && lstrcmpiA(d, "Mandatory Label")) { SetLastError(1332); return FALSE; }
     }
     if (!lstrcmpiA(nm, "Everyone")) return lan_put(everyone, 12, "", wide, out, cbsid, dom, cchdom, use, SidTypeWellKnownGroup);
+    {   /* build 206: every name LookupAccountSid gives (Office 2010 setup turns NETWORK / SYSTEM / BUILTIN\Administrators ... back into SIDs) */
+        BOOL las_name_to_sid(const char *dom, const char *nm, BYTE *sid, DWORD *sl, const char **dmout, SID_NAME_USE *u);
+        BYTE ws[16]; DWORD wl; const char *wd; SID_NAME_USE wu; char d[260]; d[0] = 0;
+        if (bs) { int l = (int)(bs - acct); if (l < (int)sizeof(d)) { memcpy(d, acct, l); d[l] = 0; } }
+        if (las_name_to_sid(bs ? d : NULL, nm, ws, &wl, &wd, &wu)) return lan_put(ws, wl, wd, wide, out, cbsid, dom, cchdom, use, wu);
+    }
     if (GetUserNameA(me, &nu) && me[0] && !lstrcmpiA(nm, me)) return lan_put(user, 28, comp, wide, out, cbsid, dom, cchdom, use, SidTypeUser);
     SetLastError(1332 /* ERROR_NONE_MAPPED */);
     return FALSE;
@@ -484,4 +490,87 @@ BOOL KEXAPI kex_LookupAccountNameW(LPCWSTR sys, LPCWSTR acct, PSID sid, LPDWORD 
     if (!acct) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
     if (!WideCharToMultiByte(CP_ACP, 0, acct, -1, a, sizeof(a), NULL, NULL)) { SetLastError(1332); return FALSE; }
     return lan_core(sys ? s : NULL, a, TRUE, sid, cbsid, dom, cchdom, use);
+}
+
+/* ---------------------------------------------------------------- LookupAccountSidA/W (build 206)
+ * KernelEx 4.5's version is a semi-stub: TRUE for every SID with "Administrator" / "DOMAIN", and TRUE also for a size
+ * query. Office 2010's setup asks for the size first and expects FALSE + ERROR_INSUFFICIENT_BUFFER (NT behaviour); on
+ * TRUE it stopped: "::LookupAccountSid failed for the sid type 9 ErrorCode: 0" (return code 30015). Here as on Windows
+ * XP (English names): the documented well-known SIDs, the BUILTIN aliases, the one Windows 98 user (S-1-5-21-0-0-0-1000,
+ * as GetTokenInformation reports it) and its primary group "None", the mandatory labels; anything else
+ * ERROR_NONE_MAPPED. A buffer that is too small (or a size query): FALSE, ERROR_INSUFFICIENT_BUFFER and both lengths
+ * including the terminator; on success the lengths without it. */
+typedef struct { BYTE auth, n; DWORD sub0, sub1; const char *name, *dom; BYTE use; } KLAS;
+static const KLAS g_las[] = {
+    { 1, 1, 0, 0, "Everyone", "", SidTypeWellKnownGroup }, { 2, 1, 0, 0, "LOCAL", "", SidTypeWellKnownGroup },
+    { 3, 1, 0, 0, "CREATOR OWNER", "", SidTypeWellKnownGroup }, { 3, 1, 1, 0, "CREATOR GROUP", "", SidTypeWellKnownGroup },
+    { 5, 1, 1, 0, "DIALUP", "NT AUTHORITY", SidTypeWellKnownGroup }, { 5, 1, 2, 0, "NETWORK", "NT AUTHORITY", SidTypeWellKnownGroup },
+    { 5, 1, 3, 0, "BATCH", "NT AUTHORITY", SidTypeWellKnownGroup }, { 5, 1, 4, 0, "INTERACTIVE", "NT AUTHORITY", SidTypeWellKnownGroup },
+    { 5, 1, 6, 0, "SERVICE", "NT AUTHORITY", SidTypeWellKnownGroup }, { 5, 1, 7, 0, "ANONYMOUS LOGON", "NT AUTHORITY", SidTypeWellKnownGroup },
+    { 5, 1, 9, 0, "ENTERPRISE DOMAIN CONTROLLERS", "NT AUTHORITY", SidTypeWellKnownGroup },
+    { 5, 1, 10, 0, "SELF", "NT AUTHORITY", SidTypeWellKnownGroup }, { 5, 1, 11, 0, "Authenticated Users", "NT AUTHORITY", SidTypeWellKnownGroup },
+    { 5, 1, 12, 0, "RESTRICTED", "NT AUTHORITY", SidTypeWellKnownGroup }, { 5, 1, 13, 0, "TERMINAL SERVER USER", "NT AUTHORITY", SidTypeWellKnownGroup },
+    { 5, 1, 14, 0, "REMOTE INTERACTIVE LOGON", "NT AUTHORITY", SidTypeWellKnownGroup },
+    { 5, 1, 18, 0, "SYSTEM", "NT AUTHORITY", SidTypeWellKnownGroup }, { 5, 1, 19, 0, "LOCAL SERVICE", "NT AUTHORITY", SidTypeWellKnownGroup },
+    { 5, 1, 20, 0, "NETWORK SERVICE", "NT AUTHORITY", SidTypeWellKnownGroup },
+    { 5, 1, 32, 0, "BUILTIN", "BUILTIN", SidTypeDomain },
+    { 5, 2, 32, 544, "Administrators", "BUILTIN", SidTypeAlias }, { 5, 2, 32, 545, "Users", "BUILTIN", SidTypeAlias },
+    { 5, 2, 32, 546, "Guests", "BUILTIN", SidTypeAlias }, { 5, 2, 32, 547, "Power Users", "BUILTIN", SidTypeAlias },
+    { 5, 2, 32, 548, "Account Operators", "BUILTIN", SidTypeAlias }, { 5, 2, 32, 549, "Server Operators", "BUILTIN", SidTypeAlias },
+    { 5, 2, 32, 550, "Print Operators", "BUILTIN", SidTypeAlias }, { 5, 2, 32, 551, "Backup Operators", "BUILTIN", SidTypeAlias },
+    { 5, 2, 32, 552, "Replicator", "BUILTIN", SidTypeAlias }, { 5, 2, 32, 555, "Remote Desktop Users", "BUILTIN", SidTypeAlias },
+    { 5, 2, 32, 556, "Network Configuration Operators", "BUILTIN", SidTypeAlias },
+    { 16, 1, 0, 0, "Untrusted Mandatory Level", "Mandatory Label", 10 }, { 16, 1, 4096, 0, "Low Mandatory Level", "Mandatory Label", 10 },
+    { 16, 1, 8192, 0, "Medium Mandatory Level", "Mandatory Label", 10 }, { 16, 1, 12288, 0, "High Mandatory Level", "Mandatory Label", 10 },
+    { 16, 1, 16384, 0, "System Mandatory Level", "Mandatory Label", 10 },
+};
+static BOOL las_core(const char *sys, PSID psid, BOOL wide, LPVOID name, LPDWORD cchname, LPVOID dom, LPDWORD cchdom, PSID_NAME_USE use)
+{
+    const BYTE *s = (const BYTE *)psid; const DWORD *sub; char comp[MAX_COMPUTERNAME_LENGTH + 2], me[260]; DWORD nc = sizeof(comp), nu = sizeof(me);
+    const char *nm = NULL, *dm = NULL; SID_NAME_USE u = SidTypeUnknown; DWORD nn, nd; unsigned i;
+    if (!psid || IsBadReadPtr(psid, 8) || s[0] != 1 || s[1] > 15 || IsBadReadPtr(psid, 8 + 4 * s[1]) || !cchname || !cchdom) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    comp[0] = 0; GetComputerNameA(comp, &nc);
+    if (sys && sys[0]) { const char *p = sys; while (*p == '\\') p++; if (lstrcmpiA(p, comp)) { SetLastError(1332); return FALSE; } }
+    sub = (const DWORD *)(s + 8);
+    if (!s[2] && !s[3] && !s[4] && !s[5] && !s[6]) {
+        for (i = 0; i < sizeof(g_las) / sizeof(g_las[0]); i++)
+            if (g_las[i].auth == s[7] && g_las[i].n == s[1] && sub[0] == g_las[i].sub0 && (s[1] < 2 || sub[1] == g_las[i].sub1)) { nm = g_las[i].name; dm = g_las[i].dom; u = (SID_NAME_USE)g_las[i].use; break; }
+        if (!nm && s[7] == 5 && s[1] == 5 && sub[0] == 21 && !sub[1] && !sub[2] && !sub[3]) {
+            if (sub[4] == 1000 && GetUserNameA(me, &nu) && me[0]) { nm = me; dm = comp; u = SidTypeUser; }
+            else if (sub[4] == 513) { nm = "None"; dm = comp; u = SidTypeGroup; }
+        }
+    }
+    if (!nm) { SetLastError(1332 /* ERROR_NONE_MAPPED */); return FALSE; }
+    nn = wide ? (DWORD)MultiByteToWideChar(CP_ACP, 0, nm, -1, NULL, 0) : (DWORD)lstrlenA(nm) + 1;
+    nd = wide ? (DWORD)MultiByteToWideChar(CP_ACP, 0, dm, -1, NULL, 0) : (DWORD)lstrlenA(dm) + 1;
+    if (!name || !dom || *cchname < nn || *cchdom < nd) { *cchname = nn; *cchdom = nd; SetLastError(ERROR_INSUFFICIENT_BUFFER); return FALSE; }
+    if (wide) { MultiByteToWideChar(CP_ACP, 0, nm, -1, (LPWSTR)name, nn); MultiByteToWideChar(CP_ACP, 0, dm, -1, (LPWSTR)dom, nd); }
+    else { lstrcpyA((LPSTR)name, nm); lstrcpyA((LPSTR)dom, dm); }
+    *cchname = nn - 1; *cchdom = nd - 1;
+    if (use) *use = u;
+    SetLastError(0);
+    return TRUE;
+}
+BOOL KEXAPI kex_LookupAccountSidA(LPCSTR sys, PSID sid, LPSTR name, LPDWORD cchname, LPSTR dom, LPDWORD cchdom, PSID_NAME_USE use)
+{ return las_core(sys, sid, FALSE, name, cchname, dom, cchdom, use); }
+BOOL KEXAPI kex_LookupAccountSidW(LPCWSTR sys, PSID sid, LPWSTR name, LPDWORD cchname, LPWSTR dom, LPDWORD cchdom, PSID_NAME_USE use)
+{
+    char s[260]; s[0] = 0;
+    if (sys) WideCharToMultiByte(CP_ACP, 0, sys, -1, s, sizeof(s), NULL, NULL);
+    return las_core(sys ? s : NULL, sid, TRUE, name, cchname, dom, cchdom, use);
+}
+
+/* name (and optional domain) -> SID from the same table as LookupAccountSid (build 206) */
+BOOL las_name_to_sid(const char *dom, const char *nm, BYTE *sid, DWORD *sl, const char **dmout, SID_NAME_USE *u)
+{
+    unsigned i;
+    for (i = 0; i < sizeof(g_las) / sizeof(g_las[0]); i++) {
+        if (lstrcmpiA(nm, g_las[i].name)) continue;
+        if (dom && dom[0] && lstrcmpiA(dom, g_las[i].dom)) continue;
+        memset(sid, 0, 16); sid[0] = 1; sid[1] = g_las[i].n; sid[7] = g_las[i].auth;
+        ((DWORD *)(sid + 8))[0] = g_las[i].sub0; if (g_las[i].n > 1) ((DWORD *)(sid + 8))[1] = g_las[i].sub1;
+        *sl = 8 + 4 * g_las[i].n; *dmout = g_las[i].dom; *u = (SID_NAME_USE)g_las[i].use;
+        return TRUE;
+    }
+    return FALSE;
 }

@@ -265,6 +265,7 @@ CoRevokeInitializeSpy OLE32
 CoAllowSetForegroundWindow OLE32
 CoGetApartmentType OLE32
 CoCreateGuid OLE32
+CoInitializeSecurity OLE32
 UuidCreate RPCRT4
 RoGetAgileReference OLE32
 CoIncrementMTAUsage OLE32
@@ -1649,6 +1650,8 @@ GetFontFileInfo GDI32
 GetFontFileData GDI32
 strnlen MSVCRT
 wcsnlen MSVCRT
+_wcstoi64 MSVCRT
+_wcstoui64 MSVCRT
 memcpy_s MSVCRT
 memmove_s MSVCRT
 strcpy_s MSVCRT
@@ -1674,6 +1677,7 @@ _libm_sse2_pow_precise MSVCRT
 CreateWellKnownSid ADVAPI32
 LCMapStringW KERNEL32
 CompareStringW KERNEL32
+CompareStringA KERNEL32
 
 # nttoken_ext.c (2026-11-02): native token functions on the KernelEx placeholders, NtQuerySection
 NtOpenProcessToken NTDLL
@@ -1705,6 +1709,8 @@ GetFileVersionInfoExW VERSION
 GetTokenInformation ADVAPI32
 LookupAccountNameA ADVAPI32
 LookupAccountNameW ADVAPI32
+LookupAccountSidA ADVAPI32
+LookupAccountSidW ADVAPI32
 SetTokenInformation ADVAPI32
 CreateProcessAsUserW ADVAPI32
 CreateProcessAsUserA ADVAPI32
@@ -2317,6 +2323,7 @@ GetNameInfoW WS2_32
 WSAPoll WS2_32
 QueryActCtxW KERNEL32
 AddAccessAllowedAceEx ADVAPI32
+AddAccessDeniedAce ADVAPI32
 AddAccessDeniedAceEx ADVAPI32
 IsTokenRestricted ADVAPI32
 GetNLSVersionEx KERNEL32
@@ -2578,3 +2585,10 @@ CoInitializeSecurity OLE32
 CoImpersonateClient OLE32
 CoRevertToSelf OLE32
 CoGetCallContext OLE32
+I_RpcBindingInqLocalClientPID RPCRT4
+RpcServerInqCallAttributesW RPCRT4
+RpcServerInqCallAttributesA RPCRT4
+RpcBindingSetAuthInfoExW RPCRT4
+RpcBindingSetAuthInfoExA RPCRT4
+RpcBindingSetAuthInfoW RPCRT4
+RpcBindingSetAuthInfoA RPCRT4
