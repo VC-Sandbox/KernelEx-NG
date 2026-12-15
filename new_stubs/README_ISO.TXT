@@ -62,7 +62,7 @@ Explorer crash diagnosis (EXPLDBG) - independent of KernelEx-NG
   c) The log is appended after each crash. Run EXPLDBG.BAT again after each Windows start.
 
 Build history (most recent first)
-  Build NEXT (2026-12-15): Google Chrome 159 from Google's own installers. The online and offline installers
+  Build 206 (2026-12-15): Google Chrome 159 from Google's own installers. The online and offline installers
     finish ("Installation complete"), Chrome starts with its shortcuts in the Start menu, Quick Launch and on the
     desktop, browses, plays non-DRM video and downloads; its updater runs; Uninstall in Add/Remove Programs removes
     Chrome and returns (only Installer\setup.exe stays until it is deleted by hand). Programs started with a newer

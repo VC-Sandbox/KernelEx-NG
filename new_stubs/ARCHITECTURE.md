@@ -467,7 +467,7 @@ fmap.cs, d3dnet.cs + d3dp.c (Direct3D 9 from .NET vs a Windows 98 program).
 Results: WPFSTEP 13/14, WPF 4/5 (window with animation/binding, XAML, layout, fonts), XPS 3/4, CORE20 25/25, WCF 6/6.
 Open: WindowsCodecs (WIC) for RenderTargetBitmap/encoders; LocalPrintServer "parameter is incorrect"; WF.
 
-## Build NEXT - Google Chrome 159 (Google's own installers, updater, uninstall)
+## Build 206 - Google Chrome 159 (Google's own installers, updater, uninstall)
 
 Measured on VM 98d (clean 98 SE + KexNG); each item proven with a probe or KEXCRASH note before the change.
 - Updater (system scope): its COM classes have AppID LocalService. svcrun_ext.c starts the recorded service when
