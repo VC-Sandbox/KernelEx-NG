@@ -21,9 +21,13 @@
  *   A process not started by kexnt gets NT's answer for a program started outside the service manager
  *   (ERROR_FAILED_SERVICE_CONTROLLER_CONNECT).
  * QueryServiceStatus reports such a service as running while its process lives; ControlService(STOP) reaches its
- * handler. StartService stays records-only (svc_ext.c): only a COM request runs a service.
+ * handler.
+ * StartService runs a recorded service too (Office 2010: setup starts its Source Engine "ose" and waits for
+ * SERVICE_RUNNING - records-only failed with "Cannot start local OSE service" (30088); its licensing service osppsvc is
+ * started the same way). As on NT it returns once the service's dispatcher has connected (30 s), 1056 when it runs.
  * KexNG\NoSvcRun=1: no service is started (records only, as before).
- * Run state per service record: KexPid (the process), KexArgs (start arguments), KexState (last SetServiceStatus).
+ * Run state per service record: KexPid (the process), KexArgs (start arguments), KexState (last SetServiceStatus),
+ * KexDisp (1 once StartServiceCtrlDispatcher took the process).
  */
 #include "kexnt_common.h"
 
@@ -128,11 +132,11 @@ static DWORD start_service(const char *name, const char *args)
         note2("--- service not started: ", img); RegCloseKey(k); goto out;
     }
     put_d(k, "KexPid", pi.dwProcessId); put_s(k, "KexArgs", args ? args : ""); put_d(k, "KexState", 2 /* START_PENDING */);
-    put_d(k, "KexAccept", 0);
+    put_d(k, "KexAccept", 0); put_d(k, "KexDisp", 0);
     RegCloseKey(k);
     ResumeThread(pi.hThread); CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
     pid = pi.dwProcessId;
-    note2("--- NT service started for a COM request (kexnt runs it): ", name);
+    note2("--- NT service started (kexnt runs it): ", name);
 out:
     if (m) { ReleaseMutex(m); CloseHandle(m); }
     return pid;
@@ -234,7 +238,7 @@ static BOOL dispatcher(const char *first, void *mainfn, BOOL wide)
     }
     if (g_ss.magic) { SetLastError(1056 /* ERROR_SERVICE_ALREADY_RUNNING */); return FALSE; }
     k = rec(name); args[0] = 0;
-    if (k) { get_s(k, "KexArgs", args, sizeof args); RegCloseKey(k); }
+    if (k) { get_s(k, "KexArgs", args, sizeof args); put_d(k, "KexDisp", 1); RegCloseKey(k); }
     memset(&g_ss, 0, sizeof g_ss);
     lstrcpynA(g_ss.name, name, sizeof g_ss.name);
     if (wide) g_ss.mainw = (T_MAINW)mainfn; else g_ss.maina = mainfn;
@@ -309,6 +313,32 @@ BOOL kex_svc_run_stop(const char *name)
     if (!(e = OpenEventA(EVENT_MODIFY_STATE, FALSE, ev))) return FALSE;
     SetEvent(e); CloseHandle(e);
     return TRUE;
+}
+
+/* ---------------------------------------------------------------- StartService (stubfix_ext.c) */
+/* run the recorded service `name` with the StartService arguments; TRUE once its dispatcher connected */
+BOOL kex_svc_run_start(const char *name, DWORD argc, const LPCWSTR *argv)
+{
+    char args[700]; DWORD i, pid, t0; HKEY k;
+    if (run_off()) { SetLastError(0); return TRUE; }   /* records only: started and stopped at once */
+    if (kex_svc_run_pid(name)) { SetLastError(1056 /* ERROR_SERVICE_ALREADY_RUNNING */); return FALSE; }
+    args[0] = 0;
+    for (i = 1; argv && i < argc; i++) {                /* argv[0] is the service name on NT too, not passed again */
+        char a[300]; int n;
+        if (!argv[i]) continue;
+        n = WideCharToMultiByte(CP_ACP, 0, argv[i], -1, a, sizeof a, NULL, NULL); if (n <= 0) continue;
+        if (lstrlenA(args) + lstrlenA(a) + 4 >= (int)sizeof args) break;
+        if (args[0]) lstrcatA(args, " ");
+        lstrcatA(args, "\""); lstrcatA(args, a); lstrcatA(args, "\"");
+    }
+    if (!(pid = start_service(name, args))) { SetLastError(2 /* ERROR_FILE_NOT_FOUND: no image */); return FALSE; }
+    for (t0 = GetTickCount(); GetTickCount() - t0 < 30000; Sleep(50)) {
+        DWORD d = 0;
+        if ((k = rec(name))) { d = get_d(k, "KexDisp", 0); RegCloseKey(k); }
+        if (d) { SetLastError(0); return TRUE; }
+        if (!pid_alive(pid)) { SetLastError(1067 /* ERROR_PROCESS_ABORTED */); return FALSE; }
+    }
+    SetLastError(1053 /* ERROR_SERVICE_REQUEST_TIMEOUT */); return FALSE;
 }
 
 /* ---------------------------------------------------------------- CoInitializeSecurity (build 206)

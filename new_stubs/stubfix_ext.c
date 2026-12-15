@@ -501,7 +501,7 @@ static int is_msiserver_w(LPCWSTR n) { static const WCHAR m[] = L"MSISERVER"; in
 static int is_msiserver_a(LPCSTR n) { return n && !lstrcmpiA(n, "MSIServer"); }
 /* svc_ext.c (build 149): recorded NT services */
 int kex_svc_is(ULONG_PTR h); ULONG_PTR kex_svc_open_a(LPCSTR n); ULONG_PTR kex_svc_open_w(LPCWSTR n); BOOL kex_svc_close(ULONG_PTR h);
-BOOL kex_svc_status(ULONG_PTR h, DWORD *st); BOOL kex_svc_start(ULONG_PTR h);
+BOOL kex_svc_status(ULONG_PTR h, DWORD *st); BOOL kex_svc_start(ULONG_PTR h, DWORD argc, const LPCWSTR *argv, BOOL *ok);
 BOOL kex_svc_query_config(ULONG_PTR h, BYTE *buf, DWORD cb, DWORD *need, BOOL wide);
 BOOL kex_svc_change_config_w(ULONG_PTR h, DWORD type, DWORD start, DWORD err, LPCWSTR path, LPCWSTR grp, DWORD *tag, LPCWSTR deps, LPCWSTR user, LPCWSTR disp);
 BOOL kex_svc_key_name(const char *disp, char *key, DWORD cb); BOOL kex_svc_display_name(const char *key, char *disp, DWORD cb);
@@ -558,7 +558,8 @@ BOOL KEXAPI kex_QueryServiceStatusEx(ULONG_PTR h, DWORD level, BYTE *buf, DWORD 
         if (level != 0) { SetLastError(ERROR_INVALID_LEVEL); return FALSE; }
         if (need) *need = 36;
         if (!buf || cb < 36) { SetLastError(ERROR_INSUFFICIENT_BUFFER); return FALSE; }
-        kex_svc_status(h, (DWORD *)buf); ((DWORD *)buf)[7] = 0; ((DWORD *)buf)[8] = 0; return TRUE;
+        DWORD kex_svc_run_pid(const char *name); const char *kex_svc_name(ULONG_PTR h);
+        kex_svc_status(h, (DWORD *)buf); ((DWORD *)buf)[7] = kex_svc_run_pid(kex_svc_name(h)) /* process id */; ((DWORD *)buf)[8] = 0; return TRUE;
     }
     if (h != KEX_MSISERVER) { SetLastError(ERROR_INVALID_HANDLE); return FALSE; }
     if (level != 0 /* SC_STATUS_PROCESS_INFO */) { SetLastError(ERROR_INVALID_LEVEL); return FALSE; }
@@ -569,12 +570,24 @@ BOOL KEXAPI kex_QueryServiceStatusEx(ULONG_PTR h, DWORD level, BYTE *buf, DWORD 
 }
 BOOL KEXAPI kex_StartServiceW(ULONG_PTR h, DWORD argc, LPCWSTR *argv)
 {
-    if (kex_svc_start(h)) return TRUE;                   /* recorded service: accepted, not run (svc_ext.c) */
+    BOOL ok;
+    if (kex_svc_start(h, argc, argv, &ok)) return ok;   /* recorded service: runs it (svc_ext.c, svcrun_ext.c) */
     if (h != KEX_MSISERVER) { SetLastError(ERROR_INVALID_HANDLE); return FALSE; }
     if (g_msi_running) { SetLastError(1056 /* ERROR_SERVICE_ALREADY_RUNNING */); return FALSE; }
     InterlockedExchange(&g_msi_running, 1); return TRUE;
 }
-BOOL KEXAPI kex_StartServiceA(ULONG_PTR h, DWORD argc, LPCSTR *argv) { return kex_StartServiceW(h, 0, NULL); }
+BOOL KEXAPI kex_StartServiceA(ULONG_PTR h, DWORD argc, LPCSTR *argv)
+{
+    LPCWSTR wv[16]; DWORD i, n = argc < 16 ? argc : 16; BOOL r;
+    for (i = 0; argv && i < n; i++) {
+        int c = argv[i] ? MultiByteToWideChar(CP_ACP, 0, argv[i], -1, NULL, 0) : 0; WCHAR *w = NULL;
+        if (c > 0 && (w = (WCHAR *)HeapAlloc(GetProcessHeap(), 0, c * sizeof(WCHAR)))) MultiByteToWideChar(CP_ACP, 0, argv[i], -1, w, c);
+        wv[i] = w;
+    }
+    r = kex_StartServiceW(h, argv ? n : 0, argv ? wv : NULL);
+    { DWORD e = GetLastError(); for (i = 0; argv && i < n; i++) if (wv[i]) HeapFree(GetProcessHeap(), 0, (void *)wv[i]); SetLastError(e); }
+    return r;
+}
 BOOL KEXAPI kex_ControlService(ULONG_PTR h, DWORD ctl, DWORD *st)
 {
     if (kex_svc_is(h)) {

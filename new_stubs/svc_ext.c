@@ -151,20 +151,16 @@ BOOL kex_svc_status(ULONG_PTR h, DWORD *st)        /* SERVICE_STATUS (7 DWORDs) 
     kex_svc_run_status(((KSVC *)h)->name, st);       /* build 206: started for COM (svcrun_ext.c) and still running */
     return TRUE;
 }
-/* StartService on a recorded service: accepted. Installers start the service they have just installed and fail when
- * that fails (Java's deploy.dll registerJQS: StartServiceW("JavaQuickStarterService") -> the JRE setup rolled back
- * with ERROR_SERVICE_DISABLED). In records-only mode the service is reported as having started and stopped at once
- * (SERVICE_STOPPED, exit code 0); nothing runs. Returns 1 = handled and accepted, 0 = not a recorded service. */
-BOOL kex_svc_start(ULONG_PTR h)
+/* StartService on a recorded service. Installers start the service they have just installed and fail when that fails
+ * (Java's deploy.dll registerJQS: StartServiceW("JavaQuickStarterService") -> the JRE setup rolled back with
+ * ERROR_SERVICE_DISABLED). Build 149-206 only recorded it (SERVICE_STOPPED, exit code 0, as one that started and
+ * stopped at once); since the Office 2010 round the service runs (svcrun_ext.c kex_svc_run_start; KexNG\NoSvcRun=1 =
+ * records only). Returns 1 = recorded service (result in *ok), 0 = not a recorded service. */
+BOOL kex_svc_start(ULONG_PTR h, DWORD argc, const LPCWSTR *argv, BOOL *ok)
 {
+    BOOL kex_svc_run_start(const char *name, DWORD argc, const LPCWSTR *argv);
     if (!kex_svc_is(h)) return FALSE;
-    {   void kex_crashlog_text(const char *s); static LONG n; char t[320];
-        if (InterlockedIncrement(&n) <= 10) {
-            lstrcpyA(t, "--- StartService of a recorded NT service accepted, not run (records-only mode): ");
-            lstrcatA(t, ((KSVC *)h)->name); kex_crashlog_text(t);
-        }
-    }
-    SetLastError(0);
+    *ok = kex_svc_run_start(((KSVC *)h)->name, argc, argv);
     return TRUE;
 }
 
