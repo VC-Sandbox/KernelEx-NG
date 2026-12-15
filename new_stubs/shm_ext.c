@@ -80,11 +80,32 @@ static const char *strip_ns(const char *n)
  * next allocation that needs a slot loops forever: the whole VM froze during .NET 4.8 setup's ngen. */
 BOOL kex_fpath_get(HANDLE h, char *buf, DWORD cb);   /* fpath_ext.c */
 int kex_fview_access(HANDLE h);                      /* fview_ext.c: 2 = opened read-only */
+static int exec_name_off(void)
+{
+    static LONG off = -1;
+    if (off < 0) {
+        HKEY hk; DWORD v = 0, n = sizeof(v);
+        if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\KexNG", 0, KEY_QUERY_VALUE, &hk) == ERROR_SUCCESS) {
+            if (RegQueryValueExA(hk, "NoExecSectionName", NULL, NULL, (BYTE *)&v, &n) != ERROR_SUCCESS) v = 0;
+            RegCloseKey(hk);
+        }
+        off = v != 0;
+    }
+    return (int)off;
+}
 static LPCSTR ro_share_name(HANDLE file, DWORD protect, DWORD size_hi, DWORD size_lo, char *buf)
 {
     char path[MAX_PATH + 8]; DWORD hi = 0, lo, hash = 2166136261u, i, pid = 0; FILETIME wt;
     BY_HANDLE_FILE_INFORMATION fi;
-    if (file == INVALID_HANDLE_VALUE || !file || (protect & 0xFF) != PAGE_READONLY || size_hi) return NULL;
+    if (file == INVALID_HANDLE_VALUE || !file || size_hi) return NULL;
+    /* build 206: read-only EXECUTABLE mappings too (PAGE_EXECUTE / PAGE_EXECUTE_READ, as SEC_IMAGE sections are made).
+     * Google Chrome's sandbox makes an unnamed SEC_IMAGE PAGE_EXECUTE section of chrome_elf.dll - already loaded in the
+     * browser - for every code-integrity renderer it starts (signed_policy.cc). probes/secexec.c: 4 such sections of a
+     * loaded DLL in one process left the VMM free count 2 above its real free slots (2 more when the process exited
+     * without closing them); the VM froze in the VMM allocator after Chrome had run (EIP C0034B8E, count 2 > 0 slots).
+     * KexNG\NoExecSectionName=1: only PAGE_READONLY gets the name, as before. */
+    if ((protect & 0xFF) != PAGE_READONLY &&
+        (exec_name_off() || ((protect & 0xFF) != PAGE_EXECUTE && (protect & 0xFF) != PAGE_EXECUTE_READ))) return NULL;
     if (kex_fview_access(file) != 2) return NULL;                    /* only handles we saw opened read-only */
     lo = GetFileSize(file, &hi);
     if (lo == 0xFFFFFFFF || hi || !lo || (size_lo && size_lo != lo)) return NULL;
