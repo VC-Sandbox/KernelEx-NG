@@ -242,11 +242,68 @@ BOOL KEXAPI kex_GetModuleHandleExW(DWORD f, LPCWSTR n, HMODULE *out)
 }
 DWORD kex_climg_name(HMODULE h, char *buf, DWORD len);   /* climg_ext.c */
 BOOL kex_climg_free(HMODULE h);
+/* build 206: the file system's own case, as NT returns it. Windows 98's GetModuleFileName gives the path in capitals
+ * (probes/gmfn.c: "C:\\GMFN TEST\\MIXED CASE.EXE" for C:\\Gmfn Test\\Mixed Case.exe). Chromium's FilePath::IsParent
+ * compares components case-sensitively: Google Chrome's uninstaller did not recognise its own folder as part of the
+ * installation, tried to delete the folder it runs from, and stopped with chrome.exe left. Each component is spelled
+ * as FindFirstFile has it; results cached per module. KexNG\\NoModuleNameCase=1: Windows 98's capitals (A/B). */
+static int mcase_off(void)
+{
+    static LONG off = -1;
+    if (off < 0) {
+        HKEY hk; DWORD v = 0, n = sizeof(v);
+        if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\KexNG", 0, KEY_QUERY_VALUE, &hk) == ERROR_SUCCESS) {
+            if (RegQueryValueExA(hk, "NoModuleNameCase", NULL, NULL, (BYTE *)&v, &n) != ERROR_SUCCESS) v = 0;
+            RegCloseKey(hk);
+        }
+        off = v != 0;
+    }
+    return (int)off;
+}
+static struct { HMODULE h; char up[MAX_PATH]; char real[MAX_PATH]; } g_mcase[48];
+static volatile LONG g_mcase_n, g_mcase_lock;
+static void true_case(char *path)
+{
+    char work[MAX_PATH]; int i, n = lstrlenA(path), start;
+    if (n < 3 || n >= MAX_PATH || path[1] != ':' || path[2] != '\\') return;
+    lstrcpyA(work, path);
+    if (work[0] >= 'a' && work[0] <= 'z') work[0] -= 32;
+    for (start = 3; start < n; ) {
+        WIN32_FIND_DATAA fd; HANDLE h; char save; int end = start, k;
+        while (end < n && work[end] != '\\') end++;
+        save = work[end]; work[end] = 0;
+        h = FindFirstFileA(work, &fd);
+        work[end] = save;
+        if (h == INVALID_HANDLE_VALUE) return;
+        FindClose(h);
+        k = lstrlenA(fd.cFileName);
+        if (k != end - start || CompareStringA(LOCALE_SYSTEM_DEFAULT, NORM_IGNORECASE, fd.cFileName, k, work + start, k) != CSTR_EQUAL) return;
+        for (i = 0; i < k; i++) work[start + i] = fd.cFileName[i];
+        start = end + 1;
+    }
+    lstrcpyA(path, work);
+}
+static DWORD case_fix(HMODULE h, char *buf, DWORD r, DWORD len)
+{
+    int i, n; char tmp[MAX_PATH];
+    if (!r || r >= len || r >= MAX_PATH || mcase_off()) return r;
+    n = g_mcase_n; if (n > 48) n = 48;
+    for (i = 0; i < n; i++) if (g_mcase[i].h == h && !lstrcmpA(g_mcase[i].up, buf)) { lstrcpyA(buf, g_mcase[i].real); return r; }
+    lstrcpyA(tmp, buf); true_case(tmp);
+    if (lstrlenA(tmp) != (int)r) return r;
+    kex_spin_acquire(&g_mcase_lock);
+    if (g_mcase_n < 48) { i = g_mcase_n; g_mcase[i].h = h; lstrcpyA(g_mcase[i].up, buf); lstrcpyA(g_mcase[i].real, tmp); InterlockedIncrement(&g_mcase_n); }
+    InterlockedExchange(&g_mcase_lock, 0);
+    lstrcpyA(buf, tmp);
+    return r;
+}
 DWORD KEXAPI kex_GetModuleFileNameA(HMODULE h, LPSTR buf, DWORD len)
 {
     PREV(T_GMFA, p, "GetModuleFileNameA");
     {   DWORD r = kex_climg_name(h, buf, len); if (r != (DWORD)-1) return r; }
-    return p ? p(kex_ntdll_real(h), buf, len) : 0;
+    if (!p) return 0;
+    {   DWORD r = p(kex_ntdll_real(h), buf, len), le = GetLastError();
+        r = case_fix(h, buf, r, len); SetLastError(le); return r; }
 }
 DWORD KEXAPI kex_GetModuleFileNameW(HMODULE h, LPWSTR buf, DWORD len)
 {
@@ -261,6 +318,14 @@ DWORD KEXAPI kex_GetModuleFileNameW(HMODULE h, LPWSTR buf, DWORD len)
             return (DWORD)(n - 1);
         } }
     if (!p) { SetLastError(ERROR_PROC_NOT_FOUND); return 0; }
+    {   char a[MAX_PATH]; DWORD r = kex_GetModuleFileNameA(h, a, MAX_PATH), le = GetLastError(); int n;   /* build 206: see case_fix */
+        if (r && r < MAX_PATH && !mcase_off() && (n = MultiByteToWideChar(CP_ACP, 0, a, -1, NULL, 0)) > 0) {
+            if (!buf || !len) return 0;
+            if ((DWORD)n > len) { MultiByteToWideChar(CP_ACP, 0, a, -1, buf, (int)len); buf[len - 1] = 0; SetLastError(ERROR_INSUFFICIENT_BUFFER); return len; }
+            MultiByteToWideChar(CP_ACP, 0, a, -1, buf, n); SetLastError(le);
+            return (DWORD)(n - 1);
+        }
+    }
     return p(kex_ntdll_real(h), buf, len);
 }
 /* build 149: forwarder targets keep a reference, as on NT. KernelEx resolves a forwarded export
