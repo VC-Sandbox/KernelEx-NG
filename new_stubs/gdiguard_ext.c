@@ -1502,6 +1502,43 @@ static int CALLBACK ef_filter(const void *lf, const void *tm, DWORD type, LPARAM
 }
 
 static DWORD ui_call(int idx, const DWORD *args) { return guarded_in(kexg_dlls[kexg_dll[idx]], kexg_names[idx], &kexg_cache[idx], kexg_nargs[idx], args); }
+/* build 206: a missing face with DEFAULT_CHARSET. Windows 98's font mapper may then pick a symbol font - measured
+ * (probes/fontmap.c, Windows 10 profile): "Segoe UI" 18 pt FW_MEDIUM -> Marlett (charset 2), 18 pt FW_NORMAL -> MS Serif,
+ * 16 pt -> Tahoma. Google's updater drew its "Downloading..." header in Marlett glyphs. NT never maps DEFAULT_CHARSET to a
+ * symbol font; for a face that is not installed kexnt asks for Tahoma (NT's "MS Shell Dlg 2") instead. Installed faces
+ * and explicit charsets are unchanged. KexNG\NoFontFallback=1: Windows 98's choice (A/B). */
+static int CALLBACK ef_found(const LOGFONTA *lf, const TEXTMETRICA *tm, DWORD t, LPARAM p) { *(int *)p = 1; return 0; }
+static int g_ix_cfw = -2, g_ix_cfiw;
+static int face_missing(const WCHAR *face)
+{
+    static struct { WCHAR f[32]; int missing; } cache[16]; static LONG n;
+    char a[64]; int i, len; HDC dc; LOGFONTA lf; typedef int (WINAPI *T_EFF)(HDC, LPLOGFONTA, FONTENUMPROCA, LPARAM, DWORD);
+    typedef HDC (WINAPI *T_GDC)(HWND); typedef int (WINAPI *T_RDC)(HWND, HDC); static T_EFF eff; static T_GDC gdc; static T_RDC rdc;
+    if (!face || IsBadStringPtrW(face, 32) || !face[0] || face[0] == '@') return 0;
+    for (len = 0; face[len] && len < 31; len++) ;
+    for (i = 0; i < n && i < 16; i++) if (!memcmp(cache[i].f, face, (len + 1) * sizeof(WCHAR))) return cache[i].missing;
+    if (!WideCharToMultiByte(CP_ACP, 0, face, -1, a, sizeof a, NULL, NULL)) return 0;
+    if (!eff) { eff = (T_EFF)(void *)kex_sysproc("GDI32.DLL", "EnumFontFamiliesExA"); gdc = (T_GDC)(void *)kex_sysproc("USER32.DLL", "GetDC"); rdc = (T_RDC)(void *)kex_sysproc("USER32.DLL", "ReleaseDC"); }
+    if (!eff || !gdc || !rdc || !(dc = gdc(NULL))) return 0;
+    memset(&lf, 0, sizeof lf); lf.lfCharSet = DEFAULT_CHARSET; lstrcpynA(lf.lfFaceName, a, LF_FACESIZE);
+    {   int found = 0; i = eff(dc, &lf, (FONTENUMPROCA)ef_found, (LPARAM)&found, 0); (void)i; rdc(NULL, dc);
+        if (n < 16) { LONG k = InterlockedIncrement(&n) - 1; if (k < 16) { memcpy(cache[k].f, face, (len + 1) * sizeof(WCHAR)); cache[k].f[len] = 0; cache[k].missing = !found; } }
+        return !found;
+    }
+}
+static int font_fallback_off(void)
+{
+    static LONG off = -1;
+    if (off < 0) {
+        HKEY hk; DWORD v = 0, n = sizeof(v);
+        if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\KexNG", 0, KEY_QUERY_VALUE, &hk) == ERROR_SUCCESS) {
+            if (RegQueryValueExA(hk, "NoFontFallback", NULL, NULL, (BYTE *)&v, &n) != ERROR_SUCCESS) v = 0;
+            RegCloseKey(hk);
+        }
+        off = v != 0;
+    }
+    return (int)off;
+}
 DWORD kexg_dispatch(int idx, const DWORD *args)
 {
     const char *n = kexg_names[idx];
@@ -1514,6 +1551,22 @@ DWORD kexg_dispatch(int idx, const DWORD *args)
         if (kex_job_ui() && kex_ui_dispatch(idx, (DWORD *)args, &ur, ui_call)) return ur;
     }
     if (g_ix_cwa == -2) ix_init();
+    if (g_ix_cfw == -2) { int i; g_ix_cfw = g_ix_cfiw = -1;
+        for (i = 0; i < kexg_count; i++) { if (!strcmp(kexg_names[i], "CreateFontW")) g_ix_cfw = i; else if (!strcmp(kexg_names[i], "CreateFontIndirectW")) g_ix_cfiw = i; } }
+    if (args && (idx == g_ix_cfw || idx == g_ix_cfiw) && !font_fallback_off()) {   /* build 206: see face_missing */
+        static const WCHAR tahoma[] = L"Tahoma";
+        if (idx == g_ix_cfw && args[8] == DEFAULT_CHARSET && face_missing((const WCHAR *)args[13])) {
+            DWORD a2[14]; memcpy(a2, args, sizeof a2); a2[13] = (DWORD)(ULONG_PTR)tahoma;
+            return guarded_in(kexg_dlls[kexg_dll[idx]], n, &kexg_cache[idx], kexg_nargs[idx], a2);
+        }
+        if (idx == g_ix_cfiw && args[0] && !IsBadReadPtr((void *)args[0], sizeof(LOGFONTW))) {
+            const LOGFONTW *lf = (const LOGFONTW *)args[0];
+            if (lf->lfCharSet == DEFAULT_CHARSET && face_missing(lf->lfFaceName)) {
+                LOGFONTW c = *lf; DWORD a2[1]; memcpy(c.lfFaceName, tahoma, sizeof tahoma); a2[0] = (DWORD)(ULONG_PTR)&c;
+                return guarded_in(kexg_dlls[kexg_dll[idx]], n, &kexg_cache[idx], kexg_nargs[idx], a2);
+            }
+        }
+    }
     if ((idx == g_ix_liw || idx == g_ix_lia) && (args[0] & 3)) {   /* build 85: icons of data-file modules (res_ext.c) */
         int kex_res_load_image(const DWORD *args, BOOL wide, DWORD *out);
         DWORD out;
