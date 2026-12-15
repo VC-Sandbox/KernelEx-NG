@@ -467,6 +467,55 @@ fmap.cs, d3dnet.cs + d3dp.c (Direct3D 9 from .NET vs a Windows 98 program).
 Results: WPFSTEP 13/14, WPF 4/5 (window with animation/binding, XAML, layout, fonts), XPS 3/4, CORE20 25/25, WCF 6/6.
 Open: WindowsCodecs (WIC) for RenderTargetBitmap/encoders; LocalPrintServer "parameter is incorrect"; WF.
 
+## Build NEXT - Google Chrome 159 (Google's own installers, updater, uninstall)
+
+Measured on VM 98d (clean 98 SE + KexNG); each item proven with a probe or KEXCRASH note before the change.
+- Updater (system scope): its COM classes have AppID LocalService. svcrun_ext.c starts the recorded service when
+  CoCreateInstance says REGDB_E_CLASSNOTREG (filedlg_ext.c hook) and emulates the service control dispatcher;
+  CoInitializeSecurity gets the call without SD/NT5 EOAC flags; IServerSecurity::ImpersonateClient (98: E_NOTIMPL)
+  answered by rpc_ext.c; registry key security through token_ext.c. Startup error 0x124fb gone. probes comlsvc, comsec.
+- chrome_elf.dll error 1157: Chrome loads a private side-by-side assembly from its version folder. sxs_pic.c: a PIC hook
+  in KernelEx's IsKnownDLL slot (jtab JTAB_KNO_DLL), shared page from _PageReserve/_PageCommit, PDB = **ppdbCur,
+  pExeMODREF +98h; module table from KERNEL32 ordinal 23. KexSxsDiag/KexSxsSteps exports for probes/sxsdiag.c.
+- Renderer "Aw, Snap" in a protected section: 98 shares read-only DLL pages between processes; small RO data sections
+  made per-process (veh_ext.c big_small_on).
+- Online installer "system call level is not correct" (0xc1): 98's image pager keeps 16-bit file page numbers, so
+  resources past 256 MB file offset read wrong. res_ext.c BRM: resources of the EXE mirrored from the file
+  (KexNG\BigResMirror). probes cpopen, pesec.
+- Header text in Marlett glyphs: 98's font mapper picks a symbol font for a missing face with DEFAULT_CHARSET;
+  gdiguard_ext.c uses Tahoma (KexNG\NoFontFallback). probes/fontmap.c.
+- Shortcuts: IShellLink tear-offs (assoc_ext.c), SHGetFolderPath CSIDL_COMMON_* from the shell's own
+  "Shell Folders" record (sysdll_ext.c). probes/lnkprobe.c.
+- First-run UI freeze: crash-log module naming took the loader lock under a spin lock; crashlog_ext.c names modules
+  without GetModuleFileNameA.
+- Uninstall left chrome.exe: 98's GetModuleFileName returns capitals, Chromium's FilePath::IsParent is case-sensitive.
+  ntfacade_ext.c spells each component as FindFirstFile has it (KexNG\NoModuleNameCase). probes/gmfn.c.
+- Uninstall hung after "Uninstall": ShellExecuteExW(open, survey URL, SEE_MASK_NOASYNC) never returned. Two causes
+  (probes/shex.c): KernelEx 4.5's ShellExecuteExA_fix tests strpbrk(file, ".exe") (any '.', 'e', 'x') and
+  CreateProcess'es URLs and documents - non-.exe "open" now goes to 98's SHELL32 (W through its ANSI call; 98's W is a
+  stub) (KexNG\NoShellExecFix); and 98's shell DDE to the browser fails inside a process with an NT profile - URLs go
+  to rundll32 url.dll,FileProtocolHandler in its own process (KexNG\NoUrlHelper). Result: TRUE hInstApp 2Ah.
+- No page ever drew once GetModuleFileName gave the real case (Chrome then saw it was started by its own DLL loader and
+  turned on code integrity for renderers): Chromium's sandbox builds the rule that lets a renderer load chrome_elf.dll
+  from NtQueryObject(ObjectNameInformation) (signed_policy.cc GenerateRules), which kexnt answered with an empty name;
+  AddStringMatch("") failed, AllowExtraDll returned SBOX_ERROR_BAD_PARAMS and every renderer launch was abandoned.
+  chrome_ext.c answers "\Device\HarddiskVolumeN\path" for file/folder handles it knows (KexNG\NoObjectFileName).
+- VM froze in the VMM allocator after a few Chrome sessions, or hung at restart (EIP C0034B8E; vmmslots.py: free count
+  above the real free slots). Two Windows 98 VMM double frees, both caught at the free with dfree2.py (gdb stub started
+  from the QEMU monitor: `gdbserver tcp:127.0.0.1:1236`; cave = KEXALIAS control proc - 0x370 from ALIASLOOP mode 9):
+  (1) unnamed SEC_IMAGE PAGE_EXECUTE sections of chrome_elf.dll, already loaded, one per code-integrity renderer launch
+  (probes/secexec.c: 4 sections -> count 2 off) - read-only executable mappings now get build 148's shared name
+  (shm_ext.c, KexNG\NoExecSectionName); (2) plain Windows 98 frees a slot twice when CreateFileMapping runs in several
+  processes on one open file object while one of them has a mapping (probes/xdup.c: parent maps, 2/4 children map the
+  inherited handle -> 1/3 off; children opening the file themselves or viewing the parent's mapping handle -> exact; a
+  shared name for all of them did not help). Chrome's browser hands its font file handles to every renderer. A
+  read-only mapping of a disk file this process never opened (no kexnt CreateFile record or path), up to 16 MB, is now a
+  page-file copy filled through the handle (KexNG\NoForeignCopy). Chrome sessions: 3-6 slots off each before, exact
+  after; restarts no longer hang. KexNG\MapTrace=1 logs every file mapping (process, handle, protection, path).
+- Known gaps: Widevine DRM (CDM writes its read-only .fptable expecting an exception); uninstall leaves
+  Installer\setup.exe (98 cannot delete a running program); three profile files stay locked until reboot after Chrome
+  closes; the Google updater's own uninstall needs cmd.exe.
+
 ## Build 205 - no thread half-created while its process is ended (leftover sandboxed Chromium processes)
 
 - Seen since build 201 with SandboxEnforce=1: a Chromium child (GPU process after TerminateProcess(self), renderers
