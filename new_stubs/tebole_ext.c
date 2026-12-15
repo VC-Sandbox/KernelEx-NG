@@ -111,7 +111,12 @@ static BOOL arm(HANDLE h)
 
 /* yield_ext.c kex_CreateThread: the thread was created suspended; arm it before it runs. */
 BOOL kex_tebole_active(void) { return g_site != 0; }
-void kex_tebole_new_thread(HANDLE h) { arm(h); }
+void kex_tebole_new_thread(HANDLE h)
+{
+    static LONG n, bad;
+    if (!arm(h)) { if (InterlockedIncrement(&bad) <= 5) kex_crashnote("Chromium's COM apartment check: a new thread could not be armed (error, site, -, -)", GetLastError(), g_site, 0, 0); }
+    else if (InterlockedIncrement(&n) == 1 || n == 20 || n == 100) kex_crashnote("Chromium's COM apartment check: new threads armed so far (count, site, -, -)", (DWORD)n, g_site, 0, 0);
+}
 
 typedef HANDLE (WINAPI *T_OT)(DWORD, BOOL, DWORD);
 static DWORD WINAPI arm_existing(LPVOID p)

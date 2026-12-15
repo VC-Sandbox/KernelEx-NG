@@ -441,6 +441,15 @@ static const char *g_gecko_exes[] = { "*\\MYPAL.EXE", "*\\PALEMOON.EXE", "*\\BAS
                                       "*\\K-LITE_CODEC_PACK_*.EXE",
                                       /* build 131: Google Chrome setups (Omaha: Chrome 110+ needs Windows 10) */
                                       "*\\CHROMESTANDALONESETUP*.EXE", "*\\CHROMESETUP*.EXE",
+                                      /* build 206: Google Chrome as its installer puts it (system level: Program Files\Google;
+                                       * per user: Local Settings\Application Data\Google). Started from the desktop or Start menu
+                                       * there is no setup parent to inherit from: chrome.exe in Default/XP mode makes its crash
+                                       * handler's pipe inheritable only on Vista+ (measured 2026-12-12). Its uninstaller
+                                       * (Add/Remove Programs: <version>\Installer\setup.exe --uninstall), the PWA launcher, and the
+                                       * Google updater when it is started on its own need the same profile as at install. */
+                                      "*\\GOOGLE\\CHROME\\APPLICATION\\CHROME.EXE", "*\\GOOGLE\\CHROME\\APPLICATION\\CHROME_PROXY.EXE",
+                                      "*\\GOOGLE\\CHROME\\APPLICATION\\*\\INSTALLER\\SETUP.EXE",
+                                      "*\\GOOGLE\\GOOGLEUPDATER\\*\\UPDATER.EXE",
                                       /* build 132: .NET Framework 4.0 (its SFX; Setup.exe itself is covered by SETUPENGINE.DLL) */
                                       "*\\DOTNETFX40*.EXE",
                                       /* build 152: .NET Framework 3.5 SP1 full package (dotnetfx35.exe). Its extractor is a
@@ -570,7 +579,8 @@ static const char *const g_retired[][2] = { { "*\\SETUPENGINE.DLL", "WINXPSP3" }
 static const char *default_profile(const char *exe)
 {
     if (!strcmp(exe, "*\\KERNELEX\\KEXMSI.EXE")) return "WIN10_21H2";   /* build 174 */
-    if (!strcmp(exe, "*\\VC_REDIST.X86.EXE") || !strncmp(exe, "*\\FIREFOX?", 10) || !strncmp(exe, "*\\K-LITE", 9) || !strncmp(exe, "*\\CHROME", 8)) return "WIN10_21H2";
+    if (!strcmp(exe, "*\\VC_REDIST.X86.EXE") || !strncmp(exe, "*\\FIREFOX?", 10) || !strncmp(exe, "*\\K-LITE", 9) || !strncmp(exe, "*\\CHROME", 8) ||
+        !strncmp(exe, "*\\GOOGLE\\CHROME\\", 16) || !strncmp(exe, "*\\GOOGLE\\GOOGLEUPDATER\\", 22)) return "WIN10_21H2";
     if (!strcmp(exe, "*\\PALEMOON-*.EXE") || !strcmp(exe, "*\\BASILISK-*.EXE")) return "WIN7";
     if (!strcmp(exe, "*\\NDP48*.EXE")) return "WIN7";   /* build 144: 6.1.7601 Service Pack 1 */
     if (!strcmp(exe, "*\\DOTNETFX40*.EXE") || !strcmp(exe, "*\\DOTNETFX35*.EXE") || !strcmp(exe, "*\\WIC_X86*.EXE") ||

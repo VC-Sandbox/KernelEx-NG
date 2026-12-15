@@ -395,6 +395,13 @@ static void report(PEXCEPTION_POINTERS ep, const char *kind)
     put(" EDX="); hex(c->Edx, 8); put(" ESI="); hex(c->Esi, 8); put(" EDI="); hex(c->Edi, 8);
     put("\r\n  EIP="); hex(c->Eip, 8); put(" ESP="); hex(c->Esp, 8); put(" EBP="); hex(c->Ebp, 8);
     put(" EFL="); hex(c->EFlags, 8); put("\r\n");
+    {   /* build 206: the thread's debug registers (tebole_ext.c arms DR3 in Chromium processes) - from the thread itself */
+        CONTEXT d; d.ContextFlags = CONTEXT_DEBUG_REGISTERS;
+        if (GetThreadContext(GetCurrentThread(), &d)) {
+            put("  DR3="); hex(d.Dr3, 8); put(" DR6="); hex(d.Dr6, 8); put(" DR7="); hex(d.Dr7, 8);
+            put(" (exception context DR7="); hex((c->ContextFlags & CONTEXT_DEBUG_REGISTERS) == CONTEXT_DEBUG_REGISTERS ? c->Dr7 : 0xFFFFFFFFUL, 8); put(")\r\n");
+        }
+    }
     {   /* segment registers; a CS other than ours = the fault is in 16-bit code (GDI.EXE/USER.EXE thunks) */
         WORD mycs; __asm__ volatile("mov %%cs, %0" : "=r"(mycs));
         put("  CS="); hex(c->SegCs & 0xFFFF, 4); put(" DS="); hex(c->SegDs & 0xFFFF, 4); put(" SS="); hex(c->SegSs & 0xFFFF, 4);

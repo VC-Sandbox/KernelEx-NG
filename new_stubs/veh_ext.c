@@ -1115,6 +1115,42 @@ static void big_shared_rdata(IMAGE_NT_HEADERS32 *nt, DWORD base)
             g_rd_hi = g_rd_lo + ((sec[i].Misc.VirtualSize + 0xFFF) & ~0xFFFUL);
         }
 }
+static int big_small_on(void)
+{
+    static LONG on = -1;
+    if (on < 0) {
+        HKEY hk; DWORD v = 1, n = sizeof(v);
+        if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\KexNG", 0, KEY_QUERY_VALUE, &hk) == ERROR_SUCCESS) {
+            if (RegQueryValueExA(hk, "BigSmallPrivate", NULL, NULL, (BYTE *)&v, &n) != ERROR_SUCCESS) v = 1;
+            RegCloseKey(hk);
+        }
+        on = v != 0;
+    }
+    return (int)on;
+}
+/* build 206: the small read-only data sections big_private_sections makes per-process (see there) - remembered in every
+ * process with the protection the FILE gives them, so VirtualQuery reports that (Chromium CHECKs PAGE_READONLY on
+ * "prot") and VirtualProtect changes what is reported. The shared header copy no longer tells: read the file's. */
+static void big_remember_small(BYTE *base, const char *path)
+{
+    BYTE *buf; HANDLE f; DWORD got = 0, lfa; IMAGE_NT_HEADERS32 *nt; IMAGE_SECTION_HEADER *sec; int i, n;
+    if (!big_small_on() || !(buf = (BYTE *)HeapAlloc(GetProcessHeap(), 0, 0x1000))) return;
+    f = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    if (f != INVALID_HANDLE_VALUE) {
+        if (ReadFile(f, buf, 0x1000, &got, NULL) && got >= 0x200 && (lfa = ((IMAGE_DOS_HEADER *)buf)->e_lfanew) < 0xC00 &&
+            (nt = (IMAGE_NT_HEADERS32 *)(buf + lfa))->Signature == IMAGE_NT_SIGNATURE) {
+            sec = IMAGE_FIRST_SECTION(nt); n = nt->FileHeader.NumberOfSections;
+            for (i = 0; i < n && (BYTE *)(sec + i + 1) <= buf + got; i++) {
+                DWORD ch = sec[i].Characteristics;
+                if (!sec[i].SizeOfRawData || (ch & (IMAGE_SCN_MEM_WRITE | IMAGE_SCN_CNT_CODE | IMAGE_SCN_MEM_DISCARDABLE)) ||
+                    sec[i].SizeOfRawData > 0x10000 || !memcmp(sec[i].Name, ".rsrc", 6) || !memcmp(sec[i].Name, ".rdata", 7)) continue;
+                big_remember(base + sec[i].VirtualAddress, sec[i].Misc.VirtualSize ? sec[i].Misc.VirtualSize : sec[i].SizeOfRawData, ch);
+            }
+        }
+        CloseHandle(f);
+    }
+    HeapFree(GetProcessHeap(), 0, buf);
+}
 static void big_private_sections(IMAGE_NT_HEADERS32 *nt)
 {
     IMAGE_SECTION_HEADER *sec; int i, n, changed = 0;
@@ -1132,6 +1168,15 @@ static void big_private_sections(IMAGE_NT_HEADERS32 *nt)
          * writes into it are import-table patches; kex_bigsec_protect undoes those when the program puts the
          * protection back (see g_rd_*). KEXNG_PRIVRDATA=1 in the environment = the old private copies. */
         if (!memcmp(sec[i].Name, ".rdata", 7) && !rdata_private()) continue;
+        /* build 206: small read-only data sections the program makes writable itself, also where Windows 98 maps them
+         * from the file. Measured: Google Chrome 159's chrome.dll (270 MB) has base::ProtectedMemory's "prot" section
+         * (83h bytes) before the 256 MB offset; the renderers share the browser's read-only page, kex_bigsec_protect's
+         * VMM permission change does not take on it, and the write after VirtualProtect(READWRITE) faulted
+         * (CHROME.DLL+1a07196 writing 1faaa078 - every tab "Aw, Snap!" STATUS_ACCESS_VIOLATION). Each process gets its
+         * own copy (64 KB at most; never code). KexNG\BigSmallPrivate=0: old. */
+        if (!(sec[i].Characteristics & IMAGE_SCN_CNT_CODE) && sec[i].SizeOfRawData <= 0x10000 && big_small_on()) {
+            sec[i].Characteristics |= IMAGE_SCN_MEM_WRITE; changed++; continue;
+        }
         if ((sec[i].PointerToRawData & 0x7FFFFE00UL) + sec[i].SizeOfRawData <= BIG_LIMIT) continue;   /* mapped normally */
         sec[i].Characteristics |= IMAGE_SCN_MEM_WRITE; changed++;
     }
@@ -1243,6 +1288,7 @@ static BOOL WINAPI entry_inner(void *mr, DWORD reason, LPVOID reserved)
                      * blue-screens on any page of such an image (kex_VirtualProtect then uses kex_bigsec_protect) */
                     big_remember((BYTE *)(ULONG_PTR)nt->OptionalHeader.ImageBase, nt->OptionalHeader.SizeOfImage, 0xFFFFFFFFUL);
                     big_private_sections(nt);
+                    if (path && !IsBadStringPtrA(path, MAX_PATH)) big_remember_small((BYTE *)(ULONG_PTR)nt->OptionalHeader.ImageBase, path);   /* build 206 */
                     big_shared_rdata(nt, nt->OptionalHeader.ImageBase);
                     big_check_iat((BYTE *)(ULONG_PTR)nt->OptionalHeader.ImageBase);
                     /* after big_remember: protection changes on this image must go through kex_bigsec_protect (Windows 98's
@@ -1641,6 +1687,107 @@ LONG KEXAPI kex_KexFwdStats(PDWORD out5)
 }
 static LONG g_fwd_state;
 
+/* ================================================================ build 206: private side-by-side assemblies
+ * sxs_pic.c has the measurements. KernelEx routes KERNEL32's IsKnownDLL(name, ext) - asked before a DLL is searched
+ * for by name - through the table at the end of KERNEL32's data section (vxd/interface.h KernelEx_dataseg: "KrnlEx",
+ * version 11, jtab[8]; jtab[4] = JTAB_KNO_DLL -> core/resolver.cpp IsKnownKexDLL). jtab[4] is pointed at a glue in a
+ * shared page: pop eax / push ctx / push eax / jmp kxpic_sxs_known - which falls through to the previous entry.
+ * Page: 0 header {magic}, 16 glue, 64 context, 512 copy of the kxpic_sxs_* functions. Idempotent; installed with the
+ * other loader patches (modern programs' start-up and the boot rundll32). KexNG\NoSxsLoader=1: not installed. */
+#define SXS_MAGIC 0x3153584BUL      /* "KXS1" */
+typedef struct sxs_ctx {
+    DWORD magic; BYTE ***ppdbcur; BYTE ***ppmte; void *next, *cfile, *rfile, *cclose, *badread, *valloc, *psget, *psset;
+    int ps_slot; volatile LONG calls, procs, redirects, files, why[8];
+    char s_dep[20], s_ident[20], s_pkt[16], s_name[8], s_file[8], s_man[12], s_bs[4];
+} sxs_ctx;
+BOOL WINAPI kxpic_sxs_known(sxs_ctx *c, char *name, const char *ext);   /* sxs_pic.c */
+void kxpic_sxs_start(void); void kxpic_sxs_end(void);
+static LONG g_sxs_state;
+static DWORD *sxs_jtab(void)
+{
+    BYTE *b = (BYTE *)k32(), *core = kex_core(); IMAGE_NT_HEADERS *nt, *cn; IMAGE_SECTION_HEADER *sec; int s; DWORD *found = NULL;
+    if (!b || !core) return NULL;
+    nt = (IMAGE_NT_HEADERS *)(b + ((IMAGE_DOS_HEADER *)b)->e_lfanew); sec = IMAGE_FIRST_SECTION(nt);
+    cn = (IMAGE_NT_HEADERS *)(core + ((IMAGE_DOS_HEADER *)core)->e_lfanew);
+    for (s = 0; s < nt->FileHeader.NumberOfSections; s++, sec++) {
+        BYTE *p, *end;
+        if (sec->Characteristics & IMAGE_SCN_CNT_CODE) continue;
+        p = b + sec->VirtualAddress; end = p + ((sec->Misc.VirtualSize + 3) & ~3UL);
+        if (IsBadReadPtr(p, end - p)) continue;
+        for (; p + 8 + 32 <= end; p += 4) {
+            DWORD *jt = (DWORD *)(p + 8), k = jt[4];
+            if (memcmp(p, "KrnlEx", 6) || *(WORD *)(p + 6) != 11) continue;
+            if (!((k >= (DWORD)(ULONG_PTR)core && k < (DWORD)(ULONG_PTR)core + cn->OptionalHeader.SizeOfImage) ||
+                  (!IsBadReadPtr((void *)(k & ~0xFFFUL), 4) && *(DWORD *)(k & ~0xFFFUL) == SXS_MAGIC))) continue;
+            if (found) return NULL;                      /* not unique: touch nothing */
+            found = jt;
+        }
+    }
+    return found;
+}
+static LONG sxs_install(void)
+{
+    DWORD *jt, old, addr, len, mte_ins; BYTE *page, *code, *start, *g, *o23; sxs_ctx *x; HANDLE mtx; LONG why = 1;
+    VXDCALL3 vxd3 = (VXDCALL3)k32_ordinal(4); VXDCALL5 vxd5 = (VXDCALL5)k32_ordinal(6); DWORD le = GetLastError();
+    {   HKEY k; DWORD v = 0, n = sizeof(v);
+        if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\KexNG", 0, KEY_QUERY_VALUE, &k) == ERROR_SUCCESS) {
+            if (RegQueryValueExA(k, "NoSxsLoader", NULL, NULL, (BYTE *)&v, &n) != ERROR_SUCCESS) v = 0;
+            RegCloseKey(k);
+        }
+        if (v) return -60;
+    }
+    if (!kex_is_win9x()) return -1;
+    if (!vxd3 || !vxd5) return -2;
+    start = (BYTE *)kxpic_sxs_start; len = (DWORD)((BYTE *)kxpic_sxs_end - start);
+    if (len < 64 || len > 4096 - 512) return -22;
+    mtx = CreateMutexA(NULL, FALSE, "KexNgVehInstall");
+    if (mtx) WaitForSingleObject(mtx, INFINITE);
+    if (!(jt = sxs_jtab())) { why = -3; goto out; }
+    old = jt[4];
+    if (!IsBadReadPtr((void *)(old & ~0xFFFUL), 4) && *(DWORD *)(old & ~0xFFFUL) == SXS_MAGIC) goto out;   /* already */
+    o23 = (BYTE *)k32_ordinal(23);                       /* KernelEx core/internals.cpp find_mod_table: 8B 0D <IMTE***> */
+    for (mte_ins = 0, g = o23; g && g < o23 + 0x1A; g++) if (g[0] == 0x8B && g[1] == 0x0D) { if (mte_ins) { mte_ins = 0; break; } mte_ins = *(DWORD *)(g + 2); }
+    if (!mte_ins || !find_ppdbcur()) { why = -14; goto out; }
+    if (ps_init() != 1) { why = -23; goto out; }
+    addr = vxd3(0x00010000, 0x80060000, 1, 0x10);                     /* _PageReserve(PR_SHARED, 1, PR_STATIC) */
+    if (addr == 0xFFFFFFFF || addr < 0x80000000UL) { why = -4; goto out; }
+    if (!vxd5(0x00010001, addr >> 12, 1, 1, 0, 0x20060000)) { why = -5; goto out; }
+    page = (BYTE *)(ULONG_PTR)addr;
+    if (IsBadWritePtr(page, 4096)) { why = -11; goto out; }
+    code = page + 512;
+    memcpy(code, start, len);
+    x = (sxs_ctx *)(page + 64);
+    x->ppdbcur = (BYTE ***)(ULONG_PTR)find_ppdbcur(); x->ppmte = (BYTE ***)(ULONG_PTR)mte_ins; x->next = (void *)(ULONG_PTR)old;
+    x->cfile = k32_export("CreateFileA"); x->rfile = k32_export("ReadFile"); x->cclose = k32_export("CloseHandle");
+    x->badread = k32_export("IsBadReadPtr"); x->valloc = k32_export("VirtualAlloc");
+    x->psget = (void *)p_psget; x->psset = (void *)p_psset; x->ps_slot = p_psalloc();
+    if (!x->cfile || !x->rfile || !x->cclose || !x->badread || !x->valloc || x->ps_slot <= 0) { why = -24; goto out; }
+    lstrcpyA(x->s_dep, "dependentAssembly"); lstrcpyA(x->s_ident, "assemblyIdentity"); lstrcpyA(x->s_pkt, "publicKeyToken");
+    lstrcpyA(x->s_name, "name="); lstrcpyA(x->s_file, "<file"); lstrcpyA(x->s_man, ".manifest"); lstrcpyA(x->s_bs, "\\");
+    x->magic = SXS_MAGIC; *(DWORD *)page = SXS_MAGIC;
+    g = page + 16;
+    *g++ = 0x58;                                                          /* pop eax (return address) */
+    *g++ = 0x68; *(DWORD *)g = (DWORD)(ULONG_PTR)x; g += 4;               /* push ctx */
+    *g++ = 0x50;                                                          /* push eax */
+    *g++ = 0xE9; *(LONG *)g = (LONG)((code + ((BYTE *)kxpic_sxs_known - start)) - (g + 4)); g += 4;   /* jmp kxpic_sxs_known */
+    if ((DWORD)InterlockedCompareExchange((LONG *)&jt[4], (LONG)(ULONG_PTR)(page + 16), (LONG)old) != old) why = -7;
+out:
+    if (mtx) { ReleaseMutex(mtx); CloseHandle(mtx); }
+    SetLastError(le);
+    return why;
+}
+/* KexSxsDiag: calls, processes, redirects, manifests read (all processes since boot); -1 = not installed */
+LONG KEXAPI kex_KexSxsDiag(DWORD *out12)   /* out12: calls, procs, redirects, files, why[8] */
+{
+    DWORD *jt = sxs_jtab(), p; sxs_ctx *x;
+    if (!jt) return -1;
+    p = jt[4] & ~0xFFFUL;
+    if (IsBadReadPtr((void *)p, 4) || *(DWORD *)p != SXS_MAGIC) return 0;
+    x = (sxs_ctx *)(ULONG_PTR)(p + 64);
+    if (out12) { int i; out12[0] = x->calls; out12[1] = x->procs; out12[2] = x->redirects; out12[3] = x->files; for (i = 0; i < 8; i++) out12[4 + i] = x->why[i]; }
+    return 1;
+}
+
 /* Idempotent; 1 = both live. <0: relocation patch reason (-3 site not found, -5 no cave space, -7/-11 write);
  * <= -100: forwarder patch reason - 100 (-103 site, -104 reserve, -105 commit, -107/-111 write) */
 /* HKLM\Software\KernelEx\KexNG "LoaderFix" = DWORD 0 keeps all three loader patches out (A/B tests; reboot after setting) */
@@ -1658,9 +1805,10 @@ LONG KEXAPI kex_KexLoaderFix(void)
     if (loaderfix_disabled()) return -50;
     if (g_rlc_state <= 0) InterlockedExchange(&g_rlc_state, rlc_install());
     if (g_fwd_state <= 0) InterlockedExchange(&g_fwd_state, fwd_install());
+    if (g_sxs_state <= 0 && g_sxs_state != -60) InterlockedExchange(&g_sxs_state, sxs_install());   /* build 206 */
     return g_rlc_state == 1 && g_fwd_state == 1 ? 1 : (g_rlc_state != 1 ? g_rlc_state : g_fwd_state - 100);
 }
-void kex_loaderfix_ensure(void) { if (g_rlc_state == 0 || g_fwd_state == 0) kex_KexLoaderFix(); }
+void kex_loaderfix_ensure(void) { if (g_rlc_state == 0 || g_fwd_state == 0 || g_sxs_state == 0) kex_KexLoaderFix(); }
 
 /* rundll32 entry for the boot-time RunServices value written by KEXSETUP */
 void WINAPI kex_KexNGBoot(HWND w, HINSTANCE i, LPSTR cmd, int show) { (void)w; (void)i; (void)cmd; (void)show; kex_KexLoaderFix(); }
@@ -1759,6 +1907,19 @@ static void rdata_patch(DWORD a, DWORD n, BOOL writable)
 
 #define PC_WRITEABLE 0x00020000UL
 #define PC_USER      0x00040000UL
+static int big_touch_on(void)
+{
+    static LONG on = -1;
+    if (on < 0) {
+        HKEY hk; DWORD v = 1, n = sizeof(v);
+        if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\KexNG", 0, KEY_QUERY_VALUE, &hk) == ERROR_SUCCESS) {
+            if (RegQueryValueExA(hk, "BigProtTouch", NULL, NULL, (BYTE *)&v, &n) != ERROR_SUCCESS) v = 1;
+            RegCloseKey(hk);
+        }
+        on = v != 0;
+    }
+    return (int)on;
+}
 BOOL kex_bigsec_protect(LPVOID a, SIZE_T n, DWORD prot, PDWORD old)
 {
     VXDCALL4 vxd4 = (VXDCALL4)k32_ordinal(5);
@@ -1772,8 +1933,14 @@ BOOL kex_bigsec_protect(LPVOID a, SIZE_T n, DWORD prot, PDWORD old)
     if (old) { DWORD rp = kex_bigsec_reported_protect(a); *old = rp ? rp : VirtualQuery(a, &m, sizeof(m)) ? m.Protect : PAGE_READWRITE; }
     rdata_patch((DWORD)(ULONG_PTR)a, (DWORD)n, p == PAGE_READWRITE || p == PAGE_EXECUTE_READWRITE || p == PAGE_WRITECOPY || p == PAGE_EXECUTE_WRITECOPY);
     if (p == PAGE_NOACCESS) { pand = ~(PC_WRITEABLE | PC_USER); por = 0; }
-    else if (p == PAGE_READWRITE || p == PAGE_EXECUTE_READWRITE || p == PAGE_WRITECOPY || p == PAGE_EXECUTE_WRITECOPY)
-         { pand = 0xFFFFFFFFUL; por = PC_WRITEABLE | PC_USER; }
+    else if (p == PAGE_READWRITE || p == PAGE_EXECUTE_READWRITE || p == PAGE_WRITECOPY || p == PAGE_EXECUTE_WRITECOPY) {
+        pand = 0xFFFFFFFFUL; por = PC_WRITEABLE | PC_USER;
+        /* build 206: bring each page in first. Measured (Google Chrome 159 renderers, chrome.dll 270 MB): its "prot" section
+         * lies before the 256 MB file offset, so Windows 98's loader maps it from the file (not kex_bigsec_entry); the page
+         * was not present when the permission bits were changed, was then read in read-only, and base::ProtectedMemory's
+         * write after VirtualProtect(READWRITE) faulted (CHROME.DLL+1a07196 writing 1faaa078). KexNG\BigProtTouch=0: old. */
+        if (big_touch_on()) { DWORD pg; for (pg = first; pg <= last; pg++) if (!IsBadReadPtr((void *)(ULONG_PTR)(pg << 12), 1)) (void)*(volatile BYTE *)(ULONG_PTR)(pg << 12); }
+    }
     else { pand = ~PC_WRITEABLE; por = PC_USER; }                   /* READONLY / EXECUTE / EXECUTE_READ */
     vxd4(0x0001000D, first, last - first + 1, pand, por);              /* VMM _PageModifyPermissions */
     {   LONG i, c = g_big_nrng; DWORD lo = first << 12, hi = (last + 1) << 12;
@@ -2010,3 +2177,22 @@ void kex_vxdtrace_activate(void)
     kex_trace("vxd trace on (service caller arg0 &stack)", (DWORD)(ULONG_PTR)fn, 0, 0, 0);
 }
 
+/* build 206 diagnostics: the steps kxpic_sxs_known takes to reach the EXE, done for the calling process.
+ * out8: ppdbcur, pdb, exe MODREF, module table, mte index, IMTE, NT headers, file name pointer */
+LONG KEXAPI kex_KexSxsSteps(DWORD *out8)
+{
+    DWORD *jt = sxs_jtab(), p; sxs_ctx *x; BYTE *pdb, *mr, **tab, *imte;
+    if (!jt || !out8) return -1;
+    memset(out8, 0, 32);
+    p = jt[4] & ~0xFFFUL;
+    if (IsBadReadPtr((void *)p, 4) || *(DWORD *)p != SXS_MAGIC) return -2;
+    x = (sxs_ctx *)(ULONG_PTR)(p + 64);
+    out8[0] = (DWORD)(ULONG_PTR)x->ppdbcur; if (!x->ppdbcur) return -3;
+    pdb = *x->ppdbcur ? **x->ppdbcur : NULL; out8[1] = (DWORD)(ULONG_PTR)pdb; if (!pdb) return -4;
+    mr = *(BYTE **)(pdb + 0x98); out8[2] = (DWORD)(ULONG_PTR)mr; if (!mr) return -5;
+    tab = *x->ppmte; out8[3] = (DWORD)(ULONG_PTR)tab; if (!tab) return -6;
+    out8[4] = *(WORD *)(mr + 0x10);
+    imte = tab[out8[4]]; out8[5] = (DWORD)(ULONG_PTR)imte; if (!imte) return -7;
+    out8[6] = *(DWORD *)(imte + 4); out8[7] = *(DWORD *)(imte + 0x0C);
+    return 1;
+}
