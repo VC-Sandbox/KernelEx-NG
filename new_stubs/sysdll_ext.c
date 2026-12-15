@@ -553,6 +553,24 @@ static int only_new_or_modern(int csidl) { int c = csidl & 0xFF; return kex_gate
 typedef HRESULT (WINAPI *T_SGFPW)(HWND, int, HANDLE, DWORD, LPWSTR);
 typedef HRESULT (WINAPI *T_SGFPA)(HWND, int, HANDLE, DWORD, LPSTR);
 typedef BOOL (WINAPI *T_SGSPW)(HWND, LPWSTR, int, BOOL);
+/* build 206: the all-users folders Windows 98's shell keeps in HKLM\...\Explorer\Shell Folders ("Common Desktop",
+ * "Common Programs", ...). Its SHGetFolderPathW and SHGetSpecialFolderPathA refuse CSIDL_COMMON_DESKTOPDIRECTORY
+ * (E_INVALIDARG / FALSE, probes/lnkprobe.c) although the shell writes the value and shows that folder's items on the
+ * desktop. Answered from the value when it exists. */
+static int common_folder(int csidl, char *out)
+{
+    static const struct { int c; const char *v; } m[] = { { 0x19, "Common Desktop" }, { 0x16, "Common Start Menu" },
+        { 0x17, "Common Programs" }, { 0x18, "Common Startup" }, { 0x23, "Common AppData" }, { 0x2E, "Common Documents" },
+        { 0x1F, "Common Favorites" }, { 0x2D, "Common Templates" } };
+    int i; HKEY k; DWORD t, n = MAX_PATH; LONG e;
+    for (i = 0; i < (int)(sizeof m / sizeof m[0]) && m[i].c != (csidl & 0xFF); i++) ;
+    if (i == (int)(sizeof m / sizeof m[0])) return 0;
+    if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Shell Folders", 0, KEY_READ, &k) != ERROR_SUCCESS) return 0;
+    e = RegQueryValueExA(k, m[i].v, NULL, &t, (BYTE *)out, &n); RegCloseKey(k);
+    if (e != ERROR_SUCCESS || t != REG_SZ || !out[0]) return 0;
+    if ((csidl & 0x8000) && GetFileAttributesA(out) == 0xFFFFFFFF) CreateDirectoryA(out, NULL);
+    return 1;
+}
 HRESULT KEXAPI kex_SHGetFolderPathW(HWND w, int csidl, HANDLE tok, DWORD flags, LPWSTR path)
 {
     char p[MAX_PATH]; static T_SGFPW f;
@@ -573,7 +591,7 @@ HRESULT KEXAPI kex_SHGetFolderPathW(HWND w, int csidl, HANDLE tok, DWORD flags, 
          * although its shell keeps and shows the all-users desktop (<Windows>\All Users\Desktop - items there appear on
          * the desktop, and NSIS installers put shortcuts there through SHGetSpecialFolderPath). Google Chrome's setup
          * could not make its all-users Desktop shortcut. On E_INVALIDARG the shell's own SHGetSpecialFolderPathA is asked. */
-        if (hr == HR_INVALIDARG && path && !tok && !(flags & 1 /* SHGFP_TYPE_DEFAULT */) && special_path(csidl & 0xFF, p, (csidl & 0x8000) != 0)) {
+        if (hr == HR_INVALIDARG && path && !tok && !(flags & 1 /* SHGFP_TYPE_DEFAULT */) && (special_path(csidl & 0xFF, p, (csidl & 0x8000) != 0) || common_folder(csidl, p))) {
             MultiByteToWideChar(CP_ACP, 0, p, -1, path, MAX_PATH);
             return S_OK;
         }
@@ -594,7 +612,7 @@ HRESULT KEXAPI kex_SHGetFolderPathA(HWND w, int csidl, HANDLE tok, DWORD flags, 
     if (!f) f = (T_SGFPA)(void *)kex_sysproc("SHELL32.DLL", "SHGetFolderPathA");
     if (!f) f = (T_SGFPA)(void *)kex_sysproc("SHFOLDER.DLL", "SHGetFolderPathA");
     {   HRESULT hr = f ? f(w, csidl, tok, flags, path) : HR_NOTIMPL;   /* build 206: see kex_SHGetFolderPathW */
-        if (hr == HR_INVALIDARG && path && !tok && !(flags & 1) && special_path(csidl & 0xFF, path, (csidl & 0x8000) != 0)) return S_OK;
+        if (hr == HR_INVALIDARG && path && !tok && !(flags & 1) && (special_path(csidl & 0xFF, path, (csidl & 0x8000) != 0) || common_folder(csidl, path))) return S_OK;
         return hr;
     }
 }
