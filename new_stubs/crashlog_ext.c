@@ -55,14 +55,35 @@ static BOOL is_image(PVOID base)
     return b && readable(b, 2) && b[0] == 'M' && b[1] == 'Z';
 }
 
+/* build 206: a module's name WITHOUT KERNEL32's loader lock. The notes are written under g_lock, and
+ * GetModuleFileNameA there deadlocked Google Chrome: a thread logging a MapViewOfFile note held g_lock and waited for
+ * the loader lock (KERNEL32+41e9), while the thread loading optimization_guide_internal.dll held the loader lock and
+ * spun on g_lock in the DLL-entry hook's note (kex_reloc_check -> kex_crashlog_text) - the browser UI froze for good.
+ * The name comes from the image's export directory (in memory); the EXE's from kex_crashlog_arm. */
+static DWORD g_exe_base; static char g_exe_name[64];
+static int image_name(const BYTE *b, char *out, int cb)
+{
+    const IMAGE_NT_HEADERS32 *nt; const IMAGE_EXPORT_DIRECTORY *e; const char *n; DWORD rva; int i;
+    if ((DWORD)(ULONG_PTR)b == g_exe_base && g_exe_name[0]) { lstrcpynA(out, g_exe_name, cb); return 1; }
+    if (!readable(b, 0x40)) return 0;
+    nt = (const IMAGE_NT_HEADERS32 *)(b + ((const IMAGE_DOS_HEADER *)b)->e_lfanew);
+    if (!readable(nt, sizeof(*nt)) || nt->Signature != IMAGE_NT_SIGNATURE) return 0;
+    rva = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT].VirtualAddress;
+    if (!rva || rva >= nt->OptionalHeader.SizeOfImage) return 0;
+    e = (const IMAGE_EXPORT_DIRECTORY *)(b + rva);
+    if (!readable(e, sizeof(*e)) || !e->Name || e->Name >= nt->OptionalHeader.SizeOfImage) return 0;
+    n = (const char *)(b + e->Name);
+    for (i = 0; i < cb - 1 && readable(n + i, 1) && n[i]; i++) out[i] = n[i];
+    out[i] = 0;
+    return i > 0;
+}
 /* "module+offset" if addr lies in a mapped image, else 8 hex digits */
 static void where(DWORD a)
 {
-    MEMORY_BASIC_INFORMATION m; char path[MAX_PATH]; const char *b, *s;
-    if (a >= 0x10000 && VirtualQuery((LPCVOID)a, &m, sizeof(m)) && is_image(m.AllocationBase) &&
-        GetModuleFileNameA((HMODULE)m.AllocationBase, path, sizeof(path))) {
-        for (b = s = path; *s; s++) if (*s == '\\') b = s + 1;
-        put(b); put("+"); hexmin(a - (DWORD)m.AllocationBase);
+    MEMORY_BASIC_INFORMATION m; char name[64];
+    if (a >= 0x10000 && VirtualQuery((LPCVOID)a, &m, sizeof(m)) && is_image(m.AllocationBase)) {
+        if (image_name((const BYTE *)m.AllocationBase, name, sizeof name)) put(name); else { put("image@"); hex((DWORD)(ULONG_PTR)m.AllocationBase, 8); }
+        put("+"); hexmin(a - (DWORD)m.AllocationBase);
         return;
     }
     hex(a, 8);
@@ -840,6 +861,8 @@ void kex_crashlog_arm(void)
     if (InterlockedExchange((LONG *)&g_armed, 1)) return;
     read_trace_setting();
     if (!GetModuleFileNameA(NULL, g_path, sizeof(g_path) - 48)) return;
+    {   const char *b = g_path, *q; for (q = g_path; *q; q++) if (*q == '\\') b = q + 1;   /* build 206: see image_name */
+        lstrcpynA(g_exe_name, b, sizeof g_exe_name); g_exe_base = (DWORD)(ULONG_PTR)GetModuleHandleA(NULL); }
     kex_prof_start(g_path);
     for (p = g_path; *p; p++) if (*p == '\\') slash = p;
     if (!slash) return;
