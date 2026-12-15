@@ -20,6 +20,8 @@
 #define LOCALE_NAME_MAX_LENGTH 85
 #endif
 #define KEX_LOCALE_INVARIANT 0x007F
+FARPROC kex_prev_impl(const char *dll, const char *name);   /* gdiguard_ext.c */
+void kex_crashnote(const char *what, DWORD a, DWORD b, DWORD c, DWORD d);
 #define NLOC (sizeof(kex_locnames) / sizeof(kex_locnames[0]))
 #define NNEU (sizeof(kex_neutral_extra) / sizeof(kex_neutral_extra[0]))
 
@@ -211,6 +213,25 @@ int KEXAPI kex_CompareStringW(LCID l, DWORD f, LPCWSTR a, int na, LPCWSTR b, int
     upstream_init();
     if (!g_cmpw) g_cmpw = (CompareStringW_t)(void *)kex_sysproc("KERNEL32.DLL", "CompareStringW");
     return g_cmpw ? g_cmpw(fix_lcid(l), f, a, na, b, nb) : 0;
+}
+/* build 205: CompareStringA with LOCALE_INVARIANT (0x7F). Windows 98 does not know that locale: CompareStringA returns 0
+ * with ERROR_INVALID_PARAMETER (measured). Office 2010's OCFXCA.dll compares with CompareStringA on a Windows 9x version
+ * (GetVersion high bit set) and takes 0 as "no difference": ProcessBranding found "_SIG=" in the comment " _LocalBinding ",
+ * cut its signature from there and setup failed with "XmlSignature Verification failed for branding.xml" (1603). As for
+ * CompareStringW, the invariant locale is compared as US English. */
+typedef int (WINAPI *CompareStringA_t)(LCID, DWORD, LPCSTR, int, LPCSTR, int);
+int KEXAPI kex_CompareStringA(LCID l, DWORD f, LPCSTR a, int na, LPCSTR b, int nb)
+{
+    static CompareStringA_t p;
+    if (!p) p = (CompareStringA_t)(void *)kex_prev_impl("KERNEL32.DLL", "CompareStringA");
+    if (!p) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return 0; }
+    if (LANGIDFROMLCID(l) == KEX_LOCALE_INVARIANT) {
+        static volatile LONG n;
+        if (InterlockedIncrement(&n) <= 3) kex_crashnote("CompareStringA: LOCALE_INVARIANT compared as 0x0409 (flags, return address, -, -)",
+                                                        f, (DWORD)(ULONG_PTR)__builtin_return_address(0), 0, 0);
+        l = 0x0409;
+    }
+    return p(l, f, a, na, b, nb);
 }
 
 /* exported for kextest: 1 = KernelEx Unicode collation in use, 0 = ANSI fallback */
