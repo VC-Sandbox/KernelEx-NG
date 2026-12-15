@@ -223,29 +223,53 @@ static T_LLA p_lla; static T_LLW p_llw; static T_LLEA p_llea; static T_LLEW p_ll
 static BOOL has_dir_a(LPCSTR n) { for (; n && *n; n++) if (*n == '\\' || *n == '/' || *n == ':') return TRUE; return FALSE; }
 static BOOL has_dir_w(LPCWSTR n) { for (; n && *n; n++) if (*n == L'\\' || *n == L'/' || *n == L':') return TRUE; return FALSE; }
 static BOOL retry_err(void) { DWORD e = GetLastError(); return e == ERROR_DLL_NOT_FOUND || e == ERROR_MOD_NOT_FOUND; }
+/* build 205: the thread that is loading a DLL for a module built for Windows NT 5+ (subsystem version 5.0 or later)
+ * inside a Windows 98 program. Measured: Explorer loads Office 2010's Web Folders extension MSONSEXT.DLL (subsystem 5.1);
+ * it loads UxTheme.DLL, ignores a failed load and jumps through its unfilled function table (Explorer: invalid page fault
+ * at 0000:00000007). KernelEx's uxtheme.dll refuses a dynamic load in Windows 98 programs; it asks KexNtCallerLoad and
+ * loads for such a caller. A Windows 98 module calling LoadLibrary is not affected. */
+static volatile DWORD g_ntload_tid; static volatile LONG g_ntload_depth;
+static BOOL caller_is_nt5(void *ret)
+{
+    MEMORY_BASIC_INFORMATION mb; BYTE *b; IMAGE_NT_HEADERS *nt;
+    if (!ret || !VirtualQuery(ret, &mb, sizeof mb) || !mb.AllocationBase) return FALSE;
+    b = (BYTE *)mb.AllocationBase;
+    if (IsBadReadPtr(b, 0x40) || ((IMAGE_DOS_HEADER *)b)->e_magic != IMAGE_DOS_SIGNATURE) return FALSE;
+    nt = (IMAGE_NT_HEADERS *)(b + ((IMAGE_DOS_HEADER *)b)->e_lfanew);
+    if (IsBadReadPtr(nt, sizeof *nt) || nt->Signature != IMAGE_NT_SIGNATURE) return FALSE;
+    return nt->OptionalHeader.MajorSubsystemVersion >= 5;
+}
+#define NTLOAD_BEGIN(ret) BOOL ntl = caller_is_nt5(ret); DWORD ntl_prev = 0; \
+    if (ntl) { ntl_prev = g_ntload_tid; g_ntload_tid = GetCurrentThreadId(); InterlockedIncrement((LONG *)&g_ntload_depth); }
+#define NTLOAD_END() if (ntl) { InterlockedDecrement((LONG *)&g_ntload_depth); g_ntload_tid = ntl_prev; }
+BOOL KEXAPI kex_KexNtCallerLoad(void) { return g_ntload_depth > 0 && g_ntload_tid == GetCurrentThreadId(); }
 static HMODULE WINAPI g9_LoadLibraryExA(LPCSTR n, HANDLE f, DWORD fl)
 {
-    HMODULE h = p_llea(n, f, fl); DWORD e;
+    HMODULE h; DWORD e; NTLOAD_BEGIN(__builtin_return_address(0))
+    h = p_llea(n, f, fl);
     if (!h && has_dir_a(n) && !(fl & 0x0A) && retry_err()) { e = GetLastError(); if (!(h = p_llea(n, f, fl | 8))) SetLastError(e); }
-    return h;
+    NTLOAD_END() return h;
 }
 static HMODULE WINAPI g9_LoadLibraryA(LPCSTR n)
 {
-    HMODULE h = p_lla(n); DWORD e;
+    HMODULE h; DWORD e; NTLOAD_BEGIN(__builtin_return_address(0))
+    h = p_lla(n);
     if (!h && has_dir_a(n) && retry_err() && p_llea) { e = GetLastError(); if (!(h = p_llea(n, NULL, 8))) SetLastError(e); }
-    return h;
+    NTLOAD_END() return h;
 }
 static HMODULE WINAPI g9_LoadLibraryExW(LPCWSTR n, HANDLE f, DWORD fl)
 {
-    HMODULE h = p_llew(n, f, fl); DWORD e;
+    HMODULE h; DWORD e; NTLOAD_BEGIN(__builtin_return_address(0))
+    h = p_llew(n, f, fl);
     if (!h && has_dir_w(n) && !(fl & 0x0A) && retry_err()) { e = GetLastError(); if (!(h = p_llew(n, f, fl | 8))) SetLastError(e); }
-    return h;
+    NTLOAD_END() return h;
 }
 static HMODULE WINAPI g9_LoadLibraryW(LPCWSTR n)
 {
-    HMODULE h = p_llw(n); DWORD e;
+    HMODULE h; DWORD e; NTLOAD_BEGIN(__builtin_return_address(0))
+    h = p_llw(n);
     if (!h && has_dir_w(n) && retry_err() && p_llew) { e = GetLastError(); if (!(h = p_llew(n, NULL, 8))) SetLastError(e); }
-    return h;
+    NTLOAD_END() return h;
 }
 static FARPROC loadlib_9x(const char *name, FARPROC prev)
 {

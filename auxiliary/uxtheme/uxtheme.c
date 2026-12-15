@@ -47,7 +47,11 @@ static BOOL modern_program(void)
 	DWORD state = 0, why = 0;
 	if (!f) return FALSE;
 	f(&state, &why);
-	return state == 2;
+	if (state == 2) return TRUE;
+	/* KernelEx-NG build 205: a DLL built for Windows NT 5+ loads it inside a Windows 98 program (Explorer loading
+	 * Office 2010's MSONSEXT.DLL, which jumps through its UxTheme function table without checking the load) */
+	{	typedef BOOL (WINAPI *T_NL)(void); T_NL nl = (T_NL)GetProcAddress(k, "KexNtCallerLoad");
+		return nl && nl(); }
 }
 
 BOOL WINAPI DllMain (HINSTANCE hinstDLL, DWORD fdwReason, BOOL bLoadStatic)
