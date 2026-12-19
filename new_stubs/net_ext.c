@@ -75,11 +75,17 @@ static ULONG build(BUMP *b, IP_ADAPTER_INFO *ai, FIXED_INFO *fi, ULONG flags)
         IP_ADAPTER_ADDRESSES *a; IP_ADDR_STRING *ip; ULONG addr0 = a4(ai->IpAddressList.IpAddress.String);
         if (!addr0) continue;                                   /* no address (cable unplugged / DHCP pending) */
         a = (IP_ADAPTER_ADDRESSES *)take(b, sizeof(IP_ADAPTER_ADDRESSES));
+        {   /* build 207: taken in the counting pass too (before, only when filling - the size from the counting pass came
+             * out short by the name and the DHCP server address of every adapter, and with several adapters the last
+             * one lost its addresses: a real laptop with PPP, Bluetooth, Ethernet and Wi-Fi adapters) */
+            char *nm = (char *)take(b, lstrlenA(ai->AdapterName) + 1); ULONG d = ai->DhcpEnabled ? a4(ai->DhcpServer.IpAddress.String) : 0;
+            SOCKADDR *ds = d ? sa4(b, d) : NULL;
+            if (nm) lstrcpyA(nm, ai->AdapterName);
+            if (a) { a->AdapterName = nm; if (ds) { a->Dhcpv4Server.lpSockaddr = ds; a->Dhcpv4Server.iSockaddrLength = sizeof(struct sockaddr_in); } }
+        }
         if (a) {
-            char *nm; ULONG k;
+            ULONG k;
             a->Length = sizeof(IP_ADAPTER_ADDRESSES); a->IfIndex = ai->Index;
-            nm = (char *)take(b, lstrlenA(ai->AdapterName) + 1); if (nm) lstrcpyA(nm, ai->AdapterName);
-            a->AdapterName = nm;
             for (k = 0; k < ai->AddressLength && k < MAX_ADAPTER_ADDRESS_LENGTH; k++) a->PhysicalAddress[k] = ai->Address[k];
             a->PhysicalAddressLength = ai->AddressLength > 8 ? 8 : ai->AddressLength;
             a->Flags = IP_ADAPTER_IPV4_ENABLED | (ai->DhcpEnabled ? IP_ADAPTER_DHCP_ENABLED : 0);
@@ -91,7 +97,6 @@ static ULONG build(BUMP *b, IP_ADAPTER_INFO *ai, FIXED_INFO *fi, ULONG flags)
             a->Luid.Info.NetLuidIndex = ai->Index; a->Luid.Info.IfType = a->IfType;
             a->ConnectionType = NET_IF_CONNECTION_DEDICATED;
             a->TunnelType = TUNNEL_TYPE_NONE;
-            if (ai->DhcpEnabled) { ULONG d = a4(ai->DhcpServer.IpAddress.String); if (d) { a->Dhcpv4Server.lpSockaddr = sa4(b, d); a->Dhcpv4Server.iSockaddrLength = sizeof(struct sockaddr_in); } }
         }
         {   WCHAR *dsfx = (WCHAR *)take(b, sizeof(WCHAR)), *desc, *fr;
             desc = wdup(b, ai->Description);
