@@ -31,6 +31,12 @@ Windows Imaging Component (optional, for WPF images)
   next to it). The file is inside the .NET Framework 3.5 SP1 full setup (dotnetfx35.exe, folder
   wcu\dotNetFramework\dotNetFX30 - open it with 7-Zip) and is also Microsoft's separate WIC download.
 
+Microsoft Office 2010 (in progress)
+  Install Microsoft's WMI Core 1.5 for Windows 95/98 (wmi9x.exe) BEFORE Office 2010. Office 2010 setup compiles a WMI
+  file with WBEM\MOFCOMP.EXE; on Windows 98 without WMI that step fails, setup rolls back part of the registry and
+  every Office program then says it "cannot verify the license". KernelEx-NG does not include WMI. Office 2010's
+  setup.exe needs the Windows XP SP3 setting (Properties > KernelEx tab); KEXSETUP sets it for the Office programs.
+
 Self-tests
   C:\KEXTEST\TESTS\KEXTEST.EXE   kexnt.dll self-test (ends with "N passed, 0 failed"); TESTS\STRESS.BAT repeats it.
   C:\KEXTEST\TOOLS\KEXROUTE.EXE  checks that KernelEx routes the extended functions.
