@@ -2169,6 +2169,17 @@ VirtualProtectEx KERNEL32
 NtFreeVirtualMemory NTDLL
 NtProtectVirtualMemory NTDLL
 NtWaitForSingleObject NTDLL
+NtWaitForKeyedEvent NTDLL
+NtReleaseKeyedEvent NTDLL
+NtCreateKeyedEvent NTDLL
+NtOpenKeyedEvent NTDLL
+RtlInitializeResource NTDLL
+RtlDeleteResource NTDLL
+RtlAcquireResourceExclusive NTDLL
+RtlAcquireResourceShared NTDLL
+RtlReleaseResource NTDLL
+RtlConvertSharedToExclusive NTDLL
+RtlConvertExclusiveToShared NTDLL
 NtSignalAndWaitForSingleObject NTDLL
 RtlAllocateHeap NTDLL
 RtlFreeHeap NTDLL
@@ -2580,3 +2591,5 @@ CoInitializeSecurity OLE32
 CoImpersonateClient OLE32
 CoRevertToSelf OLE32
 CoGetCallContext OLE32
+# build 208: Mypal 78's xul.dll imports OLEAUT32 #327 (SetOaNoCache)
+SetOaNoCache OLEAUT32,OLEAUT32@327
