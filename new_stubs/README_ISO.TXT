@@ -78,9 +78,10 @@ Build history (most recent first)
     - Mypal 78 could not save its settings files (window sizes, add-ons list, session checkpoints): it renames a
       file it still has open, which Windows NT allows. KernelEx-NG's replacement for that now also works when the
       program opened the file for writing only, and also on PCs where a folder link (junction) is set up.
-    - Known problem: closing Mypal 78 still freezes it for about a minute, then it shows "This program has
-      performed an illegal operation" (Mypal's own shutdown watchdog). Close that box; it can also hold up a
-      Windows restart until closed.
+    - Closing Mypal 78 froze it for about a minute, then it showed "This program has performed an illegal
+      operation" (Mypal's own shutdown watchdog), which could also hold up a Windows restart. Its add-on settings
+      store locks a file the way Windows NT allows and Windows 98 does not, and the lock then waited for itself.
+      KernelEx-NG now handles that the NT way; Mypal closes normally.
   Build 207 (2026-12-19): Basilisk on a real Windows 98 SE PC. Three fixes:
     - Windows froze or showed blue screens in a loop after a modern program failed to start: when one of
       KernelEx-NG's api-ms-win-*.dll could not find a function, it ended the program with a Windows 98 call that

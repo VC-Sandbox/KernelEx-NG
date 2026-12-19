@@ -521,9 +521,22 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
   MOVEFILE_COPY_ALLOWED (implied by MoveFileW) the open source stayed behind next to its copy. Now the same handling as
   without links; the move note is written on that path too. probes/sdmove.c (Mypal's exact sequence and the .NET ngen
   one).
-- OPEN: Mypal 78's shutdown still freezes ~1 minute and ends in its watchdog's MOZ_CRASH ("Shutdown too long,
-  probably frozen"). With toolkit.asyncshutdown.log (stderr captured by probes/logrun.c) every JS phase finishes up to
-  web-workers-shutdown; the freeze is in native XPCOM shutdown after it (fixing the saves did not change it).
+- lockfile_ext.c - Mypal 78's shutdown froze ~1 minute and ended in its watchdog's MOZ_CRASH ("Shutdown too long,
+  probably frozen"). Found step by step: toolkit.asyncshutdown.log (stderr via probes/logrun.c) showed every JS phase
+  done; per-process KEXDUMP showed the main thread in nsThreadManager::Shutdown waiting for "BgIOThreadPool #1", which
+  sat in kexnt's LockFileEx loop; the new long-wait note named the file: extension-store\lock.mdb (rkv/LMDB). LMDB
+  opens its lock file with LockFile(0, 1) exclusive and downgrades with LockFileEx(SHARED, 0, 1) on the same handle,
+  then UnlockFile(0, 1) - NT lets one handle hold both locks (two unlocks needed). kexnt tested the byte with a real
+  LockFile, which failed against the handle's own lock, and the blocking call waited for itself. Now:
+  - LockFile / UnlockFile go through kexnt (kexnt_targets.txt): the real locks they take are recorded, LockFile is
+    refused while another handle holds a shared 1-byte entry (as NT), and UnlockFile releases the exclusive lock
+    first, then the handle's shared entry, and answers ERROR_NOT_LOCKED (158) like NT;
+  - a shared 1-byte LockFileEx on a byte the SAME handle holds exclusively is granted (recorded as a shared entry);
+  - a blocking LockFileEx that waits 5 s writes one note: the file's path, range, flags, caller, and who holds it.
+  probes/lmdblock.c (13 checks: the downgrade, a second handle, two unlocks, close) - hung on the old build on the
+  real PC, 13/13 in the VM; on that PC Mypal now closes completely in ~21 s (twice), no watchdog crash.
+- hang_ext.c: Gecko children write KEXHANG_<exe>_child_<pid>.LOG. Before, every child deleted the main process's
+  KEXHANG_<exe>.LOG at start, and KEXDUMP's dumps of the three processes went into one file, interleaved.
 - prof_ext.c: Gecko child processes ("-contentproc ... <type>") write KEXPROF_<exe>_<type>_<pid>.LOG; before, every
   Firefox/Mypal/Basilisk child overwrote KEXPROF_<exe>.LOG.
 

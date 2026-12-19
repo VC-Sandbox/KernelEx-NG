@@ -475,6 +475,8 @@ SHParseDisplayName SHELL32
 SHOpenFolderAndSelectItems SHELL32
 LockFileEx KERNEL32
 UnlockFileEx KERNEL32
+LockFile KERNEL32
+UnlockFile KERNEL32
 GetFileInformationByHandle KERNEL32
 GetFileTime KERNEL32
 SetFileTime KERNEL32

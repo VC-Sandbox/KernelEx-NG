@@ -526,6 +526,22 @@ void kex_hang_arm(const char *crash_log_path)
     for (i = 0; crash_log_path + i <= slash; i++) g_hpath[i] = crash_log_path[i];
     g_hpath[i] = 0;
     lstrcatA(g_hpath, "KEXHANG_"); lstrcatA(g_hpath, slash + 1 + 9 /* skip "KEXCRASH_" */);
+    {   /* Gecko children ("<exe> -contentproc ..."): their own KEXHANG_<exe>_child_<pid>.LOG. Before, every child
+         * deleted the main process's KEXHANG_<exe>.LOG when it started, and KEXDUMP's dumps of the three Mypal 78
+         * processes went into one file at once, thread blocks interleaved (2026-12-19, shutdown freeze). */
+        for (s = cl; *s; s++) {
+            const char *k = " -contentproc"; int j = 0;
+            while (k[j] && s[j] == k[j]) j++;
+            if (!k[j]) break;
+        }
+        if (*s && lstrlenA(g_hpath) < MAX_PATH - 24) {
+            static const char hx[] = "0123456789abcdef"; char id[16]; DWORD pid = GetCurrentProcessId(); int k, l = lstrlenA(g_hpath);
+            if (l > 4 && !lstrcmpiA(g_hpath + l - 4, ".LOG")) g_hpath[l - 4] = 0;
+            lstrcpyA(id, "_child_"); for (k = 0; k < 8; k++) id[7 + k] = hx[(pid >> (28 - 4 * k)) & 15];
+            id[15] = 0;
+            lstrcatA(g_hpath, id); lstrcatA(g_hpath, ".LOG");
+        }
+    }
     DeleteFileA(g_hpath);
     add_self();
     h = CreateThread(NULL, 0, hang_watch, NULL, 0, &tid);
