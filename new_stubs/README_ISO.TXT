@@ -62,6 +62,15 @@ Explorer crash diagnosis (EXPLDBG) - independent of KernelEx-NG
   c) The log is appended after each crash. Run EXPLDBG.BAT again after each Windows start.
 
 Build history (most recent first)
+  Build NEXT (2026-12-19): modern programs can identify the graphics card.
+    - Basilisk's about:support showed every GPU feature as "Blocklisted ... UNKNOWN_DEVICE_VENDOR": it could not
+      read the display adapter's ID and driver version on Windows 98. KernelEx-NG now answers those questions the
+      way Windows NT does (EnumDisplayDevices, the Unicode SetupAPI device functions, the driver's class key and its
+      DriverVersion from the driver's INF). The graphics card, its driver version and date now show in
+      about:support. This alone does not switch on GPU acceleration: Windows 98's OpenGL drivers are too old for it.
+    - For a future OpenGL layer (the separate GL-Ex project): HKLM\Software\KernelEx\KexNG "OpenGLLayer" = the
+      layer's full path makes modern programs load it instead of Windows 98's opengl32.dll. Nothing changes while
+      that value is absent; Windows 98 programs always get Windows 98's opengl32.dll.
   Build 207 (2026-12-19): Basilisk on a real Windows 98 SE PC. Three fixes:
     - Windows froze or showed blue screens in a loop after a modern program failed to start: when one of
       KernelEx-NG's api-ms-win-*.dll could not find a function, it ended the program with a Windows 98 call that

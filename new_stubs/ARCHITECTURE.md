@@ -467,6 +467,35 @@ fmap.cs, d3dnet.cs + d3dp.c (Direct3D 9 from .NET vs a Windows 98 program).
 Results: WPFSTEP 13/14, WPF 4/5 (window with animation/binding, XAML, layout, fonts), XPS 3/4, CORE20 25/25, WCF 6/6.
 Open: WindowsCodecs (WIC) for RenderTargetBitmap/encoders; LocalPrintServer "parameter is incorrect"; WF.
 
+## Build NEXT - GPU identification for modern programs; opt-in OpenGL layer
+
+Found on a real Windows 98 SE PC (Mobility Radeon 9000): Basilisk's about:support said "Blocklisted;
+failure code BLOCKLIST_FEATURE_FAILURE_UNKNOWN_DEVICE_VENDOR" for every GPU feature, also with
+layers.acceleration.force. Gecko's GfxInfo::Init (widget/windows/GfxInfo.cpp) never learnt the adapter. probes/gpuid.c
+repeats its calls; each step proven on that PC and in the VM.
+- dispdev_ext.c EnumDisplayDevicesA/W: Windows 98 gives DeviceKey relative to HKLM ("System\CurrentControlSet\Services\
+  Class\Display\0001"); Gecko requires NT's "\Registry\Machine\" prefix and otherwise stops before it reads the PCI
+  IDs (DeviceID "PCI\VEN_1002&DEV_4C66&SUBSYS_05311014&REV_02\000800" was there all along). Modern programs now get
+  the prefix on the same key. The two names left the gdiguard pass-through list (data/user32_guard.txt, guard_gen.c
+  regenerated).
+- setupapi_ext.c SetupDiGetClassDevsW / SetupDiGetClassDevsExW / SetupDiGetDeviceInstanceIdW /
+  SetupDiGetDeviceRegistryPropertyW: Windows 98's W forms fail with 120; its A forms work (that PC: DEVICEDESC, HARDWAREID,
+  CLASS, CLASSGUID, DRIVER "Display\0001", MFG, instance ID). The W forms convert and call them; set handles and
+  SP_DEVINFO_DATA stay Windows 98's. ID lists come back as REG_MULTI_SZ.
+- dispdev_ext.c + token_ext.c: NT programs open HKLM\System\CurrentControlSet\Control\Class\<SPDRP_DRIVER>; Windows 98
+  keeps that key under Services\Class and has no Control\Class at all. A modern program's RegOpenKeyExW of a
+  Control\Class path that does not exist opens the Services\Class key of the same name.
+- dispdev_ext.c + ntreg_ext.c: NT stores the INF's DriverVer version as "DriverVersion" in each driver key; Gecko
+  blocks every feature without it (FEATURE_FAILURE_PARSE_DRIVER). For a key with an InfPath, RegQueryValueExW of a
+  missing DriverVersion answers the version from that INF's DriverVer line (%WINDIR%\INF or INF\OTHER). That PC:
+  "4.14.01.9129", the same as ATI2DRAG.DRV's file version. Nothing is written to the registry.
+- loader_ext.c opengl_pick: Windows 98's OpenGL drivers stop at GL 1.x (Radeon 9000: GL 1.3.4067, ATI_fragment_shader, no GLSL,
+  no FBO). An OpenGL layer DLL (GL-Ex, a separate project) can be installed as HKLM\Software\KernelEx\KexNG
+  "OpenGLLayer" = its full path. A modern program's LoadLibrary of opengl32.dll by name or from SYSTEM then gets that
+  DLL. Not affected: Windows 98 programs, a program with its own opengl32.dll next to its EXE, static imports,
+  data-file loads, and everything while the value is absent. probes/glpick.c + gllayer.c checked each case.
+Tests (VM, run2 SNAP=1): gpuid.c as above; kextest 864/0.
+
 ## Build 207 - Basilisk on real hardware: api-set thunks, DNSAPI.DnsFree
 
 Found on a real Windows 98 SE PC; each cause proven in the VM.

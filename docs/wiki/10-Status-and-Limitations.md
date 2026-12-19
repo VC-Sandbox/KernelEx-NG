@@ -13,7 +13,7 @@ State at build 131–132. For the per-build details, see `new_stubs/ARCHITECTURE
 | Firefox 115 ESR | installs, starts, address bar and popups work, loads HTTPS pages |
 | Firefox 160 | installs; Win10-mode sandbox stubs need more work |
 | Pale Moon 35 | installs, starts, loads pages; Places (bookmarks/history) and address bar work |
-| Basilisk, Supermium 150 | partly; Basilisk window drags no longer smear (build 165), scrolling no longer loses page content (build 166) and rotated text is drawn rotated (build 167); Basilisk starts and loads pages on a real Windows 98 SE PC, also where Windows 2000's DNSAPI.DLL is installed, and a function an api-ms-win DLL cannot find no longer breaks USER.EXE (build 207); Supermium needs `--no-sandbox` for now |
+| Basilisk, Supermium 150 | partly; Basilisk window drags no longer smear (build 165), scrolling no longer loses page content (build 166) and rotated text is drawn rotated (build 167); Basilisk starts and loads pages on a real Windows 98 SE PC, also where Windows 2000's DNSAPI.DLL is installed, and a function an api-ms-win DLL cannot find no longer breaks USER.EXE (build 207); Basilisk identifies the graphics card (vendor, device, driver version) instead of blocking every GPU feature as "unknown device vendor" (build NEXT); Supermium needs `--no-sandbox` for now |
 | Visual C++ 2010 / 2013 / 2015–2022 redistributables | install; programs using them start |
 | K-Lite Codec Pack 20.2 + Windows Media Player | installs (Icaros thumbnail add-on cannot register - choose "Ignore"); WMP plays H.264/HEVC MP4, VP9 WebM/MKV, AV1 MKV; with the subtitle filter (VSFilter) installed since build 200 |
 | VLC 3 | plays |
@@ -40,6 +40,11 @@ State at build 131–132. For the per-build details, see `new_stubs/ARCHITECTURE
   for Windows 9x can still leave the sandbox (measured with probes/sbxprobe.c; details in ARCHITECTURE.md, M5).
 - **DirectX 10+ / Direct3D 11 hardware rendering.** The stub DLLs report "no device", so programs fall back to
   software.
+- **OpenGL 2.0 and later on old cards.** Windows 98's OpenGL drivers stop at GL 1.x (a Radeon 9000: GL 1.3, no shaders
+  in GLSL, no framebuffer objects), so a browser's OpenGL compositor cannot start. KernelEx-NG ships no OpenGL of its
+  own; an OpenGL layer DLL (the separate GL-Ex project) can be plugged in with `HKLM\Software\KernelEx\KexNG`
+  `OpenGLLayer` = its full path (build NEXT). Modern programs that load opengl32.dll by name then get that layer;
+  Windows 98 programs and programs with their own opengl32.dll are not affected.
 - **64-bit programs.**
 
 ## Known limitation: places where program code is rewritten
