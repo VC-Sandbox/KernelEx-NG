@@ -223,6 +223,7 @@ HRESULT KEXAPI kex_CoGetCallContext(const GUID *riid, void **out)
     w->vt = g_ss_vt; w->refs = 1; w->real = (void **)*out;
     *out = w;
     return S_OK;
+}
 
 /* build 205: two RPC server queries of Windows Vista that Office 2010's licensing service OSPPSVC.EXE imports (it would
  * not load: "linked to missing export RPCRT4.DLL:I_RpcBindingInqLocalClientPID"). Windows 98's RPCRT4 serves local RPC

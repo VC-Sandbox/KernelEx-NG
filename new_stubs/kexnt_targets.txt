@@ -2581,7 +2581,6 @@ RegisterServiceCtrlHandlerA ADVAPI32
 RegisterServiceCtrlHandlerExW ADVAPI32
 RegisterServiceCtrlHandlerExA ADVAPI32
 SetServiceStatus ADVAPI32
-CoInitializeSecurity OLE32
 CoImpersonateClient OLE32
 CoRevertToSelf OLE32
 CoGetCallContext OLE32

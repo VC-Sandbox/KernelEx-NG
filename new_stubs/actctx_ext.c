@@ -283,24 +283,4 @@ BOOL KEXAPI kex_QueryActCtxW(DWORD flags, HANDLE ctx, PVOID sub, ULONG cls, PVOI
     return TRUE;
 }
 
-/* CoInitializeSecurity (build 206). Windows 98's OLE32 (DCOM98) refuses a security descriptor with E_INVALIDARG and
- * accepts only pSecDesc == NULL (probe cis.c: SD with owner/group SYSTEM and an Everyone DACL -> 80070057; NULL -> S_OK).
- * Windows 98 makes no access checks on COM calls, so the descriptor cannot be applied anyway. Office 2010's setup builds
- * one for its COM server and stopped: "CoInitializeSecurity falied, errorcode: 0x80070057" (return code 30023). When the
- * call fails with E_INVALIDARG and a descriptor (or an AppID / IAccessControl: EOAC_APPID / EOAC_ACCESS_CONTROL in caps)
- * was given, it is repeated with pSecDesc = NULL and those capability bits cleared. */
-void kex_crashnote(const char *, DWORD, DWORD, DWORD, DWORD);
-typedef HRESULT (WINAPI *T_CIS)(PSECURITY_DESCRIPTOR, LONG, void *, void *, DWORD, DWORD, void *, DWORD, void *);
-HRESULT KEXAPI kex_CoInitializeSecurity(PSECURITY_DESCRIPTOR sd, LONG n, void *svc, void *res, DWORD authn, DWORD imp, void *auth, DWORD caps, void *res3)
-{
-    static T_CIS f; HRESULT hr;
-    if (!f) f = (T_CIS)(void *)kex_sysproc("OLE32.DLL", "CoInitializeSecurity");
-    if (!f) return E_NOTIMPL;
-    hr = f(sd, n, svc, res, authn, imp, auth, caps, res3);
-    if (hr == E_INVALIDARG && (sd || (caps & (0x8 /* EOAC_APPID */ | 0x4 /* EOAC_ACCESS_CONTROL */)))) {
-        HRESULT h2 = f(NULL, n, svc, res, authn, imp, auth, caps & ~0xCUL, res3);
-        kex_crashnote("CoInitializeSecurity: Windows 98 refused the security descriptor - repeated without it (caps, first, second)", caps, (DWORD)hr, (DWORD)h2, 0);
-        hr = h2;
-    }
-    return hr;
-}
+/* CoInitializeSecurity: svcrun_ext.c (Chromium's service host and Office 2010 setup). */

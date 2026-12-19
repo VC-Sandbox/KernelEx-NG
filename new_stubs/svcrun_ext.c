@@ -350,6 +350,8 @@ BOOL kex_svc_run_start(const char *name, DWORD argc, const LPCWSTR *argv)
  * Windows 98 checks no NT access rights and has no cloaking, so none of them can be applied here; on E_INVALIDARG the
  * call is made again without the security descriptor and with only the capabilities Windows 98 accepts, and the KEXCRASH
  * log says so. A program that passes an AppID or IAccessControl (EOAC_APPID / EOAC_ACCESS_CONTROL) is not changed.
+ * Office 2010's setup builds a security descriptor for its COM server and stopped with "CoInitializeSecurity falied,
+ * errorcode: 0x80070057" (return code 30023) (measured: SD with owner/group SYSTEM and an Everyone DACL -> 80070057).
  * KexNG\NoComSecRetry=1: the first answer stands (A/B). */
 typedef HRESULT (WINAPI *T_CIS)(PVOID, LONG, PVOID, PVOID, DWORD, DWORD, PVOID, DWORD, PVOID);
 FARPROC kex_prev_impl(const char *dll, const char *name);
