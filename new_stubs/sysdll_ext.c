@@ -1273,3 +1273,21 @@ UCHAR *KEXAPI kex_HICON_UserUnmarshal(ULONG *flags, UCHAR *buf, HICON *h)
     return buf + 8;
 }
 VOID KEXAPI kex_HICON_UserFree(ULONG *flags, HICON *h) { (void)flags; (void)h; }
+
+/* build 207: DNSAPI.DnsFree (Windows XP) for a Windows 2000 DNSAPI.DLL. The Active Directory Client Extensions for
+ * Windows 9x install Windows 2000's DNS client (DNSAPI.DLL 5.00.2181.1) into SYSTEM; it has DnsQuery_A and
+ * DnsRecordListFree but no DnsFree. Mozilla's DNS service (UXP: Basilisk, Mypal, Pale Moon) loads Dnsapi.dll and needs
+ * both DnsQuery_A and DnsFree; without DnsFree its start-up failed and the browser stopped at once with
+ * "MOZ_CRASH(ssManager->Init() failed)" (ThinkPad T41, 2026-12-18; reproduced in the VM with that DLL). KEXSETUP keeps
+ * an existing DNSAPI.DLL, so KernelEx-NG's own stub (stubs.txt) is not installed there. On Windows XP DnsFree and
+ * DnsRecordListFree are the same function; this passes the call to the loaded DLL's DnsRecordListFree. */
+VOID KEXAPI kex_DnsFree(PVOID data, int type)
+{
+    typedef VOID (WINAPI *T_DRLF)(PVOID, int);
+    HMODULE h; T_DRLF f;
+    if (!data) return;
+    h = GetModuleHandleA("DNSAPI.DLL");
+    f = h ? (T_DRLF)(void *)GetProcAddress(h, "DnsRecordListFree") : NULL;
+    if (f) f(data, type);
+    else LocalFree(data);
+}

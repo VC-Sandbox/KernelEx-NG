@@ -326,6 +326,7 @@ GetWindowRgnBox USER32
 GdiAlphaBlend GDI32
 GdiGradientFill GDI32
 GdiTransparentBlt GDI32
+DnsFree DNSAPI
 GetAdaptersAddresses IPHLPAPI
 FreeMibTable IPHLPAPI
 GetIfTable2 IPHLPAPI
