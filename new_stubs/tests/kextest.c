@@ -4109,13 +4109,22 @@ out2d:
         pfd.dwFlags = PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL | PFD_DOUBLEBUFFER; pfd.iPixelType = PFD_TYPE_RGBA; pfd.cColorBits = 32;
         pf = ChoosePixelFormat(dc, &pfd);
         if (pf > 0 && SetPixelFormat(dc, pf, &pfd) && (rc = wcc(dc)) != NULL && wmc(dc, rc)) {
-            unsigned char c[4] = {0, 0, 0, 0}; unsigned int err;
+            unsigned char c[4] = {0, 0, 0, 0}; unsigned int err; int npot, tw = BW, th = BH; float su = 1, sv = 1;
+            {   /* build 207: an 800x600 texture needs GL 2.0 or ARB_texture_non_power_of_two - an ATI GL 1.3 driver on
+                 * real hardware answers GL_INVALID_VALUE. Then: a 1024x1024 texture, filled in its corner. */
+                T_GLGS gs = (T_GLGS)(void *)GetProcAddress(gl, "glGetString");
+                const char *ver = gs ? (const char *)gs(0x1F02) : NULL, *ext = gs ? (const char *)gs(0x1F03) : NULL;
+                npot = (ver && ver[0] >= '2' && ver[0] <= '9') || (ext && strstr(ext, "GL_ARB_texture_non_power_of_two"));
+                if (!npot) { tw = th = 1024; su = (float)BW / tw; sv = (float)BH / th; }
+                LOG("    OpenGL %s: texture %dx%d (%s)\n", ver ? ver : "?", tw, th, npot ? "any size" : "powers of two only");
+            }
             vp(0, 0, BW, BH);
             gt(1, &tex); bt(0x0DE1, tex);
             tpi(0x0DE1, 0x2801, 0x2600); tpi(0x0DE1, 0x2800, 0x2600);       /* MIN/MAG filter NEAREST */
-            ti(0x0DE1, 0, 0x8058 /* RGBA8 */, BW, BH, 0, 0x80E1 /* BGRA */, 0x1401, buf);
+            ti(0x0DE1, 0, 0x8058 /* RGBA8 */, tw, th, 0, 0x80E1 /* BGRA */, 0x1401, npot ? buf : NULL);
+            if (!npot) tsi(0x0DE1, 0, 0, 0, BW, BH, 0x80E1, 0x1401, buf);
             en(0x0DE1);
-#define QUAD() do { beg(7 /* GL_QUADS */); tc(0, 1); vx(-1, -1); tc(1, 1); vx(1, -1); tc(1, 0); vx(1, 1); tc(0, 0); vx(-1, 1); end(); } while (0)
+#define QUAD() do { beg(7 /* GL_QUADS */); tc(0, sv); vx(-1, -1); tc(su, sv); vx(1, -1); tc(su, 0); vx(1, 1); tc(0, 0); vx(-1, 1); end(); } while (0)
             QUAD(); fin();
             rp(BW / 2, BH / 2, 1, 1, 0x80E1, 0x1401, c);
             err = ge();
@@ -6441,6 +6450,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "nopause")) g_nopause = 1;
     }
     g_log = fopen("kextest.log", "a");     /* append: normal + stress runs in one file */
+    CreateDirectoryA("C:\\KEXTEST", NULL);   /* build 207: the file tests write there; the install puts the tests elsewhere */
     vi.dwOSVersionInfoSize = sizeof(vi); GetVersionExA(&vi);
     LOG("kextest build %d\n", KEXNG_BUILD);
     LOG("kextest: host reports %lu.%lu.%lu platform %lu, scale %d\n", vi.dwMajorVersion, vi.dwMinorVersion,
