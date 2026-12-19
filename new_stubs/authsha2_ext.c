@@ -952,7 +952,10 @@ BOOL KEXAPI kex_CryptSignHashA(ULONG_PTR h, DWORD key, LPCSTR desc, DWORD flags,
     if (sw_of(h)) { SetLastError(NTE_BAD_ALGID_); return FALSE; }
     if (!f) f = (T_CSHA)(void *)kex_sysproc("ADVAPI32.DLL", "CryptSignHashA");
     if (!f) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
-    return f(h, key, desc, flags, sig, len);
+    {   void kex_ft_crypt(const char *, DWORD, DWORD, void *, int, DWORD, DWORD, DWORD, DWORD);
+        BOOL r = f(h, key, desc, flags, sig, len); DWORD e = r ? 0 : GetLastError();
+        kex_ft_crypt("CryptSignHashA hash/keyspec/flags/len", r, e, __builtin_return_address(0), 4, (DWORD)h, key, flags, len ? *len : 0);
+        SetLastError(e); return r; }
 }
 typedef BOOL (WINAPI *T_CVSA2)(ULONG_PTR, const BYTE *, DWORD, ULONG_PTR, LPCSTR, DWORD);
 BOOL KEXAPI kex_CryptVerifySignatureA(ULONG_PTR h, const BYTE *sig, DWORD len, ULONG_PTR key, LPCSTR desc, DWORD flags)
@@ -961,5 +964,45 @@ BOOL KEXAPI kex_CryptVerifySignatureA(ULONG_PTR h, const BYTE *sig, DWORD len, U
     if (sw_of(h)) { SetLastError(NTE_BAD_ALGID_); return FALSE; }
     if (!f) f = (T_CVSA2)(void *)kex_sysproc("ADVAPI32.DLL", "CryptVerifySignatureA");
     if (!f) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
-    return f(h, sig, len, key, desc, flags);
+    {   void kex_ft_crypt(const char *, DWORD, DWORD, void *, int, DWORD, DWORD, DWORD, DWORD);
+        BOOL r = f(h, sig, len, key, desc, flags); DWORD e = r ? 0 : GetLastError();
+        kex_ft_crypt("CryptVerifySignatureA hash/siglen/key/flags", r, e, __builtin_return_address(0), 4, (DWORD)h, len, (DWORD)key, flags);
+        SetLastError(e); return r; }
+}
+
+/* Diagnostics (FileTrace, ftrace_ext.c): CryptEncrypt / CryptDecrypt / CryptExportKey pass through to Windows 98's
+ * CryptoAPI and are logged when KexNG\FileTrace is on (Office 2010's licensing service). */
+void kex_ft_crypt(const char *, DWORD, DWORD, void *, int, DWORD, DWORD, DWORD, DWORD);
+typedef BOOL (WINAPI *T_CENC)(ULONG_PTR, ULONG_PTR, BOOL, DWORD, BYTE *, DWORD *, DWORD);
+BOOL KEXAPI kex_CryptEncrypt(ULONG_PTR key, ULONG_PTR hash, BOOL fin, DWORD flags, BYTE *data, DWORD *len, DWORD buflen)
+{
+    static T_CENC f; BOOL r; DWORD e, in = len ? *len : 0;
+    if (!f) f = (T_CENC)(void *)kex_sysproc("ADVAPI32.DLL", "CryptEncrypt");
+    if (!f) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
+    r = f(key, hash, fin, flags, data, len, buflen); e = r ? 0 : GetLastError();
+    kex_ft_crypt("CryptEncrypt key/final|flags<<8/len in->out/buflen", r, e, __builtin_return_address(0), 4, (DWORD)key, (DWORD)fin | (flags << 8),
+                 (in << 16) | (len ? (*len & 0xFFFF) : 0xFFFF), buflen);
+    SetLastError(e); return r;
+}
+typedef BOOL (WINAPI *T_CDEC)(ULONG_PTR, ULONG_PTR, BOOL, DWORD, BYTE *, DWORD *);
+BOOL KEXAPI kex_CryptDecrypt(ULONG_PTR key, ULONG_PTR hash, BOOL fin, DWORD flags, BYTE *data, DWORD *len)
+{
+    static T_CDEC f; BOOL r; DWORD e, in = len ? *len : 0;
+    if (!f) f = (T_CDEC)(void *)kex_sysproc("ADVAPI32.DLL", "CryptDecrypt");
+    if (!f) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
+    r = f(key, hash, fin, flags, data, len); e = r ? 0 : GetLastError();
+    kex_ft_crypt("CryptDecrypt key/final|flags<<8/len in->out", r, e, __builtin_return_address(0), 3, (DWORD)key, (DWORD)fin | (flags << 8),
+                 (in << 16) | (len ? (*len & 0xFFFF) : 0xFFFF), 0);
+    SetLastError(e); return r;
+}
+typedef BOOL (WINAPI *T_CEXK)(ULONG_PTR, ULONG_PTR, DWORD, DWORD, BYTE *, DWORD *);
+BOOL KEXAPI kex_CryptExportKey(ULONG_PTR key, ULONG_PTR exp, DWORD type, DWORD flags, BYTE *data, DWORD *len)
+{
+    static T_CEXK f; BOOL r; DWORD e;
+    if (!f) f = (T_CEXK)(void *)kex_sysproc("ADVAPI32.DLL", "CryptExportKey");
+    if (!f) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
+    r = f(key, exp, type, flags, data, len); e = r ? 0 : GetLastError();
+    kex_ft_crypt("CryptExportKey key/expkey/type|flags<<8/len", r, e, __builtin_return_address(0), 4, (DWORD)key, (DWORD)exp, type | (flags << 8),
+                 len ? *len : 0);
+    SetLastError(e); return r;
 }

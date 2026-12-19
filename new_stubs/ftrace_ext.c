@@ -137,6 +137,21 @@ static void end(LN *l)
     InterlockedExchange(&g_ft_lock, 0);
 }
 
+/* CryptoAPI calls (Office 2010's licensing service: license installs failing with 0x8007000D): logged to the same
+ * KEXFT_<program>.LOG under the same switch; up to four numbers per call (what each means is in the caller). */
+void kex_ft_crypt(const char *api, DWORD r, DWORD e, void *ra, int n, DWORD a, DWORD b, DWORD c, DWORD d)
+{
+    DWORD le = GetLastError(); LN l;
+    if (!ft_on()) { SetLastError(le); return; }
+    begin(&l, api, r, e, ra);
+    if (n > 0) px(&l, a);
+    if (n > 1) px(&l, b);
+    if (n > 2) px(&l, c);
+    if (n > 3) px(&l, d);
+    end(&l);
+    SetLastError(le);
+}
+
 #define RA __builtin_return_address(0)
 #define PRE  DWORD le; LN l; if (!ft_on())
 #define POST le = GetLastError()

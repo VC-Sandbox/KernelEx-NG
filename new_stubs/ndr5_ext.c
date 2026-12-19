@@ -333,6 +333,43 @@ static void ndr_note(const char *what, const void *p)
     kex_crashlog_text(b);
 }
 
+/* ---- diagnostics: HKLM\Software\KernelEx\KexNG "NdrTrace" (DWORD) = 1 logs each translated call to KEXCRASH:
+ *      client: procedure number, return value, the first argument dwords and what pointer arguments point to after
+ *      the call; server: procedure number and whether it was translated (Office 2010 licensing: 0x8007000D). */
+static int ndr_trace_on(void)
+{
+    static LONG on = -1;
+    if (on < 0) {
+        HKEY k; DWORD v = 0, n = sizeof v;
+        if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\KexNG", 0, KEY_QUERY_VALUE, &k) == ERROR_SUCCESS) {
+            if (RegQueryValueExA(k, "NdrTrace", NULL, NULL, (BYTE *)&v, &n) != ERROR_SUCCESS) v = 0;
+            RegCloseKey(k);
+        }
+        on = v != 0;
+    }
+    return (int)on;
+}
+static unsigned ndr_procnum(const u8 *f) { return f[1] & 0x08 ? (unsigned)(f[6] | (f[7] << 8)) : (unsigned)(f[2] | (f[3] << 8)); }
+static void ndr_hex(char *o, DWORD v) { int i; for (i = 7; i >= 0; i--, v >>= 4) o[i] = "0123456789abcdef"[v & 15]; o[8] = ' '; o[9] = 0; }
+static void ndr_trace(const char *what, const void *stub, const u8 *fmt, DWORD ret, const DWORD *args, int nargs)
+{
+    static LONG lines; char b[400]; int i; DWORD le = GetLastError();
+    if (!ndr_trace_on() || InterlockedIncrement(&lines) > 400) { SetLastError(le); return; }
+    lstrcpyA(b, "kexnt NDR "); lstrcatA(b, what); lstrcatA(b, " stub "); ndr_hex(b + lstrlenA(b), (DWORD)stub);
+    lstrcatA(b, "proc "); ndr_hex(b + lstrlenA(b), fmt ? ndr_procnum(fmt) : 0xffffffff);
+    lstrcatA(b, "ret "); ndr_hex(b + lstrlenA(b), ret);
+    if (args) {
+        lstrcatA(b, "args ");
+        for (i = 0; i < nargs; i++) {
+            DWORD a; if (IsBadReadPtr(args + i, 4)) break;
+            a = args[i]; ndr_hex(b + lstrlenA(b), a);
+            if (a > 0x10000 && !IsBadReadPtr((void *)a, 4)) { b[lstrlenA(b) - 1] = 0; lstrcatA(b, "->"); ndr_hex(b + lstrlenA(b), *(DWORD *)a); }
+        }
+    }
+    kex_crashlog_text(b);
+    SetLastError(le);
+}
+
 /* ---- client: NdrClientCall2(stubdesc, procformat, &firstarg) ---- */
 typedef struct { const void *fmt; const NSTUB *s; void *nfmt; } NDR_CENT;
 static NDR_CENT g_ndr_c[128];
@@ -359,7 +396,9 @@ void *__cdecl kex_c_NdrClientCall2(void *stub, void *fmt, void *args)
     }
     InterlockedExchange(&g_ndr_lock, 0);
     if (!nfmt) { ndr_note("client stub", stub); return prev(stub, fmt, args); }
-    return prev(s->desc, nfmt, args);
+    {   void *r = prev(s->desc, nfmt, args);
+        ndr_trace("client", stub, (const u8 *)fmt, (DWORD)r, (const DWORD *)&args, 8);
+        return r; }
 }
 
 /* ---- server: NdrServerCall2(PRPC_MESSAGE). The interface's MIDL_SERVER_INFO is reached through
@@ -425,10 +464,14 @@ void KEXAPI kex_NdrServerCall2(void *msg)
         DWORD pn = *(DWORD *)((char *)msg + 0x10), cnt = *(DWORD *)x;
         if (pn >= cnt || x[4 + cnt * 2 + pn]) ni = NULL;
     }
-    if (!ni) { ndr_note("server interface", orig); prev(msg); return; }
+    if (!ni) { ndr_note("server interface", orig); { DWORD pn = *(DWORD *)((char *)msg + 0x10); ndr_trace("server NOT translated (procnum)", orig, NULL, 0, &pn, 1); } prev(msg); return; }
     *pif = ni;
     prev(msg);
     *pif = orig;
+    {   /* the reply: RPC_MESSAGE.Buffer (+8), BufferLength (+0xc); a procedure's return value is its last dword */
+        const u8 *rb = *(const u8 **)((char *)msg + 8); DWORD rl = *(DWORD *)((char *)msg + 0xc), rv[2];
+        rv[0] = *(DWORD *)((char *)msg + 0x10); rv[1] = rb && rl >= 4 && !IsBadReadPtr(rb, rl) ? *(const DWORD *)(rb + rl - 4) : 0xdeadbeef;
+        ndr_trace("server (procnum, last reply dword)", orig, NULL, rl, rv, 2); }
 }
 
 

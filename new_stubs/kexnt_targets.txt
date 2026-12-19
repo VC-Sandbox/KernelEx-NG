@@ -2456,6 +2456,9 @@ CryptDestroyHash ADVAPI32
 CryptDuplicateHash ADVAPI32
 CryptSignHashA ADVAPI32
 CryptVerifySignatureA ADVAPI32
+CryptEncrypt ADVAPI32
+CryptDecrypt ADVAPI32
+CryptExportKey ADVAPI32
 RegSetKeySecurity ADVAPI32
 RegGetKeySecurity ADVAPI32
 NtSuspendProcess NTDLL

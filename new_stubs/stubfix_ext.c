@@ -336,6 +336,9 @@ BOOL KEXAPI kex_CryptAcquireContextA(ULONG_PTR *prov, LPCSTR container, LPCSTR p
     if (!f) f = (T_CACA)(void *)kex_sysproc("ADVAPI32.DLL", "CryptAcquireContextA");
     if (!f) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
     r = acq(f, prov, container, provider, type, flags & ~0x40UL);
+    {   void kex_ft_crypt(const char *, DWORD, DWORD, void *, int, DWORD, DWORD, DWORD, DWORD);
+        kex_ft_crypt("CryptAcquireContextA type/flags/named container/prov", r, r ? 0 : GetLastError(), __builtin_return_address(0), 4,
+                     type, flags, container != NULL, r && prov ? (DWORD)*prov : 0); }
     {   void kex_trace(const char *what, DWORD a, DWORD b, DWORD c, DWORD d);   /* build 144 */
         kex_trace(container ? container : "crypt CryptAcquireContextA (no container) type/flags/ok/err", type, flags, r, r ? 0 : GetLastError()); }
     /* build 138: PROV_RSA_AES (24) is an XP SP3 provider type; Windows 98 defines types 1, 3 and 13 only (probe
@@ -377,6 +380,8 @@ BOOL KEXAPI kex_CryptGenKey(ULONG_PTR prov, UINT alg, DWORD flags, ULONG_PTR *ke
     e = GetLastError();
     if (!r && e == 0x80090010UL /* NTE_PERM */) { ULONG_PTR x = eph_for(prov); if (x) { r = f(x, alg, flags, key); e = GetLastError(); } }   /* build 148 */
     kex_trace("crypt CryptGenKey alg/flags/ok/err", alg, flags, r, r ? 0 : e);
+    {   void kex_ft_crypt(const char *, DWORD, DWORD, void *, int, DWORD, DWORD, DWORD, DWORD);
+        kex_ft_crypt("CryptGenKey prov/alg/flags/key", r, r ? 0 : e, __builtin_return_address(0), 4, (DWORD)prov, alg, flags, r && key ? (DWORD)*key : 0); }
     SetLastError(e);
     return r;
 }
@@ -389,6 +394,11 @@ BOOL KEXAPI kex_CryptImportKey(ULONG_PTR prov, const BYTE *data, DWORD len, ULON
     if (!f) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
     r = f(prov, data, len, pub, flags, key); e = GetLastError();
     if (!r && e == 0x80090010UL /* NTE_PERM */) { ULONG_PTR x = eph_for(prov); if (x) { r = f(x, data, len, pub, flags, key); e = GetLastError(); } }
+    {   void kex_ft_crypt(const char *, DWORD, DWORD, void *, int, DWORD, DWORD, DWORD, DWORD);
+        DWORD hdr = 0, bits = 0;   /* BLOBHEADER: bType, bVersion, reserved; aiKeyAlg; RSA: magic, bitlen at +8/+12 */
+        if (data && len >= 8 && !IsBadReadPtr(data, len)) { hdr = *(const DWORD *)data; if (len >= 16) bits = ((const DWORD *)data)[3]; }
+        kex_ft_crypt("CryptImportKey len/blobhdr/bits/pubkey|flags<<16", r, r ? 0 : e, __builtin_return_address(0), 4, len, hdr, bits,
+                     (DWORD)(pub & 0xFFFF) | (flags << 16)); }
     SetLastError(e);
     return r;
 }
@@ -410,7 +420,11 @@ BOOL KEXAPI kex_CryptCreateHash(ULONG_PTR prov, UINT alg, ULONG_PTR key, DWORD f
     static T_CCH f; ULONG_PTR e = eph_have(prov);
     if (!f) f = (T_CCH)(void *)kex_sysproc("ADVAPI32.DLL", "CryptCreateHash");
     if (!f) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
-    if (f(e ? e : prov, alg, key, flags, hash)) return TRUE;
+    if (f(e ? e : prov, alg, key, flags, hash)) {
+        void kex_ft_crypt(const char *, DWORD, DWORD, void *, int, DWORD, DWORD, DWORD, DWORD);
+        kex_ft_crypt("CryptCreateHash alg/key/hash", 1, 0, __builtin_return_address(0), 3, alg, (DWORD)key, hash ? (DWORD)*hash : 0, 0);
+        return TRUE;
+    }
     {   int kex_swhash_create(UINT alg, ULONG_PTR key, ULONG_PTR *out);   /* build 168: authsha2_ext.c, SHA-256 */
         DWORD le = GetLastError();
         if (le == 0x80090008UL /* NTE_BAD_ALGID */ && kex_swhash_create(alg, key, hash)) return TRUE;
