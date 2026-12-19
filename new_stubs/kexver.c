@@ -160,7 +160,8 @@ static VOID WINAPI RtlGetNtVersionNumbers_##i(PDWORD maj, PDWORD min, PDWORD bui
 }
 PROFILE_FUNCS(0) PROFILE_FUNCS(1) PROFILE_FUNCS(2) PROFILE_FUNCS(3) PROFILE_FUNCS(4)
 PROFILE_FUNCS(5) PROFILE_FUNCS(6) PROFILE_FUNCS(7) PROFILE_FUNCS(8) PROFILE_FUNCS(9)
-PROFILE_FUNCS(10) PROFILE_FUNCS(11) PROFILE_FUNCS(12) PROFILE_FUNCS(13) PROFILE_FUNCS(14) PROFILE_FUNCS(15)
+PROFILE_FUNCS(10) PROFILE_FUNCS(11) PROFILE_FUNCS(12) PROFILE_FUNCS(13) PROFILE_FUNCS(14)
+/* profile 15 (WINXPSP3) is written out after profile 16: the .NET Framework inside a Windows 98 process sees 98 */
 
 /* ---------------------------------------------------------------- profile 16: the real Windows 98 (build 149)
  * KernelEx's Default mode hides VerifyVersionInfo and VerSetConditionMask so that Windows 98 programs see exactly
@@ -306,6 +307,72 @@ static NTSTATUS WINAPI RtlVerifyVersionInfo_16(PVOID v, ULONG t, ULONGLONG m)
 static VOID WINAPI RtlGetNtVersionNumbers_16(PDWORD maj, PDWORD min, PDWORD build)
 {
     int i = pick(__builtin_return_address(0));
+    const kex_profile *p = i >= 0 ? &PROFILES[i] : real98();
+    if (maj) *maj = p->major;
+    if (min) *min = p->minor;
+    if (build) *build = p->build | (i >= 0 ? 0xF0000000UL : 0);
+}
+
+/* ---------------------------------------------------------------- profile 15: Windows XP SP3 (build 132)
+ * 2026-12-19: KEXSETUP's module rules give the .NET Framework's own DLLs (*\MICROSOFT.NET\FRAMEWORK\*,
+ * *\MICROSOFT.NET\ASSEMBLY\*, *\MSCOREE.DLL) this profile, for .NET programs - modern processes, where kexnt
+ * repairs the CLR's NT-only thread-block reads. A Windows 98 program that loads the CLR in-process got it too: the
+ * DirectX 9.0c (December 2006) setup installs Managed DirectX through fusion/mscorwks 2.0, which, told "Windows XP",
+ * read its thread data at fs:[0xE10 + slot * 4] (NT's TEB TlsSlots) - general protection fault in DXSETUP on a real
+ * Windows 98 SE PC. .NET 2.0 supports Windows 98; inside a Windows 98 process its modules now get the real Windows 98
+ * (as profile 16 answers), so it runs as designed there. Every other WINXPSP3 caller is unchanged. */
+static int clr_module(void *ra)
+{
+    MEMORY_BASIC_INFORMATION m; char f[MAX_PATH], *p; int n;
+    if (!VirtualQuery(ra, &m, sizeof(m)) || !m.AllocationBase) return 0;
+    if (!(n = (int)GetModuleFileNameA((HMODULE)m.AllocationBase, f, MAX_PATH))) return 0;
+    for (p = f; *p; p++) if (*p >= 'a' && *p <= 'z') *p -= 32;
+    for (p = f; p + 15 <= f + n; p++) if (!memcmp(p, "\\MICROSOFT.NET\\", 15)) return 1;
+    return n >= 12 && !lstrcmpA(f + n - 12, "\\MSCOREE.DLL");
+}
+/* 15 = Windows XP SP3, -1 = the real Windows 98 */
+static int pick15(void *ra) { return !process_modern() && clr_module(ra) ? -1 : 15; }
+static DWORD WINAPI GetVersion_15(void)
+    { int i = pick15(__builtin_return_address(0)); return i >= 0 ? get_version(&PROFILES[i]) : GetVersion(); }
+static BOOL WINAPI GetVersionExA_15(LPOSVERSIONINFOA v)
+    { int i = pick15(__builtin_return_address(0)); return i >= 0 ? get_version_ex(&PROFILES[i], v, FALSE) : GetVersionExA(v); }
+static BOOL WINAPI GetVersionExW_15(LPOSVERSIONINFOW v)
+    { int i = pick15(__builtin_return_address(0)); return i >= 0 ? get_version_ex(&PROFILES[i], v, TRUE) : real98_versionexw(v); }
+static BOOL WINAPI VerifyVersionInfoA_15(LPOSVERSIONINFOEXA v, DWORD t, ULONGLONG m)
+{
+    int i = pick15(__builtin_return_address(0));
+    if (i >= 0 && v && ucrt_teb_probe(&PROFILES[i], v->dwMajorVersion, __builtin_return_address(0))) return FALSE;
+    return verify_version_ex(i >= 0 ? &PROFILES[i] : real98(), v, FALSE, t, m);
+}
+static BOOL WINAPI VerifyVersionInfoW_15(LPOSVERSIONINFOEXW v, DWORD t, ULONGLONG m)
+{
+    int i = pick15(__builtin_return_address(0));
+    if (i >= 0 && v && ucrt_teb_probe(&PROFILES[i], v->dwMajorVersion, __builtin_return_address(0))) return FALSE;
+    return verify_version_ex(i >= 0 ? &PROFILES[i] : real98(), v, TRUE, t, m);
+}
+static BOOL WINAPI GetProductInfo_15(DWORD a, DWORD b, DWORD c, DWORD d, PDWORD t)
+{
+    int i = pick15(__builtin_return_address(0));
+    if (i >= 0) return get_product_info(&PROFILES[i], a, b, c, d, t);
+    (void)a; (void)b; (void)c; (void)d; if (t) *t = 0; SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE;
+}
+static NTSTATUS WINAPI RtlGetVersion_15(PVOID v)
+{
+    int i = pick15(__builtin_return_address(0));
+    if (i >= 0) return rtl_get_version(&PROFILES[i], v);
+    return real98_versionexw((LPOSVERSIONINFOW)v) ? STATUS_SUCCESS : STATUS_INVALID_PARAMETER;
+}
+static NTSTATUS WINAPI RtlVerifyVersionInfo_15(PVOID v, ULONG t, ULONGLONG m)
+{
+    int i = pick15(__builtin_return_address(0));
+    const OSVERSIONINFOEXW *w = (const OSVERSIONINFOEXW *)v;
+    if (!w) return STATUS_INVALID_PARAMETER;
+    return verify_version(i >= 0 ? &PROFILES[i] : real98(), w->dwMajorVersion, w->dwMinorVersion, w->dwBuildNumber,
+                          w->dwPlatformId, w->wServicePackMajor, w->wServicePackMinor, w->wSuiteMask, w->wProductType, t, m);
+}
+static VOID WINAPI RtlGetNtVersionNumbers_15(PDWORD maj, PDWORD min, PDWORD build)
+{
+    int i = pick15(__builtin_return_address(0));
     const kex_profile *p = i >= 0 ? &PROFILES[i] : real98();
     if (maj) *maj = p->major;
     if (min) *min = p->minor;

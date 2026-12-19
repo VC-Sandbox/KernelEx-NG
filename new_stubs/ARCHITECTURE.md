@@ -540,6 +540,23 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
 - prof_ext.c: Gecko child processes ("-contentproc ... <type>") write KEXPROF_<exe>_<type>_<pid>.LOG; before, every
   Firefox/Mypal/Basilisk child overwrote KEXPROF_<exe>.LOG.
 
+## Build NEXT (in progress) - .NET 2.0 inside a Windows 98 program; DirectX 9.0c on the T41
+
+- kexver.c profile 15 (WINXPSP3): KEXSETUP's module rules give the .NET Framework's DLLs (*\MICROSOFT.NET\FRAMEWORK\*,
+  *\MICROSOFT.NET\ASSEMBLY\*, *\MSCOREE.DLL) Windows XP SP3 for .NET programs (modern processes, where kexnt repairs
+  the CLR's NT-only thread-block reads). A Windows 98 program that loads the CLR in-process got XP too: the DirectX 9.0c
+  December 2006 setup (DXSETUP, subsystem 4.0) installs Managed DirectX through fusion/mscorwks 2.0, which then read
+  fs:[0xE10 + slot*4] (NT TEB TlsSlots; `64 a1 b4 0e 00 00` = mov eax, fs:[0xEB4]) -> general protection fault in
+  DXSETUP on the real Windows 98 SE PC (core runtime installed, the Managed DirectX step and everything after it not).
+  Now these modules get the real Windows 98 inside a Windows 98 process (CLR 2.0 supports 98). STATUS: built
+  (kexver.dll 80515 bytes); the VM before/after test (DXSETUP /silent on run2 with b208, then with the fix) has not
+  completed yet - the first run lost its agent after the install restart and froze on monitor-off (nomonoff.sh was
+  not applied), the second could not create C:\DX9 (the VM agent has no md command), the third was stopped for a host
+  restart while DXSETUP ran. Not on the T41 yet.
+- probes/d3d9caps.c: d3d9.dll load, adapter caps, device + render-target creation. On the T41 after the DirectX 9.0c
+  core install + restart: VS 1.1, PS 1.4, 2048x2048 textures, 6 simultaneous textures, HAL device with hardware and
+  software vertex processing, A8R8G8B8 render-target textures - same as a 9x program and as a modern one.
+
 ## Build 207 - Basilisk on real hardware: api-set thunks, DNSAPI.DnsFree
 
 Found on a real Windows 98 SE PC; each cause proven in the VM.
