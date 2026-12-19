@@ -34,7 +34,9 @@ Windows Imaging Component (optional, for WPF images)
 Microsoft Office 2010 (in progress)
   Install Microsoft's WMI Core 1.5 for Windows 95/98 (wmi9x.exe) BEFORE Office 2010. Office 2010 setup compiles a WMI
   file with WBEM\MOFCOMP.EXE; on Windows 98 without WMI that step fails, setup rolls back part of the registry and
-  every Office program then says it "cannot verify the license". KernelEx-NG does not include WMI. Office 2010's
+  every Office program then says it "cannot verify the license". KernelEx-NG does not include WMI. WMI itself fails
+  ("Out of memory", MOF files failed to load) on a computer with 2 GB of RAM: Windows 98 counts RAM and page file
+  together up to 2 GB and then reports no free page file - with 1 GB of RAM it installs normally. Office 2010's
   setup.exe needs the Windows XP SP3 setting (Properties > KernelEx tab); KEXSETUP sets it for the Office programs.
 
 Self-tests
