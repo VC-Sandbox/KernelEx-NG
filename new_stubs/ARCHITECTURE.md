@@ -540,6 +540,24 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
 - prof_ext.c: Gecko child processes ("-contentproc ... <type>") write KEXPROF_<exe>_<type>_<pid>.LOG; before, every
   Firefox/Mypal/Basilisk child overwrote KEXPROF_<exe>.LOG.
 
+## Build NEXT - opt-in Direct3D 9 layer (D3D9Layer)
+
+- loader_ext.c layer_pick: the build-208 OpenGLLayer hook, generalised. HKLM\Software\KernelEx\KexNG "D3D9Layer" = the
+  full path of a d3d9.dll layer (GfxEx's gfxd3d9.dll: Mypal 78's Direct3D 9 compositor needs vertex/pixel shader 2.0,
+  a Radeon 9000's DirectX 9 driver has 1.1/1.4). Same rules as OpenGLLayer: modern programs only, LoadLibrary by
+  name or from SYSTEM, not when the program ships its own copy, not for data-file loads, nothing while the value is
+  absent or names a missing file.
+- The layer must load Windows 98's SYSTEM\<dll> itself, by full path - which the hook would redirect back to the layer.
+  Every LoadLibrary entry (A, W, ExA, ExW) now passes its caller's return address; a load coming from the layer module
+  itself is not redirected. The comparison also uses short (8.3) paths: Windows 98 reports a module's long name, while
+  the registry value may hold C:\PROGRA~1\... (found by an independent code review before any test).
+- probes/d9pick.c: which module a program gets for d3d9.dll by bare name (A, W), SYSTEM path and data-file load, the
+  HAL caps through it, and that the real D3D9.DLL is loaded beside the layer. VM (D3D9Layer = C:\PROGRA~1\GFXEX\
+  GFXD3D9.DLL): modern program -> layer for all three, real d3d9 loaded by the layer; Windows 98 program -> SYSTEM's;
+  kextest 864/0. ThinkPad T41: the same, HAL caps VS/PS 2.0 through the layer, 1.1/1.4 for the 9x program; Mypal 78's
+  Direct3D 9 compositor passes its capability check and stops at its first ps_2_0 shader (GfxEx stage 2 translates
+  those).
+
 ## Build 209 - .NET 2.0 inside a Windows 98 program; DirectX 9.0c on the T41
 
 - kexver.c profile 15 (WINXPSP3): KEXSETUP's module rules give the .NET Framework's DLLs (*\MICROSOFT.NET\FRAMEWORK\*,

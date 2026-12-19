@@ -40,6 +40,10 @@ State at build 131–132. For the per-build details, see `new_stubs/ARCHITECTURE
   KXSBX.VXD. That is enforcement, NOT an isolation boundary: Windows 98 maps KERNEL32's objects and the 0-4 MB area
   into every process, lets 32-bit code run 16-bit code and reach I/O ports, and has no NX bit, so an exploit written
   for Windows 9x can still leave the sandbox (measured with probes/sbxprobe.c; details in ARCHITECTURE.md, M5).
+- **Direct3D 9 shader model 2.0 on DirectX 8-class cards.** A Radeon 9000's Windows 98 driver offers vertex/pixel shader 1.1/1.4;
+  programs that require 2.0 (Mypal 78's Direct3D 9 compositor) fall back to the CPU. A Direct3D 9 layer DLL (the separate
+  GfxEx project, in development) can be plugged in with `HKLM\Software\KernelEx\KexNG` `D3D9Layer` = its full path
+  (build NEXT); Windows 98 programs are not affected.
 - **DirectX 10+ / Direct3D 11 hardware rendering.** The stub DLLs report "no device", so programs fall back to
   software.
 - **OpenGL 2.0 and later on old cards.** Windows 98's OpenGL drivers stop at GL 1.x (a Radeon 9000: GL 1.3, no shaders

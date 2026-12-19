@@ -245,28 +245,44 @@ static LPCSTR gdiplus_pick(LPCSTR name, char *out)
  * SYSTEM\OPENGL32.DLL itself by full path, which is not redirected. Not redirected either: a program that ships its own
  * opengl32.dll next to its EXE (it loads that one, as on NT), static imports (the 98 loader resolves them), Windows 98
  * programs (gate), and every load while the value is absent or names a missing file. */
-static LPCSTR opengl_pick(LPCSTR name, char *out)
+/* build NEXT: the same opt-in for Direct3D 9 - "D3D9Layer" = the full path of a d3d9.dll layer (GfxEx's Direct3D 9
+ * layer: Mypal 78's Direct3D 9 compositor needs vertex/pixel shader 2.0, a Radeon 9000's DirectX 9 driver has 1.1/1.4).
+ * The layer loads SYSTEM\D3D9.DLL itself by full path. Same rules as OpenGLLayer. */
+static LPCSTR layer_pick(LPCSTR name, char *out, const char *dll, const char *base, const char *value, const char *note, void *ra)
 {
     char sys[MAX_PATH], own[MAX_PATH]; const char *b = name, *p; int n; HKEY k; DWORD t = 0, cb = MAX_PATH; LONG r;
     if (!name) return name;
     for (p = name; *p; p++) if (*p == '\\' || *p == '/') b = p + 1;
-    if (lstrcmpiA(b, "opengl32.dll") && lstrcmpiA(b, "opengl32")) return name;
+    if (lstrcmpiA(b, dll) && lstrcmpiA(b, base)) return name;
     n = (int)GetSystemDirectoryA(sys, MAX_PATH);
     if (n <= 0 || n >= MAX_PATH - 16) return name;
     if (b != name && (b - name - 1 != n || CompareStringA(0x409, NORM_IGNORECASE, name, n, sys, n) != CSTR_EQUAL)) return name;   /* another folder */
     if (b == name && GetModuleFileNameA(NULL, own, MAX_PATH - 16)) {      /* by name: the program's folder comes first */
         char *s = NULL; for (p = own; *p; p++) if (*p == '\\') s = (char *)p;
-        if (s) { lstrcpyA(s + 1, "opengl32.dll"); if (GetFileAttributesA(own) != INVALID_FILE_ATTRIBUTES) return name; }
+        if (s) { lstrcpyA(s + 1, dll); if (GetFileAttributesA(own) != INVALID_FILE_ATTRIBUTES) return name; }
     }
     if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\KexNG", 0, KEY_QUERY_VALUE, &k) != ERROR_SUCCESS) return name;
-    r = RegQueryValueExA(k, "OpenGLLayer", NULL, &t, (LPBYTE)out, &cb);
+    r = RegQueryValueExA(k, value, NULL, &t, (LPBYTE)out, &cb);
     RegCloseKey(k);
     if (r != ERROR_SUCCESS || t != REG_SZ || cb < 2 || !out[0]) return name;
     out[MAX_PATH - 1] = 0;
     if (GetFileAttributesA(out) == INVALID_FILE_ATTRIBUTES) return name;
-    {   static LONG once; void kex_crashnote(const char *what, DWORD a, DWORD b, DWORD c, DWORD d); void kex_crashlog_text(const char *s);
-        if (!InterlockedExchange(&once, 1)) { kex_crashnote("opengl32.dll: the OpenGL layer from KexNG\\OpenGLLayer instead of Windows 98's (-, -, -, -)", 0, 0, 0, 0); kex_crashlog_text(out); } }
+    {   /* the layer itself loads SYSTEM\<dll> by full path: that load must reach Windows 98's DLL, not the layer again */
+        MEMORY_BASIC_INFORMATION m;
+        char s1[MAX_PATH], s2[MAX_PATH];     /* the value may be an 8.3 path; Windows 98 reports the module's long name */
+        if (ra && VirtualQuery(ra, &m, sizeof(m)) && m.AllocationBase && GetModuleFileNameA((HMODULE)m.AllocationBase, own, MAX_PATH) &&
+            (!lstrcmpiA(own, out) || (GetShortPathNameA(own, s1, MAX_PATH) && GetShortPathNameA(out, s2, MAX_PATH) && !lstrcmpiA(s1, s2))))
+            return name;
+    }
+    {   static LONG once[2]; void kex_crashnote(const char *what, DWORD a, DWORD b, DWORD c, DWORD d); void kex_crashlog_text(const char *s);
+        if (!InterlockedExchange(&once[dll[0] == 'd'], 1)) { kex_crashnote(note, 0, 0, 0, 0); kex_crashlog_text(out); } }
     return out;
+}
+static LPCSTR opengl_pick(LPCSTR name, char *out, void *ra)
+{
+    LPCSTR r = layer_pick(name, out, "opengl32.dll", "opengl32", "OpenGLLayer", "opengl32.dll: the OpenGL layer from KexNG\\OpenGLLayer instead of Windows 98's (-, -, -, -)", ra);
+    if (r != name) return r;
+    return layer_pick(name, out, "d3d9.dll", "d3d9", "D3D9Layer", "d3d9.dll: the Direct3D 9 layer from KexNG\\D3D9Layer instead of Windows 98's (-, -, -, -)", ra);
 }
 
 /* M5 S6: ProcessSignaturePolicy as a location rule (mitig_ext.c) */
@@ -278,12 +294,12 @@ static HMODULE sig_after(HMODULE h, HMODULE already, DWORD flags)
     return h;
 }
 
-HMODULE KEXAPI kex_LoadLibraryExA(LPCSTR name, HANDLE file, DWORD flags)
+static HMODULE load_ex_a_from(LPCSTR name, HANDLE file, DWORD flags, void *ra)
 {
     HMODULE h, pre; char lk[MAX_PATH], gp[MAX_PATH], og[MAX_PATH];
     {   LPCSTR kex_link_path_if_dir(LPCSTR in, char *buf); name = kex_link_path_if_dir(name, lk); }   /* build 149: link_ext.c */
     name = gdiplus_pick(name, gp);                                /* build 153 */
-    if (!(flags & 0x62)) name = opengl_pick(name, og);            /* build 208 (not for data/image-resource loads) */
+    if (!(flags & 0x62)) name = opengl_pick(name, og, ra);        /* build 208 (not for data/image-resource loads) */
     kex_trace(name ? name : "LoadLibraryExA(null)", flags, 0, 0, 0);
     if (kex_mitig_sig_load(name, flags, &pre)) return NULL;
     if ((h = kex_climg_load(name, flags))) return h;          /* .NET assembly, DONT_RESOLVE_DLL_REFERENCES: no entry point */
@@ -297,12 +313,16 @@ HMODULE KEXAPI kex_LoadLibraryExA(LPCSTR name, HANDLE file, DWORD flags)
     kex_trace(h ? "  -> loaded" : "  -> failed", (DWORD)(ULONG_PTR)h, GetLastError(), 0, 0);
     return after_load(sig_after(h, pre, flags), flags, name);
 }
+HMODULE KEXAPI kex_LoadLibraryExA(LPCSTR name, HANDLE file, DWORD flags)
+{
+    return load_ex_a_from(name, file, flags, __builtin_return_address(0));
+}
 
 HMODULE KEXAPI kex_LoadLibraryA(LPCSTR name)
 {
     HMODULE h, pre; char gp[MAX_PATH], og[MAX_PATH];
     name = gdiplus_pick(name, gp);                                /* build 153 */
-    name = opengl_pick(name, og);                                 /* build 208 */
+    name = opengl_pick(name, og, __builtin_return_address(0));    /* build 208 */
     kex_trace(name ? name : "LoadLibraryA(null)", 0, 0, 0, 0);
     if (kex_mitig_sig_load(name, 0, &pre)) return NULL;
     note_runtime_load(name, 0);
@@ -316,15 +336,19 @@ HMODULE KEXAPI kex_LoadLibraryA(LPCSTR name)
     return after_load(sig_after(h, pre, 0), 0, name);
 }
 
-HMODULE KEXAPI kex_LoadLibraryExW(LPCWSTR name, HANDLE file, DWORD flags)
+static HMODULE load_ex_w_from(LPCWSTR name, HANDLE file, DWORD flags, void *ra)
 {
     char a[MAX_PATH * 2];
     if (!name) { SetLastError(ERROR_INVALID_PARAMETER); return NULL; }
     if (!w_to_a(name, a, sizeof(a))) { SetLastError(ERROR_FILENAME_EXCED_RANGE); return NULL; }
-    return kex_LoadLibraryExA(a, file, flags);
+    return load_ex_a_from(a, file, flags, ra);
+}
+HMODULE KEXAPI kex_LoadLibraryExW(LPCWSTR name, HANDLE file, DWORD flags)
+{
+    return load_ex_w_from(name, file, flags, __builtin_return_address(0));
 }
 
 HMODULE KEXAPI kex_LoadLibraryW(LPCWSTR name)
 {
-    return kex_LoadLibraryExW(name, NULL, 0);
+    return load_ex_w_from(name, NULL, 0, __builtin_return_address(0));
 }
