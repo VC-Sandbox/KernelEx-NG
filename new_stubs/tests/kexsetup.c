@@ -557,7 +557,18 @@ static const char *g_gecko_exes[] = { "*\\MYPAL.EXE", "*\\PALEMOON.EXE", "*\\BAS
                                        * delay-load of it raised c06d007e - Publisher crashed at start and at exit. KernelEx takes
                                        * the first matching wildcard in sorted order: *\OFFICE12\USP10.DLL comes before
                                        * *\USP10.DLL, so only Office's copy gets the extensions. */
-                                      "*\\OFFICE12\\USP10.DLL" };
+                                      "*\\OFFICE12\\USP10.DLL",
+                                      /* build 208: Office 2010. MSO.DLL's DllMain asks GetVersionExW for VER_PLATFORM_WIN32_NT and
+                                       * at least 5.1 (MSO 14.0.4760: 0x390054aa, compared with 0x50001) and returns FALSE
+                                       * otherwise; every Office 2010 program then stopped with "The operating system is not
+                                       * presently configured to run this application" (error 197). Measured with hardware
+                                       * breakpoints in the test VM: the init call returned 0, MSO's DllMain returned 0 through
+                                       * that check; with the module rule Word 2010 starts. The program EXEs get XP SP3 as in
+                                       * Office 2007 (their first-run setup runs Windows Installer in-process). */
+                                      "*\\OFFICE14\\MSO.DLL",
+                                      "*\\OFFICE14\\WINWORD.EXE", "*\\OFFICE14\\EXCEL.EXE", "*\\OFFICE14\\POWERPNT.EXE",
+                                      "*\\OFFICE14\\MSACCESS.EXE", "*\\OFFICE14\\MSPUB.EXE", "*\\OFFICE14\\ONENOTE.EXE",
+                                      "*\\OFFICE14\\OUTLOOK.EXE", "*\\OFFICE14\\INFOPATH.EXE", "*\\OFFICE14\\GROOVE.EXE" };
 /* build 144: rules this setup wrote in earlier builds and removes now (only when still the value it wrote):
  *   *\SETUPENGINE.DLL = WINXPSP3 (build 124) pinned every version of the setup engine to XP SP3, also .NET 4.8's, whose
  *   Setup.exe then said "not supported on this OS". The setups that load it have rules of their own (DOTNETFX40*.EXE,
@@ -593,6 +604,7 @@ static const char *default_profile(const char *exe)
     if (is_jdk_tool(exe)) return "WIN98VER";   /* build 168: Java 9+ tools (kexver.c shows them Windows 8.1, as java.exe) */
     if (!strcmp(exe, "*\\OFFICE SETUP CONTROLLER\\SETUP.EXE") ||
         (!strncmp(exe, "*\\OFFICE12\\", 11) && strstr(exe, ".EXE"))) return "WINXPSP3";   /* build 189 */
+    if (!strncmp(exe, "*\\OFFICE14\\", 11)) return "WINXPSP3";   /* build 208: Office 2010 programs and MSO.DLL */
     return "WINXP";
 }
 /* build 144: .NET Framework 4.8's WPF draws with Direct3D 9 when it can and then compiles shaders with D3DCompiler_47.dll
