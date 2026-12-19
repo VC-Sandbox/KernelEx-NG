@@ -548,11 +548,13 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
   December 2006 setup (DXSETUP, subsystem 4.0) installs Managed DirectX through fusion/mscorwks 2.0, which then read
   fs:[0xE10 + slot*4] (NT TEB TlsSlots; `64 a1 b4 0e 00 00` = mov eax, fs:[0xEB4]) -> general protection fault in
   DXSETUP on the real Windows 98 SE PC (core runtime installed, the Managed DirectX step and everything after it not).
-  Now these modules get the real Windows 98 inside a Windows 98 process (CLR 2.0 supports 98). STATUS: built
-  (kexver.dll 80515 bytes); the VM before/after test (DXSETUP /silent on run2 with b208, then with the fix) has not
-  completed yet - the first run lost its agent after the install restart and froze on monitor-off (nomonoff.sh was
-  not applied), the second could not create C:\DX9 (the VM agent has no md command), the third was stopped for a host
-  restart while DXSETUP ran. Not on the T41 yet.
+  Now, inside a Windows 98 process, the runtimes that support Windows 9x get the real Windows 98: Framework\v1.*,
+  v2.0.*, v3.* modules and a 2.0 SYSTEM\mscoree.dll. The .NET 4 loader shim (an mscoree.dll exporting
+  CLRCreateInstance), Framework\v4.0.30319 (mscoreei.dll) and the .NET 4 assembly cache keep Windows XP: a first
+  version gave every .NET module Windows 98, and in the VM (.NET 4.8 installed, its shim hosts CLR 2.0 too) DXSETUP
+  then ended at once at its CLR version query (exit code 0xBAD1BAD1). VM run2 SNAP, DXSETUP /silent: b208 = GPF in
+  DXSETUP after "CLR version number = 2.0.50727" (same as the real PC); this build = "Installation succeeded need
+  restart", all nine Managed DirectX packages; kextest 864/0.
 - probes/d3d9caps.c: d3d9.dll load, adapter caps, device + render-target creation. On the T41 after the DirectX 9.0c
   core install + restart: VS 1.1, PS 1.4, 2048x2048 textures, 6 simultaneous textures, HAL device with hardware and
   software vertex processing, A8R8G8B8 render-target textures - same as a 9x program and as a modern one.

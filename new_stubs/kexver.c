@@ -323,12 +323,21 @@ static VOID WINAPI RtlGetNtVersionNumbers_16(PDWORD maj, PDWORD min, PDWORD buil
  * (as profile 16 answers), so it runs as designed there. Every other WINXPSP3 caller is unchanged. */
 static int clr_module(void *ra)
 {
+    /* Only the runtimes that support Windows 9x get the truth: CLR 1.x/2.0 (Framework\v1.*, v2.0.*, and the v3.x
+     * folders that run on CLR 2.0) and the 2.0 loader SYSTEM\mscoree.dll. The .NET 4 loader shim (an mscoree.dll that
+     * exports CLRCreateInstance), its mscoreei.dll in Framework\v4.0.30319 and the .NET 4 assembly cache keep Windows
+     * XP: they do not run on Windows 9x and stop the process when told so - measured in the VM (.NET 4.8 installed):
+     * with every .NET module on Windows 98, DXSETUP ended right at its CLR version query (exit code 0xBAD1BAD1). */
     MEMORY_BASIC_INFORMATION m; char f[MAX_PATH], *p; int n;
     if (!VirtualQuery(ra, &m, sizeof(m)) || !m.AllocationBase) return 0;
     if (!(n = (int)GetModuleFileNameA((HMODULE)m.AllocationBase, f, MAX_PATH))) return 0;
     for (p = f; *p; p++) if (*p >= 'a' && *p <= 'z') *p -= 32;
-    for (p = f; p + 15 <= f + n; p++) if (!memcmp(p, "\\MICROSOFT.NET\\", 15)) return 1;
-    return n >= 12 && !lstrcmpA(f + n - 12, "\\MSCOREE.DLL");
+    for (p = f; p + 27 <= f + n; p++)
+        if (!memcmp(p, "\\MICROSOFT.NET\\FRAMEWORK\\V", 26))
+            return p[26] == '1' || p[26] == '2' || p[26] == '3';
+    if (n >= 12 && !lstrcmpA(f + n - 12, "\\MSCOREE.DLL"))
+        return GetProcAddress((HMODULE)m.AllocationBase, "CLRCreateInstance") == NULL;
+    return 0;
 }
 /* 15 = Windows XP SP3, -1 = the real Windows 98 */
 static int pick15(void *ra) { return !process_modern() && clr_module(ra) ? -1 : 15; }
