@@ -301,6 +301,21 @@ static volatile LONG g_ndr_lock;
 static NSTUB g_stubs[32];
 static int g_nstubs;
 
+/* NdrTrace only: the client stub's allocator (MIDL_STUB_DESC.pfnAllocate, +4) is called through ndr_ualloc, which
+ * counts the allocations of the current call per thread - an [out] pointer filled without one points into the RPC
+ * receive buffer, which the engine frees when the call returns. */
+typedef void *(WINAPI *T_UALLOC)(SIZE_T);
+typedef struct { T_UALLOC orig; DWORD count; void *last; } NDR_UA;
+static DWORD g_ndr_tls = TLS_OUT_OF_INDEXES; static T_UALLOC g_ndr_ua_any;
+static void *WINAPI ndr_ualloc(SIZE_T n)
+{
+    NDR_UA *u = g_ndr_tls != TLS_OUT_OF_INDEXES ? (NDR_UA *)TlsGetValue(g_ndr_tls) : NULL; void *r;
+    if (!u || !u->orig) return g_ndr_ua_any ? g_ndr_ua_any(n) : NULL;   /* a call on another thread of this stub */
+    r = u->orig(n); u->count++; u->last = r;
+    return r;
+}
+static int ndr_trace_on(void);
+
 static const NSTUB *ndr_stub(const void *stub, unsigned corr)   /* under g_ndr_lock */
 {
     int i; NSTUB *s; const u8 *types;
@@ -317,6 +332,7 @@ static const NSTUB *ndr_stub(const void *stub, unsigned corr)   /* under g_ndr_l
     *(DWORD *)(s->desc + 0x28) = NDR_OLD_VERSION;
     *(u8 **)(s->desc + 0x20) = s->types;
     *(DWORD *)(s->desc + 0x24) = 0;   /* fCheckBounds: see the header (98's string bound check counts MaxCount) */
+
     memset(s->desc + 0x3c, 0, STUBDESC_SIZE - 0x3c);
     return s;
 }
@@ -354,7 +370,7 @@ static void ndr_hex(char *o, DWORD v) { int i; for (i = 7; i >= 0; i--, v >>= 4)
 static void ndr_trace(const char *what, const void *stub, const u8 *fmt, DWORD ret, const DWORD *args, int nargs)
 {
     /* 300 lines per stub (8 stubs), so a busy interface (Office setup's OSE polling) does not hide the others */
-    static const void *stubs[8]; static LONG lines[9]; char b[400]; int i, k; DWORD le = GetLastError();
+    static const void *stubs[8]; static LONG lines[9]; char b[1200]; int i, k; DWORD le = GetLastError();
     if (!ndr_trace_on()) { SetLastError(le); return; }
     for (k = 0; k < 8 && stubs[k] != stub; k++)
         if (!stubs[k] && InterlockedCompareExchange((LONG *)&stubs[k], (LONG)stub, 0) == 0) break;
@@ -368,7 +384,14 @@ static void ndr_trace(const char *what, const void *stub, const u8 *fmt, DWORD r
         for (i = 0; i < nargs; i++) {
             DWORD a; if (IsBadReadPtr(args + i, 4)) break;
             a = args[i]; ndr_hex(b + lstrlenA(b), a);
-            if (a > 0x10000 && !IsBadReadPtr((void *)a, 4)) { b[lstrlenA(b) - 1] = 0; lstrcatA(b, "->"); ndr_hex(b + lstrlenA(b), *(DWORD *)a); }
+            if (a > 0x10000 && !IsBadReadPtr((void *)a, 4)) {
+                DWORD v = *(DWORD *)a;
+                b[lstrlenA(b) - 1] = 0; lstrcatA(b, "->"); ndr_hex(b + lstrlenA(b), v);
+                if (v > 0x10000 && !IsBadReadPtr((void *)v, 16)) {   /* an out pointer to a buffer: its first 16 bytes */
+                    int j; b[lstrlenA(b) - 1] = 0; lstrcatA(b, "=>");
+                    for (j = 0; j < 4; j++) { ndr_hex(b + lstrlenA(b), ((DWORD *)v)[j]); b[lstrlenA(b) - 1] = j < 3 ? '.' : ' '; }
+                }
+            }
         }
     }
     kex_crashlog_text(b);
@@ -401,8 +424,28 @@ void *__cdecl kex_c_NdrClientCall2(void *stub, void *fmt, void *args)
     }
     InterlockedExchange(&g_ndr_lock, 0);
     if (!nfmt) { ndr_note("client stub", stub); return prev(stub, fmt, args); }
+    if (ndr_trace_on() && *(void **)((char *)stub + 4)) {   /* client stubs only (a server's allocations stay as they are) */
+        kex_spin_acquire(&g_ndr_lock);
+        if (g_ndr_tls == TLS_OUT_OF_INDEXES) g_ndr_tls = TlsAlloc();
+        if (g_ndr_tls != TLS_OUT_OF_INDEXES) {
+            if (!g_ndr_ua_any) g_ndr_ua_any = *(T_UALLOC *)((char *)stub + 4);
+            *(void **)(s->desc + 4) = (void *)ndr_ualloc;
+        }
+        InterlockedExchange(&g_ndr_lock, 0);
+    }
+    if (ndr_trace_on() && g_ndr_tls != TLS_OUT_OF_INDEXES && *(void **)(s->desc + 4) == (void *)ndr_ualloc) {
+        NDR_UA u; void *r; DWORD a[2];
+        u.orig = *(T_UALLOC *)((char *)stub + 4); u.count = 0; u.last = NULL;
+        TlsSetValue(g_ndr_tls, &u);
+        r = prev(s->desc, nfmt, args);
+        TlsSetValue(g_ndr_tls, NULL);
+        ndr_trace("client", stub, (const u8 *)fmt, (DWORD)r, (const DWORD *)args, 8);   /* the procedure's own arguments */
+        a[0] = u.count; a[1] = (DWORD)u.last;
+        ndr_trace("client allocations (count, last)", stub, (const u8 *)fmt, (DWORD)r, a, 2);
+        return r;
+    }
     {   void *r = prev(s->desc, nfmt, args);
-        ndr_trace("client", stub, (const u8 *)fmt, (DWORD)r, (const DWORD *)&args, 8);
+        ndr_trace("client", stub, (const u8 *)fmt, (DWORD)r, (const DWORD *)args, 8);   /* the procedure's own arguments */
         return r; }
 }
 
@@ -475,8 +518,10 @@ void KEXAPI kex_NdrServerCall2(void *msg)
     *pif = orig;
     {   /* the reply: RPC_MESSAGE.Buffer (+8), BufferLength (+0xc); a procedure's return value is its last dword */
         const u8 *rb = *(const u8 **)((char *)msg + 8); DWORD rl = *(DWORD *)((char *)msg + 0xc), rv[2];
+        DWORD dump[18]; unsigned j, nd = rb && !IsBadReadPtr(rb, rl) ? (rl > 64 ? 16 : rl / 4) : 0;
         rv[0] = *(DWORD *)((char *)msg + 0x10); rv[1] = rb && rl >= 4 && !IsBadReadPtr(rb, rl) ? *(const DWORD *)(rb + rl - 4) : 0xdeadbeef;
-        ndr_trace("server (procnum, last reply dword)", orig, NULL, rl, rv, 2); }
+        dump[0] = rv[0]; dump[1] = rv[1]; for (j = 0; j < nd; j++) dump[2 + j] = ((const DWORD *)rb)[j];
+        ndr_trace("server (procnum, last reply dword, reply dwords)", orig, NULL, rl, dump, 2 + nd); }
 }
 
 

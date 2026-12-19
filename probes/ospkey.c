@@ -2,7 +2,8 @@
  * Office Software Protection Platform (OSPPSVC), the way Office setup's CAInstallLicenses does, and report the result.
  * OSPKEY.EXE <setup.xml> [out]: the key is read from the PIDKEY element of setup.xml at run time; it is never printed
  * or stored (only its last group). Output: C:\OSPKEY.TXT
- * OSPKEY.EXE lic <out> <license file>...: SLInstallLicense of each file (XrML .xrm-ms), result per file. */
+ * OSPKEY.EXE lic <out> <license file>...: SLInstallLicense of each file (XrML .xrm-ms), result per file.
+ * OSPKEY.EXE start <out>: StartService("osppsvc") the way Office setup's ServiceControl does. */
 #include <windows.h>
 #include <stdio.h>
 typedef HRESULT (WINAPI *T_OPEN)(void **);
@@ -14,6 +15,13 @@ int main(int argc, char **argv)
 {
     char buf[200000], key[64] = "", *p; DWORD n = 0; HANDLE f; HMODULE m; T_OPEN op; T_CLOSE cl; T_POP pop;
     void *h = NULL; HRESULT hr; WCHAR wk[64]; GUID id; int i;
+    if (argc > 2 && !lstrcmpiA(argv[1], "start")) {
+        SC_HANDLE sc = OpenSCManagerA(NULL, NULL, SC_MANAGER_CONNECT), sv = sc ? OpenServiceA(sc, "osppsvc", SERVICE_START) : NULL;
+        BOOL ok = sv && StartServiceA(sv, 0, NULL); DWORD e = GetLastError();
+        o = fopen(argv[2], "w"); if (!o) return 1;
+        fprintf(o, "scm %p service %p StartService %d error %lu\n", (void *)sc, (void *)sv, ok, ok ? 0 : e); fclose(o);
+        return ok ? 0 : 3;
+    }
     if (argc > 3 && !lstrcmpiA(argv[1], "lic")) {
         int a; o = fopen(argv[2], "w"); if (!o) return 1;
         m = LoadLibraryA("C:\\Program Files\\Common Files\\Microsoft Shared\\OfficeSoftwareProtectionPlatform\\OSPPC.DLL");
