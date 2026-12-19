@@ -164,7 +164,23 @@ static int built_for_9x(void *ra)
     if (IsBadReadPtr(b, 0x40) || ((IMAGE_DOS_HEADER *)b)->e_magic != IMAGE_DOS_SIGNATURE) return 0;
     nt = (IMAGE_NT_HEADERS *)(b + ((IMAGE_DOS_HEADER *)b)->e_lfanew);
     if (IsBadReadPtr(nt, sizeof(*nt)) || nt->Signature != IMAGE_NT_SIGNATURE) return 0;
-    return nt->OptionalHeader.MajorSubsystemVersion < 5;
+    if (nt->OptionalHeader.MajorSubsystemVersion >= 5) return 0;
+    /* build 207: KernelEx-NG's own API-set DLLs are built for 4.0 too, but they look functions up for the NT-built module
+     * that imported them. Basilisk's ucrtbase.dll (10.0.26100) imports VerifyVersionInfoW from
+     * api-ms-win-core-kernel32-legacy-l1-1-1; the thunk's GetProcAddress got "not found" from the rule below and the
+     * program ended at start (ThinkPad T41, Windows 98 SE). They export KexApiSetInfo (as KexApiSetInfo@0). */
+    {   DWORD rva = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT].VirtualAddress, i, *nm;
+        IMAGE_EXPORT_DIRECTORY *e;
+        if (rva && nt->OptionalHeader.NumberOfRvaAndSizes > IMAGE_DIRECTORY_ENTRY_EXPORT) {
+            e = (IMAGE_EXPORT_DIRECTORY *)(b + rva); nm = (DWORD *)(b + e->AddressOfNames);
+            for (i = 0; i < e->NumberOfNames && i < 4096; i++) {   /* exported as "KexApiSetInfo@0" (stdcall, .def) */
+                const char *x = (const char *)(b + nm[i]), *k = "KexApiSetInfo";
+                while (*k && *x == *k) { x++; k++; }
+                if (!*k && (!*x || *x == '@')) return 0;
+            }
+        }
+    }
+    return 1;
 }
 FARPROC WINAPI kex_ntdll9x_gpa(HMODULE h, LPCSTR name, void *ra)
 {

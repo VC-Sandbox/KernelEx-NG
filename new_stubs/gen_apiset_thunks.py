@@ -60,7 +60,15 @@ void *__cdecl kt_resolve(int i)
         lstrcpyA(msg, APISET_NAME ": ");
         lstrcatA(msg, kt_dlls[i]); lstrcatA(msg, "!"); lstrcatA(msg, kt_names[i]);
         lstrcatA(msg, " is not available on this system (KernelEx-NG)");
-        FatalAppExitA(0, msg);
+        /* build 207: not FatalAppExitA - on Windows 98 it shows a 16-bit system error box and ends the program without
+         * cleanup; reached while a program loads its DLLs (here: from a DLL's start-up code) it left USER.EXE broken and
+         * every program then faulted in USER.EXE (blue screens until a restart; ThinkPad T41). A normal message box
+         * (USER32 loaded only now: shells must not import it) and ExitProcess instead. */
+        {   typedef int (WINAPI *T_MB)(HWND, LPCSTR, LPCSTR, UINT);
+            HMODULE u = LoadLibraryA("USER32.DLL"); T_MB mb = u ? (T_MB)(void *)GetProcAddress(u, "MessageBoxA") : NULL;
+            if (mb) mb(NULL, msg, "Program Error", MB_OK | MB_ICONSTOP | MB_SETFOREGROUND | MB_TASKMODAL);
+            ExitProcess(0xC0000139 /* STATUS_ENTRYPOINT_NOT_FOUND */);
+        }
     }
     InterlockedExchange((LONG *)&kt_ptr[i], (LONG)(ULONG_PTR)p);
     SetLastError(le);
