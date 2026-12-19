@@ -574,3 +574,50 @@ int kex_job_die_on_unhandled(void)
     JW e;
     return kex_tok_on() && jw_self(&e) && (e.flags & JOB_LIMIT_DIE_ON_UNHANDLED);
 }
+
+/* UserHandleGrantAccess (XP): the job's owner lets the job's members use one USER handle (a window) despite
+ * JOB_OBJECT_UILIMIT_HANDLES. Office 2010's MSO.DLL imports it statically (no Office 2010 program could start without
+ * it). Grants live in a shared table (job object, handle), which the members' HANDLES check reads
+ * (uilimit_ext.c kex_ui_hwnd_ok). Without SandboxEnforce no UI limit is enforced, so a grant changes nothing there. */
+typedef struct { DWORD job, h; } JGRANT;
+#define NJG 256
+typedef struct { DWORD magic; JGRANT g[NJG]; } JGT;
+static JGT *g_jg;
+static BOOL jg_open(BOOL create)
+{
+    HANDLE m;
+    if (g_jg) return TRUE;
+    if (!g_jw_mtx) g_jw_mtx = CreateMutexA(NULL, FALSE, "KXJOB_LOCK");
+    m = create ? CreateFileMappingA(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, sizeof(JGT), "KXJOB_GRANTS")
+               : OpenFileMappingA(FILE_MAP_ALL_ACCESS, FALSE, "KXJOB_GRANTS");
+    if (!m || !g_jw_mtx) return FALSE;
+    g_jg = (JGT *)MapViewOfFile(m, FILE_MAP_ALL_ACCESS, 0, 0, 0);   /* kept for the process' life */
+    return g_jg != NULL;
+}
+BOOL KEXAPI kex_UserHandleGrantAccess(HANDLE user, HANDLE job, BOOL grant)
+{
+    JOB *j; DWORD obj = 0; int i, free_ = -1, found = -1;
+    jlock(); if ((j = job_of(job)) != NULL) obj = (DWORD)(ULONG_PTR)j->obj; junlock();
+    if (!obj || !user) { SetLastError(ERROR_INVALID_HANDLE); return FALSE; }
+    if (!jg_open(TRUE)) { SetLastError(ERROR_NOT_ENOUGH_MEMORY); return FALSE; }
+    WaitForSingleObject(g_jw_mtx, 5000);
+    for (i = 0; i < NJG; i++) {
+        if (g_jg->g[i].job == obj && g_jg->g[i].h == (DWORD)(ULONG_PTR)user) found = i;
+        else if (!g_jg->g[i].job && free_ < 0) free_ = i;
+    }
+    if (grant && found < 0 && free_ >= 0) { g_jg->g[free_].job = obj; g_jg->g[free_].h = (DWORD)(ULONG_PTR)user; }
+    if (!grant && found >= 0) g_jg->g[found].job = 0, g_jg->g[found].h = 0;
+    ReleaseMutex(g_jw_mtx);
+    if (grant && found < 0 && free_ < 0) { SetLastError(K_ERROR_NOT_ENOUGH_QUOTA); return FALSE; }
+    return TRUE;
+}
+/* uilimit_ext.c: has this process's job been granted handle h? */
+int kex_job_handle_granted(HANDLE h)
+{
+    JW e; int i, r = 0;
+    if (!jg_open(FALSE) || !jw_self(&e)) return 0;
+    WaitForSingleObject(g_jw_mtx, 5000);
+    for (i = 0; i < NJG && !r; i++) if (g_jg->g[i].job == e.job && g_jg->g[i].h == (DWORD)(ULONG_PTR)h) r = 1;
+    ReleaseMutex(g_jw_mtx);
+    return r;
+}

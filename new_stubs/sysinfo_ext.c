@@ -796,6 +796,17 @@ BOOL KEXAPI kex_GetProcessHandleCount(HANDLE h, PDWORD n)
     *n = (DWORD)c;
     return TRUE;
 }
+/* GetThreadIOPendingFlag (XP): Office 2010's MSO.DLL imports it statically (Word and every Office 2010 program failed
+ * to start: "The MSO.DLL file is linked to missing export KERNEL32.DLL:GetThreadIOPendingFlag", shown by Office as
+ * error 197). NT uses it to tell whether a thread may exit without cancelling its I/O. Windows 98 keeps no per-thread
+ * I/O list and never cancels I/O when a thread ends, so no thread has I/O that would be lost: FALSE. */
+BOOL KEXAPI kex_GetThreadIOPendingFlag(HANDLE thread, PBOOL pending)
+{
+    if (!pending || IsBadWritePtr(pending, sizeof *pending)) { SetLastError(ERROR_NOACCESS); return FALSE; }
+    if (GetThreadPriority(thread) == THREAD_PRIORITY_ERROR_RETURN) { SetLastError(ERROR_INVALID_HANDLE); return FALSE; }
+    *pending = FALSE;
+    return TRUE;
+}
 /* QueryThreadCycleTime / QueryProcessCycleTime: proctime_ext.c */
 
 VOID KEXAPI kex_QueryInterruptTimePrecise(PULONGLONG t)         { kex_QueryUnbiasedInterruptTime(t); }

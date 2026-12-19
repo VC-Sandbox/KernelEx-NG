@@ -17,7 +17,7 @@
  */
 #include "kexnt_common.h"
 
-DWORD kex_job_ui(void); int kex_job_member_pid(DWORD pid);   /* job_ext.c */
+DWORD kex_job_ui(void); int kex_job_member_pid(DWORD pid); int kex_job_handle_granted(HANDLE h);   /* job_ext.c */
 FARPROC kex_sysproc(const char *dll, const char *name);
 void kex_crashnote(const char *what, DWORD a, DWORD b, DWORD c, DWORD d);
 extern const char *const kexg_names[]; extern const int kexg_count;
@@ -242,6 +242,7 @@ int kex_ui_hwnd_ok(HWND w)
     if (!gwtp) { gwtp = (T_GWTP)(void *)kex_sysproc("USER32.DLL", "GetWindowThreadProcessId"); gdw = (T_GDW)(void *)kex_sysproc("USER32.DLL", "GetDesktopWindow"); }
     if (gdw && w == gdw()) return 1;
     if (gwtp && gwtp(w, &pid) && kex_job_member_pid(pid)) return 1;
+    if (kex_job_handle_granted((HANDLE)w)) return 1;                                   /* UserHandleGrantAccess */
     note("--- job UI limit: window of a process outside the job (window, its process)", (DWORD)(ULONG_PTR)w, pid);
     SetLastError(ERROR_INVALID_WINDOW_HANDLE);
     return 0;

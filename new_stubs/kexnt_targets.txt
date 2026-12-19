@@ -43,6 +43,7 @@ GetPackagePathByFullName KERNEL32
 GetPackagesByPackageFamily KERNEL32
 GetProcessDEPPolicy KERNEL32
 GetProcessHandleCount KERNEL32
+GetThreadIOPendingFlag KERNEL32
 GetProcessInformation KERNEL32
 GetProcessMitigationPolicy KERNEL32
 GetProductInfo KERNEL32
@@ -2352,6 +2353,7 @@ NtQuerySystemTime NTDLL
 UuidCreateSequential RPCRT4
 _strtoui64 MSVCRT
 IsProcessDPIAware USER32
+UserHandleGrantAccess USER32
 IsWinEventHookInstalled USER32
 CoGetObjectContext OLE32
 CLSIDFromProgIDEx OLE32
