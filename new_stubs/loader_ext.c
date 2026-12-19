@@ -236,7 +236,7 @@ static LPCSTR gdiplus_pick(LPCSTR name, char *out)
     return out;
 }
 
-/* build 208: an OpenGL layer (GL-Ex, a separate project) in place of Windows 98's OPENGL32 - opt-in.
+/* build 208: an OpenGL layer (GfxEx, then called GL-Ex, a separate project) in place of Windows 98's OPENGL32 - opt-in.
  * Windows 98's OpenGL drivers stop at GL 1.x; a layer DLL can offer what modern programs require on top of them
  * (Gecko's OpenGL compositor needs GL 2.0 shaders and framebuffer objects; a Radeon 9000's driver has GL 1.3 with
  * ATI_fragment_shader). When HKLM\Software\KernelEx\KexNG has "OpenGLLayer" = the full path of such a DLL (written by

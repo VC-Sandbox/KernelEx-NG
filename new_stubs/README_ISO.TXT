@@ -72,7 +72,7 @@ Build history (most recent first)
       way Windows NT does (EnumDisplayDevices, the Unicode SetupAPI device functions, the driver's class key and its
       DriverVersion from the driver's INF). The graphics card, its driver version and date now show in
       about:support. This alone does not switch on GPU acceleration: Windows 98's OpenGL drivers are too old for it.
-    - For a future OpenGL layer (the separate GL-Ex project): HKLM\Software\KernelEx\KexNG "OpenGLLayer" = the
+    - For a future OpenGL layer (the separate GfxEx project, then called GL-Ex): HKLM\Software\KernelEx\KexNG "OpenGLLayer" = the
       layer's full path makes modern programs load it instead of Windows 98's opengl32.dll. Nothing changes while
       that value is absent; Windows 98 programs always get Windows 98's opengl32.dll.
     - Mypal 78 starts, browses and plays H.264 / VP9 video. It did not start (error 31, then an internal error):

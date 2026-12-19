@@ -490,7 +490,7 @@ repeats its calls; each step proven on that PC and in the VM.
   missing DriverVersion answers the version from that INF's DriverVer line (%WINDIR%\INF or INF\OTHER). That PC:
   "4.14.01.9129", the same as ATI2DRAG.DRV's file version. Nothing is written to the registry.
 - loader_ext.c opengl_pick: Windows 98's OpenGL drivers stop at GL 1.x (Radeon 9000: GL 1.3.4067, ATI_fragment_shader, no GLSL,
-  no FBO). An OpenGL layer DLL (GL-Ex, a separate project) can be installed as HKLM\Software\KernelEx\KexNG
+  no FBO). An OpenGL layer DLL (GfxEx, formerly GL-Ex, a separate project) can be installed as HKLM\Software\KernelEx\KexNG
   "OpenGLLayer" = its full path. A modern program's LoadLibrary of opengl32.dll by name or from SYSTEM then gets that
   DLL. Not affected: Windows 98 programs, a program with its own opengl32.dll next to its EXE, static imports,
   data-file loads, and everything while the value is absent. probes/glpick.c + gllayer.c checked each case.

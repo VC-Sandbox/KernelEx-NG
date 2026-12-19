@@ -44,7 +44,7 @@ State at build 131–132. For the per-build details, see `new_stubs/ARCHITECTURE
   software.
 - **OpenGL 2.0 and later on old cards.** Windows 98's OpenGL drivers stop at GL 1.x (a Radeon 9000: GL 1.3, no shaders
   in GLSL, no framebuffer objects), so a browser's OpenGL compositor cannot start. KernelEx-NG ships no OpenGL of its
-  own; an OpenGL layer DLL (the separate GL-Ex project) can be plugged in with `HKLM\Software\KernelEx\KexNG`
+  own; an OpenGL layer DLL (the separate GfxEx project) can be plugged in with `HKLM\Software\KernelEx\KexNG`
   `OpenGLLayer` = its full path (build 208). Modern programs that load opengl32.dll by name then get that layer;
   Windows 98 programs and programs with their own opengl32.dll are not affected.
 - **64-bit programs.**
