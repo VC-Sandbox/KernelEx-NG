@@ -236,6 +236,39 @@ static LPCSTR gdiplus_pick(LPCSTR name, char *out)
     return out;
 }
 
+/* build 208: an OpenGL layer (GL-Ex, a separate project) in place of Windows 98's OPENGL32 - opt-in.
+ * Windows 98's OpenGL drivers stop at GL 1.x; a layer DLL can offer what modern programs require on top of them
+ * (Gecko's OpenGL compositor needs GL 2.0 shaders and framebuffer objects; a Radeon 9000's driver has GL 1.3 with
+ * ATI_fragment_shader). When HKLM\Software\KernelEx\KexNG has "OpenGLLayer" = the full path of such a DLL (written by
+ * that layer's own setup; KernelEx-NG ships none), a modern program's LoadLibrary of opengl32.dll by name or from
+ * SYSTEM gets that DLL. The layer must have a module name of its own (Windows 98 keeps one module per name) and loads
+ * SYSTEM\OPENGL32.DLL itself by full path, which is not redirected. Not redirected either: a program that ships its own
+ * opengl32.dll next to its EXE (it loads that one, as on NT), static imports (the 98 loader resolves them), Windows 98
+ * programs (gate), and every load while the value is absent or names a missing file. */
+static LPCSTR opengl_pick(LPCSTR name, char *out)
+{
+    char sys[MAX_PATH], own[MAX_PATH]; const char *b = name, *p; int n; HKEY k; DWORD t = 0, cb = MAX_PATH; LONG r;
+    if (!name) return name;
+    for (p = name; *p; p++) if (*p == '\\' || *p == '/') b = p + 1;
+    if (lstrcmpiA(b, "opengl32.dll") && lstrcmpiA(b, "opengl32")) return name;
+    n = (int)GetSystemDirectoryA(sys, MAX_PATH);
+    if (n <= 0 || n >= MAX_PATH - 16) return name;
+    if (b != name && (b - name - 1 != n || CompareStringA(0x409, NORM_IGNORECASE, name, n, sys, n) != CSTR_EQUAL)) return name;   /* another folder */
+    if (b == name && GetModuleFileNameA(NULL, own, MAX_PATH - 16)) {      /* by name: the program's folder comes first */
+        char *s = NULL; for (p = own; *p; p++) if (*p == '\\') s = (char *)p;
+        if (s) { lstrcpyA(s + 1, "opengl32.dll"); if (GetFileAttributesA(own) != INVALID_FILE_ATTRIBUTES) return name; }
+    }
+    if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\KexNG", 0, KEY_QUERY_VALUE, &k) != ERROR_SUCCESS) return name;
+    r = RegQueryValueExA(k, "OpenGLLayer", NULL, &t, (LPBYTE)out, &cb);
+    RegCloseKey(k);
+    if (r != ERROR_SUCCESS || t != REG_SZ || cb < 2 || !out[0]) return name;
+    out[MAX_PATH - 1] = 0;
+    if (GetFileAttributesA(out) == INVALID_FILE_ATTRIBUTES) return name;
+    {   static LONG once; void kex_crashnote(const char *what, DWORD a, DWORD b, DWORD c, DWORD d); void kex_crashlog_text(const char *s);
+        if (!InterlockedExchange(&once, 1)) { kex_crashnote("opengl32.dll: the OpenGL layer from KexNG\\OpenGLLayer instead of Windows 98's (-, -, -, -)", 0, 0, 0, 0); kex_crashlog_text(out); } }
+    return out;
+}
+
 /* M5 S6: ProcessSignaturePolicy as a location rule (mitig_ext.c) */
 int kex_mitig_sig_load(const char *name, DWORD flags, HMODULE *already);
 int kex_mitig_sig_after(HMODULE h, HMODULE already, DWORD flags);
@@ -247,9 +280,10 @@ static HMODULE sig_after(HMODULE h, HMODULE already, DWORD flags)
 
 HMODULE KEXAPI kex_LoadLibraryExA(LPCSTR name, HANDLE file, DWORD flags)
 {
-    HMODULE h, pre; char lk[MAX_PATH], gp[MAX_PATH];
+    HMODULE h, pre; char lk[MAX_PATH], gp[MAX_PATH], og[MAX_PATH];
     {   LPCSTR kex_link_path_if_dir(LPCSTR in, char *buf); name = kex_link_path_if_dir(name, lk); }   /* build 149: link_ext.c */
     name = gdiplus_pick(name, gp);                                /* build 153 */
+    if (!(flags & 0x62)) name = opengl_pick(name, og);            /* build 208 (not for data/image-resource loads) */
     kex_trace(name ? name : "LoadLibraryExA(null)", flags, 0, 0, 0);
     if (kex_mitig_sig_load(name, flags, &pre)) return NULL;
     if ((h = kex_climg_load(name, flags))) return h;          /* .NET assembly, DONT_RESOLVE_DLL_REFERENCES: no entry point */
@@ -266,8 +300,9 @@ HMODULE KEXAPI kex_LoadLibraryExA(LPCSTR name, HANDLE file, DWORD flags)
 
 HMODULE KEXAPI kex_LoadLibraryA(LPCSTR name)
 {
-    HMODULE h, pre; char gp[MAX_PATH];
+    HMODULE h, pre; char gp[MAX_PATH], og[MAX_PATH];
     name = gdiplus_pick(name, gp);                                /* build 153 */
+    name = opengl_pick(name, og);                                 /* build 208 */
     kex_trace(name ? name : "LoadLibraryA(null)", 0, 0, 0, 0);
     if (kex_mitig_sig_load(name, 0, &pre)) return NULL;
     note_runtime_load(name, 0);
