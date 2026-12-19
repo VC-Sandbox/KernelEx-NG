@@ -467,6 +467,29 @@ fmap.cs, d3dnet.cs + d3dp.c (Direct3D 9 from .NET vs a Windows 98 program).
 Results: WPFSTEP 13/14, WPF 4/5 (window with animation/binding, XAML, layout, fonts), XPS 3/4, CORE20 25/25, WCF 6/6.
 Open: WindowsCodecs (WIC) for RenderTargetBitmap/encoders; LocalPrintServer "parameter is incorrect"; WF.
 
+## Build NEXT - Basilisk on real hardware: api-set thunks, DNSAPI.DnsFree
+
+Found on a real Windows 98 SE PC; each cause proven in the VM.
+- gen_apiset_thunks.py: a lazy thunk that could not resolve its function called FatalAppExitA. Reached during DLL
+  start-up (ucrtbase.dll's imports) on Windows 98 that left USER.EXE broken: Explorer faulted in USER.EXE
+  (0006:27d8, ESP 0), then every program GP-faulted in USER.EXE 0001:0200, blue screens 0D/0E in a loop. Now a USER32
+  MessageBoxA (loaded at that point; shells must not import USER32) and ExitProcess(STATUS_ENTRYPOINT_NOT_FOUND).
+- ntfacade_ext.c built_for_9x: the build-182 rule that hides VerifyVersionInfoA/W from GetProcAddress callers built for
+  9x also hit KernelEx-NG's own api-set DLLs (subsystem 4.0), so their thunks never got the function the NT-built
+  importer is entitled to. Basilisk's ucrtbase 10.0.26100 imports VerifyVersionInfoW from
+  api-ms-win-core-kernel32-legacy-l1-1-1 and ended at start. Modules that export KexApiSetInfo (decorated
+  "KexApiSetInfo@0") are no longer treated as 9x-built. Probe vvc.c: WINXP mode -> TRUE, Default mode -> FALSE/1150.
+- sysdll_ext.c kex_DnsFree (DNSAPI): UXP's DNS service loads Dnsapi.dll and needs DnsQuery_A and DnsFree. Windows 2000's
+  DNSAPI.DLL 5.00.2181.1 (Active Directory Client Extensions for 9x put it in SYSTEM) has no DnsFree; nsDNSService
+  failed, nsIOService::Init failed and the browser stopped at once with MOZ_CRASH(ssManager->Init() failed). KEXSETUP
+  keeps an existing DNSAPI.DLL, so the stub (stubs.txt) is not installed there. kex_DnsFree passes to the loaded DLL's
+  DnsRecordListFree (XP: the same function), else LocalFree. Proof: that DLL copied into the VM reproduced the abort;
+  KEXDBG module lists of both machines differed only in DNSAPI.DLL.
+- KernelEx 4.5.2015.9 (unofficial) under KernelEx-NG: forwarders in a program's own Microsoft api-ms-win-core-*.dll
+  resolved 178 of 503 names as missing (all kexnt ones; 48 with 4.5.2 and the same KernelEx-NG), so Basilisk's
+  ucrtbase.dll failed to load (CreateProcess error 31). KEXSETUP's heap patch is also skipped there. Only 4.5.2 is
+  supported (README); that PC was switched to 4.5.2.
+
 ## Build 206 - Google Chrome 159 (Google's own installers, updater, uninstall)
 
 Measured on VM 98d (clean 98 SE + KexNG); each item proven with a probe or KEXCRASH note before the change.

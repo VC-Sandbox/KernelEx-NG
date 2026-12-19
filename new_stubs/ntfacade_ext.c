@@ -168,7 +168,7 @@ static int built_for_9x(void *ra)
     /* build 207: KernelEx-NG's own API-set DLLs are built for 4.0 too, but they look functions up for the NT-built module
      * that imported them. Basilisk's ucrtbase.dll (10.0.26100) imports VerifyVersionInfoW from
      * api-ms-win-core-kernel32-legacy-l1-1-1; the thunk's GetProcAddress got "not found" from the rule below and the
-     * program ended at start (ThinkPad T41, Windows 98 SE). They export KexApiSetInfo (as KexApiSetInfo@0). */
+     * program ended at start (a real Windows 98 SE PC). They export KexApiSetInfo (as KexApiSetInfo@0). */
     {   DWORD rva = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT].VirtualAddress, i, *nm;
         IMAGE_EXPORT_DIRECTORY *e;
         if (rva && nt->OptionalHeader.NumberOfRvaAndSizes > IMAGE_DIRECTORY_ENTRY_EXPORT) {

@@ -62,6 +62,23 @@ Explorer crash diagnosis (EXPLDBG) - independent of KernelEx-NG
   c) The log is appended after each crash. Run EXPLDBG.BAT again after each Windows start.
 
 Build history (most recent first)
+  Build NEXT (2026-12-18): Basilisk on a real Windows 98 SE PC. Three fixes:
+    - Windows froze or showed blue screens in a loop after a modern program failed to start: when one of
+      KernelEx-NG's api-ms-win-*.dll could not find a function, it ended the program with a Windows 98 call that
+      left the window manager (USER.EXE) broken, and every program then crashed until a restart. Such a failure now
+      shows a normal "Program Error" box and only that program ends.
+    - Basilisk (and other programs whose bundled ucrtbase.dll asks for VerifyVersionInfoW through
+      api-ms-win-core-kernel32-legacy-l1-1-1) stopped at start with "kernel32.dll!VerifyVersionInfoW is not
+      available on this system": KernelEx-NG's own api-ms-win DLLs were refused that function. Fixed.
+    - Basilisk, Mypal and Pale Moon stopped at start ("MOZ_CRASH(ssManager->Init() failed)") on a PC with Windows
+      2000's DNS client (DNSAPI.DLL 5.00.2181.1, installed by the Active Directory Client Extensions for Windows 9x):
+      that DLL has no DnsFree. KernelEx-NG now adds DnsFree to it; the DLL itself is left in place.
+    Also: Basilisk and Mypal no longer crash in UCRTBASE.DLL in Windows 10/11 modes (the Universal C runtime's own
+    Windows 10 check now answers no).
+    KernelEx-NG needs KernelEx 4.5.2. The unofficial KernelEx 4.5.2015.x builds are not supported: with 4.5.2015.9
+    Basilisk could not start (error 31, "A device attached to the system is not functioning") because modern
+    programs' own api-ms-win DLLs did not get KernelEx-NG's functions. Uninstall it, install KernelEx 4.5.2, then run
+    KEXSETUP again.
   Build 206 (2026-12-15): Google Chrome 159 from Google's own installers. The online and offline installers
     finish ("Installation complete"), Chrome starts with its shortcuts in the Start menu, Quick Launch and on the
     desktop, browses, plays non-DRM video and downloads; its updater runs; Uninstall in Add/Remove Programs removes
