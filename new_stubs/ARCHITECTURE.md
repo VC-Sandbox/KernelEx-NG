@@ -540,7 +540,7 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
 - prof_ext.c: Gecko child processes ("-contentproc ... <type>") write KEXPROF_<exe>_<type>_<pid>.LOG; before, every
   Firefox/Mypal/Basilisk child overwrote KEXPROF_<exe>.LOG.
 
-## Build NEXT (in progress) - .NET 2.0 inside a Windows 98 program; DirectX 9.0c on the T41
+## Build 209 - .NET 2.0 inside a Windows 98 program; DirectX 9.0c on the T41
 
 - kexver.c profile 15 (WINXPSP3): KEXSETUP's module rules give the .NET Framework's DLLs (*\MICROSOFT.NET\FRAMEWORK\*,
   *\MICROSOFT.NET\ASSEMBLY\*, *\MSCOREE.DLL) Windows XP SP3 for .NET programs (modern processes, where kexnt repairs

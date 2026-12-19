@@ -62,7 +62,7 @@ Explorer crash diagnosis (EXPLDBG) - independent of KernelEx-NG
   c) The log is appended after each crash. Run EXPLDBG.BAT again after each Windows start.
 
 Build history (most recent first)
-  Build NEXT: the DirectX 9.0c setup (December 2006, the last one for Windows 98) crashed in its Managed DirectX
+  Build 209 (2026-12-19): the DirectX 9.0c setup (December 2006, the last one for Windows 98) crashed in its Managed DirectX
     step ("DXSETUP has performed an illegal operation"; the core DirectX was installed, the rest not). Windows 98
     programs that use the .NET Framework 2.0 inside themselves were told "Windows XP" by KernelEx-NG's .NET rules;
     they now see Windows 98 again, as .NET 2.0 expects there. .NET programs themselves are unchanged.
