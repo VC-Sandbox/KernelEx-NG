@@ -467,7 +467,7 @@ fmap.cs, d3dnet.cs + d3dp.c (Direct3D 9 from .NET vs a Windows 98 program).
 Results: WPFSTEP 13/14, WPF 4/5 (window with animation/binding, XAML, layout, fonts), XPS 3/4, CORE20 25/25, WCF 6/6.
 Open: WindowsCodecs (WIC) for RenderTargetBitmap/encoders; LocalPrintServer "parameter is incorrect"; WF.
 
-## Build NEXT - Basilisk on real hardware: api-set thunks, DNSAPI.DnsFree
+## Build 207 - Basilisk on real hardware: api-set thunks, DNSAPI.DnsFree
 
 Found on a real Windows 98 SE PC; each cause proven in the VM.
 - gen_apiset_thunks.py: a lazy thunk that could not resolve its function called FatalAppExitA. Reached during DLL

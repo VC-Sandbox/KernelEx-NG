@@ -13,7 +13,7 @@ State at build 131–132. For the per-build details, see `new_stubs/ARCHITECTURE
 | Firefox 115 ESR | installs, starts, address bar and popups work, loads HTTPS pages |
 | Firefox 160 | installs; Win10-mode sandbox stubs need more work |
 | Pale Moon 35 | installs, starts, loads pages; Places (bookmarks/history) and address bar work |
-| Basilisk, Supermium 150 | partly; Basilisk window drags no longer smear (build 165), scrolling no longer loses page content (build 166) and rotated text is drawn rotated (build 167); Basilisk starts and loads pages on a real Windows 98 SE PC, also where Windows 2000's DNSAPI.DLL is installed, and a function an api-ms-win DLL cannot find no longer breaks USER.EXE (build NEXT); Supermium needs `--no-sandbox` for now |
+| Basilisk, Supermium 150 | partly; Basilisk window drags no longer smear (build 165), scrolling no longer loses page content (build 166) and rotated text is drawn rotated (build 167); Basilisk starts and loads pages on a real Windows 98 SE PC, also where Windows 2000's DNSAPI.DLL is installed, and a function an api-ms-win DLL cannot find no longer breaks USER.EXE (build 207); Supermium needs `--no-sandbox` for now |
 | Visual C++ 2010 / 2013 / 2015–2022 redistributables | install; programs using them start |
 | K-Lite Codec Pack 20.2 + Windows Media Player | installs (Icaros thumbnail add-on cannot register - choose "Ignore"); WMP plays H.264/HEVC MP4, VP9 WebM/MKV, AV1 MKV; with the subtitle filter (VSFilter) installed since build 200 |
 | VLC 3 | plays |

@@ -63,7 +63,7 @@ The full story of how each part works, and why it was built that way, is in the 
 | Pale Moon 35 | Installs, starts, loads pages; address bar, bookmarks and history work |
 | Firefox 115 ESR | Starts, draws its UI, address bar works, loads HTTPS pages (slow under QEMU PIO disk) |
 | Firefox 160, Supermium | Partly / in progress |
-| Basilisk | Starts and loads pages, also on a real Windows 98 SE PC |
+| Basilisk | Starts and loads pages, also on a real Windows 98 SE PC (build 207) |
 | Visual C++ 2010, 2013, 2015–2022 runtimes, VLC | Install and run |
 | Geometry Dash 2.1 (build 198) | Menu, music and sound, levels play (with the Visual C++ 2008, 2010 and 2013 runtimes) |
 | K-Lite Codec Pack 20.2 + Windows Media Player 6.4 | Installs (the Icaros thumbnail add-on cannot register; skip it); WMP plays H.264, HEVC, VP9 and AV1 |

@@ -62,7 +62,7 @@ Explorer crash diagnosis (EXPLDBG) - independent of KernelEx-NG
   c) The log is appended after each crash. Run EXPLDBG.BAT again after each Windows start.
 
 Build history (most recent first)
-  Build NEXT (2026-12-18): Basilisk on a real Windows 98 SE PC. Three fixes:
+  Build 207 (2026-12-19): Basilisk on a real Windows 98 SE PC. Three fixes:
     - Windows froze or showed blue screens in a loop after a modern program failed to start: when one of
       KernelEx-NG's api-ms-win-*.dll could not find a function, it ended the program with a Windows 98 call that
       left the window manager (USER.EXE) broken, and every program then crashed until a restart. Such a failure now
