@@ -60,10 +60,11 @@ The full story of how each part works, and why it was built that way, is in the 
 | Chromium / Chrome 159 (32-bit), Discord in the browser | Starts and browses; Discord runs and voice connects (needs AVX hidden); with SoftGPU OpenGL use `--disable-gpu` or SoftGPU's Mesa 25.1 build (Mesa 23.1 can abort it); the component updater works since build 188 (no need for `--disable-component-update`); Google Chrome from Google's own online/offline installers installs, updates, starts, plays non-DRM video and uninstalls since build 206 (Widevine DRM does not work) |
 | Microsoft Office 2007 (build 195) | Installs; Word, Excel, PowerPoint, Access and Publisher start and work; Outlook creates its mail file and opens; OneNote opens and closes; Setup takes a product key; needs Internet Explorer 6 with Outlook Express; InfoPath works; Groove creates an account, logs in and exits |
 | Mypal 29 | Works |
+| Mypal 78 | Starts, browses, plays H.264 and VP9 video in software, saves its settings and closes normally (build 208) |
 | Pale Moon 35 | Installs, starts, loads pages; address bar, bookmarks and history work |
 | Firefox 115 ESR | Starts, draws its UI, address bar works, loads HTTPS pages (slow under QEMU PIO disk) |
 | Firefox 160, Supermium | Partly / in progress |
-| Basilisk | Starts and loads pages, also on a real Windows 98 SE PC (build 207) |
+| Basilisk | Starts and loads pages, also on a real Windows 98 SE PC (build 207); identifies the graphics card (build 208) |
 | Visual C++ 2010, 2013, 2015–2022 runtimes, VLC | Install and run |
 | Geometry Dash 2.1 (build 198) | Menu, music and sound, levels play (with the Visual C++ 2008, 2010 and 2013 runtimes) |
 | K-Lite Codec Pack 20.2 + Windows Media Player 6.4 | Installs (the Icaros thumbnail add-on cannot register; skip it); WMP plays H.264, HEVC, VP9 and AV1 |

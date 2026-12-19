@@ -62,7 +62,7 @@ Explorer crash diagnosis (EXPLDBG) - independent of KernelEx-NG
   c) The log is appended after each crash. Run EXPLDBG.BAT again after each Windows start.
 
 Build history (most recent first)
-  Build NEXT (2026-12-19): modern programs can identify the graphics card.
+  Build 208 (2026-12-19): modern programs can identify the graphics card; Mypal 78 starts, saves and closes.
     - Basilisk's about:support showed every GPU feature as "Blocklisted ... UNKNOWN_DEVICE_VENDOR": it could not
       read the display adapter's ID and driver version on Windows 98. KernelEx-NG now answers those questions the
       way Windows NT does (EnumDisplayDevices, the Unicode SetupAPI device functions, the driver's class key and its

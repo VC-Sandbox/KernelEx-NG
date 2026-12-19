@@ -467,7 +467,7 @@ fmap.cs, d3dnet.cs + d3dp.c (Direct3D 9 from .NET vs a Windows 98 program).
 Results: WPFSTEP 13/14, WPF 4/5 (window with animation/binding, XAML, layout, fonts), XPS 3/4, CORE20 25/25, WCF 6/6.
 Open: WindowsCodecs (WIC) for RenderTargetBitmap/encoders; LocalPrintServer "parameter is incorrect"; WF.
 
-## Build NEXT - GPU identification for modern programs; opt-in OpenGL layer
+## Build 208 - GPU identification for modern programs; opt-in OpenGL layer; Mypal 78
 
 Found on a real Windows 98 SE PC (Mobility Radeon 9000): Basilisk's about:support said "Blocklisted;
 failure code BLOCKLIST_FEATURE_FAILURE_UNKNOWN_DEVICE_VENDOR" for every GPU feature, also with
