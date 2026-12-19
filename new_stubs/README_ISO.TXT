@@ -71,6 +71,16 @@ Build history (most recent first)
     - For a future OpenGL layer (the separate GL-Ex project): HKLM\Software\KernelEx\KexNG "OpenGLLayer" = the
       layer's full path makes modern programs load it instead of Windows 98's opengl32.dll. Nothing changes while
       that value is absent; Windows 98 programs always get Windows 98's opengl32.dll.
+    - Mypal 78 starts, browses and plays H.264 / VP9 video. It did not start (error 31, then an internal error):
+      KernelEx-NG now has the Windows NT "keyed event" and read/write-lock functions it needs. Then it crashed
+      at once: Windows 98 treated a shared-memory block with an empty name as a named one, so every new block
+      opened the first. Empty names now make a new block, as on Windows NT.
+    - Mypal 78 could not save its settings files (window sizes, add-ons list, session checkpoints): it renames a
+      file it still has open, which Windows NT allows. KernelEx-NG's replacement for that now also works when the
+      program opened the file for writing only, and also on PCs where a folder link (junction) is set up.
+    - Known problem: closing Mypal 78 still freezes it for about a minute, then it shows "This program has
+      performed an illegal operation" (Mypal's own shutdown watchdog). Close that box; it can also hold up a
+      Windows restart until closed.
   Build 207 (2026-12-19): Basilisk on a real Windows 98 SE PC. Three fixes:
     - Windows froze or showed blue screens in a loop after a modern program failed to start: when one of
       KernelEx-NG's api-ms-win-*.dll could not find a function, it ended the program with a Windows 98 call that

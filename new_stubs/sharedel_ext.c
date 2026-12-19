@@ -10,7 +10,8 @@
  * DeleteFileW(temp) -> error 5: "Failed to install image to native image cache", no native image was ever stored.
  *
  * Here, for files this process opened with FILE_SHARE_DELETE (only through kexnt: modern programs):
- *   MoveFile(Ex)W failing with 5/32  -> the contents are copied through the program's own open handle to the new
+ *   MoveFile(Ex)W failing with 5/32  -> the contents are copied (through a read-only open of the file, else the
+ *                                       program's own handle) to the new
  *                                       name and the old name is deleted when its last such handle is closed;
  *   DeleteFileW failing with 5/32     -> the delete is remembered and done at that last close; TRUE (NT: delete
  *                                       pending).
@@ -199,25 +200,43 @@ BOOL kex_sd_move(const char *from, const char *to, DWORD flags)
         kex_crashnote("FILE_SHARE_DELETE: MoveFile of an open file - the new name cannot be created (error, flags, -, -)", GetLastError(), flags, 0, 0);
         return FALSE;
     }
-    kex_fpos_lock(h);
-    olo = SetFilePointer(h, 0, &ohi, FILE_CURRENT);
-    if (SetFilePointer(h, 0, &zhi, FILE_BEGIN) == INVALID_SET_FILE_POINTER && GetLastError() != NO_ERROR) ok = FALSE;
-    while (ok) {
-        if (!ReadFile(h, buf, sizeof(buf), &got, NULL)) { ok = FALSE; break; }
-        if (!got) break;
-        if (!WriteFile(d, buf, got, &put, NULL) || put != got) { ok = FALSE; break; }
-    }
-    SetFilePointer(h, (LONG)olo, &ohi, FILE_BEGIN);
-    kex_fpos_unlock(h);
-    { FILETIME c, a, w; if (GetFileTime(h, &c, &a, &w)) SetFileTime(d, &c, &a, &w); }
-    CloseHandle(d);
-    if (!ok) {
-        DWORD e = GetLastError();
-        kex_crashnote("FILE_SHARE_DELETE: MoveFile of an open file - copy through its handle FAILED (error, -, -, -)", e, 0, 0, 0);
-        DeleteFileA(t); SetLastError(e ? e : ERROR_ACCESS_DENIED); return FALSE;
+    {   /* Mypal 78 (2026-12-19, KexNG\FileTrace on the T41): its atomic-write helper creates X.tmp with GENERIC_WRITE
+         * ONLY (share read|write|delete), writes, MoveFileW(X.tmp -> X) with the handle still open, then closes it.
+         * Reading through that handle fails (no read access), so every such save failed: sessionCheckpoints.json,
+         * xulstore.json, extensions.json, ... never existed and shutdown froze until Mypal's watchdog crashed it.
+         * The copy now reads through a separate read-only open of the file - allowed, the program shares read - and
+         * through the program's handle only when that open is refused (a program that shares delete but not read). */
+        HANDLE src = CreateFileA(f, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+        DWORD e = 0, step = 0;
+        if (src != INVALID_HANDLE_VALUE) {
+            while (ok) {
+                if (!ReadFile(src, buf, sizeof(buf), &got, NULL)) { e = GetLastError(); step = 1; ok = FALSE; break; }
+                if (!got) break;
+                if (!WriteFile(d, buf, got, &put, NULL) || put != got) { e = GetLastError(); step = 2; ok = FALSE; break; }
+            }
+            { FILETIME c, a, w; if (GetFileTime(src, &c, &a, &w)) SetFileTime(d, &c, &a, &w); }
+            CloseHandle(src);
+        } else {
+            kex_fpos_lock(h);
+            olo = SetFilePointer(h, 0, &ohi, FILE_CURRENT);
+            if (SetFilePointer(h, 0, &zhi, FILE_BEGIN) == INVALID_SET_FILE_POINTER && GetLastError() != NO_ERROR) { e = GetLastError(); step = 3; ok = FALSE; }
+            while (ok) {
+                if (!ReadFile(h, buf, sizeof(buf), &got, NULL)) { e = GetLastError(); step = 4; ok = FALSE; break; }
+                if (!got) break;
+                if (!WriteFile(d, buf, got, &put, NULL) || put != got) { e = GetLastError(); step = 5; ok = FALSE; break; }
+            }
+            SetFilePointer(h, (LONG)olo, &ohi, FILE_BEGIN);
+            kex_fpos_unlock(h);
+            { FILETIME c, a, w; if (GetFileTime(h, &c, &a, &w)) SetFileTime(d, &c, &a, &w); }
+        }
+        CloseHandle(d);
+        if (!ok) {
+            kex_crashnote("FILE_SHARE_DELETE: MoveFile of an open file - copy FAILED (error, step: 1/2 own read handle read/write, 3/4/5 program's handle seek/read/write, -, -)", e, step, 0, 0);
+            DeleteFileA(t); SetLastError(e ? e : ERROR_ACCESS_DENIED); return FALSE;
+        }
     }
     mark_delete(f);
-    kex_crashnote("FILE_SHARE_DELETE: MoveFile of an open file - copied through its handle, old name deleted at last close (flags, -, -, -)", flags, 0, 0, 0);
+    kex_crashnote("FILE_SHARE_DELETE: MoveFile of an open file - copied, old name deleted at its last close (flags, -, -, -)", flags, 0, 0, 0);
     SetLastError(0);
     return TRUE;
 }

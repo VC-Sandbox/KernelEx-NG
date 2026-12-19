@@ -496,6 +496,37 @@ repeats its calls; each step proven on that PC and in the VM.
   data-file loads, and everything while the value is absent. probes/glpick.c + gllayer.c checked each case.
 Tests (VM, run2 SNAP=1): gpuid.c as above; kextest 864/0.
 
+Mypal 78.1.2 (Firefox ESR 78 base) on Windows 98 - it did not start, then could not save or quit (each cause proven on
+the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM with a probe):
+- keyedev_ext.c (new): NtCreateKeyedEvent / NtOpenKeyedEvent / NtWaitForKeyedEvent / NtReleaseKeyedEvent (NTDLL) as a
+  per-process rendezvous (a release waits for a waiter as on NT), the RTL_RESOURCE functions RtlInitializeResource /
+  RtlDeleteResource / RtlAcquireResourceExclusive / RtlAcquireResourceShared / RtlReleaseResource /
+  RtlConvertSharedToExclusive / RtlConvertExclusiveToShared (NT's 56-byte layout, writers preferred, the owner may
+  recurse), and OLEAUT32 SetOaNoCache (#327, no-op). mozglue/xul import them (CreateProcess error 31, then a
+  MOZ_RELEASE_ASSERT). probes/keyedev.c (23 checks).
+- shm_ext.c CreateFileMapping: NT takes an EMPTY name ("" / L"") as no name - every call a new section. Windows 98
+  took "" as a real name, so every later section opened the first one: Gecko's freezeable shared memory (all created
+  with L"") got a 251 KB section where it wanted 450 KB (MapViewOfFile error 8) and a string table read another
+  section's bytes (crash at xul+1b3f744). "" is now unnamed. Events/mutexes/semaphores already behaved (probes/
+  emptyname.c 9/9; freezemap.c, mapname.c, arenamap.c ruled out the other suspects).
+- sharedel_ext.c kex_sd_move: Mypal's atomic-write helper creates X.tmp with GENERIC_WRITE only (share read|write|
+  delete), writes, MoveFileW(X.tmp -> X) with the handle still open, and closes it afterwards. Build 147 copied the
+  data through the program's handle - impossible without read access - so every such save failed
+  (sessionCheckpoints.json, xulstore.json, extensions.json, times.json, containers.json, handlers.json, webext.sc.lz4
+  never existed). The copy now reads
+  through a separate read-only open of the file (the program shares read), and through the program's handle only when
+  that open is refused. The failure note gives the real error and step (GetLastError was read after other calls).
+- fpath_ext.c MoveFileW / MoveFileExW with a junction or link registered: they went to link_ext.c's MoveFileExA and
+  returned from there without the FILE_SHARE_DELETE handling - a refused move stayed refused, and with
+  MOVEFILE_COPY_ALLOWED (implied by MoveFileW) the open source stayed behind next to its copy. Now the same handling as
+  without links; the move note is written on that path too. probes/sdmove.c (Mypal's exact sequence and the .NET ngen
+  one).
+- OPEN: Mypal 78's shutdown still freezes ~1 minute and ends in its watchdog's MOZ_CRASH ("Shutdown too long,
+  probably frozen"). With toolkit.asyncshutdown.log (stderr captured by probes/logrun.c) every JS phase finishes up to
+  web-workers-shutdown; the freeze is in native XPCOM shutdown after it (fixing the saves did not change it).
+- prof_ext.c: Gecko child processes ("-contentproc ... <type>") write KEXPROF_<exe>_<type>_<pid>.LOG; before, every
+  Firefox/Mypal/Basilisk child overwrote KEXPROF_<exe>.LOG.
+
 ## Build 207 - Basilisk on real hardware: api-set thunks, DNSAPI.DnsFree
 
 Found on a real Windows 98 SE PC; each cause proven in the VM.
