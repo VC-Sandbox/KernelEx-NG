@@ -2422,6 +2422,10 @@ pSetupGetFileTitle SETUPAPI
 pSetupVerifyCatalogFile SETUPAPI
 pSetupInstallCatalog SETUPAPI
 SetupVerifyInfFileW SETUPAPI
+SetupDiGetClassDevsW SETUPAPI
+SetupDiGetClassDevsExW SETUPAPI
+SetupDiGetDeviceInstanceIdW SETUPAPI
+SetupDiGetDeviceRegistryPropertyW SETUPAPI
 CryptCATOpen WINTRUST
 CryptCATClose WINTRUST
 CryptCATGetCatAttrInfo WINTRUST

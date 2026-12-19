@@ -1506,8 +1506,17 @@ static int reg_route_a(int create, HKEY k, LPCSTR sub, DWORD opt, REGSAM sam, LP
 }
 LONG KEXAPI kex_RegOpenKeyExA(HKEY k, LPCSTR sub, DWORD opt, REGSAM sam, PHKEY out)
 { PREVF(T_ROEA, f, "ADVAPI32.DLL", "RegOpenKeyExA"); LONG e; if (reg_route_a(0, k, sub, opt, KEYACC(sam), NULL, out, NULL, &e)) return e; KEYCHECK(KEYACC(sam)); return f ? f(k, sub, opt, sam, out) : ERROR_CALL_NOT_IMPLEMENTED; }
+int kex_devclass_alias(void *open, HKEY k, LPCWSTR sub, DWORD opt, REGSAM sam, PHKEY out, LONG *err);   /* dispdev_ext.c */
 LONG KEXAPI kex_RegOpenKeyExW(HKEY k, LPCWSTR sub, DWORD opt, REGSAM sam, PHKEY out)
-{ PREVF(T_ROEW, f, "ADVAPI32.DLL", "RegOpenKeyExW"); LONG e; if (kex_ntroute_regkey(0, k, sub, opt, KEYACC(sam), NULL, out, NULL, &e)) return e; KEYCHECK(KEYACC(sam)); return f ? f(k, sub, opt, sam, out) : ERROR_CALL_NOT_IMPLEMENTED; }
+{
+    PREVF(T_ROEW, f, "ADVAPI32.DLL", "RegOpenKeyExW"); LONG e;
+    if (kex_ntroute_regkey(0, k, sub, opt, KEYACC(sam), NULL, out, NULL, &e)) return e;
+    KEYCHECK(KEYACC(sam));
+    if (!f) return ERROR_CALL_NOT_IMPLEMENTED;
+    e = f(k, sub, opt, sam, out);
+    if (e == ERROR_FILE_NOT_FOUND) { LONG e2; if (kex_devclass_alias((void *)f, k, sub, opt, sam, out, &e2)) return e2; }   /* build 208 */
+    return e;
+}
 LONG KEXAPI kex_RegCreateKeyExA(HKEY k, LPCSTR sub, DWORD r, LPSTR cls, DWORD opt, REGSAM sam, LPSECURITY_ATTRIBUTES sa, PHKEY out, LPDWORD disp)
 { PREVF(T_RCEA, f, "ADVAPI32.DLL", "RegCreateKeyExA"); LONG e; if (!cls && reg_route_a(1, k, sub, opt, KEYACC(sam), sa, out, disp, &e)) return e; KEYCHECK(KEYACC(sam) | KEY_CREATE_SUB_KEY); return f ? f(k, sub, r, cls, opt, sam, sa, out, disp) : ERROR_CALL_NOT_IMPLEMENTED; }
 LONG KEXAPI kex_RegCreateKeyExW(HKEY k, LPCWSTR sub, DWORD r, LPWSTR cls, DWORD opt, REGSAM sam, LPSECURITY_ATTRIBUTES sa, PHKEY out, LPDWORD disp)

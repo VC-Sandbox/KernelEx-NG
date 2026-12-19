@@ -443,3 +443,90 @@ BOOL KEXAPI kex_SetupVerifyInfFileW(PCWSTR inf, PVOID alt, PVOID signer)
     SetLastError(inf ? 0xE000022F /* ERROR_NO_CATALOG_FOR_OEM_INF */ : ERROR_INVALID_PARAMETER);
     return FALSE;
 }
+
+/* ===================== device information sets, Unicode (build 208) =====================
+ * Windows 98's SETUPAPI answers the ANSI device functions (SetupDiGetClassDevsA, SetupDiGetDeviceRegistryPropertyA,
+ * SetupDiGetDeviceInstanceIdA) but its W forms fail with 120. Measured on a real Windows 98 SE PC (probes/gpuid.c): with an
+ * instance ID as enumerator and DIGCF_ALLCLASSES the A form finds the Radeon and gives DEVICEDESC, HARDWAREID, CLASS,
+ * CLASSGUID, DRIVER ("Display\0001"), MFG and the instance ID; FRIENDLYNAME fails with ERROR_INVALID_DATA as on NT.
+ * Gecko's GfxInfo::Init asks exactly these (SetupDiGetClassDevsW(NULL, <DeviceID>, ...), SPDRP_DRIVER) to find the
+ * display driver's version; with the W forms failing it never learnt the GPU and blocked every GPU feature
+ * ("BLOCKLIST_FEATURE_FAILURE_UNKNOWN_DEVICE_VENDOR"). The W forms now go through the A ones; the set handles,
+ * SP_DEVINFO_DATA and every function without strings stay Windows 98's own. String properties come back in UTF-16
+ * under NT's size rules (bytes, terminating zeros included); the ID lists are REG_MULTI_SZ as on NT. */
+typedef HANDLE (WINAPI *T_GCDA)(const GUID *, PCSTR, HWND, DWORD);
+typedef HANDLE (WINAPI *T_GCDXA)(const GUID *, PCSTR, HWND, DWORD, HANDLE, PCSTR, PVOID);
+typedef BOOL (WINAPI *T_GDRPA)(HANDLE, PVOID, DWORD, PDWORD, PBYTE, DWORD, PDWORD);
+typedef BOOL (WINAPI *T_GDIIA)(HANDLE, PVOID, PSTR, DWORD, PDWORD);
+
+HANDLE KEXAPI kex_SetupDiGetClassDevsW(const GUID *cls, PCWSTR enumr, HWND parent, DWORD flags)
+{
+    T_GCDA f = (T_GCDA)sa("SetupDiGetClassDevsA"); char *a; HANDLE h;
+    if (!f) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return INVALID_HANDLE_VALUE; }
+    a = a_dup(enumr);
+    if (enumr && !a) { SetLastError(ERROR_NOT_ENOUGH_MEMORY); return INVALID_HANDLE_VALUE; }
+    h = f(cls, a, parent, flags);
+    a_free(a);
+    return h;
+}
+HANDLE KEXAPI kex_SetupDiGetClassDevsExW(const GUID *cls, PCWSTR enumr, HWND parent, DWORD flags, HANDLE set, PCWSTR machine, PVOID res)
+{
+    T_GCDXA f = (T_GCDXA)sa("SetupDiGetClassDevsExA"); char *a, *m; HANDLE h;
+    if (!f) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return INVALID_HANDLE_VALUE; }
+    a = a_dup(enumr); m = a_dup(machine);
+    if ((enumr && !a) || (machine && !m)) { a_free(a); a_free(m); SetLastError(ERROR_NOT_ENOUGH_MEMORY); return INVALID_HANDLE_VALUE; }
+    h = f(cls, a, parent, flags, set, m, res);
+    a_free(a); a_free(m);
+    return h;
+}
+BOOL KEXAPI kex_SetupDiGetDeviceInstanceIdW(HANDLE set, PVOID dd, PWSTR buf, DWORD size, PDWORD req)
+{
+    T_GDIIA f = (T_GDIIA)sa("SetupDiGetDeviceInstanceIdA"); char a[512]; DWORD n = 0;
+    if (!f) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
+    if (!f(set, dd, a, sizeof(a), &n)) return FALSE;            /* 200 characters is the limit (MAX_DEVICE_ID_LEN) */
+    return put_w(a, buf, size, req);
+}
+#define K_SPDRP_HARDWAREID 1
+#define K_SPDRP_COMPATIBLEIDS 2
+#define K_SPDRP_UPPERFILTERS 0x11
+#define K_SPDRP_LOWERFILTERS 0x12
+BOOL KEXAPI kex_SetupDiGetDeviceRegistryPropertyW(HANDLE set, PVOID dd, DWORD prop, PDWORD type, PBYTE buf, DWORD size, PDWORD req)
+{
+    T_GDRPA f = (T_GDRPA)sa("SetupDiGetDeviceRegistryPropertyA");
+    BYTE stack[1024], *a = stack; DWORD t = 0, n = 0, cap = sizeof(stack), need; BOOL ok; int multi, wn;
+    if (!f) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
+    ok = f(set, dd, prop, &t, a, cap, &n);
+    if (!ok && GetLastError() == ERROR_INSUFFICIENT_BUFFER && n > cap && n < 0x100000) {
+        if (!(a = (BYTE *)HeapAlloc(GetProcessHeap(), 0, n + 2))) { SetLastError(ERROR_NOT_ENOUGH_MEMORY); return FALSE; }
+        cap = n; ok = f(set, dd, prop, &t, a, cap, &n);
+    }
+    if (!ok) { DWORD e = GetLastError(); if (a != stack) HeapFree(GetProcessHeap(), 0, a); SetLastError(e); return FALSE; }
+    if (n > cap) n = cap;
+    multi = prop == K_SPDRP_HARDWAREID || prop == K_SPDRP_COMPATIBLEIDS || prop == K_SPDRP_UPPERFILTERS ||
+            prop == K_SPDRP_LOWERFILTERS || t == REG_MULTI_SZ;
+    if (t == REG_SZ || t == REG_EXPAND_SZ || t == REG_MULTI_SZ) {
+        /* the A data: strings, each with its zero; a list ends with an extra zero (Windows 98 may leave it out) */
+        DWORD len = n, i;
+        while (len && a[len - 1] == 0) len--;                       /* text without trailing zeros */
+        wn = len ? MultiByteToWideChar(CP_ACP, 0, (const char *)a, (int)len, NULL, 0) : 0;
+        need = (DWORD)(wn + (multi ? 2 : 1)) * sizeof(WCHAR);
+        if (type) *type = multi ? REG_MULTI_SZ : t;
+        if (req) *req = need;
+        if (!buf || size < need) {
+            if (a != stack) HeapFree(GetProcessHeap(), 0, a);
+            SetLastError(ERROR_INSUFFICIENT_BUFFER); return FALSE;
+        }
+        if (wn) MultiByteToWideChar(CP_ACP, 0, (const char *)a, (int)len, (PWSTR)buf, wn);
+        for (i = (DWORD)wn; i < need / sizeof(WCHAR); i++) ((PWSTR)buf)[i] = 0;
+        if (a != stack) HeapFree(GetProcessHeap(), 0, a);
+        SetLastError(ERROR_SUCCESS);
+        return TRUE;
+    }
+    if (type) *type = t;                                            /* DWORD / binary: unchanged */
+    if (req) *req = n;
+    if (!buf || size < n) { if (a != stack) HeapFree(GetProcessHeap(), 0, a); SetLastError(ERROR_INSUFFICIENT_BUFFER); return FALSE; }
+    memcpy(buf, a, n);
+    if (a != stack) HeapFree(GetProcessHeap(), 0, a);
+    SetLastError(ERROR_SUCCESS);
+    return TRUE;
+}
