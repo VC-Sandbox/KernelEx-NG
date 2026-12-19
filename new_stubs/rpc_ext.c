@@ -13,6 +13,7 @@
  *   NdrAsyncClientCall        no server can be reached: raises RPC_S_SERVER_UNAVAILABLE, what a client gets on NT when
  *                             the service is not running (callers guard RPC calls with RpcTryExcept)
  *   RpcAsyncCompleteCall      no call was started: RPC_S_INVALID_ASYNC_HANDLE
+ *   RpcAsyncCancelCall        (build 205) the same
  */
 #include "kexnt_common.h"
 
@@ -60,6 +61,13 @@ long KEXAPI kex_RpcAsyncInitializeHandle(void *async, unsigned int size)
 long KEXAPI kex_RpcAsyncCompleteCall(void *async, void *reply)
 {
     (void)async; (void)reply;
+    return K_RPC_S_INVALID_ASYNC_HANDLE;
+}
+/* build 205: Office 2010's licensing plugin OSPPOBJS.DLL imports it (would not load: error 31). As above, no
+ * asynchronous call is ever started on Windows 98. */
+long KEXAPI kex_RpcAsyncCancelCall(void *async, int abort)
+{
+    (void)async; (void)abort;
     return K_RPC_S_INVALID_ASYNC_HANDLE;
 }
 

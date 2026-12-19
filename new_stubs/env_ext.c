@@ -67,6 +67,22 @@ static BOOL nt_default(const char *name, char *out)
         if (off) return FALSE;
         return kex_SHGetFolderPathA(NULL, name_eq(name, "APPDATA") ? 0x1A : 0x1C, NULL, 0, out) == S_OK && out[0];
     }
+    /* build 205: ALLUSERSPROFILE (every NT 5+ environment; on XP the "All Users" profile, the folder above Common
+     * Application Data). Office 2010's licensing service keeps its token store in %ALLUSERSPROFILE%\Microsoft\
+     * OfficeSoftwareProtectionPlatform; unexpanded, the store went to C:\WINDOWS\SYSTEM\%ALLUSERSPROFILE%\... (its
+     * current folder) and survived every uninstall. Here: the parent of Windows 98's CSIDL_COMMON_APPDATA, else
+     * %windir%\All Users. */
+    if (name_eq(name, "ALLUSERSPROFILE")) {
+        HRESULT KEXAPI kex_SHGetFolderPathA(HWND w, int csidl, HANDLE tok, DWORD flags, LPSTR path);
+        int i, last = -1;
+        if (kex_SHGetFolderPathA(NULL, 0x23 /* CSIDL_COMMON_APPDATA */, NULL, 0, out) == S_OK && out[0]) {
+            for (i = 0; out[i]; i++) if (out[i] == '\\') last = i;
+            if (last > 2) { out[last] = 0; return TRUE; }
+        }
+        if (!GetWindowsDirectoryA(out, MAX_PATH - 12)) return FALSE;
+        lstrcatA(out, "\\All Users");
+        return TRUE;
+    }
     return FALSE;
 }
 

@@ -2592,3 +2592,6 @@ RpcBindingSetAuthInfoExW RPCRT4
 RpcBindingSetAuthInfoExA RPCRT4
 RpcBindingSetAuthInfoW RPCRT4
 RpcBindingSetAuthInfoA RPCRT4
+RpcAsyncCancelCall RPCRT4
+GetCurrentHwProfileA ADVAPI32
+GetCurrentHwProfileW ADVAPI32

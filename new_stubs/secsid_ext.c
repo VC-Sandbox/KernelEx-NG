@@ -574,3 +574,57 @@ BOOL las_name_to_sid(const char *dom, const char *nm, BYTE *sid, DWORD *sl, cons
     }
     return FALSE;
 }
+
+/* build 205: GetCurrentHwProfileA/W. Windows 98's are stubs (FALSE, error 120; measured). Office 2010's licensing service
+ * reads the hardware profile for its machine binding. NT keeps a GUID per profile (IDConfigDB\Hardware Profiles\000N\
+ * HwProfileGuid); Windows 98 has the profiles (IDConfigDB CurrentConfig / FriendlyName000N) but no GUID, so one is made
+ * once per machine and kept in HKLM\Software\KernelEx\KexNG "HwProfileGuid". Dock state: undocked (a desktop). */
+long KEXAPI kex_UuidCreate(GUID *u);
+static BOOL hw_profile(char *guid, char *name)       /* guid: 39 chars, name: 80 chars */
+{
+    HKEY k; DWORD t, n; char cur[16] = "0001", v[32];
+    if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\KexNG", 0, KEY_ALL_ACCESS, &k) != ERROR_SUCCESS &&
+        RegCreateKeyA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\KexNG", &k) != ERROR_SUCCESS) return FALSE;
+    n = 39;
+    if (RegQueryValueExA(k, "HwProfileGuid", NULL, &t, (BYTE *)guid, &n) != ERROR_SUCCESS || t != REG_SZ || n < 38) {
+        GUID g; static const char hx[] = "0123456789abcdef"; int i, p = 0; BYTE *b = (BYTE *)&g;
+        if (kex_UuidCreate(&g) != 0) { RegCloseKey(k); return FALSE; }
+        /* {xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx} */
+        guid[p++] = '{';
+        for (i = 3; i >= 0; i--) { guid[p++] = hx[b[i] >> 4]; guid[p++] = hx[b[i] & 15]; } guid[p++] = '-';
+        for (i = 5; i >= 4; i--) { guid[p++] = hx[b[i] >> 4]; guid[p++] = hx[b[i] & 15]; } guid[p++] = '-';
+        for (i = 7; i >= 6; i--) { guid[p++] = hx[b[i] >> 4]; guid[p++] = hx[b[i] & 15]; } guid[p++] = '-';
+        for (i = 8; i < 10; i++) { guid[p++] = hx[b[i] >> 4]; guid[p++] = hx[b[i] & 15]; } guid[p++] = '-';
+        for (i = 10; i < 16; i++) { guid[p++] = hx[b[i] >> 4]; guid[p++] = hx[b[i] & 15]; }
+        guid[p++] = '}'; guid[p] = 0;
+        RegSetValueExA(k, "HwProfileGuid", 0, REG_SZ, (const BYTE *)guid, (DWORD)p + 1);
+    }
+    guid[38] = 0;
+    RegCloseKey(k);
+    lstrcpyA(name, "Profile 1");
+    if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "System\\CurrentControlSet\\Control\\IDConfigDB", 0, KEY_READ, &k) == ERROR_SUCCESS) {
+        n = sizeof cur; if (RegQueryValueExA(k, "CurrentConfig", NULL, &t, (BYTE *)cur, &n) != ERROR_SUCCESS || t != REG_SZ) lstrcpyA(cur, "0001");
+        cur[sizeof cur - 1] = 0; lstrcpyA(v, "FriendlyName"); lstrcatA(v, cur);
+        n = 80; if (RegQueryValueExA(k, v, NULL, &t, (BYTE *)name, &n) != ERROR_SUCCESS || t != REG_SZ) lstrcpyA(name, "Profile 1");
+        name[79] = 0; RegCloseKey(k);
+    }
+    return TRUE;
+}
+BOOL KEXAPI kex_GetCurrentHwProfileA(void *p)        /* HW_PROFILE_INFOA: DWORD dock; char guid[39]; char name[80] */
+{
+    BYTE *b = (BYTE *)p; char g[40], n[80];
+    if (!p) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    if (!hw_profile(g, n)) { SetLastError(ERROR_INTERNAL_ERROR); return FALSE; }
+    *(DWORD *)b = 1 /* DOCKINFO_UNDOCKED */; lstrcpynA((char *)b + 4, g, 39); lstrcpynA((char *)b + 43, n, 80);
+    return TRUE;
+}
+BOOL KEXAPI kex_GetCurrentHwProfileW(void *p)        /* HW_PROFILE_INFOW: DWORD dock; WCHAR guid[39]; WCHAR name[80] */
+{
+    BYTE *b = (BYTE *)p; char g[40], n[80];
+    if (!p) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    if (!hw_profile(g, n)) { SetLastError(ERROR_INTERNAL_ERROR); return FALSE; }
+    *(DWORD *)b = 1;
+    MultiByteToWideChar(CP_ACP, 0, g, -1, (WCHAR *)(b + 4), 39);
+    MultiByteToWideChar(CP_ACP, 0, n, -1, (WCHAR *)(b + 4 + 78), 80);
+    return TRUE;
+}
