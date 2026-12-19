@@ -197,3 +197,136 @@ LPVOID KEXAPI kex_HeapReAlloc(HANDLE heap, DWORD flags, LPVOID q, SIZE_T n)
     ((DWORD *)q2)[-1] = AL_TAG | (DWORD)(q2 - p2);
     return q2;
 }
+
+/* LocalAlloc's fixed blocks get the same 8-byte alignment (NT: MEMORY_ALLOCATION_ALIGNMENT). Windows 98 takes them from
+ * the process heap, 4-aligned. Measured: Office 2010 setup failed with "Error 25004" / 0x8007000D (ERROR_INVALID_DATA) in
+ * CAInstallLicenses, at a random license (or none) per run: the licensing client OSPPC.DLL allocates the RPC reply buffer of
+ * its service with LocalAlloc(LPTR) (MIDL_user_allocate) and its reader refuses a buffer whose address is not a multiple
+ * of 8 (it reads it in place) - replies at 026d08cc / 026cbcfc failed, every reply at 0048a930 installed. A moveable
+ * block (a handle) is left to Windows; a pointer without the tag (Windows' own fixed blocks, handles) goes on unchanged. */
+typedef HLOCAL (WINAPI *T_LA)(UINT, SIZE_T);
+typedef HLOCAL (WINAPI *T_LF)(HLOCAL);
+typedef HLOCAL (WINAPI *T_LRA)(HLOCAL, SIZE_T, UINT);
+typedef SIZE_T (WINAPI *T_LS)(HLOCAL);
+typedef UINT (WINAPI *T_LFL)(HLOCAL);
+typedef BOOL (WINAPI *T_LU)(HLOCAL);
+static T_LA l_alloc; static T_LF l_free; static T_LRA l_realloc; static T_LS l_size; static T_LFL l_flags; static T_LU l_unlock;
+static void lnatives(void)
+{
+    if (l_unlock) return;
+    if (!(l_alloc = (T_LA)(void *)kex_prev_impl("KERNEL32.DLL", "LocalAlloc"))) l_alloc = LocalAlloc;
+    if (!(l_free = (T_LF)(void *)kex_prev_impl("KERNEL32.DLL", "LocalFree"))) l_free = LocalFree;
+    if (!(l_realloc = (T_LRA)(void *)kex_prev_impl("KERNEL32.DLL", "LocalReAlloc"))) l_realloc = LocalReAlloc;
+    if (!(l_size = (T_LS)(void *)kex_prev_impl("KERNEL32.DLL", "LocalSize"))) l_size = LocalSize;
+    if (!(l_flags = (T_LFL)(void *)kex_prev_impl("KERNEL32.DLL", "LocalFlags"))) l_flags = LocalFlags;
+    {   T_LU u = (T_LU)(void *)kex_prev_impl("KERNEL32.DLL", "LocalUnlock"); InterlockedExchange((LONG *)&l_unlock, (LONG)(u ? u : LocalUnlock)); }
+}
+static int ll_dist(HLOCAL h)                       /* a tagged fixed block of ours: distance to the real block, else 0 */
+{
+    if (!h || ((ULONG_PTR)h & 7) || IsBadReadPtr((const BYTE *)h - 4, 4)) return 0;
+    return al_dist(h);
+}
+HLOCAL KEXAPI kex_LocalAlloc(UINT flags, SIZE_T n)
+{
+    lnatives();
+    if ((flags & LMEM_MOVEABLE) || n > 0x7FFFFFF0UL) return l_alloc(flags, n);
+    return (HLOCAL)al_place(l_alloc(flags, n + 8));
+}
+HLOCAL KEXAPI kex_LocalFree(HLOCAL h)
+{
+    int d; lnatives();
+    if ((d = ll_dist(h)) != 0) {
+        BYTE *p = (BYTE *)h - d;
+        ((DWORD *)h)[-1] = 0;
+        if (l_free((HLOCAL)p)) { ((DWORD *)h)[-1] = AL_TAG | (DWORD)d; return h; }   /* refused: the block stays as it was */
+        return NULL;
+    }
+    return l_free(h);
+}
+SIZE_T KEXAPI kex_LocalSize(HLOCAL h)
+{
+    int d; SIZE_T s; lnatives();
+    if ((d = ll_dist(h)) == 0) return l_size(h);
+    s = l_size((HLOCAL)((BYTE *)h - d));
+    return s < 8 ? 0 : s - 8;
+}
+UINT KEXAPI kex_LocalFlags(HLOCAL h)
+{
+    int d; lnatives();
+    return l_flags((d = ll_dist(h)) != 0 ? (HLOCAL)((BYTE *)h - d) : h);
+}
+HLOCAL KEXAPI kex_LocalHandle(LPCVOID p)            /* a fixed block is its own handle */
+{
+    typedef HLOCAL (WINAPI *T)(LPCVOID); static T prev;
+    if (ll_dist((HLOCAL)p)) return (HLOCAL)p;
+    if (!prev && !(prev = (T)(void *)kex_prev_impl("KERNEL32.DLL", "LocalHandle"))) prev = LocalHandle;
+    return prev(p);
+}
+LPVOID KEXAPI kex_LocalLock(HLOCAL h)               /* a fixed block: its address */
+{
+    typedef LPVOID (WINAPI *T)(HLOCAL); static T prev;
+    if (ll_dist(h)) return (LPVOID)h;
+    if (!prev && !(prev = (T)(void *)kex_prev_impl("KERNEL32.DLL", "LocalLock"))) prev = LocalLock;
+    return prev(h);
+}
+BOOL KEXAPI kex_LocalUnlock(HLOCAL h)
+{
+    int d; lnatives();
+    return l_unlock((d = ll_dist(h)) != 0 ? (HLOCAL)((BYTE *)h - d) : h);
+}
+HLOCAL KEXAPI kex_LocalReAlloc(HLOCAL h, SIZE_T n, UINT flags)
+{
+    int d; BYTE *p, *p2, *q2; SIZE_T old;
+    lnatives();
+    if (!(d = ll_dist(h)) || n > 0x7FFFFFF0UL) return l_realloc(h, n, flags);
+    p = (BYTE *)h - d;
+    if (flags & LMEM_MODIFY) return l_realloc((HLOCAL)p, n, flags) ? h : NULL;
+    old = l_size((HLOCAL)p);
+    if (!(p2 = (BYTE *)l_realloc((HLOCAL)p, n + 8, flags))) return NULL;
+    q2 = (BYTE *)(((ULONG_PTR)p2 + 8) & ~(ULONG_PTR)7);
+    if (q2 - p2 != d) {                                        /* moved to a block of the other alignment: shift the data */
+        SIZE_T keep = old < 8 ? 0 : old - 8; if (keep > n) keep = n;
+        memmove(q2, p2 + d, keep);
+    }
+    ((DWORD *)q2)[-1] = AL_TAG | (DWORD)(q2 - p2);
+    return (HLOCAL)q2;
+}
+
+/* Win32 lets a program free or size a LocalAlloc block with the Global functions (one heap since Windows 95 and NT 3.1),
+ * so those recognise the tagged blocks too; GlobalAlloc itself is unchanged (not measured to matter). */
+#define G_PREV(T, name, def) static T prev; if (!prev && !(prev = (T)(void *)kex_prev_impl("KERNEL32.DLL", name))) prev = def
+HGLOBAL KEXAPI kex_GlobalFree(HGLOBAL h)
+{
+    typedef HGLOBAL (WINAPI *T)(HGLOBAL); G_PREV(T, "GlobalFree", GlobalFree);
+    return ll_dist(h) ? (HGLOBAL)kex_LocalFree(h) : prev(h);
+}
+SIZE_T KEXAPI kex_GlobalSize(HGLOBAL h)
+{
+    typedef SIZE_T (WINAPI *T)(HGLOBAL); G_PREV(T, "GlobalSize", GlobalSize);
+    return ll_dist(h) ? kex_LocalSize(h) : prev(h);
+}
+UINT KEXAPI kex_GlobalFlags(HGLOBAL h)
+{
+    typedef UINT (WINAPI *T)(HGLOBAL); G_PREV(T, "GlobalFlags", GlobalFlags);
+    return ll_dist(h) ? kex_LocalFlags(h) : prev(h);
+}
+HGLOBAL KEXAPI kex_GlobalHandle(LPCVOID p)
+{
+    typedef HGLOBAL (WINAPI *T)(LPCVOID); G_PREV(T, "GlobalHandle", GlobalHandle);
+    return ll_dist((HLOCAL)p) ? (HGLOBAL)p : prev(p);
+}
+LPVOID KEXAPI kex_GlobalLock(HGLOBAL h)
+{
+    typedef LPVOID (WINAPI *T)(HGLOBAL); G_PREV(T, "GlobalLock", GlobalLock);
+    return ll_dist(h) ? (LPVOID)h : prev(h);
+}
+BOOL KEXAPI kex_GlobalUnlock(HGLOBAL h)
+{
+    typedef BOOL (WINAPI *T)(HGLOBAL); G_PREV(T, "GlobalUnlock", GlobalUnlock);
+    return ll_dist(h) ? kex_LocalUnlock(h) : prev(h);
+}
+HGLOBAL KEXAPI kex_GlobalReAlloc(HGLOBAL h, SIZE_T n, UINT flags)
+{
+    typedef HGLOBAL (WINAPI *T)(HGLOBAL, SIZE_T, UINT); G_PREV(T, "GlobalReAlloc", GlobalReAlloc);
+    return ll_dist(h) ? (HGLOBAL)kex_LocalReAlloc(h, n, flags) : prev(h, n, flags);   /* GMEM_ and LMEM_ flags agree */
+}
