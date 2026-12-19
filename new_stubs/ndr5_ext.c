@@ -353,9 +353,14 @@ static unsigned ndr_procnum(const u8 *f) { return f[1] & 0x08 ? (unsigned)(f[6] 
 static void ndr_hex(char *o, DWORD v) { int i; for (i = 7; i >= 0; i--, v >>= 4) o[i] = "0123456789abcdef"[v & 15]; o[8] = ' '; o[9] = 0; }
 static void ndr_trace(const char *what, const void *stub, const u8 *fmt, DWORD ret, const DWORD *args, int nargs)
 {
-    static LONG lines; char b[400]; int i; DWORD le = GetLastError();
-    if (!ndr_trace_on() || InterlockedIncrement(&lines) > 400) { SetLastError(le); return; }
-    lstrcpyA(b, "kexnt NDR "); lstrcatA(b, what); lstrcatA(b, " stub "); ndr_hex(b + lstrlenA(b), (DWORD)stub);
+    /* 300 lines per stub (8 stubs), so a busy interface (Office setup's OSE polling) does not hide the others */
+    static const void *stubs[8]; static LONG lines[9]; char b[400]; int i, k; DWORD le = GetLastError();
+    if (!ndr_trace_on()) { SetLastError(le); return; }
+    for (k = 0; k < 8 && stubs[k] != stub; k++)
+        if (!stubs[k] && InterlockedCompareExchange((LONG *)&stubs[k], (LONG)stub, 0) == 0) break;
+    if (InterlockedIncrement(&lines[k]) > 300) { SetLastError(le); return; }
+    lstrcpyA(b, "kexnt NDR "); lstrcatA(b, what); lstrcatA(b, " tid "); ndr_hex(b + lstrlenA(b), GetCurrentThreadId());
+    lstrcatA(b, "stub "); ndr_hex(b + lstrlenA(b), (DWORD)stub);
     lstrcatA(b, "proc "); ndr_hex(b + lstrlenA(b), fmt ? ndr_procnum(fmt) : 0xffffffff);
     lstrcatA(b, "ret "); ndr_hex(b + lstrlenA(b), ret);
     if (args) {
