@@ -328,8 +328,10 @@ static void bus_read(ULONGLONG pos, short *out, UINT32 n, DWORD target, int mode
 }
 
 /* ================================================================== IAudioClient + render/capture/clock/volume */
-#define NBLK 8          /* waveOut / waveIn headers */
-#define NQ   4          /* render: at most this many in flight (4 x 20 ms) */
+#define NBLK_IN 8       /* waveIn headers */
+#define NQ_MIN  4       /* render: blocks of 20 ms in flight at first (80 ms) */
+#define NQ_MAX  25      /* render: at most 500 ms in flight (see adapt) */
+#define NBLK    (NQ_MAX + 3)   /* header slots (render; capture uses NBLK_IN of them) */
 enum { F_RENDER, F_CAPTURE, F_LOOPBACK };
 typedef struct CLIENT CLIENT;
 typedef struct { IAudioRenderClientVtbl *vt; CLIENT *c; } RENDER;
@@ -354,6 +356,8 @@ struct CLIENT {
     BYTE *stage; UINT32 pending;               /* GetBuffer area, frames handed out */
     HANDLE cev, wev, quit, thread;
     HWAVEOUT wo;
+    int nblk, nq;                              /* header slots in use; render: blocks in flight now (adapt) */
+    DWORD a_t0, a_pos0, a_n; BOOL a_ok;        /* render: device rate check window and windows since Start (adapt) */
     WAVEHDR hdr[NBLK]; short *blk[NBLK]; BOOL busy[NBLK]; BOOL prep[NBLK];   /* prep: build 196, header prepared once */ UINT32 blk_n[NBLK]; ULONGLONG blk_start[NBLK]; DWORD blk_seq[NBLK];
     DWORD seq; ULONGLONG submitted, played;     /* device frames submitted since reset, client frames played */
     ULONGLONG wpos; BOOL wvalid;               /* render: bus position of the next frame given to waveOut */
@@ -374,7 +378,7 @@ static IAudioCaptureClientVtbl g_capt_vt; static ISimpleAudioVolumeVtbl g_svol_v
 static void reap(CLIENT *c)                    /* lock held: finished blocks */
 {
     int i;
-    for (i = 0; i < NBLK; i++)
+    for (i = 0; i < c->nblk; i++)
         if (c->busy[i] && (c->hdr[i].dwFlags & WHDR_DONE)) {
             c->played += c->blk_n[i];
             c->busy[i] = FALSE;
@@ -402,12 +406,12 @@ static volatile LONG g_sess_mute;
 static void feed(CLIENT *c)                    /* lock held */
 {
     int i, inflight = 0; BUS *b = bus();
-    for (i = 0; i < NBLK; i++) if (c->busy[i]) inflight++;
-    while (c->started && inflight < NQ && c->count) {
+    for (i = 0; i < c->nblk; i++) if (c->busy[i]) inflight++;
+    while (c->started && inflight < c->nq && c->count) {
         UINT32 n = c->count < c->period ? c->count : c->period, first;
         if (n < c->period && inflight >= 2) break;            /* wait for a full period while two are queued */
-        for (i = 0; i < NBLK && c->busy[i]; i++) ;
-        if (i >= NBLK) break;
+        for (i = 0; i < c->nblk && c->busy[i]; i++) ;
+        if (i >= c->nblk) break;
         first = c->buf - c->head; if (first > n) first = n;  /* copy out of the ring (maybe in two parts) */
         memcpy(c->blk[i], c->ring + c->head * c->ch, first * c->ch * sizeof(short));
         if (n > first) memcpy(c->blk[i] + first * c->ch, c->ring, (n - first) * c->ch * sizeof(short));
@@ -481,9 +485,9 @@ static void in_requeue(CLIENT *c, int i)       /* build 196: prepared once (see 
 static void capture_reap(CLIENT *c)            /* lock held */
 {
     int i, k;
-    for (k = 0; k < NBLK; k++) {               /* in submission order: oldest sequence first */
+    for (k = 0; k < c->nblk; k++) {               /* in submission order: oldest sequence first */
         int best = -1;
-        for (i = 0; i < NBLK; i++)
+        for (i = 0; i < c->nblk; i++)
             if (c->busy[i] && (c->hdr[i].dwFlags & WHDR_DONE) && (best < 0 || c->blk_seq[i] < c->blk_seq[best])) best = i;
         if (best < 0) break;
         i = best;
@@ -516,6 +520,74 @@ static void loopback_pull(CLIENT *c)           /* lock held */
     }
 }
 
+/* Render queue depth (build 210). Windows 98 sound drivers differ in how much queued audio they need to play at full
+ * speed. Measured on a ThinkPad T41 (SoundMAX AC'97 driver, plain Windows 98 program, probes/wrate.c): the driver
+ * completes waveOut blocks in bursts about every 62 ms and plays 48 kHz at full rate only with >= 200 ms queued; with
+ * 4 x 20 ms it took 30720 frames/s (64 %), 8 x 20 ms 44147, 10 x 20 ms 47989; 44.1 kHz the same. kexaudio kept 80 ms in
+ * the device, so on that PC every stream ran at 64 % speed (with gaps), and Gecko - whose playback clock follows
+ * IAudioClock - played video with audio 1.56x slower than real time (40 s clips in 62.6 s).
+ * So: start with 80 ms (low latency where the driver copes, e.g. QEMU's) and compare the device position
+ * (waveOutGetPosition) with the clock once a second (not the first second after Start). A device that played < 95 % of
+ * real time although its queue never ran empty (an empty queue = the program was late) gets 60 ms more in flight, up
+ * to 500 ms. (On the T41 the queue dips to 2 blocks after each burst - Gecko's own buffer is only 80 ms - and the
+ * driver stalls with those still queued.) The depth found is shared by all processes (named section) and saved as
+ * HKLM\Software\KernelEx\KexNG "AudioQueueMs", so later streams and later boots start with it. */
+static volatile LONG *g_qd;
+static volatile LONG *qdepth(void)
+{
+    if (!g_qd) {
+        HANDLE m = CreateFileMappingA(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, 4096, "KXAUDIO_QDEPTH");
+        LONG *p = m ? (LONG *)MapViewOfFile(m, FILE_MAP_ALL_ACCESS, 0, 0, 0) : NULL;
+        if (!p) { static LONG local; if (m) CloseHandle(m); p = &local; }   /* the mapping stays open for the process */
+        if (!*p) {                                     /* first user since boot (or since all closed): the saved depth */
+            HKEY k; DWORD v = 0, n = sizeof(v), ty;
+            if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\KexNG", 0, KEY_QUERY_VALUE, &k) == ERROR_SUCCESS) {
+                if (RegQueryValueExA(k, "AudioQueueMs", NULL, &ty, (BYTE *)&v, &n) != ERROR_SUCCESS || ty != REG_DWORD) v = 0;
+                RegCloseKey(k);
+            }
+            InterlockedCompareExchange(p, (LONG)(v / 20), 0);
+        }
+        g_qd = p;
+    }
+    return g_qd;
+}
+static int qdepth_get(void) { LONG n = *qdepth(); return n < NQ_MIN ? NQ_MIN : n > NQ_MAX ? NQ_MAX : (int)n; }
+static DWORD dev_pos(CLIENT *c)                /* frames the device has played since the last reset */
+{
+    MMTIME mt; mt.wType = TIME_SAMPLES;
+    if (waveOutGetPosition(c->wo, &mt, sizeof(mt)) != MMSYSERR_NOERROR) return 0;
+    if (mt.wType == TIME_SAMPLES) return mt.u.sample;
+    if (mt.wType == TIME_BYTES) return mt.u.cb / (c->ch * 2);
+    if (mt.wType == TIME_MS) return (DWORD)((ULONGLONG)mt.u.ms * c->rate / 1000);
+    return 0;
+}
+static void adapt(CLIENT *c)                   /* lock held, render, after feed */
+{
+    int i, inflight = 0; DWORD now = timeGetTime();
+    if (!c->started || c->nq >= NQ_MAX) return;
+    for (i = 0; i < c->nblk; i++) if (c->busy[i]) inflight++;
+    if (!c->a_t0) { c->a_t0 = now ? now : 1; c->a_pos0 = dev_pos(c); c->a_ok = TRUE; return; }
+    if (!inflight) c->a_ok = FALSE;              /* the device ran dry: the program was late, not the device */
+    if (now - c->a_t0 < 1000) return;
+    {
+        DWORD got = dev_pos(c) - c->a_pos0, want = (DWORD)((ULONGLONG)(now - c->a_t0) * c->rate / 1000);
+        if (c->a_ok && c->a_n++ && got < want - want / 20) {   /* the first window after Start is the device starting up */
+            int old = c->nq; LONG cur;
+            c->nq = c->nq + 3 > NQ_MAX ? NQ_MAX : c->nq + 3;
+            do cur = *qdepth(); while (cur < c->nq && InterlockedCompareExchange(qdepth(), c->nq, cur) != cur);
+            {   /* saved for the next boot: a property of the sound driver */
+                HKEY k; DWORD v = (DWORD)c->nq * 20;
+                if (RegCreateKeyExA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\KexNG", 0, NULL, 0, KEY_SET_VALUE, NULL, &k, NULL) == ERROR_SUCCESS) {
+                    RegSetValueExA(k, "AudioQueueMs", 0, REG_DWORD, (const BYTE *)&v, sizeof(v)); RegCloseKey(k);
+                }
+            }
+            alog("render queue %d -> %d ms: the device played %lu of %lu frames in %lu ms (its queue never ran empty)",
+                 old * 20, c->nq * 20, got, want, now - c->a_t0);
+        }
+    }
+    c->a_t0 = 0;                                 /* next window starts at the next wake */
+}
+
 static DWORD WINAPI engine(LPVOID p)
 {
     CLIENT *c = (CLIENT *)p;
@@ -529,6 +601,7 @@ static DWORD WINAPI engine(LPVOID p)
         if (c->flow == F_RENDER) {
             reap(c);
             feed(c);
+            adapt(c);
             if (c->started && c->cev && c->buf - c->count >= c->period) SetEvent(c->cev);   /* room for a period */
         } else {
             if (c->flow == F_CAPTURE) {
@@ -576,15 +649,15 @@ static ULONG STDMETHODCALLTYPE cl_release(IAudioClient *t)
     }
     if (c->wo) {
         waveOutReset(c->wo);
-        for (i = 0; i < NBLK; i++) if (c->prep[i]) waveOutUnprepareHeader(c->wo, &c->hdr[i], sizeof(WAVEHDR));
+        for (i = 0; i < c->nblk; i++) if (c->prep[i]) waveOutUnprepareHeader(c->wo, &c->hdr[i], sizeof(WAVEHDR));
         waveOutClose(c->wo);
     }
     if (c->wi) {
         waveInReset(c->wi);
-        for (i = 0; i < NBLK; i++) if (c->prep[i]) waveInUnprepareHeader(c->wi, &c->hdr[i], sizeof(WAVEHDR));
+        for (i = 0; i < c->nblk; i++) if (c->prep[i]) waveInUnprepareHeader(c->wi, &c->hdr[i], sizeof(WAVEHDR));
         waveInClose(c->wi);
     }
-    for (i = 0; i < NBLK; i++) if (c->blk[i]) HeapFree(GetProcessHeap(), 0, c->blk[i]);
+    for (i = 0; i < c->nblk; i++) if (c->blk[i]) HeapFree(GetProcessHeap(), 0, c->blk[i]);
     if (c->ring) HeapFree(GetProcessHeap(), 0, c->ring);
     if (c->cring) HeapFree(GetProcessHeap(), 0, c->cring);
     if (c->stage) HeapFree(GetProcessHeap(), 0, c->stage);
@@ -623,6 +696,7 @@ static HRESULT STDMETHODCALLTYPE cl_init(IAudioClient *t, AUDCLNT_SHAREMODE mode
     if (!fmt_kind2(f, cap)) { alog("Initialize: format refused (flow %d, tag %04x, %lu Hz, %u ch, %u bits)", c->flow, f->wFormatTag, f->nSamplesPerSec, f->nChannels, f->wBitsPerSample); return K_UNSUPPORTED_FMT; }
     EnterCriticalSection(&c->cs);
     if (c->inited) { LeaveCriticalSection(&c->cs); return K_ALREADY_INIT; }
+    c->nblk = cap ? NBLK_IN : NBLK; c->nq = qdepth_get();
     c->kind = fmt_kind2(f, cap); c->ch = f->nChannels; c->rate = f->nSamplesPerSec; c->block = f->nBlockAlign;
     c->evflag = (flags & AUDCLNT_STREAMFLAGS_EVENTCALLBACK) != 0;
     c->period = cap ? c->rate / 100 : c->rate / 50;            /* capture 10 ms packets, render 20 ms */
@@ -636,9 +710,9 @@ static HRESULT STDMETHODCALLTYPE cl_init(IAudioClient *t, AUDCLNT_SHAREMODE mode
     if (!cap) {
         WAVEFORMATEX wf;
         c->ring = (short *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, c->buf * c->ch * sizeof(short));
-        for (i = 0; i < NBLK; i++) c->blk[i] = (short *)HeapAlloc(GetProcessHeap(), 0, c->period * c->ch * sizeof(short));
-        for (i = 0; i < NBLK && c->blk[i]; i++) ;
-        if (!c->ring || i < NBLK) { hr = E_OUTOFMEMORY; goto out; }
+        for (i = 0; i < c->nblk; i++) c->blk[i] = (short *)HeapAlloc(GetProcessHeap(), 0, c->period * c->ch * sizeof(short));
+        for (i = 0; i < c->nblk && c->blk[i]; i++) ;
+        if (!c->ring || i < c->nblk) { hr = E_OUTOFMEMORY; goto out; }
         wf.wFormatTag = WAVE_FORMAT_PCM; wf.nChannels = (WORD)c->ch; wf.nSamplesPerSec = c->rate; wf.wBitsPerSample = 16;
         wf.nBlockAlign = (WORD)(c->ch * 2); wf.nAvgBytesPerSec = c->rate * wf.nBlockAlign; wf.cbSize = 0;
         mix_rate();
@@ -657,15 +731,15 @@ static HRESULT STDMETHODCALLTYPE cl_init(IAudioClient *t, AUDCLNT_SHAREMODE mode
             InterlockedExchange(&busy_tick, 0);
         }
         waveOutPause(c->wo);                                   /* nothing plays before Start */
-        for (i = 0; i < NBLK; i++) out_prep(c, i);            /* build 196: all headers prepared now, once */
+        for (i = 0; i < c->nblk; i++) out_prep(c, i);            /* build 196: all headers prepared now, once */
     } else {
         c->cring = (float *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, c->buf * c->ch * sizeof(float));
         if (!c->cring) { hr = E_OUTOFMEMORY; goto out; }
         if (c->flow == F_CAPTURE) {
             if (FAILED(hr = open_capture(c))) goto out;
-            for (i = 0; i < NBLK; i++) c->blk[i] = (short *)HeapAlloc(GetProcessHeap(), 0, c->in_frames * c->in_ch * sizeof(short));
-            for (i = 0; i < NBLK && c->blk[i]; i++) ;
-            if (i < NBLK) { hr = E_OUTOFMEMORY; goto out; }
+            for (i = 0; i < c->nblk; i++) c->blk[i] = (short *)HeapAlloc(GetProcessHeap(), 0, c->in_frames * c->in_ch * sizeof(short));
+            for (i = 0; i < c->nblk && c->blk[i]; i++) ;
+            if (i < c->nblk) { hr = E_OUTOFMEMORY; goto out; }
         } else alog("loopback client: %lu Hz %lu ch, processes: %s %08lx, event %d", c->rate, c->ch,
                     c->lb_mode == 0 ? "all" : c->lb_mode == 1 ? "only the tree of" : "all but the tree of", c->lb_target, c->evflag);
     }
@@ -689,7 +763,7 @@ static HRESULT STDMETHODCALLTYPE cl_latency(IAudioClient *t, REFERENCE_TIME *l)
 {
     if (!l) return E_POINTER;
     if (!CL(t)->inited) return K_NOT_INITIALIZED;
-    *l = CL(t)->flow == F_RENDER ? (REFERENCE_TIME)NQ * 200000 : 400000; return S_OK;
+    *l = CL(t)->flow == F_RENDER ? (REFERENCE_TIME)CL(t)->nq * 200000 : 400000; return S_OK;
 }
 static HRESULT STDMETHODCALLTYPE cl_padding(IAudioClient *t, UINT32 *n)
 {
@@ -737,11 +811,11 @@ static HRESULT STDMETHODCALLTYPE cl_start(IAudioClient *t)
     if (!c->inited) hr = K_NOT_INITIALIZED;
     else if (c->started) hr = K_NOT_STOPPED;
     else if (c->evflag && !c->cev) hr = K_EVENT_NOT_SET;
-    else if (c->flow == F_RENDER) { c->started = TRUE; feed(c); waveOutRestart(c->wo); SetEvent(c->wev); }
+    else if (c->flow == F_RENDER) { c->started = TRUE; c->a_t0 = c->a_n = 0; feed(c); waveOutRestart(c->wo); SetEvent(c->wev); }
     else {
         c->started = TRUE; c->st_t0 = c->last_blk = c->fill_t = GetTickCount();
         if (c->flow == F_CAPTURE) {
-            for (i = 0; i < NBLK; i++) if (!c->busy[i]) { c->blk_seq[i] = ++c->seq; in_requeue(c, i); }
+            for (i = 0; i < c->nblk; i++) if (!c->busy[i]) { c->blk_seq[i] = ++c->seq; in_requeue(c, i); }
             if (waveInStart(c->wi) != MMSYSERR_NOERROR) { c->started = FALSE; hr = K_DEVICE_INVALID; }
         } else c->rvalid = FALSE;
         SetEvent(c->wev);
@@ -775,7 +849,7 @@ static HRESULT STDMETHODCALLTYPE cl_reset(IAudioClient *t)
         waveOutReset(c->wo);                                  /* returns every block (WHDR_DONE), position -> 0 */
         reap(c);
         waveOutPause(c->wo);
-        c->head = c->count = 0; c->submitted = c->played = 0; c->wvalid = FALSE;
+        c->head = c->count = 0; c->submitted = c->played = 0; c->wvalid = FALSE; c->a_t0 = c->a_n = 0;
     } else {
         if (c->flow == F_CAPTURE) { waveInReset(c->wi); capture_reap(c); }
         c->chead = c->ccount = 0; c->cpos = 0; c->rs_have = FALSE; c->rvalid = FALSE;
@@ -937,7 +1011,7 @@ static HRESULT STDMETHODCALLTYPE ck_pos(IAudioClock *t, UINT64 *pos, UINT64 *qpc
     if (c->flow != F_RENDER) p = c->cpos + c->ccount;
     else {
         p = c->played;
-        for (i = 0; i < NBLK; i++)                              /* the oldest block still in the device */
+        for (i = 0; i < c->nblk; i++)                              /* the oldest block still in the device */
             if (c->busy[i] && !(c->hdr[i].dwFlags & WHDR_DONE) && (old < 0 || c->blk_seq[i] < c->blk_seq[old])) old = i;
         if (old >= 0) {
             MMTIME mt; ULONGLONG dev = 0;
