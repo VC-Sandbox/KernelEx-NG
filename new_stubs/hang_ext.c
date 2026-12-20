@@ -43,9 +43,26 @@ LONG kex_hang_drawn(void) { return g_drawn; }
 static volatile HWND g_dis_hwnd;
 static volatile DWORD g_dis_tick;
 static volatile LONG g_dis_dumped, g_dis_dumps;
+/* Office 2010: only top-level windows are tracked. Outlook disables child controls (a 16x318 splitter, style
+ * WS_CHILD|WS_VISIBLE|WS_DISABLED); disabled_check then called GetWindow(child, GW_ENABLEDPOPUP), and Windows 98's
+ * USER walks the top-level window list until it meets the start window again - a child is never in that list, so
+ * the walk looped forever with the Win16 lock held and the whole desktop froze (seen in USER.EXE segment 3). */
+static BOOL is_child_window(HWND w)   /* TRUE unless `w` is in the top-level list (its parent is the desktop) */
+{
+    typedef LONG (WINAPI *T_GWL0)(HWND, int); typedef HWND (WINAPI *T_GA)(HWND, UINT); typedef HWND (WINAPI *T_GDW)(void);
+    static T_GWL0 gwl; static T_GA ga; static T_GDW gdw;
+    if (!gdw) {
+        gwl = (T_GWL0)(void *)kex_sysproc("USER32.DLL", "GetWindowLongA");
+        ga = (T_GA)(void *)kex_sysproc("USER32.DLL", "GetAncestor");
+        gdw = (T_GDW)(void *)kex_sysproc("USER32.DLL", "GetDesktopWindow");
+    }
+    if (ga && gdw) return ga(w, 1 /* GA_PARENT */) != gdw();   /* also a window moved under a parent with SetParent */
+    return !gwl || (gwl(w, GWL_STYLE) & WS_CHILD) != 0;
+}
 void kex_hang_note_enable(HWND w, BOOL on)
 {
     if (!g_hang_on || !w) return;
+    if (!on && is_child_window(w)) return;
     if (!on) { g_dis_tick = GetTickCount(); g_dis_dumped = 0; g_dis_hwnd = w; }
     else if (w == g_dis_hwnd) g_dis_hwnd = NULL;
 }
@@ -359,6 +376,7 @@ static void disabled_check(void)
         if (!u_is_enabled || !u_is_window || !u_is_visible || !u_get_window || !u_gwtp || !u_gcn || !u_gwl || !u_gwr || !u_enum) { g_dis_dumps = 99; return; }
     }
     if (!u_is_window(w) || u_is_enabled(w)) { g_dis_hwnd = NULL; g_fronted = NULL; return; }
+    if (is_child_window(w)) { g_dis_hwnd = NULL; return; }   /* never GW_ENABLEDPOPUP below the top level (above) */
     pop = u_get_window(w, 6 /* GW_ENABLEDPOPUP */);
     if (pop && pop != w && u_is_visible(pop)) return;          /* a dialog is up - all fine */
     if (helper_dialog_up()) return;                             /* build 77: the helper's dialog is up */
