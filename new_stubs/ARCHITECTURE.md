@@ -617,7 +617,29 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
   processes TerminateProcess'ed by the parent (3/3); with the fix 6-10 s including the dialog click, content processes
   end themselves, no kills, no exceptions (10/10). Probe pipeclose in the VM: before 4 FAIL, after ALL PASS.
 - Not this bug: once in 10 T41 starts two content processes stayed at 3 threads, their main thread in Windows 98's
-  IPCFGDLL.DLL DllMain -> DeviceIoControl to its network VxD (VDHCP/VNBT); the parent killed them at the close.
+  IPCFGDLL.DLL DllMain -> DeviceIoControl to its network VxD (VDHCP/VNBT); the parent killed them at the close. Path:
+  kexnt GetAdaptersAddresses (net_ext.c) -> 98's IPHLPAPI GetAdaptersInfo, whose first call loads IPCFGDLL.
+  probes/gaistall.c (a plain Windows 98 program; n processes make that first call at the same moment): VM 2x5 and 4x3
+  rounds all under 110 ms - not reproduced off the T41, so nothing changed (cause unproven; the T41's network adapters
+  are the likely difference).
+- hang_ext.c dump_thread: a KEXDUMP while Mypal was closing crashed a content process in kexnt (page fault reading
+  EDI = 075c0000, page aligned, in the stack scan). The dumped thread runs on after GetThreadContext; each stack word
+  was checked with IsBadReadPtr and then read, so a stack (or neighbouring page) that went away between the two faulted.
+  Stack words, frames and wait-handle lists are now copied with ReadProcessMemory(own process), which Windows 98
+  answers with FALSE / error 998 for reserved, decommitted and straddling ranges instead of faulting (checked in the
+  VM). probes/dumprace.c (8 threads with deep stacks starting and ending while KEXDUMP runs every second): the race did
+  not show in the VM with either build (it needs a stack freed at exactly the wrong moment), so the evidence is the T41
+  crash; with the change: 15 dumps, no crash, Mypal closes clean.
+- VM run2 SNAP (no ZENFIX9X; Ryzen 3900XT host) with both changes: 39 of 40 Mypal closes clean in 5-10 s (fresh
+  profiles, fresh copies, right after 40 KEXDUMPs, 15 in a row). The other one: the main process hung after its content
+  processes had ended and Gecko's terminator fired ("Shutdown too long, probably frozen"); not reproduced. Later the
+  same unpatched VM froze whole (CPU halted in the BIOS idle loop) while Mypal started - the known Zen 2 / unpatched
+  Windows 98 crashes - so that one hang is not counted for or against KexNG.
+- Re-check on the same VM with ZENFIX9X applied (final build): kextest 864 passed, 0 failed (three runs); Mypal 10 of 10
+  closes clean in 8-9 s, no process killed. After the first kextest run one kextest child process stayed behind and
+  kept the console window open, and the shutdown that followed hung; this did not happen again in three more kextest
+  runs (one with the previous build, two with this one), and an older build showed the same leftover console once, so
+  it is not caused by this change.
 
 ## Build 209 - .NET 2.0 inside a Windows 98 program; DirectX 9.0c on the T41
 
