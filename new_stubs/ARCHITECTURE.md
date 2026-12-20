@@ -2302,15 +2302,19 @@ Results: WPFSTEP 14/14 (RenderTargetBitmap pixel FFFF0000), WPF 5/5 (PNG), XPS 3
   stalls (audible gaps) unless about 200 ms is queued: 4 x 20 ms 30720/s, 8 x 20 ms 44147/s, 10 x 20 ms 47989/s, 4 x 50
   ms 48000/s; 44.1 kHz the same. kexaudio kept 4 x 20 ms in flight. WAVE_FORMAT_DIRECT is refused there (INVALFLAG), so
   kexaudio uses the wave mapper.
-- Fix 1: the render queue starts at 80 ms and grows by 60 ms (up to 500) when, over a one-second window (not the first
-  after Start), waveOutGetPosition advanced < 95 % of real time while the device queue never ran empty (empty = the
-  program was late). Gecko's own buffer is only 80 ms, so after each driver burst the device queue dips to 2 blocks -
-  a "queue at least half full" test never fired. The depth is shared by all processes (section KXAUDIO_QDEPTH) and
-  saved as HKLM\Software\KernelEx\KexNG "AudioQueueMs". T41: 80 -> 140 -> 200 ms within 4 s, then 48000 frames/s.
+- Fix 1: the render queue starts at 80 ms and grows by 60 ms (up to 500) when waveOutGetPosition advanced < 95 % of
+  real time in two one-second windows in a row (not the first after Start), counting only windows in which the program
+  was ahead (its ring full at least once) and the device queue never ran empty. Gecko's own buffer is only 80 ms, so
+  after each driver burst the device queue dips to 2 blocks - a "queue at least half full" test never fired. Under
+  heavy CPU load (720p) the driver loses a lone second now and then at any depth (380/440 ms too) and draining streams
+  stall on their short queue: single windows, hence "two in a row" and "ring full" (without them it climbed to 500).
+  The depth is shared by all processes (section KXAUDIO_QDEPTH) and saved as HKLM\Software\KernelEx\KexNG
+  "AudioQueueMs". T41 from scratch: 80 -> 140 -> 200 ms within 6 s, 260 during 480p VP9, then stable.
 - Cause 2 (dropped frames after fix 1: 480p H.264 with audio 293-370 of 1202, no-audio copy 3): IAudioClock::
   GetPosition = played + progress inside the oldest block not marked done, capped at the block length. The driver
   marks blocks done in bursts well after playing them, so the cap always applied: the clock sat at played + 960, 117 ms
   behind waveOutGetPosition, moving in ~60 ms steps. Fix 2: the position is waveOutGetPosition itself, kept between
   played and submitted (it moves 48 frames per ms on this driver once the queue is deep enough).
-- T41 result (unmuted, D3D9 layer on): all clips with audio 40.2-40.9 s; dropped H.264 360/480 6/1 (no-audio 2),
-  VP9 360 0 (2), H.264 720 211 (72), VP9 480 359 (177) - the last two are CPU-bound; audio costs ~10 % CPU there.
+- T41 result (unmuted, D3D9 layer on, 1202 frames each): all clips with audio 40.1-40.9 s (the first clip after an
+  empty AudioQueueMs 42.5 s); dropped H.264 360/480 1-6 / 0-1 (no-audio copy 2), stereo 44.1/48 kHz 0-2, VP9 360 0-5
+  (2), H.264 720 211-310 (72), VP9 480 279-395 (177) - the last two are CPU-bound, audio costs ~10 % CPU there.

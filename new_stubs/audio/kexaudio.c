@@ -357,7 +357,7 @@ struct CLIENT {
     HANDLE cev, wev, quit, thread;
     HWAVEOUT wo;
     int nblk, nq;                              /* header slots in use; render: blocks in flight now (adapt) */
-    DWORD a_t0, a_pos0, a_n; BOOL a_ok;        /* render: device rate check window and windows since Start (adapt) */
+    DWORD a_t0, a_pos0, a_n, a_lag; BOOL a_ok, a_full;        /* render: device rate check window and windows since Start (adapt) */
     WAVEHDR hdr[NBLK]; short *blk[NBLK]; BOOL busy[NBLK]; BOOL prep[NBLK];   /* prep: build 196, header prepared once */ UINT32 blk_n[NBLK]; ULONGLONG blk_start[NBLK]; DWORD blk_seq[NBLK];
     DWORD seq; ULONGLONG submitted, played;     /* device frames submitted since reset, client frames played */
     ULONGLONG wpos; BOOL wvalid;               /* render: bus position of the next frame given to waveOut */
@@ -528,8 +528,10 @@ static void loopback_pull(CLIENT *c)           /* lock held */
  * IAudioClock - played video with audio 1.56x slower than real time (40 s clips in 62.6 s).
  * So: start with 80 ms (low latency where the driver copes, e.g. QEMU's) and compare the device position
  * (waveOutGetPosition) with the clock once a second (not the first second after Start). A device that played < 95 % of
- * real time although its queue never ran empty (an empty queue = the program was late) gets 60 ms more in flight, up
- * to 500 ms. (On the T41 the queue dips to 2 blocks after each burst - Gecko's own buffer is only 80 ms - and the
+ * real time in two seconds in a row gets 60 ms more in flight, up to 500 ms - counting only seconds in which the program
+ * was ahead: its ring was full at least once (it waited for room) and the device queue never ran empty. Measured on the
+ * T41: a too short queue lags every second (80 ms: 64 %, 140 ms: 90-95 %); under heavy CPU load (720p) the driver also
+ * loses a lone second now and then, at any depth (380, 440 ms too) - more depth does not help there. (On the T41 the queue dips to 2 blocks after each burst - Gecko's own buffer is only 80 ms - and the
  * driver stalls with those still queued.) The depth found is shared by all processes (named section) and saved as
  * HKLM\Software\KernelEx\KexNG "AudioQueueMs", so later streams and later boots start with it. */
 static volatile LONG *g_qd;
@@ -566,13 +568,16 @@ static void adapt(CLIENT *c)                   /* lock held, render, after feed 
     int i, inflight = 0; DWORD now = timeGetTime();
     if (!c->started || c->nq >= NQ_MAX) return;
     for (i = 0; i < c->nblk; i++) if (c->busy[i]) inflight++;
-    if (!c->a_t0) { c->a_t0 = now ? now : 1; c->a_pos0 = dev_pos(c); c->a_ok = TRUE; return; }
+    if (!c->a_t0) { c->a_t0 = now ? now : 1; c->a_pos0 = dev_pos(c); c->a_ok = TRUE; c->a_full = FALSE; return; }
     if (!inflight) c->a_ok = FALSE;              /* the device ran dry: the program was late, not the device */
     if (now - c->a_t0 < 1000) return;
     {
         DWORD got = dev_pos(c) - c->a_pos0, want = (DWORD)((ULONGLONG)(now - c->a_t0) * c->rate / 1000);
-        if (c->a_ok && c->a_n++ && got < want - want / 20) {   /* the first window after Start is the device starting up */
+        BOOL lag = c->a_ok && c->a_full && c->a_n++ && got < want - want / 20;   /* the first window after Start: start-up */
+        c->a_lag = lag ? c->a_lag + 1 : 0;
+        if (c->a_lag >= 2) {                     /* two seconds in a row: a lone slow second is CPU load, not depth */
             int old = c->nq; LONG cur;
+            c->a_lag = 0;
             c->nq = c->nq + 3 > NQ_MAX ? NQ_MAX : c->nq + 3;
             do cur = *qdepth(); while (cur < c->nq && InterlockedCompareExchange(qdepth(), c->nq, cur) != cur);
             {   /* saved for the next boot: a property of the sound driver */
@@ -599,6 +604,7 @@ static DWORD WINAPI engine(LPVOID p)
         if (r == WAIT_OBJECT_0) break;
         EnterCriticalSection(&c->cs);
         if (c->flow == F_RENDER) {
+            if (c->count + c->period > c->buf) c->a_full = TRUE;   /* adapt: the program is ahead, waiting for room */
             reap(c);
             feed(c);
             adapt(c);
@@ -811,7 +817,7 @@ static HRESULT STDMETHODCALLTYPE cl_start(IAudioClient *t)
     if (!c->inited) hr = K_NOT_INITIALIZED;
     else if (c->started) hr = K_NOT_STOPPED;
     else if (c->evflag && !c->cev) hr = K_EVENT_NOT_SET;
-    else if (c->flow == F_RENDER) { c->started = TRUE; c->a_t0 = c->a_n = 0; feed(c); waveOutRestart(c->wo); SetEvent(c->wev); }
+    else if (c->flow == F_RENDER) { c->started = TRUE; c->a_t0 = c->a_n = c->a_lag = 0; feed(c); waveOutRestart(c->wo); SetEvent(c->wev); }
     else {
         c->started = TRUE; c->st_t0 = c->last_blk = c->fill_t = GetTickCount();
         if (c->flow == F_CAPTURE) {
@@ -849,7 +855,7 @@ static HRESULT STDMETHODCALLTYPE cl_reset(IAudioClient *t)
         waveOutReset(c->wo);                                  /* returns every block (WHDR_DONE), position -> 0 */
         reap(c);
         waveOutPause(c->wo);
-        c->head = c->count = 0; c->submitted = c->played = 0; c->wvalid = FALSE; c->a_t0 = c->a_n = 0;
+        c->head = c->count = 0; c->submitted = c->played = 0; c->wvalid = FALSE; c->a_t0 = c->a_n = c->a_lag = 0;
     } else {
         if (c->flow == F_CAPTURE) { waveInReset(c->wi); capture_reap(c); }
         c->chead = c->ccount = 0; c->cpos = 0; c->rs_have = FALSE; c->rvalid = FALSE;
