@@ -27,7 +27,8 @@
  * started the same way). As on NT it returns once the service's dispatcher has connected (30 s), 1056 when it runs.
  * KexNG\NoSvcRun=1: no service is started (records only, as before).
  * Run state per service record: KexPid (the process), KexArgs (start arguments), KexState (last SetServiceStatus),
- * KexDisp (1 once StartServiceCtrlDispatcher took the process).
+ * KexDisp (1 once StartServiceCtrlDispatcher took the process), KexAck (1: started by StartService - handshake events
+ * KXSVCHT_/KXSVCHA_<pid> make StartService return before ServiceMain runs, as on NT).
  */
 #include "kexnt_common.h"
 FARPROC kex_sysproc(const char *dll, const char *name);
@@ -70,6 +71,9 @@ static void note2(const char *a, const char *b) { char t[600]; lstrcpynA(t, a, 2
 
 static char *hexn(char *o, DWORD v, int digits) { int i; for (i = digits - 1; i >= 0; i--) *o++ = "0123456789ABCDEF"[(v >> (i * 4)) & 15]; *o = 0; return o; }
 static void stop_event_name(char *ev, DWORD pid) { lstrcpyA(ev, "KXSVCSTOP_"); hexn(ev + 10, pid, 8); }
+/* build 208: StartService handshake events of the service process `pid`: T = its dispatcher took the start, A = the
+ * starter saw that (ServiceMain may run now) */
+static void hs_event_name(char *ev, char kind, DWORD pid) { lstrcpyA(ev, "KXSVCH?_"); ev[6] = kind; hexn(ev + 8, pid, 8); }
 static BOOL pid_alive(DWORD pid)
 {
     HANDLE h; DWORD w;
@@ -115,7 +119,7 @@ static BOOL hkcr_s(const char *path, const char *val, char *out, DWORD cb)
     return e == ERROR_SUCCESS && out[0];
 }
 /* start the recorded service `name` with start arguments `args`; returns its process id (0 = could not) */
-static DWORD start_service(const char *name, const char *args)
+static DWORD start_service(const char *name, const char *args, DWORD ack)
 {
     char img[1100], mx[300], sysdir[MAX_PATH]; HKEY k; DWORD pid; HANDLE m;
     STARTUPINFOA si; PROCESS_INFORMATION pi;
@@ -133,7 +137,7 @@ static DWORD start_service(const char *name, const char *args)
         note2("--- service not started: ", img); RegCloseKey(k); goto out;
     }
     put_d(k, "KexPid", pi.dwProcessId); put_s(k, "KexArgs", args ? args : ""); put_d(k, "KexState", 2 /* START_PENDING */);
-    put_d(k, "KexAccept", 0); put_d(k, "KexDisp", 0);
+    put_d(k, "KexAccept", 0); put_d(k, "KexDisp", 0); put_d(k, "KexAck", ack);
     RegCloseKey(k);
     ResumeThread(pi.hThread); CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
     pid = pi.dwProcessId;
@@ -156,7 +160,7 @@ HRESULT kex_svc_com_create(const GUID *clsid, void *outer, DWORD ctx, const GUID
     lstrcpyA(path, "AppID\\"); lstrcatA(path, appid);
     if (!hkcr_s(path, "LocalService", svc, sizeof svc)) return hr;
     hkcr_s(path, "ServiceParameters", args, sizeof args);
-    if (!(pid = kex_svc_run_pid(svc)) && !(pid = start_service(svc, args))) return hr;
+    if (!(pid = kex_svc_run_pid(svc)) && !(pid = start_service(svc, args, 0))) return hr;
     for (t0 = GetTickCount(); GetTickCount() - t0 < 30000;) {
         h2 = prev(clsid, outer, ctx, riid, out);
         if (h2 != REGDB_E_CLASSNOTREG && h2 != (HRESULT)0x80080005L /* CO_E_SERVER_EXEC_FAILURE */) {
@@ -273,13 +277,21 @@ static DWORD WINAPI shutdown_thread(LPVOID unused)
 }
 static BOOL dispatcher(const char *first, void *mainfn, BOOL wide)
 {
-    char name[256], args[700]; HKEY k; HANDLE th, w[3]; char ev[64];
+    char name[256], args[700]; HKEY k; HANDLE th, w[3]; char ev[64]; DWORD ack;
     if (run_off() || !started_as(name, sizeof name)) {
         SetLastError(1063 /* ERROR_FAILED_SERVICE_CONTROLLER_CONNECT */); return FALSE;
     }
     if (g_ss.magic) { SetLastError(1056 /* ERROR_SERVICE_ALREADY_RUNNING */); return FALSE; }
-    k = rec(name); args[0] = 0;
-    if (k) { get_s(k, "KexArgs", args, sizeof args); put_d(k, "KexDisp", 1); RegCloseKey(k); }
+    k = rec(name); args[0] = 0; ack = 0;
+    if (k) { get_s(k, "KexArgs", args, sizeof args); ack = get_d(k, "KexAck", 0); put_d(k, "KexDisp", 1); RegCloseKey(k); }
+    if (ack) {                                          /* build 208: StartService returns before ServiceMain runs */
+        HANDLE t, a;
+        hs_event_name(ev, 'T', GetCurrentProcessId()); t = CreateEventA(NULL, TRUE, FALSE, ev);
+        hs_event_name(ev, 'A', GetCurrentProcessId()); a = CreateEventA(NULL, TRUE, FALSE, ev);
+        if (t && a) { SetEvent(t); WaitForSingleObject(a, 5000); }
+        if (t) CloseHandle(t);
+        if (a) CloseHandle(a);
+    }
     memset(&g_ss, 0, sizeof g_ss);
     lstrcpynA(g_ss.name, name, sizeof g_ss.name);
     if (wide) g_ss.mainw = (T_MAINW)mainfn; else g_ss.maina = mainfn;
@@ -373,12 +385,29 @@ BOOL kex_svc_run_start(const char *name, DWORD argc, const LPCWSTR *argv)
         if (args[0]) lstrcatA(args, " ");
         lstrcatA(args, "\""); lstrcatA(args, a); lstrcatA(args, "\"");
     }
-    if (!(pid = start_service(name, args))) { SetLastError(2 /* ERROR_FILE_NOT_FOUND: no image */); return FALSE; }
-    for (t0 = GetTickCount(); GetTickCount() - t0 < 30000; Sleep(50)) {
-        DWORD d = 0;
-        if ((k = rec(name))) { d = get_d(k, "KexDisp", 0); RegCloseKey(k); }
-        if (d) { SetLastError(0); return TRUE; }
-        if (!pid_alive(pid)) { SetLastError(1067 /* ERROR_PROCESS_ABORTED */); return FALSE; }
+    if (!(pid = start_service(name, args, 1))) { SetLastError(2 /* ERROR_FILE_NOT_FOUND: no image */); return FALSE; }
+    {   /* build 208: the dispatcher signals T once it took the process and waits (5 s at most) for A before it starts
+         * ServiceMain - NT's StartService also returns when the dispatcher took the start, before the service can report
+         * SERVICE_RUNNING. Polling KexDisp every 50 ms returned too late: Office 2010's licensing client polls
+         * QueryServiceStatus right after StartService and then once a second; it saw RUNNING at once (the service
+         * reports it 30 ms after START_PENDING, ~300 ms before its worker has loaded the token store) and its first call
+         * crashed the service (NULL store, access violation in its RPC handler) -> "Microsoft Office cannot verify the
+         * license for this product" on the first Office start after each boot (measured in the test VM). */
+        char ev[64]; HANDLE t, a; BOOL ok = FALSE, dead = FALSE;
+        hs_event_name(ev, 'T', pid); t = CreateEventA(NULL, TRUE, FALSE, ev);
+        hs_event_name(ev, 'A', pid); a = CreateEventA(NULL, TRUE, FALSE, ev);
+        for (t0 = GetTickCount(); GetTickCount() - t0 < 30000;) {
+            DWORD d = 0;
+            if (t && WaitForSingleObject(t, 50) == WAIT_OBJECT_0) { ok = TRUE; break; }
+            if (!t) Sleep(50);
+            if ((k = rec(name))) { d = get_d(k, "KexDisp", 0); RegCloseKey(k); }
+            if (d && !t) { ok = TRUE; break; }
+            if (!pid_alive(pid)) { dead = TRUE; break; }
+        }
+        if (a) { SetEvent(a); CloseHandle(a); }
+        if (t) CloseHandle(t);
+        if (ok) { SetLastError(0); return TRUE; }
+        if (dead) { SetLastError(1067 /* ERROR_PROCESS_ABORTED */); return FALSE; }
     }
     SetLastError(1053 /* ERROR_SERVICE_REQUEST_TIMEOUT */); return FALSE;
 }

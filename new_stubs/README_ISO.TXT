@@ -38,7 +38,9 @@ Microsoft Office 2010 (in progress)
   license"). Do not install Microsoft's WMI Core 1.5 before Office 2010: its MOFCOMP.EXE takes the stand-in's place
   and rejects Office's file ("HostingModel" exists only in Windows XP's WMI). WMI 1.5 also needs less than 2 GB of
   RAM ("Out of memory" otherwise). Word, Excel and PowerPoint work (slide text in place); Outlook starts its setup wizard.
-  A volume-license (KMS) copy shows the Activation Wizard, as on Windows XP without a KMS server.
+  A volume-license (KMS) copy shows the Activation Wizard, as on Windows XP without a KMS server. The first Office
+  start after a restart no longer says "cannot verify the license" (Office's licensing service was asked before it
+  had loaded its license store).
 
 Self-tests
   C:\KEXTEST\TESTS\KEXTEST.EXE   kexnt.dll self-test (ends with "N passed, 0 failed"); TESTS\STRESS.BAT repeats it.
