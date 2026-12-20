@@ -51,6 +51,11 @@ State at build 131–132. For the per-build details, see `new_stubs/ARCHITECTURE
   own; an OpenGL layer DLL (the separate GfxEx project) can be plugged in with `HKLM\Software\KernelEx\KexNG`
   `OpenGLLayer` = its full path (build 208). Modern programs that load opengl32.dll by name then get that layer;
   Windows 98 programs and programs with their own opengl32.dll are not affected.
+- **Sound latency of modern programs.** Their Core Audio output (kexaudio.dll) goes through waveOut. Some Windows 98
+  sound drivers play at full speed only with a lot of audio queued (a ThinkPad T41's SoundMAX AC'97 driver: about
+  200 ms), so kexaudio measures the device and deepens its queue by itself (80 ms at first, at most 500 ms). The
+  depth found is kept as `HKLM\Software\KernelEx\KexNG` `AudioQueueMs`; delete that value after changing the sound
+  card. Windows 98 programs are not affected.
 - **64-bit programs.**
 
 ## Known limitation: places where program code is rewritten

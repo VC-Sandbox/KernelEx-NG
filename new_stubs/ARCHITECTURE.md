@@ -2292,3 +2292,25 @@ Results: WPFSTEP 14/14 (RenderTargetBitmap pixel FFFF0000), WPF 5/5 (PNG), XPS 3
 - Probe probes/ucrtver.c (EXE sees VerifyVersionInfoW(>=10)=1 in WIN11, CRT thread errno works).
 - Verified in VM 98g: b206 + WIN11 rule = crash; fixed build: Basilisk draws a page in WIN11, WIN10_21H2 and WINXP modes
   (rules are read at boot: reboot after changing one); kextest 864/0.
+
+## Mypal 78 audio clock (branch mypal-audio, not released yet) - kexaudio render queue and IAudioClock
+- Symptom (ThinkPad T41, Windows 98 SE, SoundMAX AC'97): Mypal 78 played 40 s clips WITH audio in 52-63 s; the same
+  clips with the audio track removed in 40.3 s. Gecko's playback clock follows cubeb's WASAPI stream, i.e. kexaudio's
+  IAudioClock. Stereo 44.1/48 kHz and audio-only files ran slow too; 6-channel decode was not the cause.
+- Cause 1 (KEXAUDIO.LOG statistics + probes/wrate.c, a plain Windows 98 program): the device took only 30720 frames/s
+  of a 48 kHz stream (64 %, = the 1.56x slowdown). The driver completes waveOut blocks in bursts about every 62 ms and
+  stalls (audible gaps) unless about 200 ms is queued: 4 x 20 ms 30720/s, 8 x 20 ms 44147/s, 10 x 20 ms 47989/s, 4 x 50
+  ms 48000/s; 44.1 kHz the same. kexaudio kept 4 x 20 ms in flight. WAVE_FORMAT_DIRECT is refused there (INVALFLAG), so
+  kexaudio uses the wave mapper.
+- Fix 1: the render queue starts at 80 ms and grows by 60 ms (up to 500) when, over a one-second window (not the first
+  after Start), waveOutGetPosition advanced < 95 % of real time while the device queue never ran empty (empty = the
+  program was late). Gecko's own buffer is only 80 ms, so after each driver burst the device queue dips to 2 blocks -
+  a "queue at least half full" test never fired. The depth is shared by all processes (section KXAUDIO_QDEPTH) and
+  saved as HKLM\Software\KernelEx\KexNG "AudioQueueMs". T41: 80 -> 140 -> 200 ms within 4 s, then 48000 frames/s.
+- Cause 2 (dropped frames after fix 1: 480p H.264 with audio 293-370 of 1202, no-audio copy 3): IAudioClock::
+  GetPosition = played + progress inside the oldest block not marked done, capped at the block length. The driver
+  marks blocks done in bursts well after playing them, so the cap always applied: the clock sat at played + 960, 117 ms
+  behind waveOutGetPosition, moving in ~60 ms steps. Fix 2: the position is waveOutGetPosition itself, kept between
+  played and submitted (it moves 48 frames per ms on this driver once the queue is deep enough).
+- T41 result (unmuted, D3D9 layer on): all clips with audio 40.2-40.9 s; dropped H.264 360/480 6/1 (no-audio 2),
+  VP9 360 0 (2), H.264 720 211 (72), VP9 480 359 (177) - the last two are CPU-bound; audio costs ~10 % CPU there.
