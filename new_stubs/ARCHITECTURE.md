@@ -596,6 +596,11 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
   VM). probes/dumprace.c (8 threads with deep stacks starting and ending while KEXDUMP runs every second): the race did
   not show in the VM with either build (it needs a stack freed at exactly the wrong moment), so the evidence is the T41
   crash; with the change: 15 dumps, no crash, Mypal closes clean.
+- VM run2 SNAP (no ZENFIX9X; Ryzen 3900XT host) with both changes: 39 of 40 Mypal closes clean in 5-10 s (fresh
+  profiles, fresh copies, right after 40 KEXDUMPs, 15 in a row). The other one: the main process hung after its content
+  processes had ended and Gecko's terminator fired ("Shutdown too long, probably frozen"); not reproduced. Later the
+  same unpatched VM froze whole (CPU halted in the BIOS idle loop) while Mypal started - the known Zen 2 / unpatched
+  Windows 98 crashes - so that one hang is not counted for or against KexNG; a re-check belongs on a ZENFIX9X VM.
 
 ## Build 209 - .NET 2.0 inside a Windows 98 program; DirectX 9.0c on the T41
 
