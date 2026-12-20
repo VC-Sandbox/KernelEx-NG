@@ -716,30 +716,38 @@ static DWORD alias_version(void)
 /* A new address for the view `r` (already counted in g_views), or NULL. */
 static void *alias_view(void *r, SIZE_T want)
 {
-    MEMORY_BASIC_INFORMATION m; DWORD in[2], o[2] = {0, 0}, out, got = 0; BYTE *src; DWORD bytes; int i;
+    MEMORY_BASIC_INFORMATION m; DWORD in[2], o[2] = {0, 0}, out, got = 0; BYTE *src, *ab; DWORD bytes; int i;
     HANDLE d = alias_dev();
     if (d == INVALID_HANDLE_VALUE || !VirtualQuery(r, &m, sizeof(m)) || !m.AllocationBase) return NULL;
-    src = (BYTE *)m.AllocationBase;
+    src = ab = (BYTE *)m.AllocationBase;
+    /* Office 2010: a view at a file offset. Windows 98 reports the whole file section as the allocation (Outlook's
+     * VBE7.DLL views at offset 0x260000: AllocationBase = section start, the 0x260000 bytes before the view reserved
+     * and PAGE_NOACCESS), so the walk below counted 0 bytes and the second view failed (error 8, "OLE registration
+     * error"). Such a view is aliased from its own first page; KEXALIAS needs only a page-aligned source. */
+    if ((BYTE *)r > src && VirtualQuery(src, &m, sizeof(m)) == sizeof(m) && m.State != MEM_COMMIT && IsBadReadPtr(src, 1))
+        src = (BYTE *)((ULONG_PTR)r & ~(ULONG_PTR)0xFFF);
     {   /* build 38c: the whole allocation - Windows 98 splits a section's VirtualQuery regions where its pages differ
          * (touched / not yet touched), so one RegionSize can be just 4 KB (kextest: second view sized 4096).
          * build 39: committed pages only - reserved pages cannot be locked, the alias failed.
          * build 41: pages of the view the program asked for that Windows still shows as not committed are read once
          * (Windows commits them on first touch), then counted - kextest got a 24 KB alias of a 32 KB view. Only up to
          * the requested size (whole view: at most 1 MB), so a huge section is never faulted in. */
-        BYTE *p = src, *lim = (BYTE *)r + (want ? want : 0x100000);
-        bytes = 0;
-        while (VirtualQuery(p, &m, sizeof(m)) == sizeof(m) && m.RegionSize && m.AllocationBase == src && m.State != MEM_FREE) {
+        BYTE *p, *lim = (BYTE *)r + (want ? want : 0x100000), *rp = (BYTE *)((ULONG_PTR)r & ~(ULONG_PTR)0xFFF);
+      again:
+        p = src; bytes = 0;
+        while (VirtualQuery(p, &m, sizeof(m)) == sizeof(m) && m.RegionSize && m.AllocationBase == ab && m.State != MEM_FREE) {
             if (m.State != MEM_COMMIT) {
                 BYTE *e = p + m.RegionSize, *q;
                 if (p >= lim) break;
                 if (e > lim) e = lim;
                 for (q = p; q < e; q += 4096) if (IsBadReadPtr(q, 1)) break;
-                if (VirtualQuery(p, &m, sizeof(m)) != sizeof(m) || m.State != MEM_COMMIT || m.AllocationBase != src) break;
+                if (VirtualQuery(p, &m, sizeof(m)) != sizeof(m) || m.State != MEM_COMMIT || m.AllocationBase != ab) break;
                 kex_trace("KEXALIAS: touched pages to commit them", (DWORD)(ULONG_PTR)p, (DWORD)m.RegionSize, 0, 0);
             }
             bytes += (DWORD)m.RegionSize; p += m.RegionSize;
         }
-        if (!bytes) return NULL;
+        if ((BYTE *)r >= src + bytes && src != rp) { src = rp; goto again; }   /* an unreadable gap before the view */
+        if (!bytes || (BYTE *)r >= src + bytes) return NULL;
     }
     in[0] = (DWORD)(ULONG_PTR)src; in[1] = bytes;
     if (!DeviceIoControl(d, 1, in, sizeof(in), o, sizeof(o), &got, NULL) || !(out = o[0]) || !o[1]) {
