@@ -37,13 +37,15 @@ Microsoft Office 2010 (in progress)
   at its end (Windows 98 has no WMI; without it setup rolls back part of the registry and Office "cannot verify the
   license"). Do not install Microsoft's WMI Core 1.5 before Office 2010: its MOFCOMP.EXE takes the stand-in's place
   and rejects Office's file ("HostingModel" exists only in Windows XP's WMI). WMI 1.5 also needs less than 2 GB of
-  RAM ("Out of memory" otherwise). Word, Excel and PowerPoint work (slide text in place); Outlook starts its setup wizard.
+  RAM ("Out of memory" otherwise). Word, Excel and PowerPoint work (slide text in place). Outlook sets up a POP3/SMTP
+  account (Test Account Settings passes), receives and sends mail.
   Office 2007 and 2010: exit Groove (it starts with Windows) and the other Office programs before a Repair or an
   update. Windows 98 replaces files in use at the restart and then keeps only their short names (GrooveUtil.dll
   becomes GROOVE~N.DLL and Groove no longer starts).
   A volume-license (KMS) copy shows the Activation Wizard, as on Windows XP without a KMS server. The first Office
-  start after a restart no longer says "cannot verify the license" (Office's licensing service was asked before it
-  had loaded its license store).
+  start after a restart no longer says "cannot verify the license": Office's licensing service loads its license store
+  in a check that Windows NT runs before every call to the service and Windows 98 never ran; KernelEx now runs it.
+  Fixed for Outlook: "OLE registration error" at start, and the whole desktop freezing after the account wizard.
 
 Self-tests
   C:\KEXTEST\TESTS\KEXTEST.EXE   kexnt.dll self-test (ends with "N passed, 0 failed"); TESTS\STRESS.BAT repeats it.
