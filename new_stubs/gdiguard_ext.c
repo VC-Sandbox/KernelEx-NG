@@ -371,12 +371,14 @@ static void pos_check_dc(const char *name, HDC dc)
 
 /* build 132: KexNG "TextTrace" (DWORD 1): what a program asks GDI to draw / measure as text (first 400 calls) ->
  * KEXCRASH. Basilisk investigation: every UI label lost its last character ("Cu" for "Cut"). */
-static LONG g_txt_on = -1, g_txt_n;
+static LONG g_txt_on = -1, g_txt_n, g_txt_max = 400;   /* KexNG "TextTraceMax" (DWORD): another limit (Outlook 2010: its
+                                                          * ribbon used the first 400 calls before the reading pane drew) */
 static void txt_init(void)
 {
-    HKEY k; DWORD v = 0, n = sizeof(v);
+    HKEY k; DWORD v = 0, n = sizeof(v), mx = 0;
     if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\KexNG", 0, KEY_QUERY_VALUE, &k) == ERROR_SUCCESS) {
         if (RegQueryValueExA(k, "TextTrace", NULL, NULL, (BYTE *)&v, &n) != ERROR_SUCCESS) v = 0;
+        n = sizeof(mx); if (RegQueryValueExA(k, "TextTraceMax", NULL, NULL, (BYTE *)&mx, &n) == ERROR_SUCCESS && mx) g_txt_max = (LONG)mx;
         RegCloseKey(k);
     }
     g_txt_on = v == 1;
@@ -385,7 +387,7 @@ static void txt_init(void)
 static void txt_note(const char *what, const WCHAR *w, int n, BOOL glyphs, DWORD a, DWORD b, DWORD c)
 {
     char t[200]; int i, l;
-    if (InterlockedIncrement(&g_txt_n) > 400) return;
+    if (InterlockedIncrement(&g_txt_n) > g_txt_max) return;
     lstrcpynA(t, what, 60); l = lstrlenA(t); t[l++] = ' '; t[l++] = '"';
     for (i = 0; w && i < n && l < 180; i++) {
         if (glyphs) { static const char hx[] = "0123456789abcdef"; WORD g = w[i]; if (l > 170) break;
@@ -406,7 +408,7 @@ static void txt_before(const char *name, const DWORD *args, int nargs)
         if (dx && n > 0 && n < 4096 && !IsBadReadPtr(dx, n * sizeof(INT))) {   /* the advances themselves */
             char t[200]; int l, k; lstrcpyA(t, "text:   dx"); l = lstrlenA(t);
             for (k = 0; k < n && l < 185; k++) { int v = dx[k]; t[l++] = ' '; if (v < 0) { t[l++] = '-'; v = -v; } if (v >= 100) t[l++] = (char)('0' + v / 100 % 10); if (v >= 10) t[l++] = (char)('0' + v / 10 % 10); t[l++] = (char)('0' + v % 10); }
-            t[l] = 0; if (g_txt_n <= 400) kex_crashnote(t, 0, 0, 0, 0);
+            t[l] = 0; if (g_txt_n <= g_txt_max) kex_crashnote(t, 0, 0, 0, 0);
         }
         {   typedef int (WINAPI *T_GTF)(HDC, int, LPSTR); typedef BOOL (WINAPI *T_GTM)(HDC, LPTEXTMETRICA);
             T_GTF gtf = (T_GTF)(void *)kex_sysproc("GDI32.DLL", "GetTextFaceA"); T_GTM gtm = (T_GTM)(void *)kex_sysproc("GDI32.DLL", "GetTextMetricsA");
@@ -414,7 +416,7 @@ static void txt_before(const char *name, const DWORD *args, int nargs)
             if (gtf) gtf((HDC)(ULONG_PTR)args[0], sizeof(face), face);
             if (gtm) gtm((HDC)(ULONG_PTR)args[0], &tm);
             lstrcpyA(t, "text:   font (height, avg width, pitch|family, charset) "); lstrcatA(t, face);
-            if (g_txt_n <= 400) kex_crashnote(t, (DWORD)tm.tmHeight, (DWORD)tm.tmAveCharWidth, tm.tmPitchAndFamily, tm.tmCharSet);
+            if (g_txt_n <= g_txt_max) kex_crashnote(t, (DWORD)tm.tmHeight, (DWORD)tm.tmAveCharWidth, tm.tmPitchAndFamily, tm.tmCharSet);
         }
     }
 }
@@ -2108,7 +2110,7 @@ BOOL KEXAPI kex_GetCharWidthI(HDC dc, UINT first, UINT cnt, LPWORD gi, LPINT w)
     if (!prev || (void *)prev == (void *)kex_GetCharWidthI) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
     r = prev(dc, first, cnt, gi, w);
     if (g_txt_on < 0) txt_init();
-    if (g_txt_on == 1 && r && w && cnt > 0 && InterlockedIncrement(&g_txt_n) <= 400) {
+    if (g_txt_on == 1 && r && w && cnt > 0 && InterlockedIncrement(&g_txt_n) <= g_txt_max) {
         DWORD le = GetLastError(); typedef int (WINAPI *T_GTF)(HDC, int, LPSTR); T_GTF gtf = (T_GTF)(void *)kex_sysproc("GDI32.DLL", "GetTextFaceA");
         char t[120] = "text: GetCharWidthI (glyph, width, count, first) "; char face[48] = "";
         if (gtf) gtf(dc, sizeof(face), face);
