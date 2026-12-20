@@ -2093,6 +2093,9 @@ SystemFunction041 ADVAPI32
 CredWriteA ADVAPI32
 CredDeleteA ADVAPI32
 CredFree ADVAPI32
+CredMarshalCredentialW ADVAPI32
+CredUnmarshalCredentialW ADVAPI32
+CredIsMarshaledCredentialW ADVAPI32
 RegCreateKeyTransactedW ADVAPI32
 CancelSynchronousIo KERNEL32
 CreateMemoryResourceNotification KERNEL32

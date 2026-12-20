@@ -608,7 +608,101 @@ BOOL KEXAPI kex_CredReadW(LPCWSTR target, DWORD type, DWORD flags, PVOID *cred) 
 BOOL KEXAPI kex_CredWriteA(PVOID cred, DWORD flags) { SetLastError(ERROR_NOT_SUPPORTED); return FALSE; }
 BOOL KEXAPI kex_CredWriteW(PVOID cred, DWORD flags) { SetLastError(ERROR_NOT_SUPPORTED); return FALSE; }   /* build 189: Outlook 2007 OLMAPI32 */
 BOOL KEXAPI kex_CredDeleteA(LPCSTR target, DWORD type, DWORD flags) { SetLastError(1168); return FALSE; }
-VOID KEXAPI kex_CredFree(PVOID p) { }
+VOID KEXAPI kex_CredFree(PVOID p) { if (p) LocalFree(p); }   /* build 208: CredMarshalCredentialW's strings (LocalAlloc) */
+
+/* build 208: CredMarshalCredentialW / CredUnmarshalCredentialW (XP). Office 2010's OLMAPI32.DLL imports both statically
+ * (Outlook 2010 stopped with "OLMAPI32.dll" - "linked to missing export ADVAPI32.DLL:CredUnmarshalCredentialW").
+ * The marshaled form is the documented printable one: "@@", a type letter (A = CertCredential: the 20-byte SHA-1 hash;
+ * B = BinaryBlobCredential: size + bytes; C = UsernameTargetCredential: byte size + user name), then the data in 6-bit
+ * characters A-Z a-z 0-9 # - (lowest bits first, 3 bytes -> 4 characters). Windows 98 keeps no credentials, so these only
+ * convert; CredIsMarshaledCredentialW answers from the same form. */
+static const char g_crd_set[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789#-";
+static WCHAR *crd_enc(WCHAR *o, const BYTE *b, DWORD n)
+{
+    DWORD i;
+    for (i = 0; i + 3 <= n; i += 3) {
+        DWORD x = b[i] | (b[i + 1] << 8) | (b[i + 2] << 16);
+        *o++ = g_crd_set[x & 63]; *o++ = g_crd_set[(x >> 6) & 63]; *o++ = g_crd_set[(x >> 12) & 63]; *o++ = g_crd_set[(x >> 18) & 63];
+    }
+    if (n - i == 1) { DWORD x = b[i]; *o++ = g_crd_set[x & 63]; *o++ = g_crd_set[(x >> 6) & 63]; }
+    else if (n - i == 2) { DWORD x = b[i] | (b[i + 1] << 8); *o++ = g_crd_set[x & 63]; *o++ = g_crd_set[(x >> 6) & 63]; *o++ = g_crd_set[(x >> 12) & 63]; }
+    return o;
+}
+static int crd_val(WCHAR c)
+{
+    const char *p;
+    for (p = g_crd_set; *p; p++) if ((WCHAR)*p == c) return (int)(p - g_crd_set);
+    return -1;
+}
+/* decode n bytes from the characters at s; FALSE on a wrong character or too few */
+static BOOL crd_dec(const WCHAR *s, DWORD chars, BYTE *b, DWORD n)
+{
+    DWORD i, k = 0;
+    if (chars < (n / 3) * 4 + (n % 3 ? n % 3 + 1 : 0)) return FALSE;
+    for (i = 0; i < n; i += 3) {
+        DWORD x = 0, j, take = n - i >= 3 ? 4 : n - i + 1;
+        for (j = 0; j < take; j++) { int v = crd_val(s[k++]); if (v < 0) return FALSE; x |= (DWORD)v << (6 * j); }
+        b[i] = (BYTE)x; if (i + 1 < n) b[i + 1] = (BYTE)(x >> 8); if (i + 2 < n) b[i + 2] = (BYTE)(x >> 16);
+    }
+    return TRUE;
+}
+BOOL KEXAPI kex_CredMarshalCredentialW(DWORD type, PVOID cred, LPWSTR *out)
+{
+    WCHAR *o, *p; DWORD n = 0;
+    if (!cred || !out) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    *out = NULL;
+    if (type == 1) {                                   /* CertCredential: { cbSize, rgbHashOfCert[20] } */
+        if (*(const DWORD *)cred < 24) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+        if (!(o = (WCHAR *)LocalAlloc(LPTR, (3 + 27 + 1) * sizeof(WCHAR)))) { SetLastError(ERROR_NOT_ENOUGH_MEMORY); return FALSE; }
+        o[0] = '@'; o[1] = '@'; o[2] = 'A'; p = crd_enc(o + 3, (const BYTE *)cred + 4, 20);
+    } else if (type == 2) {                            /* UsernameTargetCredential: { LPWSTR UserName } */
+        LPCWSTR u = *(LPCWSTR const *)cred;
+        if (!u || !*u) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+        n = (DWORD)lstrlenW(u) * sizeof(WCHAR);
+        if (!(o = (WCHAR *)LocalAlloc(LPTR, (3 + 6 + n * 2 + 4) * sizeof(WCHAR)))) { SetLastError(ERROR_NOT_ENOUGH_MEMORY); return FALSE; }
+        o[0] = '@'; o[1] = '@'; o[2] = 'C'; p = crd_enc(o + 3, (const BYTE *)&n, 4); p = crd_enc(p, (const BYTE *)u, n);
+    } else if (type == 3) {                            /* BinaryBlobCredential: { cbBlob, pbBlob } */
+        DWORD cb = ((const DWORD *)cred)[0]; const BYTE *pb = ((const BYTE *const *)cred)[1];
+        if (!pb || !cb) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+        if (!(o = (WCHAR *)LocalAlloc(LPTR, (3 + 6 + cb * 2 + 4) * sizeof(WCHAR)))) { SetLastError(ERROR_NOT_ENOUGH_MEMORY); return FALSE; }
+        o[0] = '@'; o[1] = '@'; o[2] = 'B'; p = crd_enc(o + 3, (const BYTE *)&cb, 4); p = crd_enc(p, pb, cb);
+    } else { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    *p = 0; *out = o;
+    return TRUE;
+}
+BOOL KEXAPI kex_CredUnmarshalCredentialW(LPCWSTR s, DWORD *type, PVOID *cred)
+{
+    DWORD len, n; BYTE *r;
+    if (!s || !type || !cred) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    *cred = NULL; len = (DWORD)lstrlenW(s);
+    if (len < 3 || s[0] != '@' || s[1] != '@') { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    switch (s[2]) {
+    case 'A':
+        if (!(r = (BYTE *)LocalAlloc(LPTR, 24))) break;
+        if (!crd_dec(s + 3, len - 3, r + 4, 20)) { LocalFree(r); SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+        *(DWORD *)r = 24; *type = 1; *cred = r; return TRUE;
+    case 'C': case 'B':
+        if (!crd_dec(s + 3, len - 3, (BYTE *)&n, 4) || n > 0x100000 || (s[2] == 'C' && (n & 1))) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+        if (s[2] == 'C') {                                 /* struct + the name (wide, terminated) right after it */
+            if (!(r = (BYTE *)LocalAlloc(LPTR, sizeof(void *) + n + sizeof(WCHAR)))) break;
+            if (!crd_dec(s + 9, len - 9, r + sizeof(void *), n)) { LocalFree(r); SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+            *(BYTE **)r = r + sizeof(void *); *type = 2;
+        } else {
+            if (!(r = (BYTE *)LocalAlloc(LPTR, 8 + n))) break;
+            if (!crd_dec(s + 9, len - 9, r + 8, n)) { LocalFree(r); SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+            ((DWORD *)r)[0] = n; *(BYTE **)(r + 4) = r + 8; *type = 3;
+        }
+        *cred = r; return TRUE;
+    default: SetLastError(ERROR_INVALID_PARAMETER); return FALSE;
+    }
+    SetLastError(ERROR_NOT_ENOUGH_MEMORY); return FALSE;
+}
+BOOL KEXAPI kex_CredIsMarshaledCredentialW(LPCWSTR s)
+{
+    DWORD t; PVOID c;
+    if (!kex_CredUnmarshalCredentialW(s, &t, &c)) return FALSE;
+    LocalFree(c); return TRUE;
+}
 LONG KEXAPI kex_RegCreateKeyTransactedW(HKEY k, LPCWSTR sub, DWORD r, LPWSTR cls, DWORD opt, REGSAM sam, PVOID sa,
                                        PHKEY out, LPDWORD disp, HANDLE tx, PVOID ext)
 { if (out) *out = NULL; return ERROR_CALL_NOT_IMPLEMENTED; }
