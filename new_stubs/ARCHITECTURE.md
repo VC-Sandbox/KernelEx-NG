@@ -574,7 +574,7 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
 - prof_ext.c: Gecko child processes ("-contentproc ... <type>") write KEXPROF_<exe>_<type>_<pid>.LOG; before, every
   Firefox/Mypal/Basilisk child overwrote KEXPROF_<exe>.LOG.
 
-## Build NEXT - opt-in Direct3D 9 layer (D3D9Layer)
+## Build 211 - opt-in Direct3D 9 layer (D3D9Layer)
 
 - loader_ext.c layer_pick: the build-208 OpenGLLayer hook, generalised. HKLM\Software\KernelEx\KexNG "D3D9Layer" = the
   full path of a d3d9.dll layer (GfxEx's gfxd3d9.dll: Mypal 78's Direct3D 9 compositor needs vertex/pixel shader 2.0,
@@ -592,7 +592,7 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
   Direct3D 9 compositor passes its capability check and stops at its first ps_2_0 shader (GfxEx stage 2 translates
   those).
 
-## Build NEXT - Mypal 78 closes in 4 s: a closed pipe end's cancelled reads reach the completion port
+## Build 211 - Mypal 78 closes in 4 s: a closed pipe end's cancelled reads reach the completion port
 
 - Symptom (ThinkPad T41): after closing Mypal 78 its processes stayed 22-25 s, and in about 1 close in 3 they were still
   there after 180 s (once Gecko's "Shutdown Hang Terminator" fired). Same with the GfxEx Direct3D 9 layer on or off.
@@ -2349,7 +2349,7 @@ Results: WPFSTEP 14/14 (RenderTargetBitmap pixel FFFF0000), WPF 5/5 (PNG), XPS 3
 - Verified in VM 98g: b206 + WIN11 rule = crash; fixed build: Basilisk draws a page in WIN11, WIN10_21H2 and WINXP modes
   (rules are read at boot: reboot after changing one); kextest 864/0.
 
-## Mypal 78 audio clock (branch mypal-audio, not released yet) - kexaudio render queue and IAudioClock
+## Build 211 - Mypal 78 audio clock - kexaudio render queue and IAudioClock
 - Symptom (ThinkPad T41, Windows 98 SE, SoundMAX AC'97): Mypal 78 played 40 s clips WITH audio in 52-63 s; the same
   clips with the audio track removed in 40.3 s. Gecko's playback clock follows cubeb's WASAPI stream, i.e. kexaudio's
   IAudioClock. Stereo 44.1/48 kHz and audio-only files ran slow too; 6-channel decode was not the cause.

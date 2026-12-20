@@ -81,9 +81,19 @@ Explorer crash diagnosis (EXPLDBG) - independent of KernelEx-NG
   c) The log is appended after each crash. Run EXPLDBG.BAT again after each Windows start.
 
 Build history (most recent first)
-  Build NEXT: for a future Direct3D 9 layer (the separate GfxEx project): HKLM\Software\KernelEx\KexNG "D3D9Layer" =
-    the layer's full path makes modern programs load it instead of Windows 98's d3d9.dll. Nothing changes while that
-    value is absent; Windows 98 programs always get Windows 98's d3d9.dll.
+  Build 211 (2026-12-20): Mypal 78 plays video with sound in real time and closes in seconds.
+    - Video with sound played too slowly (a 40 s clip took 52-63 s on a ThinkPad T41 with SoundMAX, with gaps in the
+      sound): that driver stalls unless about 200 ms of audio is queued, and KernelEx-NG queued 80 ms. The queue now
+      grows by itself when a sound card plays slower than real time (up to 500 ms; the depth is kept as
+      HKLM\Software\KernelEx\KexNG "AudioQueueMs").
+    - The audio clock programs time video by (IAudioClock) follows the sound card's real play position: Mypal's 480p
+      H.264 with sound dropped 293-370 of 1202 frames, now 1.
+    - Mypal 78 took about 20 s to close (every tab process hung closing a pipe and was killed): a read cancelled by
+      closing a pipe handle now still reports to its completion port; Mypal closes in 8-9 s.
+    - Optional, for GPU layers: HKLM\Software\KernelEx\KexNG "D3D9Layer" = full path of a d3d9.dll layer makes modern
+      programs load it instead of Windows 98's d3d9.dll (like "OpenGLLayer"). Nothing changes while the value is
+      absent; Windows 98 programs always get Windows 98's d3d9.dll.
+    - Thread dumps (KEXDUMP) read a running thread's stack without faulting.
   Build 210 (2026-12-20): Microsoft Office 2010 Professional Plus installs and works (see "Microsoft Office 2010" above).
     - Setup completes with Office's own setup.exe; the licensing service runs as a service, also at the first start
       after a restart (no more "cannot verify the license"). A volume-license copy asks for KMS activation, as on XP.
