@@ -269,6 +269,27 @@ BOOL KEXAPI kex_DeleteTimerQueueTimer(HANDLE queue, HANDLE timer, HANDLE ev)
     return r;
 }
 
+/* build 208: DeleteTimerQueueEx(queue, INVALID_HANDLE_VALUE) - wait until the queue is gone. KernelEx 4.5.2's version
+ * (kexbasen ThreadPool.c) creates an event, stores it in the queue, has the queue's thread finish it (FinishTimerQueue
+ * signals the event, then TerminateTimerQueue frees the queue) and after the wait reads timerqueue->CompletionEvent again
+ * to close it - from the freed queue. Office 2010's licensing service (OSPPSVC) deletes its timer queue this way when
+ * it stops; at Windows shutdown it crashed in kexbasen.dll+725c (reading the freed queue) and its crash box held the
+ * shutdown (measured in the test VM). Here the event is our own: KernelEx gets a real handle (then it neither waits nor
+ * reads the queue again), and kexnt waits for it and closes it. NULL and a caller's event go on unchanged. */
+typedef BOOL (WINAPI *T_DTQE)(HANDLE, HANDLE);
+BOOL KEXAPI kex_DeleteTimerQueueEx(HANDLE queue, HANDLE ev)
+{
+    static T_DTQE prev; HANDLE own; BOOL r;
+    if (!prev) prev = (T_DTQE)(void *)kex_prev_impl("KERNEL32.DLL", "DeleteTimerQueueEx");
+    if (!prev || (void *)prev == (void *)kex_DeleteTimerQueueEx) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
+    if (ev != INVALID_HANDLE_VALUE || !queue) return prev(queue, ev);
+    if (!(own = CreateEventA(NULL, TRUE, FALSE, NULL))) return prev(queue, ev);
+    r = prev(queue, own);
+    if (r) WaitForSingleObject(own, INFINITE);
+    CloseHandle(own);
+    return r;
+}
+
 /* ---- build 194: the same object twice in a wait-any.
  * Windows NT accepts an object more than once in WaitForMultipleObjects(Ex) when bWaitAll is FALSE (only a wait-all
  * with duplicates fails); Windows 98 fails every such call with ERROR_INVALID_PARAMETER (probe DUPWAIT: a semaphore

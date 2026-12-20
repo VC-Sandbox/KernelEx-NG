@@ -1786,6 +1786,7 @@ ws2_getsockname WS2_32@6
 SetThreadDescription KERNEL32
 UnregisterWaitEx KERNEL32
 DeleteTimerQueueTimer KERNEL32
+DeleteTimerQueueEx KERNEL32
 RegisterWaitForSingleObject KERNEL32
 RegisterWaitForSingleObjectEx KERNEL32
 UnregisterWait KERNEL32
