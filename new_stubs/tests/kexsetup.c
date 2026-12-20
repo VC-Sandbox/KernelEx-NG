@@ -869,6 +869,26 @@ static void nt_data_dll(BOOL add, const char *name)
     }
 }
 
+/* build 208: SYSTEM\WBEM\MOFCOMP.EXE, KernelEx-NG's stand-in for the WMI MOF compiler (mofcomp/mofcomp.c), only where
+ * Windows has no MOFCOMP.EXE there (no WMI installed). Office 2010's setup runs it as a commit action for its licensing
+ * WMI provider; without it the action fails and the setup rolls back part of the registry. Removed by /u only if it is
+ * still exactly ours (and the WBEM folder only if that leaves it empty). */
+static void wbem_mofcomp(BOOL add)
+{
+    char src[MAX_PATH], dir[MAX_PATH], dst[MAX_PATH];
+    srcfile(src, "MOFCOMP.EXE"); join(dir, g_sysdir, "WBEM"); join(dst, dir, "MOFCOMP.EXE");
+    if (add) {
+        if (GetFileAttributesA(src) == INVALID_FILE_ATTRIBUTES) return;
+        if (GetFileAttributesA(dst) != INVALID_FILE_ATTRIBUTES && !same_content(src, dst)) { LOG("  kept     %s (WMI's own)\n", dst); return; }
+        CreateDirectoryA(dir, NULL);
+        install_file(src, dst);
+    } else if (GetFileAttributesA(src) != INVALID_FILE_ATTRIBUTES && same_content(src, dst)) {
+        make_writable(dst);
+        if (DeleteFileA(dst)) LOG("  removed  %s\n", dst);
+        RemoveDirectoryA(dir);                                  /* only succeeds when nothing else is in it */
+    }
+}
+
 /* build 132: SYSTEM\L_INTL.NLS, Windows NT's casing table, which Windows 98 does not have. The .NET 2.0-3.5 runtime maps it
  * for the invariant culture when the OS reports NT (mscorwks COMNlsInfo::CreateOSCasingTableMemorySection); without it
  * no .NET 2.0-3.5 program starts (TypeInitializationException: System.Globalization.TextInfo). The CD's L_INTL.NLS is
@@ -1637,7 +1657,7 @@ int main(int argc, char **argv)
         join(path, g_kexdir, "KEXNT.DLL");
         install_file(src, path);
         if (g_err) goto done;                 /* don't point core.ini at a DLL that isn't there */
-        known_dll(TRUE); xul_rule(TRUE); wpf_software(TRUE); loader_boot(TRUE); nt_csd(TRUE); nt_curtype(TRUE); nls_casing(TRUE); nt_data_dll(TRUE, "PIDGEN.DLL"); nt_data_dll(TRUE, "HAL.DLL"); nt_data_dll(TRUE, "MSFTEDIT.DLL"); shared_mscoree(TRUE); msxml3_note();
+        known_dll(TRUE); xul_rule(TRUE); wpf_software(TRUE); loader_boot(TRUE); nt_csd(TRUE); nt_curtype(TRUE); nls_casing(TRUE); nt_data_dll(TRUE, "PIDGEN.DLL"); nt_data_dll(TRUE, "HAL.DLL"); nt_data_dll(TRUE, "MSFTEDIT.DLL"); wbem_mofcomp(TRUE); shared_mscoree(TRUE); msxml3_note();
         read_old_list();
         apisets_install();
         stubs_install();
@@ -1740,7 +1760,7 @@ int main(int argc, char **argv)
         if (GetFileAttributesA(path) != 0xFFFFFFFF) remove_file(path);
         join(path, g_kexdir, "KXSBX.VXD");
         if (GetFileAttributesA(path) != 0xFFFFFFFF) remove_file(path);
-        known_dll(FALSE); xul_rule(FALSE); wpf_software(FALSE); root_cert(FALSE); loader_boot(FALSE); nt_csd(FALSE); nt_curtype(FALSE); nls_casing(FALSE); nt_data_dll(FALSE, "PIDGEN.DLL"); nt_data_dll(FALSE, "HAL.DLL"); nt_data_dll(FALSE, "MSFTEDIT.DLL"); shared_mscoree(FALSE);
+        known_dll(FALSE); xul_rule(FALSE); wpf_software(FALSE); root_cert(FALSE); loader_boot(FALSE); nt_csd(FALSE); nt_curtype(FALSE); nls_casing(FALSE); nt_data_dll(FALSE, "PIDGEN.DLL"); nt_data_dll(FALSE, "HAL.DLL"); nt_data_dll(FALSE, "MSFTEDIT.DLL"); wbem_mofcomp(FALSE); shared_mscoree(FALSE);
         msi_open_verb(FALSE, NULL);
         join(path, g_kexdir, "KEXMSI.EXE");
         if (GetFileAttributesA(path) != 0xFFFFFFFF) remove_file(path);
