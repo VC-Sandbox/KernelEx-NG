@@ -582,6 +582,10 @@ static void *ndr_xlate_pfi(const u8 *pfi)   /* one ProxyFileInfo; NULL = nothing
     const u8 *const *pl = *(const u8 *const *const *)pfi, *const *sl = *(const u8 *const *const *)(pfi + 4);
     unsigned n = *(const unsigned short *)(pfi + 0x14), i, changed = 0;
     u8 *npfi; const u8 **npl, **nsl;
+    /* TableVersion (+0x16) 1: fully compiled proxies (MIDL /Os, e.g. Windows 98's WMI WBEMSVC.DLL) - the proxy vtable's
+     * header is { piid } with no MIDL_STUBLESS_PROXY_INFO pointer, nothing to translate (RPCRT4 makes the same test).
+     * Reading the IID as that pointer crashed WINMGMT.EXE (kexnt+c6cc5 reading 7c857829, the IID's first dword). */
+    if (*(const unsigned short *)(pfi + 0x16) < 2) return NULL;
     if (!pl || !sl || !n || n > 512) return NULL;
     if (!(npfi = (u8 *)ndr_alloc(0x28 + (n + 1) * 8))) return NULL;
     memcpy(npfi, pfi, 0x28);
@@ -591,8 +595,10 @@ static void *ndr_xlate_pfi(const u8 *pfi)   /* one ProxyFileInfo; NULL = nothing
         const u8 *pv = pl[i], *sv = sl[i], *pi, *si, *stub; const NDR_OI *o; unsigned cnt; u8 *np, *ns, *npi, *nsi;
         npl[i] = pv; nsl[i] = sv;
         if (!pv || !sv) continue;
+        if (IsBadReadPtr(pv, 8) || IsBadReadPtr(sv, 12)) continue;
         pi = *(const u8 *const *)pv; si = *(const u8 *const *)(sv + 4); cnt = *(const DWORD *)(sv + 8);
-        if (!pi || !(stub = *(const u8 *const *)pi) || *(const DWORD *)(stub + 0x28) <= NDR_OLD_VERSION) continue;
+        if (!pi || IsBadReadPtr(pi, 12) || !(stub = *(const u8 *const *)pi) || IsBadReadPtr(stub, 0x2c)
+            || *(const DWORD *)(stub + 0x28) <= NDR_OLD_VERSION) continue;
         if (!(o = ndr_xlate_oif(stub, *(const u8 *const *)(pi + 4), *(const unsigned short *const *)(pi + 8), cnt))) { ndr_note("COM interface", pv); continue; }
         if (!(np = (u8 *)ndr_alloc(8 + cnt * 4 + 24 + 56 + 0x20))) continue;
         npi = np + 8 + cnt * 4; ns = npi + 24; nsi = ns + 56;
