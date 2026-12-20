@@ -717,6 +717,9 @@ HRESULT KEXAPI kex_CoCreateInstance(const GUID *clsid, void *outer, DWORD ctx, c
             SUCCEEDED(hr = prev2(clsid, NULL, ctx, &IID_IUnknown_, (void **)&real)) && real)
             return kex_shelllink_wrap(real, riid, out);
     }
+    {   /* Office 2010: Outlook's CLSID_ManualResetEvent (comsync_ext.c) */
+        BOOL kex_comsync_create(const GUID *clsid, void *outer, const GUID *riid, void **out, HRESULT *hr);
+        HRESULT hr; if (kex_comsync_create(clsid, outer, riid, out, &hr)) return hr; }
     if (same(clsid, &CLSID_GlobalOptions_) && !gopt_off()) {             /* build 189: see gopt_set */
         if (!out) return E_INVALIDARG_;
         *out = NULL;
