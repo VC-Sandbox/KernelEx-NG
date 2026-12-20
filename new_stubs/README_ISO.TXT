@@ -47,6 +47,8 @@ Microsoft Office 2010 (in progress)
   in a check that Windows NT runs before every call to the service and Windows 98 never ran; KernelEx now runs it.
   Fixed for Outlook: "OLE registration error" at start, the whole desktop freezing after the account wizard, and a
   stray character ("@") after the text of plain-text mail in the reading pane.
+  Office 2010 draws its own title bar (Quick Access Toolbar, title, its buttons) instead of the Windows 98 caption; on
+  a copy that is not activated that title bar is red, as on Windows XP.
 
 Self-tests
   C:\KEXTEST\TESTS\KEXTEST.EXE   kexnt.dll self-test (ends with "N passed, 0 failed"); TESTS\STRESS.BAT repeats it.
