@@ -267,3 +267,40 @@ BOOL KEXAPI kex_InitCommonControlsEx(const kex_iccx *p)
     }
     return prev(p);
 }
+
+/* Office 2010 (2026-12-20): COMCTL32's window subclass functions by name. Windows 98's COMCTL32 (5.81) has them, exported
+ * by ordinal only (410 SetWindowSubclass, 411 GetWindowSubclass, 412 RemoveWindowSubclass, 413 DefSubclassProc); COMCTL32
+ * 6, which a program with a common-controls manifest gets on Windows XP, also names them. MSO.DLL asks
+ * GetProcAddress(comctl32, "SetWindowSubclass"), got NULL, and could not subclass Word's or Outlook's main window - Office
+ * then kept Windows' own caption instead of drawing its title bar (probes/subcls.c: names NULL, ordinals present).
+ * The names lead to the same functions of Windows' COMCTL32. */
+static FARPROC cc_ord(int ord)
+{
+    HMODULE c = GetModuleHandleA("COMCTL32.DLL");
+    if (!c) c = LoadLibraryA("COMCTL32.DLL");
+    return c ? GetProcAddress(c, (LPCSTR)(ULONG_PTR)ord) : NULL;
+}
+typedef BOOL (WINAPI *T_SWS)(HWND, void *, UINT_PTR, DWORD_PTR);
+typedef BOOL (WINAPI *T_GWS)(HWND, void *, UINT_PTR, DWORD_PTR *);
+typedef BOOL (WINAPI *T_RWS)(HWND, void *, UINT_PTR);
+typedef LRESULT (WINAPI *T_DSP)(HWND, UINT, WPARAM, LPARAM);
+BOOL KEXAPI kex_SetWindowSubclass(HWND w, void *proc, UINT_PTR id, DWORD_PTR data)
+{
+    static T_SWS f; if (!f && !(f = (T_SWS)(void *)cc_ord(410))) { SetLastError(ERROR_PROC_NOT_FOUND); return FALSE; }
+    return f(w, proc, id, data);
+}
+BOOL KEXAPI kex_GetWindowSubclass(HWND w, void *proc, UINT_PTR id, DWORD_PTR *data)
+{
+    static T_GWS f; if (!f && !(f = (T_GWS)(void *)cc_ord(411))) { SetLastError(ERROR_PROC_NOT_FOUND); return FALSE; }
+    return f(w, proc, id, data);
+}
+BOOL KEXAPI kex_RemoveWindowSubclass(HWND w, void *proc, UINT_PTR id)
+{
+    static T_RWS f; if (!f && !(f = (T_RWS)(void *)cc_ord(412))) { SetLastError(ERROR_PROC_NOT_FOUND); return FALSE; }
+    return f(w, proc, id);
+}
+LRESULT KEXAPI kex_DefSubclassProc(HWND w, UINT m, WPARAM wp, LPARAM lp)
+{
+    static T_DSP f; if (!f && !(f = (T_DSP)(void *)cc_ord(413))) return 0;
+    return f(w, m, wp, lp);
+}

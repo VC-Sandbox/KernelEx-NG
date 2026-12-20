@@ -2466,6 +2466,10 @@ CryptCATAdminRemoveCatalog WINTRUST
 VerQueryValueA VERSION
 RtlUnicodeStringToAnsiString NTDLL
 InitCommonControlsEx COMCTL32
+SetWindowSubclass COMCTL32
+GetWindowSubclass COMCTL32
+RemoveWindowSubclass COMCTL32
+DefSubclassProc COMCTL32
 CryptQueryObject CRYPT32
 InternetSetCookieExW WININET
 InternetSetCookieExA WININET
