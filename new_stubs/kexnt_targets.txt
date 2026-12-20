@@ -2610,6 +2610,8 @@ CoRevertToSelf OLE32
 CoGetCallContext OLE32
 I_RpcBindingInqLocalClientPID RPCRT4
 RpcServerInqCallAttributesW RPCRT4
+RpcServerRegisterIfEx RPCRT4
+RpcServerUnregisterIf RPCRT4
 RpcServerInqCallAttributesA RPCRT4
 RpcBindingSetAuthInfoExW RPCRT4
 RpcBindingSetAuthInfoExA RPCRT4

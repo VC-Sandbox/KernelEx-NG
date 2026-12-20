@@ -233,6 +233,7 @@ HRESULT KEXAPI kex_CoGetCallContext(const GUID *riid, void **out)
  *                                  names (length 0); client process id 0 (unknown); call type "complete"
  *   I_RpcBindingInqLocalClientPID  RPC_S_CANNOT_SUPPORT, NT's answer where the transport has no process id */
 #define K_RPC_S_INVALID_ARG 87
+static int kex_rpc_in_seccb(void);
 long KEXAPI kex_I_RpcBindingInqLocalClientPID(void *binding, unsigned long *pid)
 {
     if (!pid) return K_RPC_S_INVALID_ARG;
@@ -241,11 +242,12 @@ long KEXAPI kex_I_RpcBindingInqLocalClientPID(void *binding, unsigned long *pid)
 }
 static long inq_call_attributes(void *binding, ULONG *a)
 {
-    typedef long (WINAPI *T_AUTH)(void *, void **, void **, unsigned long *, unsigned long *, unsigned long *, unsigned long *);
+    typedef long (WINAPI *T_AUTH)(void *, void **, void **, unsigned long *, unsigned long *, unsigned long *);   /* 6 arguments (stdcall @24) */
     static T_AUTH auth; unsigned long lvl = 1 /* RPC_C_AUTHN_LEVEL_NONE */, svc = 0 /* RPC_C_AUTHN_NONE */;
     if (!a || (a[0] != 1 && a[0] != 2)) return K_RPC_S_INVALID_ARG;
     if (!auth) auth = (T_AUTH)(void *)kex_prev_impl("RPCRT4.DLL", "RpcBindingInqAuthClientA");
-    if (auth) { unsigned long l = 0, s = 0, az = 0; if (auth(binding, NULL, NULL, &l, &s, &az, NULL) == 0) { lvl = l; svc = s; } }
+    if (auth) { unsigned long l = 0, s = 0, az = 0; if (auth(binding, NULL, NULL, &l, &s, &az) == 0) { lvl = l; svc = s; } }
+    if (lvl <= 1 && kex_rpc_in_seccb() == 2) { lvl = 6 /* RPC_C_AUTHN_LEVEL_PKT_PRIVACY */; svc = 10 /* RPC_C_AUTHN_WINNT */; }   /* see seccb_run */
     /* V1: Version, Flags, ServerPrincipalNameBufferLength, ServerPrincipalName, ClientPrincipalNameBufferLength,
      *     ClientPrincipalName, AuthenticationLevel, AuthenticationService, NullSession */
     if (a[1] & 2 /* RPC_QUERY_SERVER_PRINCIPAL_NAME */) a[2] = 0;
@@ -320,4 +322,139 @@ long KEXAPI kex_RpcBindingSetAuthInfoA(void *b, void *spn, unsigned long lvl, un
     r = p(b, spn, lvl, svc, id, az);
     AUTH_RETRY(r, b, svc, lvl, p(b, NULL, 1, 0, NULL, 0))
     return r;
+}
+
+/* Office 2010 (2026-12-20): interface security callbacks. NT's RPC runtime calls the callback given to
+ * RpcServerRegisterIfEx before every call it dispatches to the interface and rejects the call (RPC_S_ACCESS_DENIED)
+ * when it fails. Windows 98's RPCRT4 stores the callback but never called it for Office's licensing calls (a hardware
+ * breakpoint on OSPPSVC's callback stayed silent while Outlook's calls were served). OSPPSVC loads its token store in
+ * that callback, before the first call is handled; on Windows 98 the store was loaded only by a timer queue timer that
+ * may run later, so a call that came first crashed in the service (EnterCriticalSection on a NULL lock -> 0x3e6 at the
+ * client -> "Microsoft Office cannot verify the license for this product").
+ * kexnt now registers a copy of such an interface whose dispatch table leads to kex_rpc_dispatch: it calls the
+ * callback, then the program's own dispatch function for the procedure (read from the program's table at call time -
+ * OSPPSVC fills its table while it runs, with RPCRT4's own NdrServerCall2). RpcServerUnregisterIf maps back to the copy.
+ * A local (ncalrpc) call that Windows 98 left without authentication - kexnt drops the NTLM a local client asks for,
+ * kex_RpcBindingSetAuthInfoExW above - is reported to the callback as authenticated with NTLM at packet privacy,
+ * which is what that client asked for (on Windows 98 a local call never leaves the machine and there is one user).
+ * Only inside the callback; the program's own procedures see the call as Windows 98 reports it.
+ * KexNG\NoRpcSecCallback=1: callbacks are not called (as before). */
+typedef long (WINAPI *T_IFCB)(void *iface, void *ctx);
+typedef void (WINAPI *T_DISP)(void *msg);
+typedef struct { unsigned int count; T_DISP *table; } KDISPTAB;        /* RPC_DISPATCH_TABLE */
+typedef struct { void *iface, *copy; T_IFCB cb; } KIFCB;
+#define NIFCB 32
+static KIFCB g_ifcb[NIFCB];
+static volatile LONG g_ifcb_n, g_ifcb_lock;
+static DWORD g_seccb_tls = TLS_OUT_OF_INDEXES;
+static int kex_rpc_in_seccb(void)
+{
+    return g_seccb_tls != TLS_OUT_OF_INDEXES ? (int)(ULONG_PTR)TlsGetValue(g_seccb_tls) : 0;
+}
+static int seccb_off(void)
+{
+    static LONG off = -1;
+    if (off < 0) {
+        HKEY hk; DWORD v = 0, n = sizeof(v);
+        if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\KexNG", 0, KEY_QUERY_VALUE, &hk) == ERROR_SUCCESS) {
+            if (RegQueryValueExA(hk, "NoRpcSecCallback", NULL, NULL, (BYTE *)&v, &n) != ERROR_SUCCESS) v = 0;
+            RegCloseKey(hk);
+        }
+        off = v != 0;
+    }
+    return (int)off;
+}
+/* by_copy: `p` is the interface a call came with. Windows 98's RPCRT4 keeps its own copy of a registered interface
+ * and hands that to the dispatch function, so the record is found by the dispatch table pointer it copied from ours. */
+static KIFCB *ifcb_find(void *p, int by_copy)
+{
+    LONG i, n = g_ifcb_n;
+    void *dt = by_copy && p ? *(void **)((char *)p + 0x2c) : NULL;
+    for (i = 0; i < n && i < NIFCB; i++)
+        if (by_copy ? (g_ifcb[i].copy == p || (dt && *(void **)((char *)g_ifcb[i].copy + 0x2c) == dt)) : g_ifcb[i].iface == p)
+            return &g_ifcb[i];
+    return NULL;
+}
+/* every entry of a copied interface's dispatch table: RPC_MESSAGE Handle +0, ProcNum +0x10, RpcInterfaceInformation +0x18 */
+static void WINAPI kex_rpc_dispatch(void *msg)
+{
+    void **pif = (void **)((char *)msg + 0x18), *h = *(void **)msg, *given = *pif; KIFCB *r = ifcb_find(given, 1);
+    DWORD pn = *(DWORD *)((char *)msg + 0x10); const KDISPTAB *dt; T_DISP fn; long st;
+    if (!r) {                                             /* cannot happen: only copies lead here */
+        typedef void (WINAPI *T_RE)(long); T_RE re = (T_RE)(void *)kex_prev_impl("RPCRT4.DLL", "RpcRaiseException");
+        kex_crashnote("RPC: call for an unknown interface copy (interface, procedure, -, -)", (DWORD)(ULONG_PTR)given, pn, 0, 0);
+        if (re) re(1745 /* RPC_S_PROCNUM_OUT_OF_RANGE */);
+        return;
+    }
+    TlsSetValue(g_seccb_tls, (void *)(ULONG_PTR)(is_lrpc_binding(h) ? 2 : 1));
+    st = r->cb(r->iface, h);
+    TlsSetValue(g_seccb_tls, NULL);
+    {   static volatile LONG nn; if (InterlockedIncrement(&nn) <= 5 || st != K_RPC_S_OK)
+            kex_crashnote("RPC: security callback before the call (interface, procedure, callback result, -)",
+                          (DWORD)(ULONG_PTR)r->iface, pn, (DWORD)st, 0); }
+    if (st != K_RPC_S_OK) {
+        typedef void (WINAPI *T_RE)(long); static T_RE re;
+        if (!re) re = (T_RE)(void *)kex_prev_impl("RPCRT4.DLL", "RpcRaiseException");
+        if (re) re(5 /* RPC_S_ACCESS_DENIED */);
+        return;
+    }
+    dt = *(const KDISPTAB **)((char *)r->iface + 0x2c);  /* the program's own table, as it is now */
+    if (!dt || pn >= dt->count || !(fn = dt->table[pn])) return;
+    *pif = r->iface;                                      /* the program's stubs see their own interface */
+    fn(msg);
+    *pif = given;
+}
+static void *iface_copy(void *iface)
+{
+    DWORD len = *(DWORD *)iface; const KDISPTAB *dt = *(const KDISPTAB **)((char *)iface + 0x2c);
+    BYTE *c; KDISPTAB *nt; T_DISP *tab; unsigned k;
+    if (len < 0x44 || len > 0x1000 || !dt || !dt->count || dt->count > 4096) return NULL;
+    c = (BYTE *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, len + sizeof(KDISPTAB) + dt->count * sizeof(T_DISP));
+    if (!c) return NULL;
+    memcpy(c, iface, len);
+    nt = (KDISPTAB *)(c + len); tab = (T_DISP *)(nt + 1);
+    for (k = 0; k < dt->count; k++) tab[k] = kex_rpc_dispatch;
+    nt->count = dt->count; nt->table = tab;
+    *(KDISPTAB **)(c + 0x2c) = nt;
+    return c;
+}
+/* a callback inside a DLL of the Windows system folder (Windows 98's own OLE32 registers its COM interfaces with one)
+ * stays with Windows 98's RPCRT4: only a program's own interfaces are copied */
+static int in_system_dll(const void *a)
+{
+    MEMORY_BASIC_INFORMATION m; char f[MAX_PATH], d[MAX_PATH]; UINT n;
+    if (!VirtualQuery(a, &m, sizeof(m)) || !m.AllocationBase) return 1;
+    if (!GetModuleFileNameA((HMODULE)m.AllocationBase, f, sizeof(f))) return 1;
+    n = GetSystemDirectoryA(d, sizeof(d));
+    if (!n || n >= sizeof(d) - 1) return 1;
+    return CompareStringA(LOCALE_SYSTEM_DEFAULT, NORM_IGNORECASE, f, (int)n, d, (int)n) == CSTR_EQUAL && f[n] == '\\';
+}
+long KEXAPI kex_RpcServerRegisterIfEx(void *iface, void *mgrtype, void *epv, unsigned int flags, unsigned int maxcalls, void *cb)
+{
+    typedef long (WINAPI *T)(void *, void *, void *, unsigned int, unsigned int, void *); static T p; long r;
+    void *copy = NULL; KIFCB *rec;
+    if (!p && !(p = (T)(void *)kex_prev_impl("RPCRT4.DLL", "RpcServerRegisterIfEx"))) return 1764;
+    if (cb && iface && !seccb_off() && !in_system_dll(cb)) {
+        if (g_seccb_tls == TLS_OUT_OF_INDEXES) {
+            DWORD t = TlsAlloc();
+            if (t != TLS_OUT_OF_INDEXES && InterlockedCompareExchange((LONG *)&g_seccb_tls, (LONG)t, (LONG)TLS_OUT_OF_INDEXES) != (LONG)TLS_OUT_OF_INDEXES) TlsFree(t);
+        }
+        kex_spin_acquire(&g_ifcb_lock);
+        if ((rec = ifcb_find(iface, 0)) != NULL) copy = rec->copy;
+        else if (g_ifcb_n < NIFCB && g_seccb_tls != TLS_OUT_OF_INDEXES && (copy = iface_copy(iface)) != NULL) {
+            g_ifcb[g_ifcb_n].iface = iface; g_ifcb[g_ifcb_n].copy = copy; g_ifcb[g_ifcb_n].cb = (T_IFCB)cb;
+            InterlockedIncrement(&g_ifcb_n);
+        }
+        InterlockedExchange(&g_ifcb_lock, 0);
+        kex_crashnote("RPC: interface registered with a security callback - kexnt calls it before each call (interface, callback, flags, copy)",
+                      (DWORD)(ULONG_PTR)iface, (DWORD)(ULONG_PTR)cb, flags, (DWORD)(ULONG_PTR)copy);
+    }
+    r = p(copy ? copy : iface, mgrtype, epv, flags, maxcalls, cb);
+    return r;
+}
+long KEXAPI kex_RpcServerUnregisterIf(void *iface, void *mgrtype, unsigned int wait)
+{
+    typedef long (WINAPI *T)(void *, void *, unsigned int); static T p; KIFCB *rec = iface ? ifcb_find(iface, 0) : NULL;
+    if (!p && !(p = (T)(void *)kex_prev_impl("RPCRT4.DLL", "RpcServerUnregisterIf"))) return 1764;
+    return p(rec ? rec->copy : iface, mgrtype, wait);
 }
