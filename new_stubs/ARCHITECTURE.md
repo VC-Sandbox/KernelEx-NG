@@ -524,7 +524,7 @@ repeats its calls; each step proven on that PC and in the VM.
   missing DriverVersion answers the version from that INF's DriverVer line (%WINDIR%\INF or INF\OTHER). That PC:
   "4.14.01.9129", the same as ATI2DRAG.DRV's file version. Nothing is written to the registry.
 - loader_ext.c opengl_pick: Windows 98's OpenGL drivers stop at GL 1.x (Radeon 9000: GL 1.3.4067, ATI_fragment_shader, no GLSL,
-  no FBO). An OpenGL layer DLL (GL-Ex, a separate project) can be installed as HKLM\Software\KernelEx\KexNG
+  no FBO). An OpenGL layer DLL (GfxEx, formerly GL-Ex, a separate project) can be installed as HKLM\Software\KernelEx\KexNG
   "OpenGLLayer" = its full path. A modern program's LoadLibrary of opengl32.dll by name or from SYSTEM then gets that
   DLL. Not affected: Windows 98 programs, a program with its own opengl32.dll next to its EXE, static imports,
   data-file loads, and everything while the value is absent. probes/glpick.c + gllayer.c checked each case.
@@ -573,6 +573,51 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
   KEXHANG_<exe>.LOG at start, and KEXDUMP's dumps of the three processes went into one file, interleaved.
 - prof_ext.c: Gecko child processes ("-contentproc ... <type>") write KEXPROF_<exe>_<type>_<pid>.LOG; before, every
   Firefox/Mypal/Basilisk child overwrote KEXPROF_<exe>.LOG.
+
+## Build NEXT - opt-in Direct3D 9 layer (D3D9Layer)
+
+- loader_ext.c layer_pick: the build-208 OpenGLLayer hook, generalised. HKLM\Software\KernelEx\KexNG "D3D9Layer" = the
+  full path of a d3d9.dll layer (GfxEx's gfxd3d9.dll: Mypal 78's Direct3D 9 compositor needs vertex/pixel shader 2.0,
+  a Radeon 9000's DirectX 9 driver has 1.1/1.4). Same rules as OpenGLLayer: modern programs only, LoadLibrary by
+  name or from SYSTEM, not when the program ships its own copy, not for data-file loads, nothing while the value is
+  absent or names a missing file.
+- The layer must load Windows 98's SYSTEM\<dll> itself, by full path - which the hook would redirect back to the layer.
+  Every LoadLibrary entry (A, W, ExA, ExW) now passes its caller's return address; a load coming from the layer module
+  itself is not redirected. The comparison also uses short (8.3) paths: Windows 98 reports a module's long name, while
+  the registry value may hold C:\PROGRA~1\... (found by an independent code review before any test).
+- probes/d9pick.c: which module a program gets for d3d9.dll by bare name (A, W), SYSTEM path and data-file load, the
+  HAL caps through it, and that the real D3D9.DLL is loaded beside the layer. VM (D3D9Layer = C:\PROGRA~1\GFXEX\
+  GFXD3D9.DLL): modern program -> layer for all three, real d3d9 loaded by the layer; Windows 98 program -> SYSTEM's;
+  kextest 864/0. ThinkPad T41: the same, HAL caps VS/PS 2.0 through the layer, 1.1/1.4 for the 9x program; Mypal 78's
+  Direct3D 9 compositor passes its capability check and stops at its first ps_2_0 shader (GfxEx stage 2 translates
+  those).
+
+## Build NEXT - Mypal 78 closes in 4 s: a closed pipe end's cancelled reads reach the completion port
+
+- Symptom (ThinkPad T41): after closing Mypal 78 its processes stayed 22-25 s, and in about 1 close in 3 they were still
+  there after 180 s (once Gecko's "Shutdown Hang Terminator" fired). Same with the GfxEx Direct3D 9 layer on or off.
+- Evidence: asyncshutdown log - profile-before-change waits on the three "ContentParent" blockers; the parent then
+  TerminateProcess'es all three content processes about 20 s after sending them PContent::Msg_Shutdown (0x35004d, sent:
+  KexNG\PipeRing). FinishShutdown (0x3500e4) never came back. KEXHANG dumps of the children during that time: main thread
+  in ContentChild::ShutdownInternal (after "content-child-shutdown") -> ChildProfilerController -> nsIThread::Shutdown,
+  spinning; "Chrome_ChildThread" in IPC::Channel::ChannelImpl::Close() right after its CloseHandle, waiting INFINITE in
+  GetQueuedCompletionStatus. That channel (PProfiler) had a pending overlapped ReadFile; Close() does CancelIo +
+  CloseHandle and waits for the cancelled read's completion packet.
+- Cause: CloseHandle (sec_ext.c) dropped the handle's completion port association (iocp_ext.c kex_iocp_close); the pipe
+  worker ended the cancelled request only afterwards, so kex_iocp_done2 found no association and the packet was lost
+  (it also signalled the closed handle value). NT ends the I/O with STATUS_CANCELLED and still queues the packet.
+- Fix: pipe_ext.c kex_pipe_close_ops, called by CloseHandle before kex_iocp_close: the handle's queued requests end at
+  once as STATUS_CANCELLED, while the handle and its association still exist.
+- probes/pipeclose.c (functions taken from kexnt.dll, as npping.c): pending read on a port-associated client/server end,
+  CancelIo + CloseHandle or CloseHandle alone -> one packet, ERROR_OPERATION_ABORTED, Internal = STATUS_CANCELLED; a read
+  that completed before the close -> one packet only. T41 before: 4 FAIL (Internal cancelled, no packet); after: 34/34.
+- T41, Mypal 78 (video playing, open/play/close cycles): content processes now end themselves (TerminateProcess(self)
+  = Gecko's QuickExit), the parent receives FinishShutdown from each and exits; all gone 4 s after the close.
+- VM run2 (Mypal 78.1.2 release zip, about:blank, close + "Close Tabs"): build before the fix 27-28 s, both content
+  processes TerminateProcess'ed by the parent (3/3); with the fix 6-10 s including the dialog click, content processes
+  end themselves, no kills, no exceptions (10/10). Probe pipeclose in the VM: before 4 FAIL, after ALL PASS.
+- Not this bug: once in 10 T41 starts two content processes stayed at 3 threads, their main thread in Windows 98's
+  IPCFGDLL.DLL DllMain -> DeviceIoControl to its network VxD (VDHCP/VNBT); the parent killed them at the close.
 
 ## Build 209 - .NET 2.0 inside a Windows 98 program; DirectX 9.0c on the T41
 
@@ -2281,3 +2326,29 @@ Results: WPFSTEP 14/14 (RenderTargetBitmap pixel FFFF0000), WPF 5/5 (PNG), XPS 3
 - Probe probes/ucrtver.c (EXE sees VerifyVersionInfoW(>=10)=1 in WIN11, CRT thread errno works).
 - Verified in VM 98g: b206 + WIN11 rule = crash; fixed build: Basilisk draws a page in WIN11, WIN10_21H2 and WINXP modes
   (rules are read at boot: reboot after changing one); kextest 864/0.
+
+## Mypal 78 audio clock (branch mypal-audio, not released yet) - kexaudio render queue and IAudioClock
+- Symptom (ThinkPad T41, Windows 98 SE, SoundMAX AC'97): Mypal 78 played 40 s clips WITH audio in 52-63 s; the same
+  clips with the audio track removed in 40.3 s. Gecko's playback clock follows cubeb's WASAPI stream, i.e. kexaudio's
+  IAudioClock. Stereo 44.1/48 kHz and audio-only files ran slow too; 6-channel decode was not the cause.
+- Cause 1 (KEXAUDIO.LOG statistics + probes/wrate.c, a plain Windows 98 program): the device took only 30720 frames/s
+  of a 48 kHz stream (64 %, = the 1.56x slowdown). The driver completes waveOut blocks in bursts about every 62 ms and
+  stalls (audible gaps) unless about 200 ms is queued: 4 x 20 ms 30720/s, 8 x 20 ms 44147/s, 10 x 20 ms 47989/s, 4 x 50
+  ms 48000/s; 44.1 kHz the same. kexaudio kept 4 x 20 ms in flight. WAVE_FORMAT_DIRECT is refused there (INVALFLAG), so
+  kexaudio uses the wave mapper.
+- Fix 1: the render queue starts at 80 ms and grows by 60 ms (up to 500) when waveOutGetPosition advanced < 95 % of
+  real time in two one-second windows in a row (not the first after Start), counting only windows in which the program
+  was ahead (its ring full at least once) and the device queue never ran empty. Gecko's own buffer is only 80 ms, so
+  after each driver burst the device queue dips to 2 blocks - a "queue at least half full" test never fired. Under
+  heavy CPU load (720p) the driver loses a lone second now and then at any depth (380/440 ms too) and draining streams
+  stall on their short queue: single windows, hence "two in a row" and "ring full" (without them it climbed to 500).
+  The depth is shared by all processes (section KXAUDIO_QDEPTH) and saved as HKLM\Software\KernelEx\KexNG
+  "AudioQueueMs". T41 from scratch: 80 -> 140 -> 200 ms within 6 s, 260 during 480p VP9, then stable.
+- Cause 2 (dropped frames after fix 1: 480p H.264 with audio 293-370 of 1202, no-audio copy 3): IAudioClock::
+  GetPosition = played + progress inside the oldest block not marked done, capped at the block length. The driver
+  marks blocks done in bursts well after playing them, so the cap always applied: the clock sat at played + 960, 117 ms
+  behind waveOutGetPosition, moving in ~60 ms steps. Fix 2: the position is waveOutGetPosition itself, kept between
+  played and submitted (it moves 48 frames per ms on this driver once the queue is deep enough).
+- T41 result (unmuted, D3D9 layer on, 1202 frames each): all clips with audio 40.1-40.9 s (the first clip after an
+  empty AudioQueueMs 42.5 s); dropped H.264 360/480 1-6 / 0-1 (no-audio copy 2), stereo 44.1/48 kHz 0-2, VP9 360 0-5
+  (2), H.264 720 211-310 (72), VP9 480 279-395 (177) - the last two are CPU-bound, audio costs ~10 % CPU there.

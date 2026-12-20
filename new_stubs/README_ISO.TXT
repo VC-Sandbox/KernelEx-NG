@@ -81,6 +81,9 @@ Explorer crash diagnosis (EXPLDBG) - independent of KernelEx-NG
   c) The log is appended after each crash. Run EXPLDBG.BAT again after each Windows start.
 
 Build history (most recent first)
+  Build NEXT: for a future Direct3D 9 layer (the separate GfxEx project): HKLM\Software\KernelEx\KexNG "D3D9Layer" =
+    the layer's full path makes modern programs load it instead of Windows 98's d3d9.dll. Nothing changes while that
+    value is absent; Windows 98 programs always get Windows 98's d3d9.dll.
   Build 210 (2026-12-20): Microsoft Office 2010 Professional Plus installs and works (see "Microsoft Office 2010" above).
     - Setup completes with Office's own setup.exe; the licensing service runs as a service, also at the first start
       after a restart (no more "cannot verify the license"). A volume-license copy asks for KMS activation, as on XP.
@@ -99,7 +102,7 @@ Build history (most recent first)
       way Windows NT does (EnumDisplayDevices, the Unicode SetupAPI device functions, the driver's class key and its
       DriverVersion from the driver's INF). The graphics card, its driver version and date now show in
       about:support. This alone does not switch on GPU acceleration: Windows 98's OpenGL drivers are too old for it.
-    - For a future OpenGL layer (the separate GL-Ex project): HKLM\Software\KernelEx\KexNG "OpenGLLayer" = the
+    - For a future OpenGL layer (the separate GfxEx project, then called GL-Ex): HKLM\Software\KernelEx\KexNG "OpenGLLayer" = the
       layer's full path makes modern programs load it instead of Windows 98's opengl32.dll. Nothing changes while
       that value is absent; Windows 98 programs always get Windows 98's opengl32.dll.
     - Mypal 78 starts, browses and plays H.264 / VP9 video. It did not start (error 31, then an internal error):

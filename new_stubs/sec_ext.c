@@ -99,7 +99,8 @@ BOOL KEXAPI kex_CloseHandle_0(HANDLE h)
     kex_section_forget(h);                              /* shm_ext.c: forget a section handle's access */
     { void kex_imgsec_forget(HANDLE h); kex_imgsec_forget(h); }   /* imgsec_ext.c: an image section */
     kex_dir_close(h);                                   /* dirhandle_ext.c: forget a directory handle (aborts its watches) */
-    kex_iocp_close(h);                                  /* iocp_ext.c: a completion port or an associated handle (after the above) */
+    { void kex_pipe_close_ops(HANDLE h); kex_pipe_close_ops(h); }   /* pipe_ext.c (2026-12-20): queued requests end as cancelled, packets still queued */
+    kex_iocp_close(h);                                 /* iocp_ext.c: a completion port or an associated handle (after the above) */
     { void kex_job_close(HANDLE h); kex_job_close(h); } /* job_ext.c: last handle of a kill-on-close job ends its processes */
     {   /* build 82: who closes Chromium's pipe ends (tab channels were found "gone" while the browser lived) */
         BOOL kex_pipe_end_info(HANDLE h, char *out, int cb, int *server); char nm[48]; int srv;
