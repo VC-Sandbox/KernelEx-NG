@@ -600,7 +600,12 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
   profiles, fresh copies, right after 40 KEXDUMPs, 15 in a row). The other one: the main process hung after its content
   processes had ended and Gecko's terminator fired ("Shutdown too long, probably frozen"); not reproduced. Later the
   same unpatched VM froze whole (CPU halted in the BIOS idle loop) while Mypal started - the known Zen 2 / unpatched
-  Windows 98 crashes - so that one hang is not counted for or against KexNG; a re-check belongs on a ZENFIX9X VM.
+  Windows 98 crashes - so that one hang is not counted for or against KexNG.
+- Re-check on the same VM with ZENFIX9X applied (final build): kextest 864 passed, 0 failed (three runs); Mypal 10 of 10
+  closes clean in 8-9 s, no process killed. After the first kextest run one kextest child process stayed behind and
+  kept the console window open, and the shutdown that followed hung; this did not happen again in three more kextest
+  runs (one with the previous build, two with this one), and an older build showed the same leftover console once, so
+  it is not caused by this change.
 
 ## Build 209 - .NET 2.0 inside a Windows 98 program; DirectX 9.0c on the T41
 
