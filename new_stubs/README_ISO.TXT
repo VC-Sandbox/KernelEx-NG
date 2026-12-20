@@ -31,14 +31,14 @@ Windows Imaging Component (optional, for WPF images)
   next to it). The file is inside the .NET Framework 3.5 SP1 full setup (dotnetfx35.exe, folder
   wcu\dotNetFramework\dotNetFX30 - open it with 7-Zip) and is also Microsoft's separate WIC download.
 
-Microsoft Office 2010 (in progress - setup does not complete yet)
-  Office 2010 setup's last step registers its licensing WMI provider with WBEM\MOFCOMP.EXE. Windows 98 has no WMI;
-  Microsoft's WMI Core 1.5 for Windows 95/98 (wmi9x.exe, the newest WMI for 9x) runs the step but rejects the
-  registration (property "HostingModel" exists only in Windows XP's WMI). Setup then rolls back part of the registry
-  and every Office program says it "cannot verify the license". WMI 1.5 itself also fails ("Out of memory") on a
-  computer with 2 GB of RAM: Windows 98 counts RAM and page file together up to 2 GB and then reports no free page
-  file. Office 2010's setup.exe needs the Windows XP SP3 setting (Properties > KernelEx tab); KEXSETUP sets it for
-  the Office programs.
+Microsoft Office 2010 (in progress)
+  Office 2010's setup.exe needs the Windows XP SP3 setting (Properties > KernelEx tab); KEXSETUP sets it for the Office
+  programs and installs C:\WINDOWS\SYSTEM\WBEM\MOFCOMP.EXE, a KernelEx stand-in for the WMI compiler that setup runs
+  at its end (Windows 98 has no WMI; without it setup rolls back part of the registry and Office "cannot verify the
+  license"). Do not install Microsoft's WMI Core 1.5 before Office 2010: its MOFCOMP.EXE takes the stand-in's place
+  and rejects Office's file ("HostingModel" exists only in Windows XP's WMI). WMI 1.5 also needs less than 2 GB of
+  RAM ("Out of memory" otherwise). Word, Excel, PowerPoint and Outlook start; PowerPoint draws slide text at the wrong
+  place. A volume-license (KMS) copy shows the Activation Wizard, as on Windows XP without a KMS server.
 
 Self-tests
   C:\KEXTEST\TESTS\KEXTEST.EXE   kexnt.dll self-test (ends with "N passed, 0 failed"); TESTS\STRESS.BAT repeats it.
