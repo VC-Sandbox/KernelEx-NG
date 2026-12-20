@@ -1579,6 +1579,31 @@ BOOL KEXAPI kex_GetOverlappedResult_0(HANDLE h, LPOVERLAPPED ov, LPDWORD n, BOOL
     return FALSE;
 }
 
+/* 2026-12-20: CloseHandle of a pipe end with requests still queued on it (sec_ext.c, before the handle's completion
+ * port association is dropped). NT ends them with STATUS_CANCELLED and still queues their packets to the port. Here
+ * the worker used to end them only after the close - kex_iocp_done2 then found no association and the packet was lost
+ * (and the worker signalled the closed handle value). Gecko's Channel::ChannelImpl::Close() (Mypal 78) does
+ * CancelIo + CloseHandle and then waits INFINITE on the port for the cancelled read: every content process's
+ * "Chrome_ChildThread" hung there when it closed its PProfiler channel at shutdown, so FinishShutdown was never sent
+ * and the parent killed the tabs after 20 s (KEXHANG dumps + pipe ring, T41). Now they are ended here, while the
+ * handle and its association still exist. A duplicate of the end would keep the request going on NT; kexnt ties
+ * requests and completion packets to the handle value, so ending them with that handle is the only way they reach
+ * the program. */
+void kex_pipe_close_ops(HANDLE h)
+{
+    OP **pp, *o; int n = 0;
+    if (!g_ops_cs_ok || !g_ops || !g_ar || !is_event_handle(h)) return;
+    lock();                                       /* lock order everywhere: arena mutex, then g_ops_cs */
+    EnterCriticalSection(&g_ops_cs);
+    for (pp = &g_ops; (o = *pp) != NULL; ) {
+        if (o->h == h) { complete(o, S_CANCELLED_K); *pp = o->next; HeapFree(GetProcessHeap(), 0, o); n++; }
+        else pp = &o->next;
+    }
+    LeaveCriticalSection(&g_ops_cs);
+    unlock();
+    if (n) changed();
+}
+
 static int cancel_ops(HANDLE h, LPOVERLAPPED ov)
 {
     OP *o; int n = 0;

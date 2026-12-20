@@ -558,6 +558,33 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
   Direct3D 9 compositor passes its capability check and stops at its first ps_2_0 shader (GfxEx stage 2 translates
   those).
 
+## Build NEXT - Mypal 78 closes in 4 s: a closed pipe end's cancelled reads reach the completion port
+
+- Symptom (ThinkPad T41): after closing Mypal 78 its processes stayed 22-25 s, and in about 1 close in 3 they were still
+  there after 180 s (once Gecko's "Shutdown Hang Terminator" fired). Same with the GfxEx Direct3D 9 layer on or off.
+- Evidence: asyncshutdown log - profile-before-change waits on the three "ContentParent" blockers; the parent then
+  TerminateProcess'es all three content processes about 20 s after sending them PContent::Msg_Shutdown (0x35004d, sent:
+  KexNG\PipeRing). FinishShutdown (0x3500e4) never came back. KEXHANG dumps of the children during that time: main thread
+  in ContentChild::ShutdownInternal (after "content-child-shutdown") -> ChildProfilerController -> nsIThread::Shutdown,
+  spinning; "Chrome_ChildThread" in IPC::Channel::ChannelImpl::Close() right after its CloseHandle, waiting INFINITE in
+  GetQueuedCompletionStatus. That channel (PProfiler) had a pending overlapped ReadFile; Close() does CancelIo +
+  CloseHandle and waits for the cancelled read's completion packet.
+- Cause: CloseHandle (sec_ext.c) dropped the handle's completion port association (iocp_ext.c kex_iocp_close); the pipe
+  worker ended the cancelled request only afterwards, so kex_iocp_done2 found no association and the packet was lost
+  (it also signalled the closed handle value). NT ends the I/O with STATUS_CANCELLED and still queues the packet.
+- Fix: pipe_ext.c kex_pipe_close_ops, called by CloseHandle before kex_iocp_close: the handle's queued requests end at
+  once as STATUS_CANCELLED, while the handle and its association still exist.
+- probes/pipeclose.c (functions taken from kexnt.dll, as npping.c): pending read on a port-associated client/server end,
+  CancelIo + CloseHandle or CloseHandle alone -> one packet, ERROR_OPERATION_ABORTED, Internal = STATUS_CANCELLED; a read
+  that completed before the close -> one packet only. T41 before: 4 FAIL (Internal cancelled, no packet); after: 34/34.
+- T41, Mypal 78 (video playing, open/play/close cycles): content processes now end themselves (TerminateProcess(self)
+  = Gecko's QuickExit), the parent receives FinishShutdown from each and exits; all gone 4 s after the close.
+- VM run2 (Mypal 78.1.2 release zip, about:blank, close + "Close Tabs"): build before the fix 27-28 s, both content
+  processes TerminateProcess'ed by the parent (3/3); with the fix 6-10 s including the dialog click, content processes
+  end themselves, no kills, no exceptions (10/10). Probe pipeclose in the VM: before 4 FAIL, after ALL PASS.
+- Not this bug: once in 10 T41 starts two content processes stayed at 3 threads, their main thread in Windows 98's
+  IPCFGDLL.DLL DllMain -> DeviceIoControl to its network VxD (VDHCP/VNBT); the parent killed them at the close.
+
 ## Build 209 - .NET 2.0 inside a Windows 98 program; DirectX 9.0c on the T41
 
 - kexver.c profile 15 (WINXPSP3): KEXSETUP's module rules give the .NET Framework's DLLs (*\MICROSOFT.NET\FRAMEWORK\*,
