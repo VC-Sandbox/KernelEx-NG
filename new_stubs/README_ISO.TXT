@@ -81,6 +81,14 @@ Explorer crash diagnosis (EXPLDBG) - independent of KernelEx-NG
   c) The log is appended after each crash. Run EXPLDBG.BAT again after each Windows start.
 
 Build history (most recent first)
+  Build 210 (2026-12-20): Microsoft Office 2010 Professional Plus installs and works (see "Microsoft Office 2010" above).
+    - Setup completes with Office's own setup.exe; the licensing service runs as a service, also at the first start
+      after a restart (no more "cannot verify the license"). A volume-license copy asks for KMS activation, as on XP.
+    - Word, Excel and PowerPoint work; Outlook sets up a POP3/SMTP account, sends and receives mail.
+    - Office 2010 draws its own title bar (red on a copy that is not activated).
+    - Fixed on the way: a desktop freeze after Outlook's account wizard, Outlook's "OLE registration error", a stray
+      character after plain-text mail, PowerPoint's misplaced slide text.
+    - Office 2007 still works; exit Groove before an Office Repair or update.
   Build 209 (2026-12-19): the DirectX 9.0c setup (December 2006, the last one for Windows 98) crashed in its Managed DirectX
     step ("DXSETUP has performed an illegal operation"; the core DirectX was installed, the rest not). Windows 98
     programs that use the .NET Framework 2.0 inside themselves were told "Windows XP" by KernelEx-NG's .NET rules;

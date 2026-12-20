@@ -467,6 +467,40 @@ fmap.cs, d3dnet.cs + d3dp.c (Direct3D 9 from .NET vs a Windows 98 program).
 Results: WPFSTEP 13/14, WPF 4/5 (window with animation/binding, XAML, layout, fonts), XPS 3/4, CORE20 25/25, WCF 6/6.
 Open: WindowsCodecs (WIC) for RenderTargetBitmap/encoders; LocalPrintServer "parameter is incorrect"; WF.
 
+## Build 210 - Microsoft Office 2010: setup, licensing, Word/Excel/PowerPoint/Outlook (office2007-finish merged)
+
+Office 2010 Professional Plus installs with its own setup.exe (KEXSETUP rule WINXPSP3) and its programs run. The pieces,
+each proven in VM 98f before the change (details in the commits and the source comments):
+- Setup: MsiSourceListEnumSourcesA/W (msi.dll #263/#264 on Windows Installer 2.0), CompareStringA LOCALE_INVARIANT
+  (ProcessBranding), recorded NT services run (svcrun_ext.c: StartService, dispatcher, SetServiceStatus, ControlService,
+  SERVICE_CONTROL_SHUTDOWN at Windows shutdown), MOFCOMP.EXE stand-in where Windows 98 has no WMI (KEXSETUP installs it
+  only if no MOFCOMP.EXE exists; WMI Core 1.5 rejects Office's MOF), NdrDllGetClassObject leaves fully compiled proxy
+  files alone (WINMGMT crash), DeleteTimerQueueEx(INVALID_HANDLE_VALUE) use-after-free (KernelEx 4.5.2).
+- Licensing (OSPPSVC/OSPPC): LocalAlloc 8-byte aligned fixed blocks (OSPPC's RPC reply reader refused 4-aligned ones ->
+  random 0x8007000D), RpcAsyncCancelCall, GetCurrentHwProfile, ALLUSERSPROFILE, RpcServerInqCallAttributes,
+  I_RpcBindingInqLocalClientPID, NTLM on ncalrpc dropped after RPC_S_UNKNOWN_AUTHN_SERVICE.
+  First start after a restart ("cannot verify the license"): OSPPSVC loads its token store in its RPC interface
+  security callback; Windows 98's RPCRT4 never calls such callbacks. rpc_ext.c now registers a copy of a program's
+  interface (callback not in a system-folder DLL) whose dispatch entries call the callback first (RPCRT4 copies the
+  interface again: record found by the dispatch-table pointer); inside the callback an unauthenticated ncalrpc call
+  reads as WinNT/PKT_PRIVACY; RpcBindingInqAuthClientA now called with 6 arguments. StartService also returns only
+  once the dispatcher took the service (KexAck handshake). KexNG\NoRpcSecCallback=1 = off.
+- Programs: GetThreadIOPendingFlag, UserHandleGrantAccess (MSO.DLL), KEXSETUP rules for MSO.DLL/OFFICE14 programs and
+  Office's own USP10.DLL; ModifyWorldTransform left/right multiply applied to text (PowerPoint slide text);
+  CredMarshal/Unmarshal/IsMarshaledCredentialW (Outlook OLMAPI32).
+- Outlook (2026-12-20): CLSID_ManualResetEvent/StdEvent objects (comsync_ext.c; "OLE registration error"); second
+  MapViewOfFile of a file at a file offset (alias from the view's own page; VBE7.DLL); hang watcher never asks
+  GW_ENABLEDPOPUP below the top level (Windows 98 USER loops forever with the Win16 lock -> desktop froze);
+  GlobalSize = size asked for and CreateStreamOnHGlobal sets that size (Word's text stream got 1-3 junk bytes ->
+  "POP3.@" in plain-text mail). POP3/SMTP account setup, send and receive verified.
+- Title bar: MSO looks up SetWindowSubclass by name in COMCTL32; Windows 98's COMCTL32 5.81 exports 410-413 by ordinal
+  only -> no subclass, standard caption. kexnt names SetWindowSubclass/GetWindowSubclass/RemoveWindowSubclass/
+  DefSubclassProc (taskdlg_ext.c). Word/Excel/PowerPoint/Outlook 2010 draw their own title bar (red = unactivated).
+- Diagnostics: NdrTrace, CryptoAPI in FileTrace, KexNG\TextTraceMax, hwbp export-located modules.
+- Office 2007 rechecked on this code (98e): nine programs start, Repair completes. Known: Repair/updates with Groove
+  running lose long file names (Windows Installer 2.0 for 9x writes WININIT.INI with short names).
+- Tests: kextest 866/0 (98f, merged build); probes comevent, wordstream, subcls, twoview, sizes, hgstream, svcstart.
+
 ## Build 208 - GPU identification for modern programs; opt-in OpenGL layer; Mypal 78
 
 Found on a real Windows 98 SE PC (Mobility Radeon 9000): Basilisk's about:support said "Blocklisted;
