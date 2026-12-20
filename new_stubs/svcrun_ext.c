@@ -30,6 +30,7 @@
  * KexDisp (1 once StartServiceCtrlDispatcher took the process).
  */
 #include "kexnt_common.h"
+FARPROC kex_sysproc(const char *dll, const char *name);
 
 #ifndef REGDB_E_CLASSNOTREG
 #define REGDB_E_CLASSNOTREG ((HRESULT)0x80040154L)
@@ -175,7 +176,7 @@ typedef void (WINAPI *T_HANDLER)(DWORD);
 #define KSS_MAGIC 0x5353584BUL   /* "KXSS" */
 typedef struct {
     DWORD magic; char name[256]; T_MAINW mainw; void *maina; DWORD argc; LPWSTR *argvw; LPSTR *argva;
-    T_HANDLER_EX hex; T_HANDLER h; LPVOID ctx; HANDLE stopped, stopreq; volatile LONG state;
+    T_HANDLER_EX hex; T_HANDLER h; LPVOID ctx; HANDLE stopped, stopreq; volatile LONG state, accept;
 } KSS;
 static KSS g_ss;                                       /* one service per process (SERVICE_WIN32_OWN_PROCESS) */
 
@@ -227,8 +228,48 @@ static DWORD WINAPI main_thread(LPVOID unused)
 static void set_state(DWORD st, DWORD acc)
 {
     HKEY k = rec(g_ss.name);
-    InterlockedExchange(&g_ss.state, (LONG)st);
+    InterlockedExchange(&g_ss.state, (LONG)st); InterlockedExchange(&g_ss.accept, (LONG)acc);
     if (k) { put_d(k, "KexState", st); put_d(k, "KexAccept", acc); RegCloseKey(k); }
+}
+/* build 208: Windows shutting down. NT's service control manager sends every running service SERVICE_CONTROL_SHUTDOWN
+ * (or nothing, if it does not accept it) and waits up to 20 s (WaitToKillServiceTimeout) before the processes are ended.
+ * Windows 98 only sends WM_QUERYENDSESSION / WM_ENDSESSION to top-level windows, and a service has none: its process was
+ * simply ended. Office 2010's licensing service then never wrote its token store - after the restart tokens.dat was
+ * 0 bytes, OSPPSVC logged "Token Store found to be corrupt. Recreating empty Token Store" and every Office program said
+ * it could not verify its license (measured in the test VM). The dispatcher now keeps a hidden top-level window; on
+ * WM_ENDSESSION the service gets SERVICE_CONTROL_SHUTDOWN (accept flag 4), else STOP (accept flag 1), and Windows waits
+ * until it reports SERVICE_STOPPED, at most 20 s. */
+typedef LRESULT (WINAPI *T_DWP)(HWND, UINT, WPARAM, LPARAM);
+static T_DWP g_dwp;
+static LRESULT WINAPI shutdown_wndproc(HWND w, UINT m, WPARAM wp, LPARAM lp)
+{
+    if (m == WM_QUERYENDSESSION) return TRUE;
+    if (m == WM_ENDSESSION && wp && g_ss.magic == KSS_MAGIC && g_ss.state != 1 /* STOPPED */) {
+        DWORD acc = (DWORD)g_ss.accept, ctl = (acc & 4) ? 5 /* SHUTDOWN */ : (acc & 1) ? 1 /* STOP */ : 0;
+        if (ctl) {
+            note2("--- service: Windows is shutting down, control sent to ", g_ss.name);
+            if (g_ss.hex) g_ss.hex(ctl, 0, NULL, g_ss.ctx); else if (g_ss.h) g_ss.h(ctl);
+            WaitForSingleObject(g_ss.stopped, 20000);
+        }
+        return 0;
+    }
+    return g_dwp ? g_dwp(w, m, wp, lp) : 0;
+}
+static DWORD WINAPI shutdown_thread(LPVOID unused)
+{
+    typedef ATOM (WINAPI *T_RC)(const WNDCLASSA *); typedef HWND (WINAPI *T_CW)(DWORD, LPCSTR, LPCSTR, DWORD, int, int, int, int, HWND, HMENU, HINSTANCE, LPVOID);
+    typedef BOOL (WINAPI *T_GM)(LPMSG, HWND, UINT, UINT); typedef LRESULT (WINAPI *T_DM)(const MSG *);
+    T_RC rc; T_CW cw; T_GM gm; T_DM dm; WNDCLASSA wc; MSG msg;
+    LoadLibraryA("USER32.DLL");
+    rc = (T_RC)(void *)kex_sysproc("USER32.DLL", "RegisterClassA"); cw = (T_CW)(void *)kex_sysproc("USER32.DLL", "CreateWindowExA");
+    gm = (T_GM)(void *)kex_sysproc("USER32.DLL", "GetMessageA"); dm = (T_DM)(void *)kex_sysproc("USER32.DLL", "DispatchMessageA");
+    g_dwp = (T_DWP)(void *)kex_sysproc("USER32.DLL", "DefWindowProcA");
+    if (!rc || !cw || !gm || !dm || !g_dwp) return 0;
+    memset(&wc, 0, sizeof wc); wc.lpfnWndProc = shutdown_wndproc; wc.hInstance = GetModuleHandleA(NULL); wc.lpszClassName = "KexNGServiceShutdown";
+    rc(&wc);
+    if (!cw(0, wc.lpszClassName, g_ss.name, WS_POPUP, 0, 0, 0, 0, NULL, NULL, wc.hInstance, NULL)) return 0;
+    while (gm(&msg, NULL, 0, 0) > 0) dm(&msg);
+    return 0;
 }
 static BOOL dispatcher(const char *first, void *mainfn, BOOL wide)
 {
@@ -248,6 +289,7 @@ static BOOL dispatcher(const char *first, void *mainfn, BOOL wide)
     g_ss.stopreq = CreateEventA(NULL, FALSE, FALSE, ev);
     g_ss.magic = KSS_MAGIC; g_ss.state = 2;
     note2("--- service dispatcher: running ServiceMain of ", name); note2("    arguments: ", args);
+    {   HANDLE st = kex_CreateThread(NULL, 0, shutdown_thread, NULL, 0, NULL); if (st) CloseHandle(st); }
     th = kex_CreateThread(NULL, 0, main_thread, NULL, 0, NULL);
     if (!th) { set_state(1, 0); SetLastError(ERROR_SERVICE_NO_THREAD); return FALSE; }
     w[0] = g_ss.stopped; w[1] = g_ss.stopreq; w[2] = th;
