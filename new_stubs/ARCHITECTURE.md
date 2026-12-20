@@ -583,7 +583,19 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
   processes TerminateProcess'ed by the parent (3/3); with the fix 6-10 s including the dialog click, content processes
   end themselves, no kills, no exceptions (10/10). Probe pipeclose in the VM: before 4 FAIL, after ALL PASS.
 - Not this bug: once in 10 T41 starts two content processes stayed at 3 threads, their main thread in Windows 98's
-  IPCFGDLL.DLL DllMain -> DeviceIoControl to its network VxD (VDHCP/VNBT); the parent killed them at the close.
+  IPCFGDLL.DLL DllMain -> DeviceIoControl to its network VxD (VDHCP/VNBT); the parent killed them at the close. Path:
+  kexnt GetAdaptersAddresses (net_ext.c) -> 98's IPHLPAPI GetAdaptersInfo, whose first call loads IPCFGDLL.
+  probes/gaistall.c (a plain Windows 98 program; n processes make that first call at the same moment): VM 2x5 and 4x3
+  rounds all under 110 ms - not reproduced off the T41, so nothing changed (cause unproven; the T41's network adapters
+  are the likely difference).
+- hang_ext.c dump_thread: a KEXDUMP while Mypal was closing crashed a content process in kexnt (page fault reading
+  EDI = 075c0000, page aligned, in the stack scan). The dumped thread runs on after GetThreadContext; each stack word
+  was checked with IsBadReadPtr and then read, so a stack (or neighbouring page) that went away between the two faulted.
+  Stack words, frames and wait-handle lists are now copied with ReadProcessMemory(own process), which Windows 98
+  answers with FALSE / error 998 for reserved, decommitted and straddling ranges instead of faulting (checked in the
+  VM). probes/dumprace.c (8 threads with deep stacks starting and ending while KEXDUMP runs every second): the race did
+  not show in the VM with either build (it needs a stack freed at exactly the wrong moment), so the evidence is the T41
+  crash; with the change: 15 dumps, no crash, Mypal closes clean.
 
 ## Build 209 - .NET 2.0 inside a Windows 98 program; DirectX 9.0c on the T41
 

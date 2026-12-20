@@ -138,9 +138,19 @@ static int hang_stack_max(void)
     return max;
 }
 
+/* 2026-12-20: the dumped thread runs on after GetThreadContext, so its stack can go away between a check and a read: a
+ * KEXDUMP while Mypal 78 was ending crashed a content process here (page fault reading the first word past its freed
+ * stack, EDI = 075c0000). Its stack and the wait handle list are now read only through peek() = ReadProcessMemory,
+ * which on Windows 98 answers FALSE for an unreadable address instead of faulting. */
+static BOOL peek(DWORD a, void *out, DWORD n)
+{
+    DWORD got = 0;
+    return a >= 0x10000 && ReadProcessMemory(GetCurrentProcess(), (LPCVOID)(ULONG_PTR)a, out, n, &got) && got == n;
+}
+static DWORD g_dst[2048];                  /* stack words of the thread being dumped (dumps run one at a time) */
 static void dump_thread(DWORD tid, HANDLE h)
 {
-    CONTEXT c; DWORD ok = 0, ebp, *st; const char *nm; int n, i;
+    CONTEXT c; DWORD ok = 0, ebp; const char *nm; int n, i;
     c.ContextFlags = CONTEXT_FULL;
     if (SuspendThread(h) != 0xFFFFFFFF) { ok = GetThreadContext(h, &c); ResumeThread(h); }
     hput("--- thread "); hhex(tid, 8);
@@ -150,35 +160,46 @@ static void dump_thread(DWORD tid, HANDLE h)
     hput(" EAX="); hhex(c.Eax, 8); hput(" ECX="); hhex(c.Ecx, 8); hput(" EDX="); hhex(c.Edx, 8);
     hput(" ESI="); hhex(c.Esi, 8); hput(" EDI="); hhex(c.Edi, 8); hput("\r\n  EBP frames:\r\n");
     ebp = c.Ebp;
-    for (n = 0; n < 32 && rd((void *)ebp, 8); n++) {
-        DWORD *f = (DWORD *)ebp; int k;
+    for (n = 0; n < 32; n++) {
+        DWORD f[6]; int k;
+        if (!peek(ebp, f, 8)) break;
         hput("    "); hwhere(f[1]);
-        if (rd(f + 2, 16)) {                                                                   /* build 190 */
+        if (peek(ebp + 8, f + 2, 16)) {                                                        /* build 190 */
             hput("  args"); for (k = 2; k < 6; k++) { hput(" "); hhex(f[k], 8); }
             /* a wait's handle list (count, array): each handle with its Windows 98 object type (2 event, 5 process,
              * 6 thread, 7 file, 8 change notification ...) */
-            if (f[2] >= 1 && f[2] <= 8 && rd((void *)f[3], f[2] * 4)) {
-                BYTE *kex_k32_object(HANDLE h, int type); DWORD *hl = (DWORD *)f[3]; DWORD j; int t;
-                hput(" ="); for (j = 0; j < f[2]; j++) {
-                    hput(" "); hhex(hl[j], 4); hput(":");
-                    for (t = 1; t < 0x18; t++) if (kex_k32_object((HANDLE)(ULONG_PTR)hl[j], t)) break;
-                    hhex(t < 0x18 ? (DWORD)t : 0xff, 2);
-                }
-            }
+            {   DWORD hl[8];
+                if (f[2] >= 1 && f[2] <= 8 && peek(f[3], hl, f[2] * 4)) {
+                    BYTE *kex_k32_object(HANDLE h, int type); DWORD j; int t;
+                    hput(" ="); for (j = 0; j < f[2]; j++) {
+                        hput(" "); hhex(hl[j], 4); hput(":");
+                        for (t = 1; t < 0x18; t++) if (kex_k32_object((HANDLE)(ULONG_PTR)hl[j], t)) break;
+                        hhex(t < 0x18 ? (DWORD)t : 0xff, 2);
+                    }
+                } }
         }
         hput("\r\n");
         if (f[0] <= ebp) break;
         ebp = f[0];
     }
     {   /* build 190: the first 32 raw stack words (arguments of the call a thread waits in: handle arrays, counts) */
-        int k; hput("  raw stack at ESP:");
-        for (k = 0; k < 32 && rd((DWORD *)c.Esp + k, 4); k++) { if (!(k & 7)) hput("\r\n   "); hput(" "); hhex(((DWORD *)c.Esp)[k], 8); }
+        int k; DWORD w; hput("  raw stack at ESP:");
+        for (k = 0; k < 32 && peek(c.Esp + 4 * k, &w, 4); k++) { if (!(k & 7)) hput("\r\n   "); hput(" "); hhex(w, 8); }
         hput("\r\n");
     }
     hput("  stack values pointing into modules:\r\n");
-    st = (DWORD *)c.Esp; n = 0;
-    for (i = 0; i < 16384 && n < hang_stack_max() && rd(st + i, 4); i++)
-        if (image_of(st[i], TRUE)) { hput("    +"); hhex(i * 4, 4); hput(" "); hwhere(st[i]); hput("\r\n"); n++; }
+    n = 0;
+    for (i = 0; i < 16384 && n < hang_stack_max(); ) {           /* copied a chunk at a time, up to the first unreadable one */
+        int k, cnt = 2048 - (int)((c.Esp / 4 + i) & 1023);       /* never past the next page boundary pair */
+        if (cnt > 16384 - i) cnt = 16384 - i;
+        if (!peek(c.Esp + 4 * i, g_dst, (DWORD)cnt * 4)) {        /* last part: word by word up to the end of the stack */
+            for (k = 0; i < 16384 && n < hang_stack_max() && peek(c.Esp + 4 * i, g_dst, 4); i++)
+                if (image_of(g_dst[0], TRUE)) { hput("    +"); hhex(i * 4, 4); hput(" "); hwhere(g_dst[0]); hput("\r\n"); n++; }
+            break;
+        }
+        for (k = 0; k < cnt && n < hang_stack_max(); k++, i++)
+            if (image_of(g_dst[k], TRUE)) { hput("    +"); hhex(i * 4, 4); hput(" "); hwhere(g_dst[k]); hput("\r\n"); n++; }
+    }
     hflush();
 }
 
