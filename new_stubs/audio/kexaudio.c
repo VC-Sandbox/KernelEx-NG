@@ -521,7 +521,7 @@ static void loopback_pull(CLIENT *c)           /* lock held */
 }
 
 /* Render queue depth (Mypal 78 audio round, after build 209). Windows 98 sound drivers differ in how much queued audio
- * they need to play at full speed. Measured on a ThinkPad T41 (SoundMAX AC'97 driver, plain Windows 98 program, probes/wrate.c): the driver
+ * they need to play at full speed. Measured on a real Windows 98 SE PC (SoundMAX AC'97 driver, plain Windows 98 program, probes/wrate.c): the driver
  * completes waveOut blocks in bursts about every 62 ms and plays 48 kHz at full rate only with >= 200 ms queued; with
  * 4 x 20 ms it took 30720 frames/s (64 %), 8 x 20 ms 44147, 10 x 20 ms 47989; 44.1 kHz the same. kexaudio kept 80 ms in
  * the device, so on that PC every stream ran at 64 % speed (with gaps), and Gecko - whose playback clock follows
@@ -530,8 +530,8 @@ static void loopback_pull(CLIENT *c)           /* lock held */
  * (waveOutGetPosition) with the clock once a second (not the first second after Start). A device that played < 95 % of
  * real time in two seconds in a row gets 60 ms more in flight, up to 500 ms - counting only seconds in which the program
  * was ahead: its ring was full at least once (it waited for room) and the device queue never ran empty. Measured on the
- * T41: a too short queue lags every second (80 ms: 64 %, 140 ms: 90-95 %); under heavy CPU load (720p) the driver also
- * loses a lone second now and then, at any depth (380, 440 ms too) - more depth does not help there. (On the T41 the queue dips to 2 blocks after each burst - Gecko's own buffer is only 80 ms - and the
+ * Real PC: a too short queue lags every second (80 ms: 64 %, 140 ms: 90-95 %); under heavy CPU load (720p) the driver also
+ * loses a lone second now and then, at any depth (380, 440 ms too) - more depth does not help there. (On the real PC the queue dips to 2 blocks after each burst - Gecko's own buffer is only 80 ms - and the
  * driver stalls with those still queued.) The depth found is shared by all processes (named section) and saved as
  * HKLM\Software\KernelEx\KexNG "AudioQueueMs", so later streams and later boots start with it. */
 static volatile LONG *g_qd;
@@ -1013,7 +1013,7 @@ static HRESULT STDMETHODCALLTYPE ck_pos(IAudioClock *t, UINT64 *pos, UINT64 *qpc
 {
     /* Render: the device position itself (waveOutGetPosition, frames since the last reset), kept between what the device
      * has returned (played) and what it was given (submitted). Until the Mypal 78 audio round this was played + the
-     * progress inside the oldest block not yet marked done, capped at that block's length: the T41's SoundMAX driver
+     * progress inside the oldest block not yet marked done, capped at that block's length: the real PC's SoundMAX driver
      * marks blocks done in bursts of three (~62 ms) well after playing them, so the cap always applied and the clock
      * stood still, then jumped ~60 ms - 117 ms behind the device position (measured) - and Gecko's video, which follows
      * this clock, dropped frames. The device position itself moves smoothly (48 frames per ms, probes/wrate.c). */

@@ -588,13 +588,13 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
 - probes/d9pick.c: which module a program gets for d3d9.dll by bare name (A, W), SYSTEM path and data-file load, the
   HAL caps through it, and that the real D3D9.DLL is loaded beside the layer. VM (D3D9Layer = C:\PROGRA~1\GFXEX\
   GFXD3D9.DLL): modern program -> layer for all three, real d3d9 loaded by the layer; Windows 98 program -> SYSTEM's;
-  kextest 864/0. ThinkPad T41: the same, HAL caps VS/PS 2.0 through the layer, 1.1/1.4 for the 9x program; Mypal 78's
+  kextest 864/0. Real PC: the same, HAL caps VS/PS 2.0 through the layer, 1.1/1.4 for the 9x program; Mypal 78's
   Direct3D 9 compositor passes its capability check and stops at its first ps_2_0 shader (GfxEx stage 2 translates
   those).
 
 ## Build 211 - Mypal 78 closes in 4 s: a closed pipe end's cancelled reads reach the completion port
 
-- Symptom (ThinkPad T41): after closing Mypal 78 its processes stayed 22-25 s, and in about 1 close in 3 they were still
+- Symptom (real PC): after closing Mypal 78 its processes stayed 22-25 s, and in about 1 close in 3 they were still
   there after 180 s (once Gecko's "Shutdown Hang Terminator" fired). Same with the GfxEx Direct3D 9 layer on or off.
 - Evidence: asyncshutdown log - profile-before-change waits on the three "ContentParent" blockers; the parent then
   TerminateProcess'es all three content processes about 20 s after sending them PContent::Msg_Shutdown (0x35004d, sent:
@@ -610,17 +610,17 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
   once as STATUS_CANCELLED, while the handle and its association still exist.
 - probes/pipeclose.c (functions taken from kexnt.dll, as npping.c): pending read on a port-associated client/server end,
   CancelIo + CloseHandle or CloseHandle alone -> one packet, ERROR_OPERATION_ABORTED, Internal = STATUS_CANCELLED; a read
-  that completed before the close -> one packet only. T41 before: 4 FAIL (Internal cancelled, no packet); after: 34/34.
-- T41, Mypal 78 (video playing, open/play/close cycles): content processes now end themselves (TerminateProcess(self)
+  that completed before the close -> one packet only. Real PC before: 4 FAIL (Internal cancelled, no packet); after: 34/34.
+- Real PC, Mypal 78 (video playing, open/play/close cycles): content processes now end themselves (TerminateProcess(self)
   = Gecko's QuickExit), the parent receives FinishShutdown from each and exits; all gone 4 s after the close.
 - VM run2 (Mypal 78.1.2 release zip, about:blank, close + "Close Tabs"): build before the fix 27-28 s, both content
   processes TerminateProcess'ed by the parent (3/3); with the fix 6-10 s including the dialog click, content processes
   end themselves, no kills, no exceptions (10/10). Probe pipeclose in the VM: before 4 FAIL, after ALL PASS.
-- Not this bug: once in 10 T41 starts two content processes stayed at 3 threads, their main thread in Windows 98's
+- Not this bug: once in 10 real-PC starts two content processes stayed at 3 threads, their main thread in Windows 98's
   IPCFGDLL.DLL DllMain -> DeviceIoControl to its network VxD (VDHCP/VNBT); the parent killed them at the close. Path:
   kexnt GetAdaptersAddresses (net_ext.c) -> 98's IPHLPAPI GetAdaptersInfo, whose first call loads IPCFGDLL.
   probes/gaistall.c (a plain Windows 98 program; n processes make that first call at the same moment): VM 2x5 and 4x3
-  rounds all under 110 ms - not reproduced off the T41, so nothing changed (cause unproven; the T41's network adapters
+  rounds all under 110 ms - not reproduced off the real PC, so nothing changed (cause unproven; the real PC's network adapters
   are the likely difference).
 - hang_ext.c dump_thread: a KEXDUMP while Mypal was closing crashed a content process in kexnt (page fault reading
   EDI = 075c0000, page aligned, in the stack scan). The dumped thread runs on after GetThreadContext; each stack word
@@ -628,7 +628,7 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
   Stack words, frames and wait-handle lists are now copied with ReadProcessMemory(own process), which Windows 98
   answers with FALSE / error 998 for reserved, decommitted and straddling ranges instead of faulting (checked in the
   VM). probes/dumprace.c (8 threads with deep stacks starting and ending while KEXDUMP runs every second): the race did
-  not show in the VM with either build (it needs a stack freed at exactly the wrong moment), so the evidence is the T41
+  not show in the VM with either build (it needs a stack freed at exactly the wrong moment), so the evidence is the real PC
   crash; with the change: 15 dumps, no crash, Mypal closes clean.
 - VM run2 SNAP (no ZENFIX9X; Ryzen 3900XT host) with both changes: 39 of 40 Mypal closes clean in 5-10 s (fresh
   profiles, fresh copies, right after 40 KEXDUMPs, 15 in a row). The other one: the main process hung after its content
@@ -641,7 +641,7 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
   runs (one with the previous build, two with this one), and an older build showed the same leftover console once, so
   it is not caused by this change.
 
-## Build 209 - .NET 2.0 inside a Windows 98 program; DirectX 9.0c on the T41
+## Build 209 - .NET 2.0 inside a Windows 98 program; DirectX 9.0c on real hardware
 
 - kexver.c profile 15 (WINXPSP3): KEXSETUP's module rules give the .NET Framework's DLLs (*\MICROSOFT.NET\FRAMEWORK\*,
   *\MICROSOFT.NET\ASSEMBLY\*, *\MSCOREE.DLL) Windows XP SP3 for .NET programs (modern processes, where kexnt repairs
@@ -656,7 +656,7 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
   then ended at once at its CLR version query (exit code 0xBAD1BAD1). VM run2 SNAP, DXSETUP /silent: b208 = GPF in
   DXSETUP after "CLR version number = 2.0.50727" (same as the real PC); this build = "Installation succeeded need
   restart", all nine Managed DirectX packages; kextest 864/0.
-- probes/d3d9caps.c: d3d9.dll load, adapter caps, device + render-target creation. On the T41 after the DirectX 9.0c
+- probes/d3d9caps.c: d3d9.dll load, adapter caps, device + render-target creation. On the real PC after the DirectX 9.0c
   core install + restart: VS 1.1, PS 1.4, 2048x2048 textures, 6 simultaneous textures, HAL device with hardware and
   software vertex processing, A8R8G8B8 render-target textures - same as a 9x program and as a modern one.
 
@@ -2350,7 +2350,7 @@ Results: WPFSTEP 14/14 (RenderTargetBitmap pixel FFFF0000), WPF 5/5 (PNG), XPS 3
   (rules are read at boot: reboot after changing one); kextest 864/0.
 
 ## Build 211 - Mypal 78 audio clock - kexaudio render queue and IAudioClock
-- Symptom (ThinkPad T41, Windows 98 SE, SoundMAX AC'97): Mypal 78 played 40 s clips WITH audio in 52-63 s; the same
+- Symptom (real PC, Windows 98 SE, SoundMAX AC'97): Mypal 78 played 40 s clips WITH audio in 52-63 s; the same
   clips with the audio track removed in 40.3 s. Gecko's playback clock follows cubeb's WASAPI stream, i.e. kexaudio's
   IAudioClock. Stereo 44.1/48 kHz and audio-only files ran slow too; 6-channel decode was not the cause.
 - Cause 1 (KEXAUDIO.LOG statistics + probes/wrate.c, a plain Windows 98 program): the device took only 30720 frames/s
@@ -2365,12 +2365,12 @@ Results: WPFSTEP 14/14 (RenderTargetBitmap pixel FFFF0000), WPF 5/5 (PNG), XPS 3
   heavy CPU load (720p) the driver loses a lone second now and then at any depth (380/440 ms too) and draining streams
   stall on their short queue: single windows, hence "two in a row" and "ring full" (without them it climbed to 500).
   The depth is shared by all processes (section KXAUDIO_QDEPTH) and saved as HKLM\Software\KernelEx\KexNG
-  "AudioQueueMs". T41 from scratch: 80 -> 140 -> 200 ms within 6 s, 260 during 480p VP9, then stable.
+  "AudioQueueMs". Real PC from scratch: 80 -> 140 -> 200 ms within 6 s, 260 during 480p VP9, then stable.
 - Cause 2 (dropped frames after fix 1: 480p H.264 with audio 293-370 of 1202, no-audio copy 3): IAudioClock::
   GetPosition = played + progress inside the oldest block not marked done, capped at the block length. The driver
   marks blocks done in bursts well after playing them, so the cap always applied: the clock sat at played + 960, 117 ms
   behind waveOutGetPosition, moving in ~60 ms steps. Fix 2: the position is waveOutGetPosition itself, kept between
   played and submitted (it moves 48 frames per ms on this driver once the queue is deep enough).
-- T41 result (unmuted, D3D9 layer on, 1202 frames each): all clips with audio 40.1-40.9 s (the first clip after an
+- Real-PC result (unmuted, D3D9 layer on, 1202 frames each): all clips with audio 40.1-40.9 s (the first clip after an
   empty AudioQueueMs 42.5 s); dropped H.264 360/480 1-6 / 0-1 (no-audio copy 2), stereo 44.1/48 kHz 0-2, VP9 360 0-5
   (2), H.264 720 211-310 (72), VP9 480 279-395 (177) - the last two are CPU-bound, audio costs ~10 % CPU there.

@@ -1585,7 +1585,7 @@ BOOL KEXAPI kex_GetOverlappedResult_0(HANDLE h, LPOVERLAPPED ov, LPDWORD n, BOOL
  * (and the worker signalled the closed handle value). Gecko's Channel::ChannelImpl::Close() (Mypal 78) does
  * CancelIo + CloseHandle and then waits INFINITE on the port for the cancelled read: every content process's
  * "Chrome_ChildThread" hung there when it closed its PProfiler channel at shutdown, so FinishShutdown was never sent
- * and the parent killed the tabs after 20 s (KEXHANG dumps + pipe ring, T41). Now they are ended here, while the
+ * and the parent killed the tabs after 20 s (KEXHANG dumps + pipe ring, real PC). Now they are ended here, while the
  * handle and its association still exist. A duplicate of the end would keep the request going on NT; kexnt ties
  * requests and completion packets to the handle value, so ending them with that handle is the only way they reach
  * the program. */

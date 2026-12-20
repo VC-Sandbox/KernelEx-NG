@@ -1,6 +1,6 @@
 /* gaistall: do processes that call Windows 98's IPHLPAPI GetAdaptersInfo for the first time AT THE SAME MOMENT stall?
    The first call loads IPCFGDLL.DLL, whose DllMain asks the network VxDs (VDHCP/VNBT) with DeviceIoControl. On the
-   ThinkPad T41, two Mypal 78 content processes that started 2 s apart both hung there (KEXHANG: main thread in
+   real PC, two Mypal 78 content processes that started 2 s apart both hung there (KEXHANG: main thread in
    IPCFGDLL DllMain -> DeviceIoControl, 3 threads, page never loaded) once in 10 starts.
    gaistall [n] [rounds]: per round, n child processes wait on one named event, then each loads IPHLPAPI and calls
    GetAdaptersInfo; each child writes how long LoadLibrary and the call took. Built as a Windows 98 program (subsystem

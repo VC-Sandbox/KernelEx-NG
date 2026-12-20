@@ -200,7 +200,7 @@ BOOL kex_sd_move(const char *from, const char *to, DWORD flags)
         kex_crashnote("FILE_SHARE_DELETE: MoveFile of an open file - the new name cannot be created (error, flags, -, -)", GetLastError(), flags, 0, 0);
         return FALSE;
     }
-    {   /* Mypal 78 (2026-12-19, KexNG\FileTrace on the T41): its atomic-write helper creates X.tmp with GENERIC_WRITE
+    {   /* Mypal 78 (2026-12-19, KexNG\FileTrace on the real PC): its atomic-write helper creates X.tmp with GENERIC_WRITE
          * ONLY (share read|write|delete), writes, MoveFileW(X.tmp -> X) with the handle still open, then closes it.
          * Reading through that handle fails (no read access), so every such save failed: sessionCheckpoints.json,
          * xulstore.json, extensions.json, ... never existed and shutdown froze until Mypal's watchdog crashed it.

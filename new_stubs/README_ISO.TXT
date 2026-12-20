@@ -82,7 +82,7 @@ Explorer crash diagnosis (EXPLDBG) - independent of KernelEx-NG
 
 Build history (most recent first)
   Build 211 (2026-12-20): Mypal 78 plays video with sound in real time and closes in seconds.
-    - Video with sound played too slowly (a 40 s clip took 52-63 s on a ThinkPad T41 with SoundMAX, with gaps in the
+    - Video with sound played too slowly (a 40 s clip took 52-63 s on a real Windows 98 SE PC with SoundMAX, with gaps in the
       sound): that driver stalls unless about 200 ms of audio is queued, and KernelEx-NG queued 80 ms. The queue now
       grows by itself when a sound card plays slower than real time (up to 500 ms; the depth is kept as
       HKLM\Software\KernelEx\KexNG "AudioQueueMs").
