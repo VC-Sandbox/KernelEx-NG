@@ -520,8 +520,8 @@ static void loopback_pull(CLIENT *c)           /* lock held */
     }
 }
 
-/* Render queue depth (build 210). Windows 98 sound drivers differ in how much queued audio they need to play at full
- * speed. Measured on a ThinkPad T41 (SoundMAX AC'97 driver, plain Windows 98 program, probes/wrate.c): the driver
+/* Render queue depth (Mypal 78 audio round, after build 209). Windows 98 sound drivers differ in how much queued audio
+ * they need to play at full speed. Measured on a ThinkPad T41 (SoundMAX AC'97 driver, plain Windows 98 program, probes/wrate.c): the driver
  * completes waveOut blocks in bursts about every 62 ms and plays 48 kHz at full rate only with >= 200 ms queued; with
  * 4 x 20 ms it took 30720 frames/s (64 %), 8 x 20 ms 44147, 10 x 20 ms 47989; 44.1 kHz the same. kexaudio kept 80 ms in
  * the device, so on that PC every stream ran at 64 % speed (with gaps), and Gecko - whose playback clock follows
@@ -1005,26 +1005,21 @@ static HRESULT STDMETHODCALLTYPE ck_freq(IAudioClock *t, UINT64 *f)
 }
 static HRESULT STDMETHODCALLTYPE ck_pos(IAudioClock *t, UINT64 *pos, UINT64 *qpc)
 {
-    CLIENT *c = ((CLOCK *)t)->c; int i, old = -1; ULONGLONG p;
+    /* Render: the device position itself (waveOutGetPosition, frames since the last reset), kept between what the device
+     * has returned (played) and what it was given (submitted). Until the Mypal 78 audio round this was played + the
+     * progress inside the oldest block not yet marked done, capped at that block's length: the T41's SoundMAX driver
+     * marks blocks done in bursts of three (~62 ms) well after playing them, so the cap always applied and the clock
+     * stood still, then jumped ~60 ms - 117 ms behind the device position (measured) - and Gecko's video, which follows
+     * this clock, dropped frames. The device position itself moves smoothly (48 frames per ms, probes/wrate.c). */
+    CLIENT *c = ((CLOCK *)t)->c; ULONGLONG p;
     if (!pos) return E_POINTER;
     EnterCriticalSection(&c->cs);
     if (c->flow != F_RENDER) p = c->cpos + c->ccount;
     else {
         p = c->played;
-        for (i = 0; i < c->nblk; i++)                              /* the oldest block still in the device */
-            if (c->busy[i] && !(c->hdr[i].dwFlags & WHDR_DONE) && (old < 0 || c->blk_seq[i] < c->blk_seq[old])) old = i;
-        if (old >= 0) {
-            MMTIME mt; ULONGLONG dev = 0;
-            mt.wType = TIME_SAMPLES;
-            if (waveOutGetPosition(c->wo, &mt, sizeof(mt)) == MMSYSERR_NOERROR) {
-                if (mt.wType == TIME_SAMPLES) dev = mt.u.sample;
-                else if (mt.wType == TIME_BYTES) dev = mt.u.cb / (c->ch * 2);
-                else if (mt.wType == TIME_MS) dev = (ULONGLONG)mt.u.ms * c->rate / 1000;
-            }
-            if (dev > c->blk_start[old]) {
-                ULONGLONG in = dev - c->blk_start[old];
-                p += in < c->blk_n[old] ? in : c->blk_n[old];
-            }
+        if (c->wo && c->submitted > c->played) {
+            ULONGLONG dev = dev_pos(c);
+            if (dev > p) p = dev < c->submitted ? dev : c->submitted;
         }
     }
     LeaveCriticalSection(&c->cs);
