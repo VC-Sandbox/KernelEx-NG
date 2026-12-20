@@ -37,8 +37,8 @@ Microsoft Office 2010 (in progress)
   at its end (Windows 98 has no WMI; without it setup rolls back part of the registry and Office "cannot verify the
   license"). Do not install Microsoft's WMI Core 1.5 before Office 2010: its MOFCOMP.EXE takes the stand-in's place
   and rejects Office's file ("HostingModel" exists only in Windows XP's WMI). WMI 1.5 also needs less than 2 GB of
-  RAM ("Out of memory" otherwise). Word, Excel, PowerPoint and Outlook start; PowerPoint draws slide text at the wrong
-  place. A volume-license (KMS) copy shows the Activation Wizard, as on Windows XP without a KMS server.
+  RAM ("Out of memory" otherwise). Word, Excel and PowerPoint work (slide text in place); Outlook starts its setup wizard.
+  A volume-license (KMS) copy shows the Activation Wizard, as on Windows XP without a KMS server.
 
 Self-tests
   C:\KEXTEST\TESTS\KEXTEST.EXE   kexnt.dll self-test (ends with "N passed, 0 failed"); TESTS\STRESS.BAT repeats it.
