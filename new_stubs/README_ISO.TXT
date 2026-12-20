@@ -45,7 +45,8 @@ Microsoft Office 2010 (in progress)
   A volume-license (KMS) copy shows the Activation Wizard, as on Windows XP without a KMS server. The first Office
   start after a restart no longer says "cannot verify the license": Office's licensing service loads its license store
   in a check that Windows NT runs before every call to the service and Windows 98 never ran; KernelEx now runs it.
-  Fixed for Outlook: "OLE registration error" at start, and the whole desktop freezing after the account wizard.
+  Fixed for Outlook: "OLE registration error" at start, the whole desktop freezing after the account wizard, and a
+  stray character ("@") after the text of plain-text mail in the reading pane.
 
 Self-tests
   C:\KEXTEST\TESTS\KEXTEST.EXE   kexnt.dll self-test (ends with "N passed, 0 failed"); TESTS\STRESS.BAT repeats it.
