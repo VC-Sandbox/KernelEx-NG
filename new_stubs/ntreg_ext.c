@@ -681,6 +681,7 @@ static LONG perf_query(LPCWSTR name, LPDWORD type, LPBYTE data, LPDWORD cb)
         return r;
     }
 }
+int kex_drvver_value(HKEY h, LPCWSTR name, LPDWORD type, LPBYTE data, LPDWORD cb, LONG *r);   /* dispdev_ext.c */
 typedef LONG (WINAPI *T_RQVW)(HKEY, LPCWSTR, LPDWORD, LPDWORD, LPBYTE, LPDWORD);
 LONG KEXAPI kex_RegQueryValueExW(HKEY h, LPCWSTR name, LPDWORD res, LPDWORD type, LPBYTE data, LPDWORD cb)
 {
@@ -688,7 +689,9 @@ LONG KEXAPI kex_RegQueryValueExW(HKEY h, LPCWSTR name, LPDWORD res, LPDWORD type
     if (h == HKEY_PERFORMANCE_DATA && kex_gate_decide() == 2) return perf_query(name, type, data, cb);
     if (!f) f = (T_RQVW)(void *)kex_prev_impl("ADVAPI32.DLL", "RegQueryValueExW");
     if (!f || (void *)f == (void *)kex_RegQueryValueExW) return ERROR_CALL_NOT_IMPLEMENTED;
-    return f(h, name, res, type, data, cb);
+    {   LONG r = f(h, name, res, type, data, cb), r2;
+        if (r == ERROR_FILE_NOT_FOUND && kex_drvver_value(h, name, type, data, cb, &r2)) return r2;   /* build 208 */
+        return r; }
 }
 
 /* ---------------------------------------------------------------- RegDeleteKey (build 187)

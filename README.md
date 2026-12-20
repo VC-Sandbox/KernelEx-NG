@@ -61,11 +61,13 @@ The full story of how each part works, and why it was built that way, is in the 
 | Microsoft Office 2007 (build 195) | Installs; Word, Excel, PowerPoint, Access and Publisher start and work; Outlook creates its mail file and opens; OneNote opens and closes; Setup takes a product key; needs Internet Explorer 6 with Outlook Express; InfoPath works; Groove creates an account, logs in and exits |
 | Microsoft Office 2010 (in progress) | Installs (setup.exe with a Windows XP SP3 rule; KernelEx's MOFCOMP.EXE stand-in takes setup's WMI step, so do not install Microsoft's WMI Core 1.5 first - it rejects Office's provider file); Word types text, Excel calculates, PowerPoint edits slides (text in place since ModifyWorldTransform multiply), Outlook reaches its startup wizard; a volume-license copy asks for activation (KMS) as on any PC |
 | Mypal 29 | Works |
+| Mypal 78 | Starts, browses, plays H.264 and VP9 video in software, saves its settings and closes normally (build 208) |
 | Pale Moon 35 | Installs, starts, loads pages; address bar, bookmarks and history work |
 | Firefox 115 ESR | Starts, draws its UI, address bar works, loads HTTPS pages (slow under QEMU PIO disk) |
 | Firefox 160, Supermium | Partly / in progress |
-| Basilisk | Starts and loads pages, also on a real Windows 98 SE PC (build 207) |
+| Basilisk | Starts and loads pages, also on a real Windows 98 SE PC (build 207); identifies the graphics card (build 208) |
 | Visual C++ 2010, 2013, 2015–2022 runtimes, VLC | Install and run |
+| DirectX 9.0c (December 2006 redistributable) | Installs completely, Managed DirectX included (build 209) |
 | Geometry Dash 2.1 (build 198) | Menu, music and sound, levels play (with the Visual C++ 2008, 2010 and 2013 runtimes) |
 | K-Lite Codec Pack 20.2 + Windows Media Player 6.4 | Installs (the Icaros thumbnail add-on cannot register; skip it); WMP plays H.264, HEVC, VP9 and AV1 |
 | .NET Framework 3.5 SP1 | Installs; console, LINQ, WinForms, WCF (HTTP and TCP), WPF (windows, XAML, bitmaps), XPS, printing queues (LocalPrintServer) and Workflow Foundation run |

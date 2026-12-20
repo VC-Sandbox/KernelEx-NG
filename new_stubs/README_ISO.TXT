@@ -81,6 +81,30 @@ Explorer crash diagnosis (EXPLDBG) - independent of KernelEx-NG
   c) The log is appended after each crash. Run EXPLDBG.BAT again after each Windows start.
 
 Build history (most recent first)
+  Build 209 (2026-12-19): the DirectX 9.0c setup (December 2006, the last one for Windows 98) crashed in its Managed DirectX
+    step ("DXSETUP has performed an illegal operation"; the core DirectX was installed, the rest not). Windows 98
+    programs that use the .NET Framework 2.0 inside themselves were told "Windows XP" by KernelEx-NG's .NET rules;
+    they now see Windows 98 again, as .NET 2.0 expects there. .NET programs themselves are unchanged.
+  Build 208 (2026-12-19): modern programs can identify the graphics card; Mypal 78 starts, saves and closes.
+    - Basilisk's about:support showed every GPU feature as "Blocklisted ... UNKNOWN_DEVICE_VENDOR": it could not
+      read the display adapter's ID and driver version on Windows 98. KernelEx-NG now answers those questions the
+      way Windows NT does (EnumDisplayDevices, the Unicode SetupAPI device functions, the driver's class key and its
+      DriverVersion from the driver's INF). The graphics card, its driver version and date now show in
+      about:support. This alone does not switch on GPU acceleration: Windows 98's OpenGL drivers are too old for it.
+    - For a future OpenGL layer (the separate GL-Ex project): HKLM\Software\KernelEx\KexNG "OpenGLLayer" = the
+      layer's full path makes modern programs load it instead of Windows 98's opengl32.dll. Nothing changes while
+      that value is absent; Windows 98 programs always get Windows 98's opengl32.dll.
+    - Mypal 78 starts, browses and plays H.264 / VP9 video. It did not start (error 31, then an internal error):
+      KernelEx-NG now has the Windows NT "keyed event" and read/write-lock functions it needs. Then it crashed
+      at once: Windows 98 treated a shared-memory block with an empty name as a named one, so every new block
+      opened the first. Empty names now make a new block, as on Windows NT.
+    - Mypal 78 could not save its settings files (window sizes, add-ons list, session checkpoints): it renames a
+      file it still has open, which Windows NT allows. KernelEx-NG's replacement for that now also works when the
+      program opened the file for writing only, and also on PCs where a folder link (junction) is set up.
+    - Closing Mypal 78 froze it for about a minute, then it showed "This program has performed an illegal
+      operation" (Mypal's own shutdown watchdog), which could also hold up a Windows restart. Its add-on settings
+      store locks a file the way Windows NT allows and Windows 98 does not, and the lock then waited for itself.
+      KernelEx-NG now handles that the NT way; Mypal closes normally.
   Build 207 (2026-12-19): Basilisk on a real Windows 98 SE PC. Three fixes:
     - Windows froze or showed blue screens in a loop after a modern program failed to start: when one of
       KernelEx-NG's api-ms-win-*.dll could not find a function, it ended the program with a Windows 98 call that

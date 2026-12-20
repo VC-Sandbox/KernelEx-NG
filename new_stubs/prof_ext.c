@@ -448,6 +448,26 @@ void kex_prof_start(const char *exe_path)
             ty[q] = 0;
             if (q) { lstrcatA(g_prof_path, "_"); lstrcatA(g_prof_path, ty); }
         }
+        /* Gecko (Firefox/Mypal/Basilisk) children: "<exe> -contentproc ... <parent pid> <type>", type = tab / rdd /
+         * gpu / socket as the LAST argument; several "tab" processes run at once (web, file://, extensions), so
+         * the process id is added too. Without this every child wrote KEXPROF_mypal.LOG over the others. */
+        for (c = GetCommandLineA(); c && *c; c++) {
+            const char *k = " -contentproc"; int j = 0;
+            while (k[j] && c[j] == k[j]) j++;   /* stops at the string end: no read past the command line */
+            if (!k[j]) break;
+        }
+        if (c && *c) {
+            const char *e = c + lstrlenA(c), *b2;
+            while (e > c && (e[-1] == ' ' || e[-1] == '"')) e--;
+            for (b2 = e; b2 > c && b2[-1] != ' ' && b2[-1] != '"'; b2--) ;
+            q = 0; ty[q++] = '_';
+            for (; b2 < e && q < 12; b2++) ty[q++] = (*b2 >= 'a' && *b2 <= 'z') || (*b2 >= 'A' && *b2 <= 'Z') || (*b2 >= '0' && *b2 <= '9') ? *b2 : '_';
+            ty[q++] = '_'; ty[q] = 0;
+            lstrcatA(g_prof_path, ty);
+            {   DWORD pid = GetCurrentProcessId(); char hx[9]; int i;
+                for (i = 7; i >= 0; i--) { hx[i] = "0123456789abcdef"[pid & 15]; pid >>= 4; } hx[8] = 0;
+                lstrcatA(g_prof_path, hx); }
+        }
     }
     lstrcatA(g_prof_path, ".LOG");
     if (!(g_b = (BK *)VirtualAlloc(NULL, NB * sizeof(BK), MEM_COMMIT, PAGE_READWRITE))) return;

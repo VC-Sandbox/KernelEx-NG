@@ -467,6 +467,98 @@ fmap.cs, d3dnet.cs + d3dp.c (Direct3D 9 from .NET vs a Windows 98 program).
 Results: WPFSTEP 13/14, WPF 4/5 (window with animation/binding, XAML, layout, fonts), XPS 3/4, CORE20 25/25, WCF 6/6.
 Open: WindowsCodecs (WIC) for RenderTargetBitmap/encoders; LocalPrintServer "parameter is incorrect"; WF.
 
+## Build 208 - GPU identification for modern programs; opt-in OpenGL layer; Mypal 78
+
+Found on a real Windows 98 SE PC (Mobility Radeon 9000): Basilisk's about:support said "Blocklisted;
+failure code BLOCKLIST_FEATURE_FAILURE_UNKNOWN_DEVICE_VENDOR" for every GPU feature, also with
+layers.acceleration.force. Gecko's GfxInfo::Init (widget/windows/GfxInfo.cpp) never learnt the adapter. probes/gpuid.c
+repeats its calls; each step proven on that PC and in the VM.
+- dispdev_ext.c EnumDisplayDevicesA/W: Windows 98 gives DeviceKey relative to HKLM ("System\CurrentControlSet\Services\
+  Class\Display\0001"); Gecko requires NT's "\Registry\Machine\" prefix and otherwise stops before it reads the PCI
+  IDs (DeviceID "PCI\VEN_1002&DEV_4C66&SUBSYS_05311014&REV_02\000800" was there all along). Modern programs now get
+  the prefix on the same key. The two names left the gdiguard pass-through list (data/user32_guard.txt, guard_gen.c
+  regenerated).
+- setupapi_ext.c SetupDiGetClassDevsW / SetupDiGetClassDevsExW / SetupDiGetDeviceInstanceIdW /
+  SetupDiGetDeviceRegistryPropertyW: Windows 98's W forms fail with 120; its A forms work (that PC: DEVICEDESC, HARDWAREID,
+  CLASS, CLASSGUID, DRIVER "Display\0001", MFG, instance ID). The W forms convert and call them; set handles and
+  SP_DEVINFO_DATA stay Windows 98's. ID lists come back as REG_MULTI_SZ.
+- dispdev_ext.c + token_ext.c: NT programs open HKLM\System\CurrentControlSet\Control\Class\<SPDRP_DRIVER>; Windows 98
+  keeps that key under Services\Class and has no Control\Class at all. A modern program's RegOpenKeyExW of a
+  Control\Class path that does not exist opens the Services\Class key of the same name.
+- dispdev_ext.c + ntreg_ext.c: NT stores the INF's DriverVer version as "DriverVersion" in each driver key; Gecko
+  blocks every feature without it (FEATURE_FAILURE_PARSE_DRIVER). For a key with an InfPath, RegQueryValueExW of a
+  missing DriverVersion answers the version from that INF's DriverVer line (%WINDIR%\INF or INF\OTHER). That PC:
+  "4.14.01.9129", the same as ATI2DRAG.DRV's file version. Nothing is written to the registry.
+- loader_ext.c opengl_pick: Windows 98's OpenGL drivers stop at GL 1.x (Radeon 9000: GL 1.3.4067, ATI_fragment_shader, no GLSL,
+  no FBO). An OpenGL layer DLL (GL-Ex, a separate project) can be installed as HKLM\Software\KernelEx\KexNG
+  "OpenGLLayer" = its full path. A modern program's LoadLibrary of opengl32.dll by name or from SYSTEM then gets that
+  DLL. Not affected: Windows 98 programs, a program with its own opengl32.dll next to its EXE, static imports,
+  data-file loads, and everything while the value is absent. probes/glpick.c + gllayer.c checked each case.
+Tests (VM, run2 SNAP=1): gpuid.c as above; kextest 864/0.
+
+Mypal 78.1.2 (Firefox ESR 78 base) on Windows 98 - it did not start, then could not save or quit (each cause proven on
+the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM with a probe):
+- keyedev_ext.c (new): NtCreateKeyedEvent / NtOpenKeyedEvent / NtWaitForKeyedEvent / NtReleaseKeyedEvent (NTDLL) as a
+  per-process rendezvous (a release waits for a waiter as on NT), the RTL_RESOURCE functions RtlInitializeResource /
+  RtlDeleteResource / RtlAcquireResourceExclusive / RtlAcquireResourceShared / RtlReleaseResource /
+  RtlConvertSharedToExclusive / RtlConvertExclusiveToShared (NT's 56-byte layout, writers preferred, the owner may
+  recurse), and OLEAUT32 SetOaNoCache (#327, no-op). mozglue/xul import them (CreateProcess error 31, then a
+  MOZ_RELEASE_ASSERT). probes/keyedev.c (23 checks).
+- shm_ext.c CreateFileMapping: NT takes an EMPTY name ("" / L"") as no name - every call a new section. Windows 98
+  took "" as a real name, so every later section opened the first one: Gecko's freezeable shared memory (all created
+  with L"") got a 251 KB section where it wanted 450 KB (MapViewOfFile error 8) and a string table read another
+  section's bytes (crash at xul+1b3f744). "" is now unnamed. Events/mutexes/semaphores already behaved (probes/
+  emptyname.c 9/9; freezemap.c, mapname.c, arenamap.c ruled out the other suspects).
+- sharedel_ext.c kex_sd_move: Mypal's atomic-write helper creates X.tmp with GENERIC_WRITE only (share read|write|
+  delete), writes, MoveFileW(X.tmp -> X) with the handle still open, and closes it afterwards. Build 147 copied the
+  data through the program's handle - impossible without read access - so every such save failed
+  (sessionCheckpoints.json, xulstore.json, extensions.json, times.json, containers.json, handlers.json, webext.sc.lz4
+  never existed). The copy now reads
+  through a separate read-only open of the file (the program shares read), and through the program's handle only when
+  that open is refused. The failure note gives the real error and step (GetLastError was read after other calls).
+- fpath_ext.c MoveFileW / MoveFileExW with a junction or link registered: they went to link_ext.c's MoveFileExA and
+  returned from there without the FILE_SHARE_DELETE handling - a refused move stayed refused, and with
+  MOVEFILE_COPY_ALLOWED (implied by MoveFileW) the open source stayed behind next to its copy. Now the same handling as
+  without links; the move note is written on that path too. probes/sdmove.c (Mypal's exact sequence and the .NET ngen
+  one).
+- lockfile_ext.c - Mypal 78's shutdown froze ~1 minute and ended in its watchdog's MOZ_CRASH ("Shutdown too long,
+  probably frozen"). Found step by step: toolkit.asyncshutdown.log (stderr via probes/logrun.c) showed every JS phase
+  done; per-process KEXDUMP showed the main thread in nsThreadManager::Shutdown waiting for "BgIOThreadPool #1", which
+  sat in kexnt's LockFileEx loop; the new long-wait note named the file: extension-store\lock.mdb (rkv/LMDB). LMDB
+  opens its lock file with LockFile(0, 1) exclusive and downgrades with LockFileEx(SHARED, 0, 1) on the same handle,
+  then UnlockFile(0, 1) - NT lets one handle hold both locks (two unlocks needed). kexnt tested the byte with a real
+  LockFile, which failed against the handle's own lock, and the blocking call waited for itself. Now:
+  - LockFile / UnlockFile go through kexnt (kexnt_targets.txt): the real locks they take are recorded, LockFile is
+    refused while another handle holds a shared 1-byte entry (as NT), and UnlockFile releases the exclusive lock
+    first, then the handle's shared entry, and answers ERROR_NOT_LOCKED (158) like NT;
+  - a shared 1-byte LockFileEx on a byte the SAME handle holds exclusively is granted (recorded as a shared entry);
+  - a blocking LockFileEx that waits 5 s writes one note: the file's path, range, flags, caller, and who holds it.
+  probes/lmdblock.c (13 checks: the downgrade, a second handle, two unlocks, close) - hung on the old build on the
+  real PC, 13/13 in the VM; on that PC Mypal now closes completely in ~21 s (twice), no watchdog crash.
+- hang_ext.c: Gecko children write KEXHANG_<exe>_child_<pid>.LOG. Before, every child deleted the main process's
+  KEXHANG_<exe>.LOG at start, and KEXDUMP's dumps of the three processes went into one file, interleaved.
+- prof_ext.c: Gecko child processes ("-contentproc ... <type>") write KEXPROF_<exe>_<type>_<pid>.LOG; before, every
+  Firefox/Mypal/Basilisk child overwrote KEXPROF_<exe>.LOG.
+
+## Build 209 - .NET 2.0 inside a Windows 98 program; DirectX 9.0c on the T41
+
+- kexver.c profile 15 (WINXPSP3): KEXSETUP's module rules give the .NET Framework's DLLs (*\MICROSOFT.NET\FRAMEWORK\*,
+  *\MICROSOFT.NET\ASSEMBLY\*, *\MSCOREE.DLL) Windows XP SP3 for .NET programs (modern processes, where kexnt repairs
+  the CLR's NT-only thread-block reads). A Windows 98 program that loads the CLR in-process got XP too: the DirectX 9.0c
+  December 2006 setup (DXSETUP, subsystem 4.0) installs Managed DirectX through fusion/mscorwks 2.0, which then read
+  fs:[0xE10 + slot*4] (NT TEB TlsSlots; `64 a1 b4 0e 00 00` = mov eax, fs:[0xEB4]) -> general protection fault in
+  DXSETUP on the real Windows 98 SE PC (core runtime installed, the Managed DirectX step and everything after it not).
+  Now, inside a Windows 98 process, the runtimes that support Windows 9x get the real Windows 98: Framework\v1.*,
+  v2.0.*, v3.* modules and a 2.0 SYSTEM\mscoree.dll. The .NET 4 loader shim (an mscoree.dll exporting
+  CLRCreateInstance), Framework\v4.0.30319 (mscoreei.dll) and the .NET 4 assembly cache keep Windows XP: a first
+  version gave every .NET module Windows 98, and in the VM (.NET 4.8 installed, its shim hosts CLR 2.0 too) DXSETUP
+  then ended at once at its CLR version query (exit code 0xBAD1BAD1). VM run2 SNAP, DXSETUP /silent: b208 = GPF in
+  DXSETUP after "CLR version number = 2.0.50727" (same as the real PC); this build = "Installation succeeded need
+  restart", all nine Managed DirectX packages; kextest 864/0.
+- probes/d3d9caps.c: d3d9.dll load, adapter caps, device + render-target creation. On the T41 after the DirectX 9.0c
+  core install + restart: VS 1.1, PS 1.4, 2048x2048 textures, 6 simultaneous textures, HAL device with hardware and
+  software vertex processing, A8R8G8B8 render-target textures - same as a 9x program and as a modern one.
+
 ## Build 207 - Basilisk on real hardware: api-set thunks, DNSAPI.DnsFree
 
 Found on a real Windows 98 SE PC; each cause proven in the VM.

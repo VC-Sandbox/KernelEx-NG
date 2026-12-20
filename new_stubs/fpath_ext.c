@@ -105,6 +105,20 @@ static void note_move(const char *api, LPCWSTR from, LPCWSTR to, BOOL ok, DWORD 
 }
 /* M5 S1: token checks (token_ext.c) */
 BOOL kex_tok_check_fixed(int kind, DWORD desired);
+/* 2026-12-19: with any junction/link registered (link_ext.c), MoveFile(Ex)W went to kex_MoveFileExA and returned from
+ * there, without build 147's FILE_SHARE_DELETE handling (sharedel_ext.c): a move of a file this process still holds
+ * open was refused (5/32), or - with MOVEFILE_COPY_ALLOWED, which plain MoveFileW implies - the file was copied and the
+ * still-open source stayed behind (probes/sdmove.c on a VM with a link). Same handling as the path without links. */
+static void sd_after_link_move(const char *fa, const char *ta, DWORD flags, BOOL *r, DWORD *le)
+{
+    BOOL kex_sd_move(const char *from, const char *to, DWORD flags); BOOL kex_sd_delete(const char *path);
+    if (!*r && (*le == ERROR_ACCESS_DENIED || *le == ERROR_SHARING_VIOLATION)) {
+        if (kex_sd_move(fa, ta, flags)) { *r = TRUE; *le = 0; }
+    } else if (*r && lstrcmpiA(fa, ta) && GetFileAttributesA(fa) != INVALID_FILE_ATTRIBUTES) {
+        kex_sd_delete(fa);   /* copied, source still open with FILE_SHARE_DELETE: its name goes at the last close */
+        SetLastError(*le);
+    }
+}
 BOOL KEXAPI kex_MoveFileExW_0(LPCWSTR from, LPCWSTR to, DWORD flags)
 {
     typedef BOOL (WINAPI *T)(LPCWSTR, LPCWSTR, DWORD); static T p; BOOL r; DWORD le;
@@ -113,7 +127,12 @@ BOOL KEXAPI kex_MoveFileExW_0(LPCWSTR from, LPCWSTR to, DWORD flags)
     if (!kex_tok_check_fixed(6, DELETE | FILE_GENERIC_WRITE)) return FALSE;   /* M5 S1 */
     {   /* build 149: junctions / symbolic links (link_ext.c) */
         int kex_link_any(void); BOOL KEXAPI kex_MoveFileExA(LPCSTR, LPCSTR, DWORD); char fa[MAX_PATH], ta[MAX_PATH];
-        if (kex_link_any() && from) { w2a(from, fa, MAX_PATH); if (to) w2a(to, ta, MAX_PATH); return kex_MoveFileExA(fa, to ? ta : NULL, flags); } }
+        if (kex_link_any() && from) {
+            w2a(from, fa, MAX_PATH); if (to) w2a(to, ta, MAX_PATH);
+            r = kex_MoveFileExA(fa, to ? ta : NULL, flags); le = GetLastError();
+            if (to) sd_after_link_move(fa, ta, flags, &r, &le);
+            note_move("MoveFileExW", from, to, r, le, flags);
+            SetLastError(le); return r; } }
     r = p(from, to, flags); le = GetLastError();
     if (!r && (le == ERROR_ACCESS_DENIED || le == ERROR_SHARING_VIOLATION)) {   /* build 147: FILE_SHARE_DELETE (sharedel_ext.c) */
         BOOL kex_sd_move(const char *from, const char *to, DWORD flags); char fa[MAX_PATH], ta[MAX_PATH]; w2a(from, fa, MAX_PATH); w2a(to, ta, MAX_PATH);
@@ -128,7 +147,12 @@ BOOL KEXAPI kex_MoveFileW_0(LPCWSTR from, LPCWSTR to)
     if (!p) p = (T)(void *)kex_prev_impl("KERNEL32.DLL", "MoveFileW");
     if (!p) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
     {   int kex_link_any(void); BOOL KEXAPI kex_MoveFileExA(LPCSTR, LPCSTR, DWORD); char fa[MAX_PATH], ta[MAX_PATH];   /* build 149 */
-        if (kex_link_any() && from && to) { w2a(from, fa, MAX_PATH); w2a(to, ta, MAX_PATH); return kex_MoveFileExA(fa, ta, MOVEFILE_COPY_ALLOWED); } }
+        if (kex_link_any() && from && to) {
+            w2a(from, fa, MAX_PATH); w2a(to, ta, MAX_PATH);
+            r = kex_MoveFileExA(fa, ta, MOVEFILE_COPY_ALLOWED); le = GetLastError();
+            sd_after_link_move(fa, ta, 0, &r, &le);
+            note_move("MoveFileW", from, to, r, le, MOVEFILE_COPY_ALLOWED);
+            SetLastError(le); return r; } }
     r = p(from, to); le = GetLastError();
     if (!r && (le == ERROR_ACCESS_DENIED || le == ERROR_SHARING_VIOLATION)) {   /* build 147: FILE_SHARE_DELETE (sharedel_ext.c) */
         BOOL kex_sd_move(const char *from, const char *to, DWORD flags); char fa[MAX_PATH], ta[MAX_PATH]; w2a(from, fa, MAX_PATH); w2a(to, ta, MAX_PATH);

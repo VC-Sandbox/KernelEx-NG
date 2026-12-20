@@ -194,7 +194,19 @@ HANDLE KEXAPI kex_CreateFileMappingA_0(HANDLE file, LPSECURITY_ATTRIBUTES sa, DW
 { return kex_tok_after_create(create_mapping_a(file, sa, protect, size_hi, size_lo, name), 4, sa, name && *name, SECTION_ALL_ACCESS); }
 static HANDLE create_mapping_a(HANDLE file, LPSECURITY_ATTRIBUTES sa, DWORD protect, DWORD size_hi, DWORD size_lo, LPCSTR name)
 {
-    SECURITY_ATTRIBUTES s98, *ps = NULL; HANDLE h; DWORD e; char shared[64]; LPCSTR use = strip_ns(name); int copied = 0;
+    SECURITY_ATTRIBUTES s98, *ps = NULL; HANDLE h; DWORD e; char shared[64]; LPCSTR use; int copied = 0;
+    /* build 208: an empty name means "no name" on NT - every call makes a new section. Windows 98 takes "" as a name,
+     * so the second CreateFileMapping("") opened the first section (ERROR_ALREADY_EXISTS). Mypal 78 creates all its
+     * freezeable shared memory with L"" (UA style sheets 450 KB, string bundles, prefs): each opened the first one
+     * (251 KB), the 450 KB view failed with error 8 and a string bundle read another section's bytes -> crash at
+     * start (probes/emptyname.c; events, mutexes and semaphores with "" are already new objects on 98). */
+    if (name && !*name) {
+        static LONG ne; void kex_crashnote(const char *what, DWORD a, DWORD b, DWORD c, DWORD d);
+        if (InterlockedIncrement(&ne) <= 3) kex_crashnote("CreateFileMapping with an empty name: unnamed, as on NT (size, file 1 = page file, -, -)",
+                                                          size_lo, file == INVALID_HANDLE_VALUE ? 1 : 0, 0, 0);
+        name = NULL;
+    }
+    use = strip_ns(name);
     if (sa) { s98.nLength = sizeof(s98); s98.lpSecurityDescriptor = NULL; s98.bInheritHandle = sa->bInheritHandle; ps = &s98; }
     if (!name && ro_share_name(file, protect, size_hi, size_lo, shared)) use = shared;
     /* build 92: a mapping bigger than its file grows the file - NT fills the new part with zeros, 98 does not */

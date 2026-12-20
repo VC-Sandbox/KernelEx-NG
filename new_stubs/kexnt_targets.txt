@@ -477,6 +477,8 @@ SHParseDisplayName SHELL32
 SHOpenFolderAndSelectItems SHELL32
 LockFileEx KERNEL32
 UnlockFileEx KERNEL32
+LockFile KERNEL32
+UnlockFile KERNEL32
 GetFileInformationByHandle KERNEL32
 GetFileTime KERNEL32
 SetFileTime KERNEL32
@@ -2182,6 +2184,17 @@ VirtualProtectEx KERNEL32
 NtFreeVirtualMemory NTDLL
 NtProtectVirtualMemory NTDLL
 NtWaitForSingleObject NTDLL
+NtWaitForKeyedEvent NTDLL
+NtReleaseKeyedEvent NTDLL
+NtCreateKeyedEvent NTDLL
+NtOpenKeyedEvent NTDLL
+RtlInitializeResource NTDLL
+RtlDeleteResource NTDLL
+RtlAcquireResourceExclusive NTDLL
+RtlAcquireResourceShared NTDLL
+RtlReleaseResource NTDLL
+RtlConvertSharedToExclusive NTDLL
+RtlConvertExclusiveToShared NTDLL
 NtSignalAndWaitForSingleObject NTDLL
 RtlAllocateHeap NTDLL
 RtlFreeHeap NTDLL
@@ -2453,6 +2466,10 @@ pSetupGetFileTitle SETUPAPI
 pSetupVerifyCatalogFile SETUPAPI
 pSetupInstallCatalog SETUPAPI
 SetupVerifyInfFileW SETUPAPI
+SetupDiGetClassDevsW SETUPAPI
+SetupDiGetClassDevsExW SETUPAPI
+SetupDiGetDeviceInstanceIdW SETUPAPI
+SetupDiGetDeviceRegistryPropertyW SETUPAPI
 CryptCATOpen WINTRUST
 CryptCATClose WINTRUST
 CryptCATGetCatAttrInfo WINTRUST
@@ -2626,3 +2643,5 @@ RpcAsyncCancelCall RPCRT4
 GetCurrentHwProfileA ADVAPI32
 GetCurrentHwProfileW ADVAPI32
 CreateStreamOnHGlobal OLE32
+# build 208: Mypal 78's xul.dll imports OLEAUT32 #327 (SetOaNoCache)
+SetOaNoCache OLEAUT32,OLEAUT32@327

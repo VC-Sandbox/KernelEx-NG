@@ -182,8 +182,6 @@ EnumClipboardFormats 4
 EnumDesktopWindows 12
 EnumDesktopsA 12
 EnumDesktopsW 12
-EnumDisplayDevicesA 16
-EnumDisplayDevicesW 16
 EnumDisplayMonitors 16
 EnumDisplaySettingsA 12
 EnumDisplaySettingsExA 16
