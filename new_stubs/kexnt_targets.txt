@@ -2347,6 +2347,7 @@ LocalHandle KERNEL32
 LocalLock KERNEL32
 LocalUnlock KERNEL32
 GlobalFree KERNEL32
+GlobalAlloc KERNEL32
 GlobalSize KERNEL32
 GlobalFlags KERNEL32
 GlobalHandle KERNEL32
@@ -2620,3 +2621,4 @@ RpcBindingSetAuthInfoA RPCRT4
 RpcAsyncCancelCall RPCRT4
 GetCurrentHwProfileA ADVAPI32
 GetCurrentHwProfileW ADVAPI32
+CreateStreamOnHGlobal OLE32

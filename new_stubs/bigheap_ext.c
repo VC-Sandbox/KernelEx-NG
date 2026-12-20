@@ -31,6 +31,7 @@ typedef LPVOID (WINAPI *T_HRA)(HANDLE, DWORD, LPVOID, SIZE_T);
 typedef BOOL (WINAPI *T_HF)(HANDLE, DWORD, LPVOID);
 typedef SIZE_T (WINAPI *T_HS)(HANDLE, DWORD, LPCVOID);
 FARPROC kex_prev_impl(const char *dll, const char *name);   /* gdiguard_ext.c */
+void kex_crashnote(const char *what, DWORD a, DWORD b, DWORD c, DWORD d);
 static T_HA p_alloc; static T_HRA p_realloc; static T_HF p_free; static T_HS p_size;
 static void natives(void)
 {
@@ -293,17 +294,89 @@ HLOCAL KEXAPI kex_LocalReAlloc(HLOCAL h, SIZE_T n, UINT flags)
 }
 
 /* Win32 lets a program free or size a LocalAlloc block with the Global functions (one heap since Windows 95 and NT 3.1),
- * so those recognise the tagged blocks too; GlobalAlloc itself is unchanged (not measured to matter). */
+ * so those recognise the tagged blocks too. GlobalAlloc's blocks keep Windows' own addresses (Windows 98's OLE32, the
+ * clipboard and DDE take them as they are).
+ * Office 2010 (2026-12-20): GlobalSize says the size asked for, as on NT. Windows 98 rounds it up (to a multiple of 4,
+ * at least 8 or 12 - probes/sizes.c). Word takes a mail text into a stream on GlobalAlloc(GMEM_FIXED, n) with
+ * CreateStreamOnHGlobal, seeks to the stream's end and writes a terminator there: the stream's size is GlobalSize, so
+ * 1-3 bytes the program never wrote became part of the text - Outlook's reading pane showed "POP3.@" (probes/wordstream.c:
+ * junk in 12 of 20 sizes). kexnt notes the size asked for when Windows' differs; GlobalSize answers it while Windows'
+ * size is still the one noted (a freed and reused handle is not mistaken), and kex_CreateStreamOnHGlobal sets a new
+ * stream on such a block to it. */
 #define G_PREV(T, name, def) static T prev; if (!prev && !(prev = (T)(void *)kex_prev_impl("KERNEL32.DLL", name))) prev = def
+typedef SIZE_T (WINAPI *T_GS)(HGLOBAL);
+static T_GS g_gsize;
+static SIZE_T gs_native(HGLOBAL h)
+{
+    if (!g_gsize && !(g_gsize = (T_GS)(void *)kex_prev_impl("KERNEL32.DLL", "GlobalSize"))) g_gsize = GlobalSize;
+    return g_gsize(h);
+}
+#define NGX 1024
+typedef struct { HGLOBAL h; SIZE_T n, native; } GXREC;
+static GXREC g_gx[NGX];
+static volatile LONG g_gx_lock;
+static unsigned gx_slot(HGLOBAL h) { ULONG_PTR v = (ULONG_PTR)h; return (unsigned)((v >> 3) ^ (v >> 13)) & (NGX - 1); }
+static void gx_forget(HGLOBAL h)
+{
+    unsigned i = gx_slot(h);
+    if (!h) return;
+    kex_spin_acquire(&g_gx_lock);
+    if (g_gx[i].h == h) g_gx[i].h = NULL;
+    InterlockedExchange(&g_gx_lock, 0);
+}
+static void gx_note(HGLOBAL h, SIZE_T n)            /* a new block of n bytes asked for */
+{
+    SIZE_T nat; unsigned i;
+    if (!h || n > 0x7FFFFFF0UL) return;
+    nat = gs_native(h); i = gx_slot(h);
+    kex_spin_acquire(&g_gx_lock);
+    if (nat != n && nat > n) { g_gx[i].h = h; g_gx[i].n = n; g_gx[i].native = nat; }   /* one per slot: a newer one wins */
+    else if (g_gx[i].h == h) g_gx[i].h = NULL;
+    InterlockedExchange(&g_gx_lock, 0);
+}
+static int gx_exact(HGLOBAL h, SIZE_T nat, SIZE_T *n)   /* the size asked for, if noted and Windows' size is unchanged */
+{
+    unsigned i = gx_slot(h); int r = 0;
+    if (!h) return 0;
+    kex_spin_acquire(&g_gx_lock);
+    if (g_gx[i].h == h && g_gx[i].native == nat) { *n = g_gx[i].n; r = 1; }
+    InterlockedExchange(&g_gx_lock, 0);
+    return r;
+}
+HGLOBAL KEXAPI kex_GlobalAlloc(UINT flags, SIZE_T n)
+{
+    typedef HGLOBAL (WINAPI *T)(UINT, SIZE_T); G_PREV(T, "GlobalAlloc", GlobalAlloc);
+    {   HGLOBAL h = prev(flags, n); gx_note(h, n); return h; }
+}
 HGLOBAL KEXAPI kex_GlobalFree(HGLOBAL h)
 {
     typedef HGLOBAL (WINAPI *T)(HGLOBAL); G_PREV(T, "GlobalFree", GlobalFree);
-    return ll_dist(h) ? (HGLOBAL)kex_LocalFree(h) : prev(h);
+    if (ll_dist(h)) return (HGLOBAL)kex_LocalFree(h);
+    gx_forget(h);
+    return prev(h);
 }
 SIZE_T KEXAPI kex_GlobalSize(HGLOBAL h)
 {
-    typedef SIZE_T (WINAPI *T)(HGLOBAL); G_PREV(T, "GlobalSize", GlobalSize);
-    return ll_dist(h) ? kex_LocalSize(h) : prev(h);
+    SIZE_T nat, n;
+    if (ll_dist(h)) return kex_LocalSize(h);
+    nat = gs_native(h);
+    return nat && gx_exact(h, nat, &n) ? n : nat;
+}
+/* OLE32's CreateStreamOnHGlobal (Office 2010's Word): a stream on a block whose size kexnt noted gets that size */
+HRESULT KEXAPI kex_CreateStreamOnHGlobal(HGLOBAL h, BOOL del, void **out)
+{
+    typedef HRESULT (WINAPI *T)(HGLOBAL, BOOL, void **); static T prev; HRESULT r; SIZE_T n, nat;
+    typedef HRESULT (WINAPI *T_SS)(void *, ULARGE_INTEGER);
+    if (!prev && !(prev = (T)(void *)kex_prev_impl("OLE32.DLL", "CreateStreamOnHGlobal"))) return E_NOTIMPL;
+    r = prev(h, del, out);
+    if (SUCCEEDED(r) && h && out && *out && !ll_dist(h) && (nat = gs_native(h)) != 0 && gx_exact(h, nat, &n)) {
+        ULARGE_INTEGER u; HRESULT r2; u.QuadPart = n;
+        r2 = ((T_SS)(*(void ***)*out)[6])(*out, u);          /* IStream::SetSize */
+        {   static LONG notes; if (InterlockedIncrement(&notes) <= 5)
+                kex_crashnote("CreateStreamOnHGlobal: stream set to the size the block was asked for, as on NT (size, Windows' size, result, -)",
+                              (DWORD)n, (DWORD)nat, (DWORD)r2, 0); }
+    }
+    return r;
 }
 UINT KEXAPI kex_GlobalFlags(HGLOBAL h)
 {
@@ -328,5 +401,10 @@ BOOL KEXAPI kex_GlobalUnlock(HGLOBAL h)
 HGLOBAL KEXAPI kex_GlobalReAlloc(HGLOBAL h, SIZE_T n, UINT flags)
 {
     typedef HGLOBAL (WINAPI *T)(HGLOBAL, SIZE_T, UINT); G_PREV(T, "GlobalReAlloc", GlobalReAlloc);
-    return ll_dist(h) ? (HGLOBAL)kex_LocalReAlloc(h, n, flags) : prev(h, n, flags);   /* GMEM_ and LMEM_ flags agree */
+    HGLOBAL r;
+    if (ll_dist(h)) return (HGLOBAL)kex_LocalReAlloc(h, n, flags);   /* GMEM_ and LMEM_ flags agree */
+    if (flags & GMEM_MODIFY) return prev(h, n, flags);
+    gx_forget(h);
+    if ((r = prev(h, n, flags)) != NULL) gx_note(r, n);
+    return r;
 }
