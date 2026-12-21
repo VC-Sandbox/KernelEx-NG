@@ -40,7 +40,7 @@ ULONG KEXAPI kex_ControlTraceW(ULONGLONG handle, LPCWSTR name, PVOID props, ULON
 { (void)handle; (void)name; (void)props; (void)code; return ERROR_ACCESS_DENIED; }
 ULONG KEXAPI kex_ControlTraceA(ULONGLONG handle, LPCSTR name, PVOID props, ULONG code)
 { (void)handle; (void)name; (void)props; (void)code; return ERROR_ACCESS_DENIED; }
-/* build NEXT: StopTrace = ControlTrace(EVENT_TRACE_CONTROL_STOP). Office 2010 SP2's OUTLOOK.EXE and OLMAPI32.DLL import
+/* build 214: StopTrace = ControlTrace(EVENT_TRACE_CONTROL_STOP). Office 2010 SP2's OUTLOOK.EXE and OLMAPI32.DLL import
  * StopTraceW; without it Outlook does not start (CreateProcess error 31), the original 2010 version does not use it. */
 ULONG KEXAPI kex_StopTraceW(ULONGLONG handle, LPCWSTR name, PVOID props) { return kex_ControlTraceW(handle, name, props, 1); }
 ULONG KEXAPI kex_StopTraceA(ULONGLONG handle, LPCSTR name, PVOID props) { return kex_ControlTraceA(handle, name, props, 1); }
@@ -434,7 +434,7 @@ UINT KEXAPI kex_MsiRemovePatchesA(LPCSTR list, LPCSTR product, int type, LPCSTR 
 /* MsiApplyPatch(patch, install package or NULL, INSTALLTYPE_DEFAULT, command line) per list entry */
 UINT KEXAPI kex_MsiApplyMultiplePatchesW(LPCWSTR list, LPCWSTR product, LPCWSTR props)
 {
-    UINT KEXAPI kex_MsiApplyPatchW(LPCWSTR patch, LPCWSTR pkg, int type, LPCWSTR cmd);   /* build NEXT: with its conversion for 2.0 */
+    UINT KEXAPI kex_MsiApplyPatchW(LPCWSTR patch, LPCWSTR pkg, int type, LPCWSTR cmd);   /* build 214: with its conversion for 2.0 */
     WCHAR one[MAX_PATH]; UINT r = ERROR_SUCCESS; int n;
     (void)product;   /* MSI 2.0 applies a patch to every product it targets */
     msi_note(7, "MSI: MsiApplyMultiplePatchesW (Windows Installer 3) -> Windows Installer 2.0 MsiApplyPatchW per patch");

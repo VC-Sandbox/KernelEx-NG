@@ -569,7 +569,7 @@ static const char *g_gecko_exes[] = { "*\\MYPAL.EXE", "*\\PALEMOON.EXE", "*\\BAS
                                       "*\\OFFICE14\\WINWORD.EXE", "*\\OFFICE14\\EXCEL.EXE", "*\\OFFICE14\\POWERPNT.EXE",
                                       "*\\OFFICE14\\MSACCESS.EXE", "*\\OFFICE14\\MSPUB.EXE", "*\\OFFICE14\\ONENOTE.EXE",
                                       "*\\OFFICE14\\OUTLOOK.EXE", "*\\OFFICE14\\INFOPATH.EXE", "*\\OFFICE14\\GROOVE.EXE",
-                                      "*\\WISPTIS.EXE",   /* build NEXT: the ink engine's server process, from Office 2010's disc (ink_ext.c) */
+                                      "*\\WISPTIS.EXE",   /* build 214: the ink engine's server process, from Office 2010's disc (ink_ext.c) */
                                       /* build 208: Office 2010's own Uniscribe (Common Files\Microsoft Shared\OFFICE14\USP10.DLL),
                                        * as OFFICE12's above: under KernelEx 4.5.2's *\USP10.DLL = 1 flag it did not load ("expects
                                        * a newer version of Windows"), Word fell back to Windows 98's USP10 and its delay-load of
@@ -1624,7 +1624,7 @@ static void root_cert(BOOL add)
     ccs(st, 0);
 }
 
-/* build NEXT: the time zone list where programs for Windows NT read it (HKLM\\Software\\Microsoft\\Windows NT\\CurrentVersion\\
+/* build 214: the time zone list where programs for Windows NT read it (HKLM\\Software\\Microsoft\\Windows NT\\CurrentVersion\\
  * Time Zones). Windows 98 keeps the same list - same key names, Std, Dlt, Display, TZI - under Windows\\CurrentVersion.
  * Outlook 2010 SP2 fills its zone table from the NT key; with an empty table its fallback asks for the current zone again,
  * without end (KEXCRASH_outlook: stack overflow, 1060 rounds of OUTLOOK.EXE+adae5 / +3045cdee). Copied once, only when the NT
@@ -1732,7 +1732,7 @@ int main(int argc, char **argv)
         join(path, g_sysdir, "KEXSCHAN.DLL");
         if (GetFileAttributesA(src) == 0xFFFFFFFF) LOG("  kexschan.dll not next to kexsetup.exe - skipped\n");
         else install_file(src, path);
-        srcfile(src, "kexcpp60.dll");               /* build NEXT: two MSVCP60 functions for XP's ink component (cpp_pic.c) */
+        srcfile(src, "kexcpp60.dll");               /* build 214: two MSVCP60 functions for XP's ink component (cpp_pic.c) */
         join(path, g_kexdir, "KEXCPP60.DLL");
         if (GetFileAttributesA(src) != 0xFFFFFFFF) install_file(src, path);
         srcfile(src, "kexmsi.exe");                 /* build 174: double-clicked .msi packages Windows 98 cannot install */

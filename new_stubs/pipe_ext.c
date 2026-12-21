@@ -1446,7 +1446,7 @@ static void note_not_end(const char *op, HANDLE h)
     kex_crashnote(t, (DWORD)(ULONG_PTR)h, (DWORD)(ULONG_PTR)obj, (DWORD)st, (DWORD)sd);
 }
 
-/* build NEXT: large transfers whose memory address and file position do not match modulo 4. Windows 98 moves the whole sectors
+/* build 214: large transfers whose memory address and file position do not match modulo 4. Windows 98 moves the whole sectors
  * of a request straight between the program's memory and the disk; when those sectors then start at an address that is not a
  * multiple of 4 the disk driver cannot use DMA and works in pieces of about 1 KB by programmed I/O. Measured with probe
  * randcopy.c (64 KB blocks): 14-90 MB/s when they match, 1.3-1.6 MB/s when the file position is odd, 0.2 MB/s after a while

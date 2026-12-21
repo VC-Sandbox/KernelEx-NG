@@ -1,5 +1,5 @@
 /*
- * cpp_pic.c - KernelEx-NG build NEXT: MSVCP60.DLL for Windows XP's ink component when the machine has none.
+ * cpp_pic.c - KernelEx-NG build 214: MSVCP60.DLL for Windows XP's ink component when the machine has none.
  *
  * INKOBJ.DLL, WISPTIS.EXE and INKDIV.DLL (Office 2010's disc; ink_ext.c) import two functions of MSVCP60.DLL, the constructor and
  * destructor of std::_Lockit (one process-wide lock). Windows XP has that DLL, a clean Windows 98 SE has not, and Office does not

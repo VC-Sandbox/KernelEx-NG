@@ -871,7 +871,7 @@ static void wx_combine(XFORM *r, const XFORM *a, const XFORM *b)   /* r = a then
     t.eDx = a->eDx * b->eM11 + a->eDy * b->eM21 + b->eDx; t.eDy = a->eDx * b->eM12 + a->eDy * b->eM22 + b->eDy;
     *r = t;
 }
-/* build NEXT: CombineTransform. Windows 98's GDI32 has a stub (returns 0, result untouched) and KernelEx has none. The ink engine
+/* build 214: CombineTransform. Windows 98's GDI32 has a stub (returns 0, result untouched) and KernelEx has none. The ink engine
  * (INKOBJ.DLL) makes its ink-to-pixel matrix with it and does not look at the result: stored strokes were drawn at 1 ink unit =
  * 1 pixel, far outside the page - OneNote 2010 showed a stroke only while it was being drawn. The result may be one of the operands. */
 BOOL KEXAPI kex_CombineTransform(XFORM *r, const XFORM *a, const XFORM *b)
@@ -1148,7 +1148,7 @@ HGDIOBJ KEXAPI kex_SelectObject(HDC dc, HGDIOBJ o)
 { DWORD a[2]; a[0] = (DWORD)(ULONG_PTR)dc; a[1] = (DWORD)(ULONG_PTR)o; return (HGDIOBJ)(ULONG_PTR)guarded("SelectObject", &c_sel, 2, a); }
 HBITMAP KEXAPI kex_CreateDIBSection(HDC dc, const BITMAPINFO *bi, UINT use, VOID **bits, HANDLE sec, DWORD off)
 { VOID *own = NULL; DWORD a[6];
-  if (!bits) bits = &own;                            /* build NEXT: cleared below for a caller that does not want the pointer, too */
+  if (!bits) bits = &own;                            /* build 214: cleared below for a caller that does not want the pointer, too */
    a[0] = (DWORD)(ULONG_PTR)dc; a[1] = (DWORD)(ULONG_PTR)bi; a[2] = use; a[3] = (DWORD)(ULONG_PTR)bits; a[4] = (DWORD)(ULONG_PTR)sec; a[5] = off;
   { HBITMAP r = (HBITMAP)(ULONG_PTR)guarded("CreateDIBSection", &c_dib, 6, a);
     void kex_shm_note_dib(HBITMAP b, const BITMAPINFO *bi, void *bits, HANDLE sec);   /* shm_ext.c (build 37) */
@@ -1184,7 +1184,7 @@ HDC KEXAPI kex_CreateCompatibleDC(HDC dc) { DWORD a[1]; a[0] = (DWORD)(ULONG_PTR
  * The extra bits are dropped (they can never be set on 98 anyway); PM_QS_* in PeekMessage's high word likewise. */
 #define QS98(x) ((x) & 0x00FFu)
 #define PM98(x) ((x) & 0x00FFFFFFu)
-/* build NEXT: a stale QS_TIMER. Windows 98 can go on reporting "a timer message is in the queue" (GetQueueStatus = 00100000: in the
+/* build 214: a stale QS_TIMER. Windows 98 can go on reporting "a timer message is in the queue" (GetQueueStatus = 00100000: in the
  * queue, nothing new) while PeekMessage for every message finds none; MsgWaitForMultipleObjectsEx with MWMO_INPUTAVAILABLE
  * then returns at once, every time. The idle loops of OneNote 2010 and Outlook 2010 believe both: 31000 rounds a second, the
  * processor never rests (measured; Word 2010 is not affected). So a thread is remembered while its last look at the queue was an
@@ -1228,7 +1228,7 @@ UG(BOOL, GetMessageA, 4, (LPMSG m, HWND w, UINT a1, UINT a2), D(m), D(w), a1, a2
 UG(LRESULT, DispatchMessageW, 1, (const MSG *m), D(m))
 UG(LRESULT, DispatchMessageA, 1, (const MSG *m), D(m))
 UG(BOOL, TranslateMessage, 1, (const MSG *m), D(m))
-/* build NEXT: the same object twice in a wait-any (wait_ext.c, build 194) - for the two message waits as well. Outlook 2010's
+/* build 214: the same object twice in a wait-any (wait_ext.c, build 194) - for the two message waits as well. Outlook 2010's
  * MSO.DLL worker thread waits with MsgWaitForMultipleObjects for six handles of which two (3c0, 648) were one event: Windows
  * 98 fails that with ERROR_INVALID_PARAMETER at once, the worker asked again without a pause, and the processor never
  * rested (measured; probe dupwait.c). */
@@ -1276,7 +1276,7 @@ DWORD KEXAPI kex_MsgWaitForMultipleObjectsEx(DWORD n, const HANDLE *h, DWORD ms,
     {
         DWORD t1 = GetTickCount();
         r = msgwait("MsgWaitForMultipleObjectsEx", &c_MsgWaitForMultipleObjectsEx, a, fl & 1u /* MWMO_WAITALL */);
-        /* build NEXT: woken by nothing but the stale QS_TIMER (see qs_stale): wait on for something new */
+        /* build 214: woken by nothing but the stale QS_TIMER (see qs_stale): wait on for something new */
         if (r == n && (fl & 4u /* MWMO_INPUTAVAILABLE */) && (mask & QS_TIMER) && pm_is_empty()) {
             static FARPROC c_gqs; DWORD qa[1], pr[5]; qa[0] = 0xFF;
             pr[0] = pr[1] = pr[2] = pr[4] = 0; pr[3] = a[3];
@@ -1447,8 +1447,8 @@ static int g_ix_ef[6] = { -1, -1, -1, -1, -1, -1 };   /* build 162: EnumFontFami
 static int g_ix_swha = -1, g_ix_swhw = -1, g_ix_uwh = -1;   /* build 191: low-level hooks (below) */
 static int g_ix_sma = -1, g_ix_sdma = -1, g_ix_sdmw = -1;    /* build 195: WM_MEASUREITEM item data (above) */
 static volatile LONG g_ll_used[16];
-static int g_ix_cii = -1, g_ix_ccb = -1;                       /* build NEXT: CreateIconIndirect, CreateCompatibleBitmap (below) */
-/* build NEXT: Windows NT hands out a new CreateCompatibleBitmap black; Windows 98 leaves what the memory held. OneNote 2010 draws
+static int g_ix_cii = -1, g_ix_ccb = -1;                       /* build 214: CreateIconIndirect, CreateCompatibleBitmap (below) */
+/* build 214: Windows NT hands out a new CreateCompatibleBitmap black; Windows 98 leaves what the memory held. OneNote 2010 draws
  * the dot of its pen cursor into one and takes every other pixel that is not black as part of the cursor (coloured noise around
  * the dot). Bitmaps up to 256 x 256 are cleared: the size of cursors, icons and buttons, where a program does not paint all of it. */
 static void ccb_clear(HBITMAP b, int w, int h)
@@ -1463,7 +1463,7 @@ static void ccb_clear(HBITMAP b, int w, int h)
     if ((d = ccdc(NULL)) != NULL) { if ((o = so(d, b)) != NULL) { pb(d, 0, 0, w, h, BLACKNESS); so(d, o); } ddc(d); }
     SetLastError(e);
 }
-/* build NEXT: cursors with an alpha channel. Windows XP draws a 32-bit cursor by its alpha values and does not look at the mask, so
+/* build 214: cursors with an alpha channel. Windows XP draws a 32-bit cursor by its alpha values and does not look at the mask, so
  * OneNote 2010 leaves the mask of its pen cursors unfilled; Windows 98 knows only the mask and showed 32 x 32 pixels of whatever
  * the memory held (measured: mask 32x32x1, colour 32x32x32; a red dot and coloured noise around it). For a cursor whose
  * colour bitmap has alpha values the mask is made from them: below one half = transparent (mask 1, colour 0). */
@@ -1841,7 +1841,7 @@ DWORD kexg_dispatch(int idx, const DWORD *args)
      * code into every other process. So the hook is accepted with a handle of kexnt's own that Windows never calls:
      * the program runs, without keystroke-based idle detection. UnhookWindowsHookEx of such a handle succeeds. */
     if ((idx == g_ix_swha || idx == g_ix_swhw) && (args[0] == 13 || args[0] == 14)) {
-        int k; DWORD kex_ll_mouse(DWORD proc), lh;                  /* build NEXT, ink_ext.c: WISPTIS.EXE gets a working one */
+        int k; DWORD kex_ll_mouse(DWORD proc), lh;                  /* build 214, ink_ext.c: WISPTIS.EXE gets a working one */
         if (args[0] == 14 && (lh = kex_ll_mouse(args[1])) != 0) return lh;
         for (k = 0; k < 16; k++)
             if (InterlockedCompareExchange(&g_ll_used[k], 1, 0) == 0) {
@@ -1861,7 +1861,7 @@ DWORD kexg_dispatch(int idx, const DWORD *args)
         if (r) ccb_clear((HBITMAP)(ULONG_PTR)r, (int)args[1], (int)args[2]);
         return r;
     }
-    if (idx == g_ix_cii && args) {                                /* build NEXT: cursors with alpha (cur_alpha above) */
+    if (idx == g_ix_cii && args) {                                /* build 214: cursors with alpha (cur_alpha above) */
         KII ni; DWORD na[1];
         if (cur_alpha((const KII *)(ULONG_PTR)args[0], &ni)) {
             typedef BOOL (WINAPI *T)(HGDIOBJ); static T del;
@@ -1872,7 +1872,7 @@ DWORD kexg_dispatch(int idx, const DWORD *args)
             return r;
         }
     }
-    if (idx == g_ix_gqs && args) {                               /* build 63: 98 wake bits only; build NEXT: qs_stale */
+    if (idx == g_ix_gqs && args) {                               /* build 63: 98 wake bits only; build 214: qs_stale */
         fixed[0] = args[0] & 0xFFu;
         return qs_stale(guarded_in(kexg_dlls[kexg_dll[idx]], n, &kexg_cache[idx], kexg_nargs[idx], fixed));
     }

@@ -6311,7 +6311,7 @@ static void test_pids(void)
         } else CHECK(0, "CreateProcess(sleeper) %lu", GetLastError());
     }
 }
-/* build NEXT: large ReadFile/WriteFile whose buffer and file position do not match modulo 4 go through a buffer of kexnt's
+/* build 214: large ReadFile/WriteFile whose buffer and file position do not match modulo 4 go through a buffer of kexnt's
  * (pipe_ext.c disk_rw): same bytes, counts and file position as a plain call, also over 64 KB, at the end of the file and
  * with an OVERLAPPED position */
 static void test_oddio(void)
@@ -6342,7 +6342,7 @@ static void test_oddio(void)
     CHECK(!badpos, "file position after them: %lu wrong", badpos);
     CloseHandle(h); DeleteFileA(path); VirtualFree(a, 0, MEM_RELEASE); VirtualFree(b, 0, MEM_RELEASE);
 }
-/* build NEXT: message waits (gdiguard_ext.c): one object behind two handles; a timer flag Windows 98 leaves on for good */
+/* build 214: message waits (gdiguard_ext.c): one object behind two handles; a timer flag Windows 98 leaves on for good */
 static LRESULT CALLBACK mw_proc(HWND w, UINT m, WPARAM a, LPARAM l) { return DefWindowProcA(w, m, a, l); }
 static void test_queuewait(void)
 {
@@ -6393,7 +6393,7 @@ static void test_queuewait(void)
         for (k = 0; k < 8; k++) DeleteObject(bm[k]);
         ReleaseDC(NULL, s); CHECK(!bad, "new compatible bitmaps are black: %d of 8 are not", bad); }
 }
-/* build NEXT: AES keys on PROV_RSA_AES handles (aes_ext.c): FIPS 197 / HMAC-SHA1 values computed with OpenSSL, export size */
+/* build 214: AES keys on PROV_RSA_AES handles (aes_ext.c): FIPS 197 / HMAC-SHA1 values computed with OpenSSL, export size */
 static void test_aes(void)
 {
     typedef BOOL (WINAPI *T_ACQ)(ULONG_PTR *, LPCSTR, LPCSTR, DWORD, DWORD); typedef BOOL (WINAPI *T_REL)(ULONG_PTR, DWORD);

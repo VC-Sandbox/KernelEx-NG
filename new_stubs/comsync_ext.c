@@ -210,7 +210,7 @@ BOOL kex_comsync_create(const GUID *clsid, void *outer, const GUID *riid, void *
     return TRUE;
 }
 
-/* ---- CoWaitForMultipleHandles (build NEXT) ----
+/* ---- CoWaitForMultipleHandles (build 214) ----
  * KernelEx 4.5.2's ends an alertable wait (COWAIT_ALERTABLE) that a queued APC interrupted with E_UNEXPECTED and leaves the index
  * alone; Windows NT returns S_OK with the index WAIT_IO_COMPLETION, and an error of the wait itself as HRESULT_FROM_WIN32. The ink
  * engine (INKOBJ.DLL's thread that reads the pen data) gets every new context by QueueUserAPC, found "index 0" - its own stop event -

@@ -46,7 +46,7 @@ Microsoft Office 2010 (in progress)
   Internet Explorer 6 SP1. OneNote takes text, pen strokes, highlighter and shapes; audio and video notes do not work
   (they need Windows Media Format 9). If Office 2010 was installed with build 213 or earlier, run its setup again and
   choose Repair: that adds the ink component OneNote needs. InfoPath 2010 shows no window yet.
-  Builds 210-213 could not verify the trial license of a fresh installation (see "Build NEXT" below).
+  Builds 210-213 could not verify the trial license of a fresh installation (see "Build 214" below).
   A volume-license (KMS) copy shows the Activation Wizard, as on Windows XP without a KMS server. The first Office
   start after a restart no longer says "cannot verify the license": Office's licensing service loads its license store
   in a check that Windows NT runs before every call to the service and Windows 98 never ran; KernelEx now runs it.
@@ -86,7 +86,7 @@ Explorer crash diagnosis (EXPLDBG) - independent of KernelEx-NG
   c) The log is appended after each crash. Run EXPLDBG.BAT again after each Windows start.
 
 Build history (most recent first)
-  Build NEXT: Office 2007's setup no longer ends with "setup did not complete successfully" when the experimental
+  Build 214 (2026-12-21): Office 2007's setup no longer ends with "setup did not complete successfully" when the experimental
     Chromium sandbox support is on (TOOLS\SANDBOX\SBXON.REG): Office's Source Engine could not identify its caller.
     Office 2010: a freshly installed copy (30-day trial) said "Microsoft Office Professional Plus 2010 cannot verify the
     license for this product" in every program. Office checks its licensing service with AES encryption, which Windows

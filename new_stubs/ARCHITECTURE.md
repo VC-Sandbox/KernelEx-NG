@@ -574,7 +574,7 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
 - prof_ext.c: Gecko child processes ("-contentproc ... <type>") write KEXPROF_<exe>_<type>_<pid>.LOG; before, every
   Firefox/Mypal/Basilisk child overwrote KEXPROF_<exe>.LOG.
 
-## Build NEXT - RpcImpersonateClient with SandboxEnforce=1 (Office 2007 setup 0x800703F0)
+## Build 214 - RpcImpersonateClient with SandboxEnforce=1 (Office 2007 setup 0x800703F0)
 
 - rpc_ext.c: with KexNG\SandboxEnforce=1 OpenThreadToken answers from token_ext.c's thread tokens, which the build-187 mark
   of an RPC impersonation (nttoken_ext.c g_imp_tid) did not reach: ERROR_NO_TOKEN. Office 2007's OSE.EXE (RpcImpersonate-
@@ -588,7 +588,7 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
 - Reproduced on b212 with SandboxEnforce=1 (30029, 0x800703F0); fixed build on a fresh Windows 98 SE with the switch on:
   Office 2007 installs from its disc, 19 packages cached without an error. kextest 866/0 with the switch on and off.
 
-## Build NEXT - AES keys in CryptoAPI (Office 2010 "cannot verify the license")
+## Build 214 - AES keys in CryptoAPI (Office 2010 "cannot verify the license")
 
 - With a valid license every Office 2010 program authenticates its licensing service (MSO.DLL): CryptAcquireContext(type 24,
   VERIFYCONTEXT), CryptGenKey(CALG_AES_256, EXPORTABLE), CryptImportKey(service's RSA key), CryptExportKey(SIMPLEBLOB),
@@ -620,7 +620,7 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
   Windows NT\CurrentVersion\Time Zones; empty, it recurses until the stack overflows. KEXSETUP copies Windows 98's list there
   (timezones(); marked KexNG "TimeZonesAdded", removed by /u).
 
-## Build NEXT - OneNote 2010: the ink component, and an idle processor
+## Build 214 - OneNote 2010: the ink component, and an idle processor
 
 - Why it did not start: OneNote's server test omits VER_PRODUCT_TYPE, so on every Windows it looks for CLSID InkDisp
   {937C1A34-...} (or WMI's Win32_ServerFeature "Desktop Experience"). ProPlusWW.msi carries the component (INKOBJ, INKED, INKDIV,

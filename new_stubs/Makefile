@@ -212,7 +212,7 @@ $(B)/wtsapi32.dll: ../auxiliary/wtsapi32/wtsapi32.c ../auxiliary/winsta/winsta.c
 	  -Wl,--disable-dynamicbase -Wl,--disable-nxcompat -Wl,--enable-reloc-section
 
 # build 152: data-only PIDGEN.DLL and HAL.DLL for the Windows XP hotfix engine (ntdata/dataonly.c)
-# build NEXT: the two MSVCP60 functions XP's ink component imports (cpp_pic.c); KERNEL32 only
+# build 214: the two MSVCP60 functions XP's ink component imports (cpp_pic.c); KERNEL32 only
 $(B)/kexcpp60.dll: stubs/kexcpp60.c stubs/kexcpp60.def | $(B)
 	$(CC) -O2 -march=i686 -mno-sse -fno-stack-protector -fno-asynchronous-unwind-tables -nostdlib -shared -s -o $@ stubs/kexcpp60.c stubs/kexcpp60.def \
 	  -Wl,-e,_DllMain@12 -Wl,--image-base,0x7D0C0000 -Wl,--subsystem,windows:4.0 -Wl,--major-os-version,4 -Wl,--minor-os-version,0 \

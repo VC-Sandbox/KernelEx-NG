@@ -207,7 +207,7 @@ static void msilog(const char *a, const char *b, DWORD v)
     CloseHandle(f);
 }
 
-/* build NEXT: the \x05SummaryInformation stream of the root storage itself (0 = none). A patch also has one in every transform
+/* build 214: the \x05SummaryInformation stream of the root storage itself (0 = none). A patch also has one in every transform
  * storage, and the directory's order is the order of creation: the first such entry of Office 2010 SP2's patches belongs to a
  * transform, whose word count asks for nothing - all of them were "no conversion needed" and Windows Installer 2.0 refused
  * them (word count 5: error 2754, 1637; setup's last page: "Some updates were not installed"). */
@@ -461,7 +461,7 @@ static void nt_component_conditions(const char *path)
     MsiCloseHandle(db);
 }
 
-/* ---- the ink component of Office 2010 (build NEXT) ----
+/* ---- the ink component of Office 2010 (build 214) ----
  * OneNote 2010 does not start without Windows XP's ink component (ink_ext.c). Office's package brings it as two merge modules,
  * for Windows 2000/XP only: InkObj, InkEd, tpcps, wisptis with exactly the condition INK_COND, RtsCom with one on VersionNT and
  * its own IsTabletPC properties. On Windows 98 the modules' custom actions work (IsTabletPC = 0), only VersionNT is empty
@@ -859,7 +859,7 @@ static void log_props(const char *fn, LPCWSTR cmd, DWORD v)
     }
     o[n] = 0; msilog(fn, o, v);
 }
-/* build NEXT: Office 2010's setup applies its Updates folder with PATCH="a;b" on MsiConfigureProductEx. Windows Installer 2.0
+/* build 214: Office 2010's setup applies its Updates folder with PATCH="a;b" on MsiConfigureProductEx. Windows Installer 2.0
  * takes one patch per transaction (lists came with 3.0) and does not choose what to reinstall (cmd_reinstall_w): patches made
  * for 3.x, which had to be converted, are applied one after the other. 0 = nothing of that kind in this command line. */
 static int patch_each_w(T_CPXW f, LPCWSTR prod, int level, int state, LPCWSTR cmd, UINT *res)
@@ -916,7 +916,7 @@ UINT KEXAPI kex_MsiConfigureProductExA(LPCSTR prod, int level, int state, LPCSTR
     return ((T_CPXA)p_MsiConfigureProductExA)(prod, level, state, cmd);
 }
 typedef UINT (WINAPI *T_APW)(LPCWSTR, LPCWSTR, int, LPCWSTR); typedef UINT (WINAPI *T_APA)(LPCSTR, LPCSTR, int, LPCSTR);
-/* build NEXT: Windows Installer 3 and later choose what to reinstall by themselves when a patch is applied without REINSTALL
+/* build 214: Windows Installer 3 and later choose what to reinstall by themselves when a patch is applied without REINSTALL
  * (documented: the features the patch touches, REINSTALLMODE omus); Windows Installer 2.0 needs both on the command line.
  * Measured with Office 2010 SP2's officesuiteww-x-none.msp (probe msipatch.c): without them MsiApplyPatch returned 0, the
  * patch was registered and every component said "Action: Null" - not one file changed. So for a patch that had to be

@@ -863,7 +863,7 @@ BOOL KEXAPI kex_CryptQueryObject(DWORD type, const void *obj, DWORD want, DWORD 
  * do; signing or verifying with one fails with NTE_BAD_ALGID (the provider cannot do RSA with SHA-256 here). Every
  * other handle goes to Windows' functions unchanged. */
 #define SWH_N 32
-/* build NEXT: also HMAC (CALG_HMAC, HMAC_INFO SHA-1 or SHA-256) keyed with one of kexnt's AES keys (aes_ext.c) - the provider
+/* build 214: also HMAC (CALG_HMAC, HMAC_INFO SHA-1 or SHA-256) keyed with one of kexnt's AES keys (aes_ext.c) - the provider
  * cannot take such a key handle. h = 1 SHA-1, 2 SHA-256, 0 = HMAC whose HP_HMAC_INFO has not been set yet. */
 typedef struct { volatile LONG used; int done, hmac, h, kl; HC c; BYTE dig[32], key[32]; } SWH;
 int kex_aes_key(ULONG_PTR h, const BYTE **key, DWORD *len);

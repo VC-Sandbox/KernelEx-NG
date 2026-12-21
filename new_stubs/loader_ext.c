@@ -245,7 +245,7 @@ static LPCSTR gdiplus_pick(LPCSTR name, char *out)
  * SYSTEM\OPENGL32.DLL itself by full path, which is not redirected. Not redirected either: a program that ships its own
  * opengl32.dll next to its EXE (it loads that one, as on NT), static imports (the 98 loader resolves them), Windows 98
  * programs (gate), and every load while the value is absent or names a missing file. */
-/* build NEXT: the same opt-in for Direct3D 9 - "D3D9Layer" = the full path of a d3d9.dll layer (GfxEx's Direct3D 9
+/* build 214: the same opt-in for Direct3D 9 - "D3D9Layer" = the full path of a d3d9.dll layer (GfxEx's Direct3D 9
  * layer: Mypal 78's Direct3D 9 compositor needs vertex/pixel shader 2.0, a Radeon 9000's DirectX 9 driver has 1.1/1.4).
  * The layer loads SYSTEM\D3D9.DLL itself by full path. Same rules as OpenGLLayer. */
 static LPCSTR layer_pick(LPCSTR name, char *out, const char *dll, const char *base, const char *value, const char *note, void *ra)

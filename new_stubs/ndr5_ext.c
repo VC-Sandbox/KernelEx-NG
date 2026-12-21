@@ -556,7 +556,7 @@ static const NDR_OI *ndr_xlate_oif(const void *stub, const u8 *procs, const unsi
     o->stub = stub; o->procs = procs; o->offs = offs; o->n = n;
     if (!procs || !offs || n < 3 || n > 1024) return NULL;
     for (k = 3; k < n && !corr; k++) if (offs[k] != 0xffff) corr = ndr_proc_corr(procs + offs[k], &hdr, &ext);
-    /* build NEXT: an interface with no procedure of its own (every method forwarded to its base interface's proxy: offset FFFF,
+    /* build 214: an interface with no procedure of its own (every method forwarded to its base interface's proxy: offset FFFF,
      * TPCPS.DLL of the ink engine) has nothing to translate but the stub's version: a copy of its own, not the cached one, whose
      * type string depends on the correlation size of the interfaces that do have procedures */
     if (!corr) {
@@ -647,7 +647,7 @@ static const void *const *ndr_xlate_pflist(const void *const *list)
     return nl ? nl : list;
 }
 
-/* build NEXT: KernelEx 4.5.2's NdrDllGetClassObject patches the format strings of stubs newer than 0x20000 in place and takes
+/* build 214: KernelEx 4.5.2's NdrDllGetClassObject patches the format strings of stubs newer than 0x20000 in place and takes
  * every offset as one, also FFFF = "forwarded to the base interface": page fault at kexbasen+aa8c (TPCPS.DLL: procedure string +
  * FFFF), which COM reported as RPC_E_SERVERFAULT. A list that still holds such an interface goes to RPCRT4 itself. */
 static int ndr_forwarding_left(const void *const *list)

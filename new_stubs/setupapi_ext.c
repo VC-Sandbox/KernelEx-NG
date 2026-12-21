@@ -468,7 +468,7 @@ HANDLE KEXAPI kex_SetupDiGetClassDevsW(const GUID *cls, PCWSTR enumr, HWND paren
     a_free(a);
     return h;
 }
-/* build NEXT: Windows 98 SE's SetupDiGetClassDevsExA has six parameters (ret 18h: no DeviceInfoSet), not Windows 2000's seven;
+/* build 214: Windows 98 SE's SetupDiGetClassDevsExA has six parameters (ret 18h: no DeviceInfoSet), not Windows 2000's seven;
  * calling it with seven left the stack wrong and the caller crashed (probe devifs.c; found with the ink engine's WISPTIS.EXE).
  * Without a list to extend and another machine it is SetupDiGetClassDevs; those two do not exist on Windows 98. */
 HANDLE KEXAPI kex_SetupDiGetClassDevsExW(const GUID *cls, PCWSTR enumr, HWND parent, DWORD flags, HANDLE set, PCWSTR machine, PVOID res)

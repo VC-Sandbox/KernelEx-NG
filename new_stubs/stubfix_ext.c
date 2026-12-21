@@ -206,7 +206,7 @@ BOOL KEXAPI kex_ConvertSecurityDescriptorToStringSecurityDescriptorW(PSECURITY_D
     return TRUE;
 }
 
-void kex_aes_prov(ULONG_PTR h, int on);   /* build NEXT, aes_ext.c: AES keys on handles opened as PROV_RSA_AES */
+void kex_aes_prov(ULONG_PTR h, int on);   /* build 214, aes_ext.c: AES keys on handles opened as PROV_RSA_AES */
 void kex_aes_prov_ref(ULONG_PTR h, int d);
 int kex_aes_genkey(ULONG_PTR prov, UINT alg, DWORD flags, ULONG_PTR *key);
 int kex_aes_import(ULONG_PTR prov, const BYTE *d, DWORD len, DWORD flags, ULONG_PTR *key);

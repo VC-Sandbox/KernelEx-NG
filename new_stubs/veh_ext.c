@@ -1702,7 +1702,7 @@ typedef struct sxs_ctx {
 } sxs_ctx;
 BOOL WINAPI kxpic_sxs_known(sxs_ctx *c, char *name, const char *ext);   /* sxs_pic.c */
 void kxpic_sxs_start(void); void kxpic_sxs_end(void);
-/* cpp_pic.c (build NEXT): second page, asked after kxpic_sxs_known */
+/* cpp_pic.c (build 214): second page, asked after kxpic_sxs_known */
 typedef struct cpp_ctx {
     BYTE ***ppdbcur, ***ppmte;
     BOOL (WINAPI *next)(char *, const char *);
@@ -1795,7 +1795,7 @@ static LONG sxs_install(void)
     if (!x->cfile || !x->rfile || !x->cclose || !x->badread || !x->valloc || x->ps_slot <= 0) { why = -24; goto out; }
     lstrcpyA(x->s_dep, "dependentAssembly"); lstrcpyA(x->s_ident, "assemblyIdentity"); lstrcpyA(x->s_pkt, "publicKeyToken");
     lstrcpyA(x->s_name, "name="); lstrcpyA(x->s_file, "<file"); lstrcpyA(x->s_man, ".manifest"); lstrcpyA(x->s_bs, "\\");
-    {   DWORD cp = cpp_page(page + 4096, find_ppdbcur(), mte_ins, old); if (cp) x->next = (void *)(ULONG_PTR)cp; }   /* build NEXT */
+    {   DWORD cp = cpp_page(page + 4096, find_ppdbcur(), mte_ins, old); if (cp) x->next = (void *)(ULONG_PTR)cp; }   /* build 214 */
     x->magic = SXS_MAGIC; *(DWORD *)page = SXS_MAGIC;
     g = page + 16;
     *g++ = 0x58;                                                          /* pop eax (return address) */
