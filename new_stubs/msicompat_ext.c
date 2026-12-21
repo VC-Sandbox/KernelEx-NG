@@ -207,6 +207,43 @@ static void msilog(const char *a, const char *b, DWORD v)
     CloseHandle(f);
 }
 
+/* build NEXT: the \x05SummaryInformation stream of the root storage itself (0 = none). A patch also has one in every transform
+ * storage, and the directory's order is the order of creation: the first such entry of Office 2010 SP2's patches belongs to a
+ * transform, whose word count asks for nothing - all of them were "no conversion needed" and Windows Installer 2.0 refused
+ * them (word count 5: error 2754, 1637; setup's last page: "Some updates were not installed"). */
+static DWORD root_summary(CFB *c, DWORD e, int depth)
+{
+    BYTE *d; WCHAR nm[33]; DWORD nl, r;
+    if (e >= c->ndir || depth > 64) return 0;
+    d = c->dir + e * 128; nl = *(WORD *)(d + 64);
+    if (d[66] == 2 && nl >= 2 && nl <= 64) { CopyMemory(nm, d, nl); nm[nl / 2 - 1] = 0; if (wsame(nm, L"\x05SummaryInformation")) return e; }
+    if (*(DWORD *)(d + 68) != FREESECT && (r = root_summary(c, *(DWORD *)(d + 68), depth + 1)) != 0) return r;
+    return *(DWORD *)(d + 72) != FREESECT ? root_summary(c, *(DWORD *)(d + 72), depth + 1) : 0;
+}
+/* a version-3 file whose summary alone must change: plain copy, then the stream is rewritten in place (same length) - rebuilding
+ * a 631 MB patch stream by stream would need its largest stream (200 MB) in memory */
+static BOOL copy_and_fix(const char *src, const char *dst, const WCHAR *wdst, int kind)
+{
+    T_SOS sos = (T_SOS)(void *)kex_sysproc("OLE32.DLL", "StgOpenStorage"); IStorage *st = NULL; IStream *sm = NULL; BOOL ok = FALSE; STATSTG ss; BYTE *b; ULONG n;
+    LARGE_INTEGER z;
+    if (!sos || !CopyFileA(src, dst, FALSE)) return FALSE;
+    SetFileAttributesA(dst, FILE_ATTRIBUTE_NORMAL);                  /* from a CD: read-only */
+    if (FAILED(sos(wdst, NULL, STGM_READWRITE | STGM_SHARE_EXCLUSIVE, NULL, 0, &st))) return FALSE;
+    if (SUCCEEDED(st->lpVtbl->OpenStream(st, L"\x05SummaryInformation", NULL, STGM_READWRITE | STGM_SHARE_EXCLUSIVE, 0, &sm))) {
+        if (SUCCEEDED(sm->lpVtbl->Stat(sm, &ss, STATFLAG_NONAME)) && ss.cbSize.LowPart && ss.cbSize.LowPart < 0x100000 && (b = (BYTE *)xalloc(ss.cbSize.LowPart)) != NULL) {
+            if (SUCCEEDED(sm->lpVtbl->Read(sm, b, ss.cbSize.LowPart, &n)) && n == ss.cbSize.LowPart) {
+                g_fixed = 0; fix_summary(b, n, kind); z.QuadPart = 0;
+                ok = g_fixed && SUCCEEDED(sm->lpVtbl->Seek(sm, z, STREAM_SEEK_SET, NULL)) && SUCCEEDED(sm->lpVtbl->Write(sm, b, ss.cbSize.LowPart, &n)) && n == ss.cbSize.LowPart;
+            }
+            xfree(b);
+        }
+        sm->lpVtbl->Release(sm);
+    }
+    if (ok) ok = SUCCEEDED(st->lpVtbl->Commit(st, STGC_DEFAULT));
+    st->lpVtbl->Release(st);
+    return ok;
+}
+
 /* does this file need converting? 1 = version-4 compound file of an MSI class, 2 = MSI database asking > 2.0
  * (3, decided in convert(): "system32" folders of downlevel merge modules) */
 static int needs_conversion(CFB *c, int *kind)
@@ -218,11 +255,7 @@ static int needs_conversion(CFB *c, int *kind)
     if (c->ss != 512) return 1;
     if (*kind) {    /* version-3 file: only if its summary asks for more than Windows Installer 2.0 */
         DWORD e, len; BYTE *d;
-        for (e = 1; e < c->ndir; e++) {
-            WCHAR nm[33]; DWORD nl = *(WORD *)(c->dir + e * 128 + 64);
-            if (c->dir[e * 128 + 66] != 2 || nl < 2 || nl > 64) continue;
-            CopyMemory(nm, c->dir + e * 128, nl); nm[nl / 2 - 1] = 0;
-            if (!wsame(nm, L"\x05SummaryInformation")) continue;
+        if ((e = root_summary(c, *(DWORD *)(c->dir + 76), 0)) != 0) {
             if (!(d = cfb_stream(c, e, &len))) return 0;
             g_fixed = 0; fix_summary(d, len, *kind); xfree(d);
             return g_fixed ? 2 : 0;
@@ -486,14 +519,19 @@ static int sys32_rows(const char *path, int fix)
 
 /* converted copies made in this process: original path -> temp path (deleted at process exit when possible) */
 typedef struct { char src[MAX_PATH]; FILETIME wt; DWORD size; char tmp[MAX_PATH]; int in_temp, exact; } CONV;
-static CONV g_conv[16]; static int g_nconv; static volatile LONG g_lock;
+static CONV g_conv[64]; static int g_nconv; static volatile LONG g_lock;
 
 /* exact = 1: content-identical copy for signature checking - only version-4 files, summary untouched, always in %TEMP% */
+/* exact = 2: only opened to be read (MsiOpenDatabase, MsiGetSummaryInformation ...). Windows Installer 2.0 reads a version-3 patch
+ * file whatever its word count says; Office 2010's setup inspects all 70 patches of its Updates folder that way (700 MB of
+ * copies). Such a patch is converted when it is applied. */
 static BOOL convert(const char *src, char *tmp_out, int exact)
 {
+    int opening = exact == 2;
     CFB c; int is_db = 0, in_temp = 0; BOOL ok = FALSE; int why; char dir[MAX_PATH]; WCHAR wtmp[MAX_PATH]; IStorage *dst = NULL;
     T_SCD scd = (T_SCD)(void *)kex_sysproc("OLE32.DLL", "StgCreateDocfile");
     HANDLE h; FILETIME wt; DWORD size; int i;
+    if (opening) exact = 0;
     h = CreateFileA(src, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
     if (h == INVALID_HANDLE_VALUE) return FALSE;
     GetFileTime(h, NULL, NULL, &wt); size = GetFileSize(h, NULL); CloseHandle(h);
@@ -506,6 +544,7 @@ static BOOL convert(const char *src, char *tmp_out, int exact)
     InterlockedExchange(&g_lock, 0);
     if (!scd || !cfb_open(&c, src)) { if (!exact) msilog("not a compound file", src, scd ? 1 : 0); return FALSE; }
     why = needs_conversion(&c, &is_db);
+    if (opening && why == 2 && is_db == 2) { cfb_close(&c); return FALSE; }
     if (exact) { if (why != 1) why = 0; is_db = 0; }
     if (!why && !exact && is_db == 1 && sys32_rows(src, 0)) why = 3;   /* downlevel "system32" folders (build 126) */
     if (!why && !exact && is_db == 1 && nt_launch_conditions(src)) why = 4;   /* NT-only launch conditions (build 132) */
@@ -529,7 +568,8 @@ static BOOL convert(const char *src, char *tmp_out, int exact)
         }
     }
     MultiByteToWideChar(CP_ACP, 0, tmp_out, -1, wtmp, MAX_PATH);
-    if (SUCCEEDED(scd(wtmp, STGM_CREATE | STGM_READWRITE | STGM_SHARE_EXCLUSIVE, 0, &dst))) {
+    if (why == 2 && is_db == 2) ok = copy_and_fix(src, tmp_out, wtmp, is_db);
+    if (!ok && SUCCEEDED(scd(wtmp, STGM_CREATE | STGM_READWRITE | STGM_SHARE_EXCLUSIVE, 0, &dst))) {
         DWORD rootchild = *(DWORD *)(c.dir + 76);
         g_fixed = 0;
         dst->lpVtbl->SetClass(dst, (REFCLSID)(c.dir + 80));
@@ -546,7 +586,7 @@ static BOOL convert(const char *src, char *tmp_out, int exact)
     if (!ok) { DeleteFileA(tmp_out); return FALSE; }
     if (!exact && is_db == 1) { xp_launch_conditions(tmp_out); nt_component_conditions(tmp_out); drop_service_config(tmp_out); sys32_rows(tmp_out, 1); }
     kex_spin_acquire(&g_lock);
-    if (g_nconv < 16) { lstrcpynA(g_conv[g_nconv].src, src, MAX_PATH); g_conv[g_nconv].wt = wt; g_conv[g_nconv].size = size;
+    if (g_nconv < 64) { lstrcpynA(g_conv[g_nconv].src, src, MAX_PATH); g_conv[g_nconv].wt = wt; g_conv[g_nconv].size = size;
                         lstrcpynA(g_conv[g_nconv].tmp, tmp_out, MAX_PATH); g_conv[g_nconv].in_temp = in_temp; g_conv[g_nconv].exact = exact; g_nconv++; }
     InterlockedExchange(&g_lock, 0);
     return TRUE;
@@ -615,20 +655,22 @@ DWORD KEXAPI kex_KexNG_MsiCheck(LPCSTR path)
     return (DWORD)why;
 }
 
-static BOOL conv_a(LPCSTR path, char *out)
+static BOOL conv_ma(LPCSTR path, char *out, int mode)
 {
     char full[MAX_PATH], *fp;
     if (!path || IsBadStringPtrA(path, MAX_PATH) || !GetFullPathNameA(path, MAX_PATH, full, &fp)) return FALSE;
     if (GetFileAttributesA(full) == INVALID_FILE_ATTRIBUTES) return FALSE;
-    return convert(full, out, 0);
+    return convert(full, out, mode);
 }
-static BOOL conv_w(LPCWSTR path, WCHAR *out)
+static BOOL conv_a(LPCSTR path, char *out) { return conv_ma(path, out, 0); }
+static BOOL conv_mw(LPCWSTR path, WCHAR *out, int mode)
 {
     char a[MAX_PATH], t[MAX_PATH];
     if (!path || IsBadStringPtrW(path, MAX_PATH) || !WideCharToMultiByte(CP_ACP, 0, path, -1, a, MAX_PATH, NULL, NULL)) return FALSE;
-    if (!conv_a(a, t)) return FALSE;
+    if (!conv_ma(a, t, mode)) return FALSE;
     return MultiByteToWideChar(CP_ACP, 0, t, -1, out, MAX_PATH) > 0;
 }
+static BOOL conv_w(LPCWSTR path, WCHAR *out) { return conv_mw(path, out, 0); }
 /* command line: PATCH=<list> with converted patch paths; returns a new heap string or NULL (unchanged) */
 static WCHAR *cmd_patch_w(LPCWSTR cmd)
 {
@@ -694,6 +736,7 @@ static void msi_force_log(void)
     kex_crashnote("MSI: verbose log forced (KexNG\\MsiLog=1) to %WINDIR%\\TEMP\\KXMSI.LOG (MsiEnableLog result)", r, 0, 0, 0);
 }
 BOOL kex_slip_install(LPCWSTR pkg, LPCWSTR cmd, WCHAR *newpkg, WCHAR **newcmd);   /* slip_ext.c (build 132) */
+static void log_props(const char *fn, LPCWSTR cmd, DWORD v);
 UINT KEXAPI kex_MsiInstallProductW(LPCWSTR pkg, LPCWSTR cmd)
 {
     WCHAR c[MAX_PATH], c2[MAX_PATH], *nc, sp[MAX_PATH], *sc = NULL; LPCWSTR cpkg, ccmd; UINT r; MSIFN(MsiInstallProductW);
@@ -702,6 +745,7 @@ UINT KEXAPI kex_MsiInstallProductW(LPCWSTR pkg, LPCWSTR cmd)
      * are version-4 compound files (4096-byte sectors) that Windows 98's OLE32 cannot open, so the merge used to skip the
      * patch (needs_msi3 could not read it) and Windows Installer 2.0 refused the Windows Installer 3 patch: 1642. For
      * version-3 files (.NET 3.5) the conversion changes nothing and the order makes no difference. */
+    log_props("MsiInstallProduct properties:", cmd, 0);
     cpkg = conv_w(pkg, c) ? c : pkg;
     nc = cmd_patch_w(cmd); ccmd = nc ? nc : cmd;
     if (kex_slip_install(cpkg, ccmd, sp, &sc)) {   /* Windows Installer 3 patches merged into the package */
@@ -727,30 +771,124 @@ UINT KEXAPI kex_MsiInstallProductA(LPCSTR pkg, LPCSTR cmd)
     xfree(nc); return r;
 }
 typedef UINT (WINAPI *T_CPXW)(LPCWSTR, int, int, LPCWSTR); typedef UINT (WINAPI *T_CPXA)(LPCSTR, int, int, LPCSTR);
+static WCHAR *cmd_reinstall_w(LPCWSTR cmd);
+/* KEXMSI.LOG: which properties a command line sets - the names only, a value can be a product key */
+static void log_props(const char *fn, LPCWSTR cmd, DWORD v)
+{
+    char o[400]; int n = 0, q = 0, name = 1, i;
+    for (i = 0; cmd && cmd[i] && n < 390; i++) {
+        if (cmd[i] == L'"') { q = !q; continue; }
+        if (q) continue;
+        if (cmd[i] == L' ') { if (!name) o[n++] = ' '; name = 1; continue; }
+        if (cmd[i] == L'=') name = 0;
+        if (name) o[n++] = (char)cmd[i];
+    }
+    o[n] = 0; msilog(fn, o, v);
+}
+/* build NEXT: Office 2010's setup applies its Updates folder with PATCH="a;b" on MsiConfigureProductEx. Windows Installer 2.0
+ * takes one patch per transaction (lists came with 3.0) and does not choose what to reinstall (cmd_reinstall_w): patches made
+ * for 3.x, which had to be converted, are applied one after the other. 0 = nothing of that kind in this command line. */
+static int patch_each_w(T_CPXW f, LPCWSTR prod, int level, int state, LPCWSTR cmd, UINT *res)
+{
+    const WCHAR *p, *s; int q, n = 0, i, conv = 0, cap; static const WCHAR pq[] = { 'P','A','T','C','H','=','"',0 }; UINT r, keep = 0;
+    WCHAR (*it)[MAX_PATH] = NULL, *c, *rc;
+    if (!cmd || IsBadStringPtrW(cmd, 32767)) return 0;
+    for (p = cmd; *p; p++)
+        if ((p == cmd || p[-1] == L' ') && (p[0] | 32) == 'p' && (p[1] | 32) == 'a' && (p[2] | 32) == 't' && (p[3] | 32) == 'c' && (p[4] | 32) == 'h' && p[5] == L'=') break;
+    if (!*p || !(it = (WCHAR (*)[MAX_PATH])xalloc(32 * sizeof(*it)))) return 0;
+    s = p; p += 6; if ((q = *p == L'"') != 0) p++;
+    while (*p && (q ? *p != L'"' : *p != L' ') && n < 32) {
+        WCHAR one[MAX_PATH]; int k = 0;
+        while (*p && *p != L';' && (q ? *p != L'"' : *p != L' ') && k < MAX_PATH - 1) one[k++] = *p++;
+        one[k] = 0;
+        if (k) { if (conv_w(one, it[n])) conv++; else lstrcpyW(it[n], one); n++; }
+        if (*p == L';') p++; else if (k == MAX_PATH - 1) break;
+    }
+    if (q && *p == L'"') p++;
+    if (!conv) { xfree(it); return 0; }
+    cap = lstrlenW(cmd) + MAX_PATH + 16;
+    for (i = 0, r = 0; i < n; i++) {
+        int k = (int)(s - cmd);
+        if (!(c = (WCHAR *)xalloc(cap * sizeof(WCHAR)))) { r = ERROR_NOT_ENOUGH_MEMORY; break; }
+        CopyMemory(c, cmd, k * sizeof(WCHAR)); lstrcpyW(c + k, pq); lstrcpyW(c + lstrlenW(c), it[i]);
+        k = lstrlenW(c); c[k++] = L'"'; lstrcpyW(c + k, p);
+        rc = cmd_reinstall_w(c);
+        r = f(prod, level, state, rc ? rc : c);
+        {   char a[MAX_PATH]; if (!WideCharToMultiByte(CP_ACP, 0, it[i], -1, a, MAX_PATH, NULL, NULL)) a[0] = 0; msilog(rc ? "patch applied by itself, REINSTALL=ALL added:" : "patch applied by itself:", a, r); }
+        xfree(rc); xfree(c);
+        if (r == ERROR_SUCCESS_REBOOT_REQUIRED || r == ERROR_SUCCESS_REBOOT_INITIATED) { keep = r; r = 0; }
+        if (r == 1642 /* ERROR_PATCH_TARGET_NOT_FOUND: not for this product, 3.x skips it */ && n > 1) r = 0;
+        if (r) break;
+    }
+    xfree(it); *res = r ? r : keep; return 1;
+}
 UINT KEXAPI kex_MsiConfigureProductExW(LPCWSTR prod, int level, int state, LPCWSTR cmd)
 {
     WCHAR *nc; UINT r; MSIFN(MsiConfigureProductExW);
+    log_props("MsiConfigureProductEx properties:", cmd, (DWORD)state);
+    if (patch_each_w((T_CPXW)p_MsiConfigureProductExW, prod, level, state, cmd, &r)) return r;
     nc = cmd_patch_w(cmd); r = ((T_CPXW)p_MsiConfigureProductExW)(prod, level, state, nc ? nc : cmd); xfree(nc); return r;
 }
 UINT KEXAPI kex_MsiConfigureProductExA(LPCSTR prod, int level, int state, LPCSTR cmd)
 {
-    char *nc; UINT r; MSIFN(MsiConfigureProductExA);
-    nc = cmd_patch_a(cmd); r = ((T_CPXA)p_MsiConfigureProductExA)(prod, level, state, nc ? nc : cmd); xfree(nc); return r;
+    int n, m; WCHAR *w = NULL, wp[64]; UINT r; MSIFN(MsiConfigureProductExA);
+    if (cmd && !IsBadStringPtrA(cmd, 32767) && prod && !IsBadStringPtrA(prod, 63) && (n = MultiByteToWideChar(CP_ACP, 0, cmd, -1, NULL, 0)) > 0 && (w = (WCHAR *)xalloc(n * 2)) != NULL) {
+        MultiByteToWideChar(CP_ACP, 0, cmd, -1, w, n); m = MultiByteToWideChar(CP_ACP, 0, prod, -1, wp, 64);
+        for (n = 0; w[n] && w[n] != L'='; n++) ;
+        if (m > 0 && w[n]) { r = kex_MsiConfigureProductExW(wp, level, state, w); xfree(w); return r; }
+        xfree(w);
+    }
+    return ((T_CPXA)p_MsiConfigureProductExA)(prod, level, state, cmd);
 }
 typedef UINT (WINAPI *T_APW)(LPCWSTR, LPCWSTR, int, LPCWSTR); typedef UINT (WINAPI *T_APA)(LPCSTR, LPCSTR, int, LPCSTR);
+/* build NEXT: Windows Installer 3 and later choose what to reinstall by themselves when a patch is applied without REINSTALL
+ * (documented: the features the patch touches, REINSTALLMODE omus); Windows Installer 2.0 needs both on the command line.
+ * Measured with Office 2010 SP2's officesuiteww-x-none.msp (probe msipatch.c): without them MsiApplyPatch returned 0, the
+ * patch was registered and every component said "Action: Null" - not one file changed. So for a patch that had to be
+ * converted (made for 3.x) they are added when the caller gave none. Returns a new heap string, NULL = leave as it is. */
+static WCHAR *cmd_reinstall_w(LPCWSTR cmd)
+{
+    static const char add[] = "REINSTALL=ALL REINSTALLMODE=omus"; const WCHAR *p; WCHAR *o; int n = 0, i;
+    if (cmd && IsBadStringPtrW(cmd, 32767)) return NULL;
+    for (p = cmd; p && *p; p++) {
+        static const char k[] = "reinstall"; int q = 0;
+        if (p != cmd && p[-1] != L' ') continue;
+        while (k[q] && (p[q] | 32) == k[q]) q++;
+        if (!k[q]) return NULL;                                    /* REINSTALL= or REINSTALLMODE= given: the caller's choice */
+    }
+    while (cmd && cmd[n]) n++;
+    if (!(o = (WCHAR *)xalloc((n + sizeof(add) + 1) * sizeof(WCHAR)))) return NULL;
+    for (i = 0; i < n; i++) o[i] = cmd[i];
+    if (n) o[n++] = L' ';
+    for (i = 0; add[i]; i++) o[n++] = add[i];
+    o[n] = 0;
+    return o;
+}
 UINT KEXAPI kex_MsiApplyPatchW(LPCWSTR patch, LPCWSTR pkg, int type, LPCWSTR cmd)
 {
-    WCHAR c1[MAX_PATH], c2[MAX_PATH], *nc; UINT r; MSIFN(MsiApplyPatchW);
-    nc = cmd_patch_w(cmd);
-    r = ((T_APW)p_MsiApplyPatchW)(conv_w(patch, c1) ? c1 : patch, (pkg && conv_w(pkg, c2)) ? c2 : pkg, type, nc ? nc : cmd);
-    xfree(nc); return r;
+    WCHAR c1[MAX_PATH], c2[MAX_PATH], *nc, *rc = NULL; UINT r; BOOL cv; MSIFN(MsiApplyPatchW);
+    nc = cmd_patch_w(cmd); cv = conv_w(patch, c1);
+    if (cv && !pkg) rc = cmd_reinstall_w(nc ? nc : cmd);
+    if (cv) msilog(rc ? "MsiApplyPatch: REINSTALL=ALL REINSTALLMODE=omus added" : "MsiApplyPatch: the caller's command line kept", "", 0);
+    r = ((T_APW)p_MsiApplyPatchW)(cv ? c1 : patch, (pkg && conv_w(pkg, c2)) ? c2 : pkg, type, rc ? rc : nc ? nc : cmd);
+    if (cv) msilog("MsiApplyPatch result", "", r);
+    xfree(rc); xfree(nc); return r;
 }
 UINT KEXAPI kex_MsiApplyPatchA(LPCSTR patch, LPCSTR pkg, int type, LPCSTR cmd)
 {
-    char c1[MAX_PATH], c2[MAX_PATH], *nc; UINT r; MSIFN(MsiApplyPatchA);
-    nc = cmd_patch_a(cmd);
-    r = ((T_APA)p_MsiApplyPatchA)(conv_a(patch, c1) ? c1 : patch, (pkg && conv_a(pkg, c2)) ? c2 : pkg, type, nc ? nc : cmd);
-    xfree(nc); return r;
+    char c1[MAX_PATH], c2[MAX_PATH], *nc, *rc = NULL; UINT r; BOOL cv; MSIFN(MsiApplyPatchA);
+    nc = cmd_patch_a(cmd); cv = conv_a(patch, c1);
+    if (cv && !pkg) {
+        const char *c = nc ? nc : cmd; int n = c ? lstrlenA(c) + 1 : 1; WCHAR *w = (WCHAR *)xalloc(n * 2), *x;
+        if (w) { if (c) MultiByteToWideChar(CP_ACP, 0, c, -1, w, n);
+                 if ((x = cmd_reinstall_w(w)) != NULL) { int m = WideCharToMultiByte(CP_ACP, 0, x, -1, NULL, 0, NULL, NULL);
+                     if ((rc = (char *)xalloc(m + 1)) != NULL) WideCharToMultiByte(CP_ACP, 0, x, -1, rc, m, NULL, NULL); xfree(x); }
+                 xfree(w); }
+    }
+    if (cv) msilog(rc ? "MsiApplyPatch: REINSTALL=ALL REINSTALLMODE=omus added" : "MsiApplyPatch: the caller's command line kept", "", 0);
+    r = ((T_APA)p_MsiApplyPatchA)(cv ? c1 : patch, (pkg && conv_a(pkg, c2)) ? c2 : pkg, type, rc ? rc : nc ? nc : cmd);
+    if (cv) msilog("MsiApplyPatch result", "", r);
+    xfree(rc); xfree(nc); return r;
 }
 /* WiX custom actions join CustomActionData fields with U+0080. Windows Installer 2.0 on Windows 98 keeps property
  * values as ANSI text, where U+0080 has no character and becomes '?', so the deferred action cannot split its data
@@ -804,17 +942,17 @@ UINT KEXAPI kex_MsiOpenPackageExA(LPCSTR pkg, DWORD opt, DWORD *h)
 #define RO_PERSIST(p) ((ULONG_PTR)(p) == 0 || (ULONG_PTR)(p) == 32)
 typedef UINT (WINAPI *T_ODW)(LPCWSTR, LPCWSTR, DWORD *); typedef UINT (WINAPI *T_ODA)(LPCSTR, LPCSTR, DWORD *);
 UINT KEXAPI kex_MsiOpenDatabaseW(LPCWSTR path, LPCWSTR persist, DWORD *h)
-{ WCHAR c[MAX_PATH]; MSIFN(MsiOpenDatabaseW); return ((T_ODW)p_MsiOpenDatabaseW)((RO_PERSIST(persist) && conv_w(path, c)) ? c : path, persist, h); }
+{ WCHAR c[MAX_PATH]; MSIFN(MsiOpenDatabaseW); return ((T_ODW)p_MsiOpenDatabaseW)((RO_PERSIST(persist) && conv_mw(path, c, 2)) ? c : path, persist, h); }
 UINT KEXAPI kex_MsiOpenDatabaseA(LPCSTR path, LPCSTR persist, DWORD *h)
-{ char c[MAX_PATH]; MSIFN(MsiOpenDatabaseA); return ((T_ODA)p_MsiOpenDatabaseA)((RO_PERSIST(persist) && conv_a(path, c)) ? c : path, persist, h); }
+{ char c[MAX_PATH]; MSIFN(MsiOpenDatabaseA); return ((T_ODA)p_MsiOpenDatabaseA)((RO_PERSIST(persist) && conv_ma(path, c, 2)) ? c : path, persist, h); }
 typedef UINT (WINAPI *T_GSW)(DWORD, LPCWSTR, UINT, DWORD *); typedef UINT (WINAPI *T_GSA)(DWORD, LPCSTR, UINT, DWORD *);
 UINT KEXAPI kex_MsiGetSummaryInformationW(DWORD db, LPCWSTR path, UINT upd, DWORD *h)
-{ WCHAR c[MAX_PATH]; MSIFN(MsiGetSummaryInformationW); return ((T_GSW)p_MsiGetSummaryInformationW)(db, (!db && !upd && conv_w(path, c)) ? c : path, upd, h); }
+{ WCHAR c[MAX_PATH]; MSIFN(MsiGetSummaryInformationW); return ((T_GSW)p_MsiGetSummaryInformationW)(db, (!db && !upd && conv_mw(path, c, 2)) ? c : path, upd, h); }
 UINT KEXAPI kex_MsiGetSummaryInformationA(DWORD db, LPCSTR path, UINT upd, DWORD *h)
-{ char c[MAX_PATH]; MSIFN(MsiGetSummaryInformationA); return ((T_GSA)p_MsiGetSummaryInformationA)(db, (!db && !upd && conv_a(path, c)) ? c : path, upd, h); }
+{ char c[MAX_PATH]; MSIFN(MsiGetSummaryInformationA); return ((T_GSA)p_MsiGetSummaryInformationA)(db, (!db && !upd && conv_ma(path, c, 2)) ? c : path, upd, h); }
 typedef UINT (WINAPI *T_VPW)(LPCWSTR); typedef UINT (WINAPI *T_VPA)(LPCSTR);
-UINT KEXAPI kex_MsiVerifyPackageW(LPCWSTR path) { WCHAR c[MAX_PATH]; MSIFN(MsiVerifyPackageW); return ((T_VPW)p_MsiVerifyPackageW)(conv_w(path, c) ? c : path); }
-UINT KEXAPI kex_MsiVerifyPackageA(LPCSTR path) { char c[MAX_PATH]; MSIFN(MsiVerifyPackageA); return ((T_VPA)p_MsiVerifyPackageA)(conv_a(path, c) ? c : path); }
+UINT KEXAPI kex_MsiVerifyPackageW(LPCWSTR path) { WCHAR c[MAX_PATH]; MSIFN(MsiVerifyPackageW); return ((T_VPW)p_MsiVerifyPackageW)(conv_mw(path, c, 2) ? c : path); }
+UINT KEXAPI kex_MsiVerifyPackageA(LPCSTR path) { char c[MAX_PATH]; MSIFN(MsiVerifyPackageA); return ((T_VPA)p_MsiVerifyPackageA)(conv_ma(path, c, 2) ? c : path); }
 
 /* ---- WinVerifyTrust (WINTRUST.DLL) ----
  * Measured (VC++ 2013 setup, Burn 3.7): Burn checks the Authenticode signature of each cached MSI with WinVerifyTrust

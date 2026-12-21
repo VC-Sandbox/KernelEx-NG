@@ -430,17 +430,15 @@ UINT KEXAPI kex_MsiRemovePatchesA(LPCSTR list, LPCSTR product, int type, LPCSTR 
 /* MsiApplyPatch(patch, install package or NULL, INSTALLTYPE_DEFAULT, command line) per list entry */
 UINT KEXAPI kex_MsiApplyMultiplePatchesW(LPCWSTR list, LPCWSTR product, LPCWSTR props)
 {
-    typedef UINT (WINAPI *T_AP)(LPCWSTR, LPCWSTR, int, LPCWSTR);
-    T_AP ap = (T_AP)(void *)kex_sysproc("MSI.DLL", "MsiApplyPatchW");
+    UINT KEXAPI kex_MsiApplyPatchW(LPCWSTR patch, LPCWSTR pkg, int type, LPCWSTR cmd);   /* build NEXT: with its conversion for 2.0 */
     WCHAR one[MAX_PATH]; UINT r = ERROR_SUCCESS; int n;
     (void)product;   /* MSI 2.0 applies a patch to every product it targets */
     msi_note(7, "MSI: MsiApplyMultiplePatchesW (Windows Installer 3) -> Windows Installer 2.0 MsiApplyPatchW per patch");
     if (!list || !*list) return ERROR_INVALID_PARAMETER;
-    if (!ap) return ERROR_CALL_NOT_IMPLEMENTED;
     while (*list && r == ERROR_SUCCESS) {
         for (n = 0; list[n] && list[n] != L';' && n < MAX_PATH - 1; n++) one[n] = list[n];
         one[n] = 0; list += n; if (*list == L';') list++;
-        if (n) r = ap(one, NULL, 0, props);
+        if (n) r = kex_MsiApplyPatchW(one, NULL, 0, props);
     }
     return r;
 }

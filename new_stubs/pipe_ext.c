@@ -1446,6 +1446,44 @@ static void note_not_end(const char *op, HANDLE h)
     kex_crashnote(t, (DWORD)(ULONG_PTR)h, (DWORD)(ULONG_PTR)obj, (DWORD)st, (DWORD)sd);
 }
 
+/* build NEXT: large transfers whose memory address and file position do not match modulo 4. Windows 98 moves the whole sectors
+ * of a request straight between the program's memory and the disk; when those sectors then start at an address that is not a
+ * multiple of 4 the disk driver cannot use DMA and works in pieces of about 1 KB by programmed I/O. Measured with probe
+ * randcopy.c (64 KB blocks): 14-90 MB/s when they match, 1.3-1.6 MB/s when the file position is odd, 0.2 MB/s after a while
+ * (rep outsw in ESDI_506). Windows Installer 2.0 copies a patch file with a block of 0xDD7B bytes in between, so the rest of
+ * Office 2010 SP2's 631 MB patch went at that speed: 45 minutes with setup's progress bar full. Such a transfer goes through
+ * a buffer that starts at the file position's offset within a page. h's position lock is held by the caller. */
+#define RWB 0x10000U
+static BYTE *g_rwb; static volatile LONG g_rwlk;
+static BOOL disk_rw(HANDLE h, BYTE *buf, DWORD n, LPDWORD got, int wr)
+{
+    DWORD pos, done = 0, e = GetLastError(); LONG hi = 0; BYTE *b; BOOL r = TRUE;
+    if (n < 0x2000 || !got) goto direct;
+    pos = SetFilePointer(h, 0, &hi, FILE_CURRENT);
+    if (pos == INVALID_SET_FILE_POINTER || !((pos - (DWORD)(ULONG_PTR)buf) & 3)) goto direct;
+    if (wr ? IsBadReadPtr(buf, n) : IsBadWritePtr(buf, n)) goto direct;      /* Windows reports a bad buffer itself */
+    if (InterlockedExchange((LONG *)&g_rwlk, 1)) goto direct;                /* another thread is using it: only slower */
+    if (!g_rwb) g_rwb = (BYTE *)VirtualAlloc(NULL, RWB + 0x1000, MEM_COMMIT, PAGE_READWRITE);
+    if (!g_rwb) { InterlockedExchange((LONG *)&g_rwlk, 0); goto direct; }
+    SetLastError(e);
+    while (done < n) {
+        DWORD k = n - done, m = 0;
+        if (k > RWB) k = RWB;
+        b = g_rwb + ((pos + done) & 0xFFF);
+        if (wr) memcpy(b, buf + done, k);
+        r = wr ? WriteFile(h, b, k, &m, NULL) : ReadFile(h, b, k, &m, NULL);
+        if (m > k) m = 0;
+        if (!wr && m) memcpy(buf + done, b, m);
+        done += m;
+        if (!r || m < k) break;
+    }
+    e = GetLastError(); InterlockedExchange((LONG *)&g_rwlk, 0); SetLastError(e);
+    *got = done;
+    return r;
+direct:
+    SetLastError(e);
+    return wr ? WriteFile(h, buf, n, got, NULL) : ReadFile(h, buf, n, got, NULL);
+}
 BOOL KEXAPI kex_ReadFile_0(HANDLE h, LPVOID buf, DWORD n, LPDWORD got, LPOVERLAPPED ov)
 {
     DWORD le = GetLastError();
@@ -1458,7 +1496,7 @@ BOOL KEXAPI kex_ReadFile_0(HANDLE h, LPVOID buf, DWORD n, LPDWORD got, LPOVERLAP
         return FALSE;
     }
     if (!ov && is_disk(h)) {                             /* build 99: a sequential read may not split a seek+read pair */
-        BOOL r; kex_fpos_lock(h); r = ReadFile(h, buf, n, got, NULL);
+        BOOL r; kex_fpos_lock(h); r = disk_rw(h, (BYTE *)buf, n, got, 0);
         { DWORD e = GetLastError(); kex_fpos_unlock(h); SetLastError(e); }
         return r;
     }
@@ -1476,7 +1514,7 @@ BOOL KEXAPI kex_ReadFile_0(HANDLE h, LPVOID buf, DWORD n, LPDWORD got, LPOVERLAP
         }
         if (ov->hEvent) ResetEvent(ov->hEvent);
         ov->Internal = S_PENDING_K; ov->InternalHigh = 0;
-        r = ReadFile(h, buf, n, (LPDWORD)&ov->InternalHigh, NULL);
+        r = disk_rw(h, (BYTE *)buf, n, (LPDWORD)&ov->InternalHigh, 0);
         le = GetLastError();
         if (r) fpos_check(h, ov->Offset, ov->OffsetHigh, (DWORD)ov->InternalHigh, 0);
         kex_fpos_unlock(h);
@@ -1504,7 +1542,7 @@ BOOL KEXAPI kex_WriteFile_0(HANDLE h, LPCVOID buf, DWORD n, LPDWORD put, LPOVERL
     if (!ov && is_disk(h)) {                             /* build 99: zero-fill + write as one step under the lock */
         BOOL r; kex_fpos_lock(h);
         kex_zero_to_pos(h);                              /* build 92 */
-        r = WriteFile(h, buf, n, put, NULL);
+        r = disk_rw(h, (BYTE *)buf, n, put, 1);
         { DWORD e = GetLastError(); kex_fpos_unlock(h); SetLastError(e); }
         if (r) file_written(h, (const BYTE *)buf, put ? *put : n, NULL);
         return r;
@@ -1534,7 +1572,7 @@ BOOL KEXAPI kex_WriteFile_0(HANDLE h, LPCVOID buf, DWORD n, LPDWORD put, LPOVERL
         at.Offset = pos; at.OffsetHigh = (DWORD)high;
         if (ov->hEvent) ResetEvent(ov->hEvent);
         ov->Internal = S_PENDING_K; ov->InternalHigh = 0;
-        r = WriteFile(h, buf, n, (LPDWORD)&ov->InternalHigh, NULL);
+        r = disk_rw(h, (BYTE *)buf, n, (LPDWORD)&ov->InternalHigh, 1);
         le = GetLastError();
         if (r) fpos_check(h, at.Offset, at.OffsetHigh, (DWORD)ov->InternalHigh, 1);
         kex_fpos_unlock(h);
