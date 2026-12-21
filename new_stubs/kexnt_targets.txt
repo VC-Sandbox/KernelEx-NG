@@ -1830,6 +1830,8 @@ StartTraceA ADVAPI32
 StartTraceW ADVAPI32
 ControlTraceA ADVAPI32
 ControlTraceW ADVAPI32
+StopTraceA ADVAPI32
+StopTraceW ADVAPI32
 EnableTrace ADVAPI32
 EnumerateTraceGuids ADVAPI32
 NtShutdownSystem NTDLL

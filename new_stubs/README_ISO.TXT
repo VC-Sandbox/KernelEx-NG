@@ -92,6 +92,8 @@ Build history (most recent first)
     98's CryptoAPI does not have; KernelEx-NG now provides AES keys (128, 192, 256 bits) there.
     - Its Service Pack 2 (part of the SP2 disc) is really installed: setup ended with "Some updates were not installed"
       because Windows Installer 2.0 refuses patches made for version 3 and does not choose what to update.
+      Outlook 2010 SP2 also needed a function Windows 98 lacks (StopTrace) and the time zone list in the place
+      Windows NT keeps it; KEXSETUP copies Windows 98's own list there.
     - The progress bar no longer stays full for 45 minutes: large copies at an odd file position ran at 0.2-1.6 MB/s
       (no DMA); programs under KernelEx now copy them at the disk's normal speed.
   Build 213 (2026-12-21): Java programs can add to the end of an existing file (log files; they stopped with "The parameter is

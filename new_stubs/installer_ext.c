@@ -40,6 +40,10 @@ ULONG KEXAPI kex_ControlTraceW(ULONGLONG handle, LPCWSTR name, PVOID props, ULON
 { (void)handle; (void)name; (void)props; (void)code; return ERROR_ACCESS_DENIED; }
 ULONG KEXAPI kex_ControlTraceA(ULONGLONG handle, LPCSTR name, PVOID props, ULONG code)
 { (void)handle; (void)name; (void)props; (void)code; return ERROR_ACCESS_DENIED; }
+/* build NEXT: StopTrace = ControlTrace(EVENT_TRACE_CONTROL_STOP). Office 2010 SP2's OUTLOOK.EXE and OLMAPI32.DLL import
+ * StopTraceW; without it Outlook does not start (CreateProcess error 31), the original 2010 version does not use it. */
+ULONG KEXAPI kex_StopTraceW(ULONGLONG handle, LPCWSTR name, PVOID props) { return kex_ControlTraceW(handle, name, props, 1); }
+ULONG KEXAPI kex_StopTraceA(ULONGLONG handle, LPCSTR name, PVOID props) { return kex_ControlTraceA(handle, name, props, 1); }
 ULONG KEXAPI kex_EnableTrace(ULONG enable, ULONG flags, ULONG level, LPCGUID guid, ULONGLONG session)
 { (void)enable; (void)flags; (void)level; (void)guid; (void)session; return ERROR_ACCESS_DENIED; }
 ULONG KEXAPI kex_EnumerateTraceGuids(PVOID *props, ULONG count, PULONG got)

@@ -616,6 +616,9 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
   position differ modulo 4 go through a 64 KB buffer placed at the position's page offset. Windows 98 transfers whole sectors
   directly from the program's memory; misaligned, ESDI_506 falls back to PIO in 1 KB pieces (rep outsw). Probe randcopy.c:
   1.3-1.6 MB/s falling to 0.2, against 14-90 MB/s. msi.dll copies a patch with one block of 0xDD7B bytes in between.
+- Outlook 2010 SP2 (never seen before, SP2 had not been applied): imports StopTraceW (installer_ext.c), and reads HKLM\...\
+  Windows NT\CurrentVersion\Time Zones; empty, it recurses until the stack overflows. KEXSETUP copies Windows 98's list there
+  (timezones(); marked KexNG "TimeZonesAdded", removed by /u).
 - OneNote 2010 (open): its server test omits VER_PRODUCT_TYPE, so it asks on every Windows for CLSID InkDisp
   {937C1A34-...} (or WMI's Win32_ServerFeature "Desktop Experience"). ProPlusWW.msi installs INKOBJ.DLL only with "VersionNT<600
   AND VersionNT>=500 AND IsTabletPC=0", and Windows Installer 2.0 on 98 leaves VersionNT empty. INKOBJ.DLL also needs ATL,

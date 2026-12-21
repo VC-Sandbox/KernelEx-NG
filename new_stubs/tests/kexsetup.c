@@ -1622,6 +1622,46 @@ static void root_cert(BOOL add)
     ccs(st, 0);
 }
 
+/* build NEXT: the time zone list where programs for Windows NT read it (HKLM\\Software\\Microsoft\\Windows NT\\CurrentVersion\\
+ * Time Zones). Windows 98 keeps the same list - same key names, Std, Dlt, Display, TZI - under Windows\\CurrentVersion.
+ * Outlook 2010 SP2 fills its zone table from the NT key; with an empty table its fallback asks for the current zone again,
+ * without end (KEXCRASH_outlook: stack overflow, 1060 rounds of OUTLOOK.EXE+adae5 / +3045cdee). Copied once, only when the NT
+ * key does not exist; KexNG "TimeZonesAdded" marks it as ours, so that /u removes exactly that. */
+#define TZ98 "Software\\Microsoft\\Windows\\CurrentVersion\\Time Zones"
+#define TZNT "Software\\Microsoft\\Windows NT\\CurrentVersion\\Time Zones"
+static void timezones(BOOL add)
+{
+    HKEY a, b, x, y, k; DWORD i, j, n = 0, one = 1, v = 0, t, c = 4;
+    if (!add) {
+        if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\KexNG", 0, KEY_ALL_ACCESS, &k) != ERROR_SUCCESS) return;
+        if (RegQueryValueExA(k, "TimeZonesAdded", NULL, &t, (BYTE *)&v, &c) == ERROR_SUCCESS && v == 1) {
+            RegDeleteKeyA(HKEY_LOCAL_MACHINE, TZNT);          /* Windows 98 deletes the subkeys with it */
+            RegDeleteValueA(k, "TimeZonesAdded"); LOG("  NT time zone list removed\n");
+        }
+        RegCloseKey(k); return;
+    }
+    if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, TZNT, 0, KEY_READ, &b) == ERROR_SUCCESS) { RegCloseKey(b); return; }
+    if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, TZ98, 0, KEY_READ, &a) != ERROR_SUCCESS) return;
+    if (RegCreateKeyExA(HKEY_LOCAL_MACHINE, TZNT, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &b, NULL) != ERROR_SUCCESS) { RegCloseKey(a); return; }
+    for (i = 0;; i++) {
+        char nm[256], vn[256]; BYTE d[1024]; DWORD l = sizeof(nm), vl, dl;
+        if (RegEnumKeyExA(a, i, nm, &l, NULL, NULL, NULL, NULL) != ERROR_SUCCESS) break;
+        if (RegOpenKeyExA(a, nm, 0, KEY_READ, &x) != ERROR_SUCCESS) continue;
+        if (RegCreateKeyExA(b, nm, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &y, NULL) == ERROR_SUCCESS) {
+            for (j = 0;; j++) {
+                vl = sizeof(vn); dl = sizeof(d);
+                if (RegEnumValueA(x, j, vn, &vl, NULL, &t, d, &dl) != ERROR_SUCCESS) break;
+                RegSetValueExA(y, vn, 0, t, d, dl);
+            }
+            RegCloseKey(y); n++;
+        }
+        RegCloseKey(x);
+    }
+    RegCloseKey(b); RegCloseKey(a);
+    if (RegCreateKeyExA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\KexNG", 0, NULL, 0, KEY_ALL_ACCESS, NULL, &k, NULL) == ERROR_SUCCESS) {
+        RegSetValueExA(k, "TimeZonesAdded", 0, REG_DWORD, (const BYTE *)&one, 4); RegCloseKey(k); }
+    LOG("  %lu time zones copied to the Windows NT list\n", n);
+}
 int main(int argc, char **argv)
 {
     BOOL uninstall = argc > 1 && (!stricmp(argv[1], "/u") || !stricmp(argv[1], "-u"));
@@ -1668,6 +1708,7 @@ int main(int argc, char **argv)
         stubs_install();
         win10_install();
         wic_install();
+        timezones(TRUE);
         edit_core_ini(TRUE);
         srcfile(src, "kexver.dll");
         join(path, g_kexdir, "KEXVER.DLL");
@@ -1775,6 +1816,7 @@ int main(int argc, char **argv)
         join(path, g_sysdir, "KEXSCHAN.DLL");
         if (GetFileAttributesA(path) != 0xFFFFFFFF) remove_file(path);
         apisets_remove();
+        timezones(FALSE);
         {   char org[MAX_PATH];                 /* build 58: KernelEx's own KernelEx tab back */
             join(org, g_kexdir, "SHEET.ORG"); join(path, g_kexdir, "sheet.dll");
             if (GetFileAttributesA(org) != 0xFFFFFFFF) install_file(org, path);
