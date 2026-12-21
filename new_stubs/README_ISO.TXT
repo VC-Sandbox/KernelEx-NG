@@ -43,8 +43,9 @@ Microsoft Office 2010 (in progress)
   update. Windows 98 replaces files in use at the restart and then keeps only their short names (GrooveUtil.dll
   becomes GROOVE~N.DLL and Groove no longer starts).
   Setup itself asks for MSXML 6 (msxml6.msi from Microsoft; KernelEx-NG's .msi helper installs it) and Outlook needs
-  Internet Explorer 6 SP1. OneNote 2010 does not start yet ("the Desktop Experience feature is not installed"): it needs
-  Windows XP's ink component, which Office's setup installs on Windows 2000/XP only. InfoPath 2010 shows no window yet.
+  Internet Explorer 6 SP1. OneNote takes text, pen strokes, highlighter and shapes; audio and video notes do not work
+  (they need Windows Media Format 9). If Office 2010 was installed with build 213 or earlier, run its setup again and
+  choose Repair: that adds the ink component OneNote needs. InfoPath 2010 shows no window yet.
   Builds 210-213 could not verify the trial license of a fresh installation (see "Build NEXT" below).
   A volume-license (KMS) copy shows the Activation Wizard, as on Windows XP without a KMS server. The first Office
   start after a restart no longer says "cannot verify the license": Office's licensing service loads its license store
@@ -96,6 +97,10 @@ Build history (most recent first)
       Windows NT keeps it; KEXSETUP copies Windows 98's own list there.
     - The progress bar no longer stays full for 45 minutes: large copies at an odd file position ran at 0.2-1.6 MB/s
       (no DMA); programs under KernelEx now copy them at the disk's normal speed.
+    - OneNote 2010 starts ("the Desktop Experience feature is not installed" is gone) and draws: Office's setup now
+      installs its own ink component on Windows 98, and KernelEx-NG supplies what that component needs from Windows XP.
+    - OneNote and Outlook 2010 kept the processor at 100% while doing nothing; it now rests.
+    - KEXSETUP /u removes every program rule it added (17 were left behind).
   Build 213 (2026-12-21): Java programs can add to the end of an existing file (log files; they stopped with "The parameter is
     incorrect").
   Build 212 (2026-12-20): installers' launchers written with AutoHotkey (an Office 2007 disc's Launcher.exe, set to Windows XP) no
