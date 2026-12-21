@@ -1200,13 +1200,25 @@ static void pm_note(BOOL got, HWND w, UINT a1, UINT a2, UINT r)
     DWORD t = GetCurrentThreadId();
     if (!got && !w && !a1 && !a2 && !(r & 0xFFFF0000u)) g_pm_empty[PMSLOT(t)] = t; else pm_forget();
 }
+static FARPROC c_PeekMessageA;
+/* GetQueueStatus said q: is it the stale timer bit alone? PeekMessage has the last word (GetMessage or a modal loop of USER may
+ * have read the "new" half of a real timer since the thread's own last look) */
+static int qs_is_stale(DWORD q)
+{
+    MSG m; DWORD a[5];
+    if (q != 0x00100000UL /* QS_TIMER in the queue, nothing else and nothing new */ || !pm_is_empty()) return 0;
+    a[0] = D(&m); a[1] = a[2] = a[3] = a[4] = 0;
+    if (!guarded_in("USER32.DLL", "PeekMessageA", &c_PeekMessageA, 5, a)) return 1;
+    pm_forget();
+    return 0;
+}
 static DWORD qs_stale(DWORD q)
 {
-    if (q == 0x00100000UL /* QS_TIMER in the queue, nothing else and nothing new */ && pm_is_empty()) return 0;
+    if (qs_is_stale(q)) return 0;
     if (q & 0xFFFFu) pm_forget();
     return q;
 }
-static FARPROC c_PeekMessageW, c_PeekMessageA;
+static FARPROC c_PeekMessageW;
 BOOL KEXAPI kex_PeekMessageW(LPMSG m, HWND w, UINT a1, UINT a2, UINT r)
 { DWORD a[5]; BOOL g; a[0] = D(m); a[1] = D(w); a[2] = a1; a[3] = a2; a[4] = PM98(r); g = (BOOL)guarded_in("USER32.DLL", "PeekMessageW", &c_PeekMessageW, 5, a); pm_note(g, w, a1, a2, r); return g; }
 BOOL KEXAPI kex_PeekMessageA(LPMSG m, HWND w, UINT a1, UINT a2, UINT r)
@@ -1266,8 +1278,11 @@ DWORD KEXAPI kex_MsgWaitForMultipleObjectsEx(DWORD n, const HANDLE *h, DWORD ms,
         r = msgwait("MsgWaitForMultipleObjectsEx", &c_MsgWaitForMultipleObjectsEx, a, fl & 1u /* MWMO_WAITALL */);
         /* build NEXT: woken by nothing but the stale QS_TIMER (see qs_stale): wait on for something new */
         if (r == n && (fl & 4u /* MWMO_INPUTAVAILABLE */) && (mask & QS_TIMER) && pm_is_empty()) {
-            static FARPROC c_gqs; DWORD qa[1]; qa[0] = 0xFF;
-            if (guarded_in("USER32.DLL", "GetQueueStatus", &c_gqs, 1, qa) == 0x00100000UL) {
+            static FARPROC c_gqs; DWORD qa[1], pr[5]; qa[0] = 0xFF;
+            pr[0] = pr[1] = pr[2] = pr[4] = 0; pr[3] = a[3];
+            /* first a look that leaves the "new" bits alone: they belong to the program's next GetQueueStatus or wait */
+            if (guarded_in("USER32.DLL", "MsgWaitForMultipleObjectsEx", &c_MsgWaitForMultipleObjectsEx, 5, pr) == WAIT_TIMEOUT &&
+                qs_is_stale(guarded_in("USER32.DLL", "GetQueueStatus", &c_gqs, 1, qa))) {
                 DWORD gone = GetTickCount() - t1;
                 a[2] = ms == INFINITE ? INFINITE : gone < ms ? ms - gone : 0; a[4] = fl & 3u;
                 r = msgwait("MsgWaitForMultipleObjectsEx", &c_MsgWaitForMultipleObjectsEx, a, fl & 1u /* MWMO_WAITALL */);

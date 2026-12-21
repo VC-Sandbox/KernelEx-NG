@@ -6374,6 +6374,12 @@ static void test_queuewait(void)
     CHECK(got == 5, "five more, looking only when the status says so: %d", got);
     PostMessageA(w, WM_APP + 1, 0, 0); r = mx(0, NULL, 500, 0xFF, 4); CHECK(r == 0, "a posted message ends the wait (%lx)", r);
     r = mx(0, NULL, 500, 0xFF, 4); CHECK(r == 0, "and again while it is still in the queue (%lx)", r);
+    {   BOOL (WINAPI *gm)(LPMSG, HWND, UINT, UINT) = (void *)GetProcAddress(kx, "GetMessageA");              /* GetMessage reads the "new" half: nothing may be dropped */
+        KillTimer(w, 9); while (pm(&m, NULL, 0, 0, PM_REMOVE)) ; SetTimer(w, 9, 60, NULL); PostMessageA(w, WM_APP + 1, 0, 0); Sleep(200);
+        got = gm && gm(&m, NULL, 0, 0) && m.message == WM_APP + 1; t = GetQueueStatus(0xFF); q = qs(0xFF); CHECK(got && HIWORD(q) == HIWORD(t), "after GetMessage took a posted message: the status Windows gives (%d, %08lx, %08lx)", got, q, t);
+        r = mx(0, NULL, 500, 0xFF, 4); CHECK(r == 0, "and ends a wait (%lx)", r); }
+    KillTimer(w, 9); while (pm(&m, NULL, 0, 0, PM_REMOVE)) ; PostMessageA(w, WM_APP + 1, 0, 0);
+    r = mx(0, NULL, 500, 0xFF, 4); q = qs(0xFF); CHECK(r == 0 && (LOWORD(q) & QS_POSTMESSAGE), "the wait leaves the new bits to the program (%lx, %08lx)", r, q);
     KillTimer(w, 9); DestroyWindow(w); while (pm(&m, NULL, 0, 0, PM_REMOVE)) ;
     CloseHandle(a); CloseHandle(b); CloseHandle(h[2]);
     {   XFORM x = { 2, 0, 0, 3, 10, 20 }, y = { 0, 1, -1, 0, 5, 7 }, z; ZeroMemory(&z, sizeof z);  /* scale + move, then a quarter turn + move */

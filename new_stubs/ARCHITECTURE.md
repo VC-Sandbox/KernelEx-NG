@@ -619,11 +619,33 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
 - Outlook 2010 SP2 (never seen before, SP2 had not been applied): imports StopTraceW (installer_ext.c), and reads HKLM\...\
   Windows NT\CurrentVersion\Time Zones; empty, it recurses until the stack overflows. KEXSETUP copies Windows 98's list there
   (timezones(); marked KexNG "TimeZonesAdded", removed by /u).
-- OneNote 2010 (open): its server test omits VER_PRODUCT_TYPE, so it asks on every Windows for CLSID InkDisp
-  {937C1A34-...} (or WMI's Win32_ServerFeature "Desktop Experience"). ProPlusWW.msi installs INKOBJ.DLL only with "VersionNT<600
-  AND VersionNT>=500 AND IsTabletPC=0", and Windows Installer 2.0 on 98 leaves VersionNT empty. INKOBJ.DLL also needs ATL,
-  MSVCP60 and CoEnable/DisableCallCancellation, CoGetCancelObject. InfoPath 2010 SP2 (open, not diagnosed): the process runs,
-  no window appears.
+
+## Build NEXT - OneNote 2010: the ink component, and an idle processor
+
+- Why it did not start: OneNote's server test omits VER_PRODUCT_TYPE, so on every Windows it looks for CLSID InkDisp
+  {937C1A34-...} (or WMI's Win32_ServerFeature "Desktop Experience"). ProPlusWW.msi carries the component (INKOBJ, INKED, INKDIV,
+  TPCPS, WISPTIS, RTSCOM) with the condition "VersionNT<600 AND VersionNT>=500 AND IsTabletPC=0"; VersionNT is empty on 98.
+- msicompat_ext.c ink_conditions(): in a package that has the feature OneNoteFiles, exactly that condition text is met on 98.
+  ink_cached(): the same for the cached package of an installed product, at repair or patch.
+- ink_ext.c: CoEnable/DisableCallCancellation, CoGetCancelObject, HDC_User* marshalling, SetupDiGetDeviceInterfaceDetailW, the event
+  WinSta0_DesktopSwitch (WISPTIS waits on it unchecked and spins without it), WH_MOUSE_LL for WISPTIS only (the ink engine
+  gets the mouse in no other way): the cursor is polled every 10 ms and the hook runs in the thread that installed it.
+- KEXCPP60.DLL: INKOBJ/WISPTIS/INKDIV import two MSVCP60 functions (std::_Lockit), and a plain 98 has no MSVCP60. The import is served
+  by this stand-in only for those files and only when no real MSVCP60.DLL is found (cpp_pic.c, veh_ext.c).
+- ndr5_ext.c: an interface whose methods are all forwarded gets a private stub copy (KernelEx's patcher crashed on offset FFFF).
+  setupapi_ext.c: SetupDiGetClassDevsExA has 6 parameters on 98 SE, kexnt pushed 7 since build 208.
+- comsync_ext.c: CoWaitForMultipleHandles returns S_OK / WAIT_IO_COMPLETION after an APC; INKOBJ's input thread ended on E_UNEXPECTED.
+- gdiguard_ext.c: CombineTransform (a stub in 98's GDI32, stored strokes landed off the page); CreateCompatibleBitmap
+  up to 256x256 is cleared; a cursor with an alpha channel gets its mask from it (the pen cursor was noise).
+- The processor never rested with OneNote or Outlook 2010 open. Two causes:
+  (1) Windows 98: SetTimer on a timer that has expired but whose message was not read yet leaves QS_TIMER set for the life of the
+  thread (probe qstimer.c: status 00100000, PeekMessage finds nothing; later timers still arrive). OneNote's idle loop tests
+  GetQueueStatus and MsgWaitForMultipleObjectsEx(MWMO_INPUTAVAILABLE): 31000 rounds a second. qs_stale drops the bit when the
+  thread's last look was an unfiltered PeekMessage that found nothing and nothing new was reported since.
+  (2) MsgWaitForMultipleObjects(Ex) refuse one object behind two handles in a wait-any (error 87; probe dupwait.c). Outlook's MSO
+  worker waits like that and retried without a pause. msgwait() waits on each object once, as build 194 did for the plain waits.
+  Idle samples with HLT: OneNote 0 -> 42 of 45, Outlook 0 -> 42 of 45; Word, Excel, PowerPoint 40-43.
+- Audio and video notes need Windows Media Format 9 (WMVCORE.DLL), which 98 does not have.
 
 ## Build 212 - LockServiceDatabase (an Office 2007 disc's AutoHotkey launcher)
 

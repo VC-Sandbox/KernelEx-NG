@@ -124,11 +124,17 @@ static DWORD WINAPI ll_poll(LPVOID a)
     POINT p, o = { -1, -1 }; int st[3], i, n; (void)a;
     for (i = 0; i < 3; i++) st[i] = U.key(B[i].vk) < 0;
     U.pos(&o);
+    for (i = 0; i < 3; i++) U.key(B[i].vk);                /* forget earlier clicks */
     while (g_ll.on) {
+        int swap = U.metric(SM_SWAPBUTTON) != 0;           /* the hook gets the logical buttons, GetAsyncKeyState the physical */
         Sleep(10);
         if (!U.pos(&p)) continue;
         if (p.x != o.x || p.y != o.y) { o = p; ll_send(0x200, p); }
-        for (i = 0; i < 3; i++) if ((n = U.key(B[i].vk) < 0) != st[i]) { st[i] = n; ll_send(n ? B[i].dn : B[i].up, p); }
+        for (i = 0; i < 3; i++) {
+            int k = U.key(B[i].vk), l = swap && i < 2 ? 1 - i : i;
+            if ((n = k < 0) != st[i]) { st[i] = n; ll_send(n ? B[l].dn : B[l].up, p); }
+            else if (!n && (k & 1)) { ll_send(B[l].dn, p); ll_send(B[l].up, p); }   /* pressed and released between two looks */
+        }
     }
     return 0;
 }

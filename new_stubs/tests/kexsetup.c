@@ -642,7 +642,7 @@ static void wpf_software(BOOL add)
 
 static void xul_rule(BOOL add)
 {
-    HKEY k, ng; char v[64] = "", old[64] = "", added[2048] = ""; DWORD t, n = sizeof(v), no = sizeof(old), na = sizeof(added);
+    HKEY k, ng; char v[64] = "", old[64] = "", added[8192] = ""; DWORD t, n = sizeof(v), no = sizeof(old), na = sizeof(added);
     static const char name[] = "*\\XUL.DLL"; int i;
     if (RegOpenKeyA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\AppSettings\\Configs", &k) != ERROR_SUCCESS) {
         LOG("  app rule %s: KernelEx AppSettings key missing - left alone\n", name); return;
