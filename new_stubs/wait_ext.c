@@ -308,17 +308,23 @@ static BYTE *any_object(HANDLE h)
     return NULL;
 }
 typedef DWORD (WINAPI *T_WFMOEX)(DWORD, const HANDLE *, BOOL, DWORD, BOOL);
-static DWORD wait_dedup(T_WFMOEX f, DWORD n, const HANDLE *h, DWORD ms, BOOL alert)
+/* each object of h[] once into u[], its first index into first[] (both MAXIMUM_WAIT_OBJECTS); 0 = there is no duplicate */
+DWORD kex_wait_distinct(DWORD n, const HANDLE *h, HANDLE *u, DWORD *first)
 {
-    HANDLE u[MAXIMUM_WAIT_OBJECTS]; BYTE *uo[MAXIMUM_WAIT_OBJECTS]; DWORD first[MAXIMUM_WAIT_OBJECTS], nu = 0, i, k, r;
-    if (n > MAXIMUM_WAIT_OBJECTS) { SetLastError(ERROR_INVALID_PARAMETER); return WAIT_FAILED; }
+    BYTE *uo[MAXIMUM_WAIT_OBJECTS]; DWORD nu = 0, i, k;
+    if (n > MAXIMUM_WAIT_OBJECTS) return 0;
     for (i = 0; i < n; i++) {
         BYTE *o = any_object(h[i]);
         for (k = 0; k < nu; k++) if (o && uo[k] == o) break;
         if (k < nu) continue;                              /* a further copy of an object already in the list */
         u[nu] = h[i]; uo[nu] = o; first[nu] = i; nu++;
     }
-    if (nu == n) { SetLastError(ERROR_INVALID_PARAMETER); return WAIT_FAILED; }   /* no duplicates: Windows' answer */
+    return nu == n ? 0 : nu;
+}
+static DWORD wait_dedup(T_WFMOEX f, DWORD n, const HANDLE *h, DWORD ms, BOOL alert)
+{
+    HANDLE u[MAXIMUM_WAIT_OBJECTS]; DWORD first[MAXIMUM_WAIT_OBJECTS], r, nu = kex_wait_distinct(n, h, u, first);
+    if (!nu) { SetLastError(ERROR_INVALID_PARAMETER); return WAIT_FAILED; }   /* no duplicates: Windows' answer */
     {   static LONG nl; if (InterlockedIncrement(&nl) <= 5) kex_trace("WaitForMultipleObjects: same object twice in a wait-any, waiting on each once (count, distinct)", n, nu, 0, 0); }
     r = f(nu, u, FALSE, ms, alert);
     if (r < WAIT_OBJECT_0 + nu) return WAIT_OBJECT_0 + first[r - WAIT_OBJECT_0];

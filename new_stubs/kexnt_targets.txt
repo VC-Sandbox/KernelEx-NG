@@ -2328,6 +2328,7 @@ HDC_UserFree OLE32
 CoEnableCallCancellation OLE32
 CoDisableCallCancellation OLE32
 CoGetCancelObject OLE32
+CoWaitForMultipleHandles OLE32
 SetupDiGetDeviceInterfaceDetailW SETUPAPI
 RegQueryValueExW ADVAPI32
 OpenPrinterW WINSPOOL.DRV

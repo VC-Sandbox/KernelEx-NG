@@ -871,6 +871,15 @@ static void wx_combine(XFORM *r, const XFORM *a, const XFORM *b)   /* r = a then
     t.eDx = a->eDx * b->eM11 + a->eDy * b->eM21 + b->eDx; t.eDy = a->eDx * b->eM12 + a->eDy * b->eM22 + b->eDy;
     *r = t;
 }
+/* build NEXT: CombineTransform. Windows 98's GDI32 has a stub (returns 0, result untouched) and KernelEx has none. The ink engine
+ * (INKOBJ.DLL) makes its ink-to-pixel matrix with it and does not look at the result: stored strokes were drawn at 1 ink unit =
+ * 1 pixel, far outside the page - OneNote 2010 showed a stroke only while it was being drawn. The result may be one of the operands. */
+BOOL KEXAPI kex_CombineTransform(XFORM *r, const XFORM *a, const XFORM *b)
+{
+    if (!r || !a || !b) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    wx_combine(r, a, b);
+    return TRUE;
+}
 static int wx_is_identity(const XFORM *x)
 {
     #define WX_NEAR(v, w) ((v) - (w) < 1e-5f && (v) - (w) > -1e-5f)
@@ -1138,7 +1147,9 @@ static FARPROC c_sel, c_dib, c_flush, c_cdc;
 HGDIOBJ KEXAPI kex_SelectObject(HDC dc, HGDIOBJ o)
 { DWORD a[2]; a[0] = (DWORD)(ULONG_PTR)dc; a[1] = (DWORD)(ULONG_PTR)o; return (HGDIOBJ)(ULONG_PTR)guarded("SelectObject", &c_sel, 2, a); }
 HBITMAP KEXAPI kex_CreateDIBSection(HDC dc, const BITMAPINFO *bi, UINT use, VOID **bits, HANDLE sec, DWORD off)
-{ DWORD a[6]; a[0] = (DWORD)(ULONG_PTR)dc; a[1] = (DWORD)(ULONG_PTR)bi; a[2] = use; a[3] = (DWORD)(ULONG_PTR)bits; a[4] = (DWORD)(ULONG_PTR)sec; a[5] = off;
+{ VOID *own = NULL; DWORD a[6];
+  if (!bits) bits = &own;                            /* build NEXT: cleared below for a caller that does not want the pointer, too */
+   a[0] = (DWORD)(ULONG_PTR)dc; a[1] = (DWORD)(ULONG_PTR)bi; a[2] = use; a[3] = (DWORD)(ULONG_PTR)bits; a[4] = (DWORD)(ULONG_PTR)sec; a[5] = off;
   { HBITMAP r = (HBITMAP)(ULONG_PTR)guarded("CreateDIBSection", &c_dib, 6, a);
     void kex_shm_note_dib(HBITMAP b, const BITMAPINFO *bi, void *bits, HANDLE sec);   /* shm_ext.c (build 37) */
     /* build 132: NT hands out a new DIB section's pixels zero-filled; Windows 98 does not for small ones (probe
@@ -1173,14 +1184,65 @@ HDC KEXAPI kex_CreateCompatibleDC(HDC dc) { DWORD a[1]; a[0] = (DWORD)(ULONG_PTR
  * The extra bits are dropped (they can never be set on 98 anyway); PM_QS_* in PeekMessage's high word likewise. */
 #define QS98(x) ((x) & 0x00FFu)
 #define PM98(x) ((x) & 0x00FFFFFFu)
-UG(BOOL, PeekMessageW, 5, (LPMSG m, HWND w, UINT a1, UINT a2, UINT r), D(m), D(w), a1, a2, PM98(r))
-UG(BOOL, PeekMessageA, 5, (LPMSG m, HWND w, UINT a1, UINT a2, UINT r), D(m), D(w), a1, a2, PM98(r))
+/* build NEXT: a stale QS_TIMER. Windows 98 can go on reporting "a timer message is in the queue" (GetQueueStatus = 00100000: in the
+ * queue, nothing new) while PeekMessage for every message finds none; MsgWaitForMultipleObjectsEx with MWMO_INPUTAVAILABLE
+ * then returns at once, every time. The idle loops of OneNote 2010 and Outlook 2010 believe both: 31000 rounds a second, the
+ * processor never rests (measured; Word 2010 is not affected). So a thread is remembered while its last look at the queue was an
+ * unfiltered PeekMessage that found nothing; the bit alone, with nothing new, is then dropped. As soon as anything
+ * new is reported to the program (or it looks at the queue in another way) the thread is forgotten and every answer
+ * passes unchanged until the next empty PeekMessage, so a timer that expires later is never hidden. */
+static volatile DWORD g_pm_empty[256];
+#define PMSLOT(t) (((t) >> 4 ^ (t) >> 12) & 255)
+static int pm_is_empty(void) { DWORD t = GetCurrentThreadId(); return g_pm_empty[PMSLOT(t)] == t; }
+static void pm_forget(void) { DWORD t = GetCurrentThreadId(); if (g_pm_empty[PMSLOT(t)] == t) g_pm_empty[PMSLOT(t)] = 0; }
+static void pm_note(BOOL got, HWND w, UINT a1, UINT a2, UINT r)
+{
+    DWORD t = GetCurrentThreadId();
+    if (!got && !w && !a1 && !a2 && !(r & 0xFFFF0000u)) g_pm_empty[PMSLOT(t)] = t; else pm_forget();
+}
+static DWORD qs_stale(DWORD q)
+{
+    if (q == 0x00100000UL /* QS_TIMER in the queue, nothing else and nothing new */ && pm_is_empty()) return 0;
+    if (q & 0xFFFFu) pm_forget();
+    return q;
+}
+static FARPROC c_PeekMessageW, c_PeekMessageA;
+BOOL KEXAPI kex_PeekMessageW(LPMSG m, HWND w, UINT a1, UINT a2, UINT r)
+{ DWORD a[5]; BOOL g; a[0] = D(m); a[1] = D(w); a[2] = a1; a[3] = a2; a[4] = PM98(r); g = (BOOL)guarded_in("USER32.DLL", "PeekMessageW", &c_PeekMessageW, 5, a); pm_note(g, w, a1, a2, r); return g; }
+BOOL KEXAPI kex_PeekMessageA(LPMSG m, HWND w, UINT a1, UINT a2, UINT r)
+{ DWORD a[5]; BOOL g; a[0] = D(m); a[1] = D(w); a[2] = a1; a[3] = a2; a[4] = PM98(r); g = (BOOL)guarded_in("USER32.DLL", "PeekMessageA", &c_PeekMessageA, 5, a); pm_note(g, w, a1, a2, r); return g; }
 UG(BOOL, GetMessageW, 4, (LPMSG m, HWND w, UINT a1, UINT a2), D(m), D(w), a1, a2)
 UG(BOOL, GetMessageA, 4, (LPMSG m, HWND w, UINT a1, UINT a2), D(m), D(w), a1, a2)
 UG(LRESULT, DispatchMessageW, 1, (const MSG *m), D(m))
 UG(LRESULT, DispatchMessageA, 1, (const MSG *m), D(m))
 UG(BOOL, TranslateMessage, 1, (const MSG *m), D(m))
-UG(DWORD, MsgWaitForMultipleObjects, 5, (DWORD n, const HANDLE *h, BOOL all, DWORD ms, DWORD mask), n, D(h), all, ms, QS98(mask))
+/* build NEXT: the same object twice in a wait-any (wait_ext.c, build 194) - for the two message waits as well. Outlook 2010's
+ * MSO.DLL worker thread waits with MsgWaitForMultipleObjects for six handles of which two (3c0, 648) were one event: Windows
+ * 98 fails that with ERROR_INVALID_PARAMETER at once, the worker asked again without a pause, and the processor never
+ * rested (measured; probe dupwait.c). */
+DWORD kex_wait_distinct(DWORD n, const HANDLE *h, HANDLE *u, DWORD *first);
+static DWORD msgwait(const char *name, FARPROC *cache, DWORD *a, int waitall)
+{
+    DWORD r = guarded_in("USER32.DLL", name, cache, 5, a), n = a[0];
+    if (r == WAIT_FAILED && !waitall && n > 1 && a[1] && GetLastError() == ERROR_INVALID_PARAMETER) {
+        HANDLE u[MAXIMUM_WAIT_OBJECTS]; DWORD first[MAXIMUM_WAIT_OBJECTS], b[5], nu = kex_wait_distinct(n, (const HANDLE *)(ULONG_PTR)a[1], u, first);
+        if (!nu) { SetLastError(ERROR_INVALID_PARAMETER); return r; }
+        memcpy(b, a, sizeof b); b[0] = nu; b[1] = D(u);
+        r = guarded_in("USER32.DLL", name, cache, 5, b);
+        if (r == WAIT_OBJECT_0 + nu) return WAIT_OBJECT_0 + n;                      /* input in the queue */
+        if (r < WAIT_OBJECT_0 + nu) return WAIT_OBJECT_0 + first[r - WAIT_OBJECT_0];
+        if (r >= WAIT_ABANDONED_0 && r < WAIT_ABANDONED_0 + nu) return WAIT_ABANDONED_0 + first[r - WAIT_ABANDONED_0];
+    }
+    return r;
+}
+static FARPROC c_MsgWaitForMultipleObjects;
+DWORD KEXAPI kex_MsgWaitForMultipleObjects(DWORD n, const HANDLE *h, BOOL all, DWORD ms, DWORD mask)
+{
+    DWORD a[5], r; a[0] = n; a[1] = D(h); a[2] = all; a[3] = ms; a[4] = QS98(mask);
+    r = msgwait("MsgWaitForMultipleObjects", &c_MsgWaitForMultipleObjects, a, all);
+    if (r == WAIT_OBJECT_0 + n) pm_forget();
+    return r;
+}
 /* build 64: the Save As thread ("ThreadPoolSingleThreadCOMSTAForeground...", Chromium's dedicated COM runner)
  * sits in this wait and never calls CoCreateInstance. kextest proved Windows 98 wakes such a wait fine. So: for
  * threads with that name, every wait and its result goes to KEXCRASH (first 60) - does it ever wake after the
@@ -1199,7 +1261,20 @@ DWORD KEXAPI kex_MsgWaitForMultipleObjectsEx(DWORD n, const HANDLE *h, DWORD ms,
         if (nm) { while (want[i] && nm[i] == want[i]) i++; }
         if (nm && !want[i]) { watch = 1; t0 = GetTickCount(); }
     }
-    r = (DWORD)guarded_in("USER32.DLL", "MsgWaitForMultipleObjectsEx", &c_MsgWaitForMultipleObjectsEx, 5, a);
+    {
+        DWORD t1 = GetTickCount();
+        r = msgwait("MsgWaitForMultipleObjectsEx", &c_MsgWaitForMultipleObjectsEx, a, fl & 1u /* MWMO_WAITALL */);
+        /* build NEXT: woken by nothing but the stale QS_TIMER (see qs_stale): wait on for something new */
+        if (r == n && (fl & 4u /* MWMO_INPUTAVAILABLE */) && (mask & QS_TIMER) && pm_is_empty()) {
+            static FARPROC c_gqs; DWORD qa[1]; qa[0] = 0xFF;
+            if (guarded_in("USER32.DLL", "GetQueueStatus", &c_gqs, 1, qa) == 0x00100000UL) {
+                DWORD gone = GetTickCount() - t1;
+                a[2] = ms == INFINITE ? INFINITE : gone < ms ? ms - gone : 0; a[4] = fl & 3u;
+                r = msgwait("MsgWaitForMultipleObjectsEx", &c_MsgWaitForMultipleObjectsEx, a, fl & 1u /* MWMO_WAITALL */);
+            }
+        }
+        if (r == n) pm_forget();
+    }
     if (watch && InterlockedIncrement(&notes) <= 60) {
         DWORD le = GetLastError();
         kex_crashnote("COM dialog thread: MsgWaitForMultipleObjectsEx (result, waited ms, timeout, first handle)",
@@ -1357,53 +1432,68 @@ static int g_ix_ef[6] = { -1, -1, -1, -1, -1, -1 };   /* build 162: EnumFontFami
 static int g_ix_swha = -1, g_ix_swhw = -1, g_ix_uwh = -1;   /* build 191: low-level hooks (below) */
 static int g_ix_sma = -1, g_ix_sdma = -1, g_ix_sdmw = -1;    /* build 195: WM_MEASUREITEM item data (above) */
 static volatile LONG g_ll_used[16];
-static int g_ix_cii = -1;                                     /* build NEXT: CreateIconIndirect (below) */
-/* build NEXT: cursors smaller than the system's cursor size. Windows NT takes any size; Windows 98 keeps cursors of
- * SM_CXCURSOR x SM_CYCURSOR only and reads that many pixels whatever the bitmaps hold: OneNote 2010's pen (a dot of 4 x 4
- * pixels) was followed by the memory behind it, 32 x 32 coloured pixels under the dot. The bitmaps are copied into the top left
- * corner of full-size ones, the rest transparent (mask 1, colour 0). Icons and larger cursors are left to Windows. */
-typedef struct { BOOL icon; DWORD x, y; HBITMAP mask, color; } KII;
-static HBITMAP cur_pad(HBITMAP src, int w, int h, int cw, int ch, int mono, int parts)
+static int g_ix_cii = -1, g_ix_ccb = -1;                       /* build NEXT: CreateIconIndirect, CreateCompatibleBitmap (below) */
+/* build NEXT: Windows NT hands out a new CreateCompatibleBitmap black; Windows 98 leaves what the memory held. OneNote 2010 draws
+ * the dot of its pen cursor into one and takes every other pixel that is not black as part of the cursor (coloured noise around
+ * the dot). Bitmaps up to 256 x 256 are cleared: the size of cursors, icons and buttons, where a program does not paint all of it. */
+static void ccb_clear(HBITMAP b, int w, int h)
 {
-    static HDC (WINAPI *ccdc)(HDC); static BOOL (WINAPI *ddc)(HDC); static HBITMAP (WINAPI *cb)(int, int, UINT, UINT, const void *); static HBITMAP (WINAPI *ccb)(HDC, int, int);
-    static HGDIOBJ (WINAPI *so)(HDC, HGDIOBJ); static BOOL (WINAPI *bb)(HDC, int, int, int, int, HDC, int, int, DWORD); static BOOL (WINAPI *pb)(HDC, int, int, int, int, DWORD);
-    static HDC (WINAPI *gdc)(HWND); static int (WINAPI *rdc)(HWND, HDC); HDC a, b, scr; HBITMAP d; HGDIOBJ oa, ob; int i;
+    static HDC (WINAPI *ccdc)(HDC); static BOOL (WINAPI *ddc)(HDC); static HGDIOBJ (WINAPI *so)(HDC, HGDIOBJ); static BOOL (WINAPI *pb)(HDC, int, int, int, int, DWORD);
+    HDC d; HGDIOBJ o; DWORD e = GetLastError();
     if (!pb) {
-        ccdc = (void *)kex_sysproc("GDI32.DLL", "CreateCompatibleDC"); ddc = (void *)kex_sysproc("GDI32.DLL", "DeleteDC"); cb = (void *)kex_sysproc("GDI32.DLL", "CreateBitmap");
-        ccb = (void *)kex_sysproc("GDI32.DLL", "CreateCompatibleBitmap"); so = (void *)kex_sysproc("GDI32.DLL", "SelectObject"); bb = (void *)kex_sysproc("GDI32.DLL", "BitBlt");
-        gdc = (void *)kex_sysproc("USER32.DLL", "GetDC"); rdc = (void *)kex_sysproc("USER32.DLL", "ReleaseDC");
-        pb = (void *)kex_sysproc("GDI32.DLL", "PatBlt");
-        if (!ccdc || !ddc || !cb || !ccb || !so || !bb || !gdc || !rdc || !pb) { pb = NULL; return NULL; }
+        ccdc = (void *)kex_sysproc("GDI32.DLL", "CreateCompatibleDC"); ddc = (void *)kex_sysproc("GDI32.DLL", "DeleteDC"); so = (void *)kex_sysproc("GDI32.DLL", "SelectObject");
+        if (ccdc && ddc && so) pb = (void *)kex_sysproc("GDI32.DLL", "PatBlt");
+        if (!pb) return;
     }
-    if (!(scr = gdc(NULL))) return NULL;
-    d = mono ? cb(cw, ch * parts, 1, 1, NULL) : ccb(scr, cw, ch);
-    a = ccdc(scr); b = ccdc(scr);
-    if (d && a && b) {
-        oa = so(a, src); ob = so(b, d);
-        pb(b, 0, 0, cw, ch, mono ? WHITENESS : BLACKNESS);                        /* AND mask 1 / colour 0 = transparent */
-        if (parts == 2) pb(b, 0, ch, cw, ch, BLACKNESS);                          /* XOR half of a mask-only cursor */
-        for (i = 0; i < parts; i++) bb(b, 0, i * ch, w, h, a, 0, i * h, SRCCOPY);
-        so(a, oa); so(b, ob);
-    } else if (d) { typedef BOOL (WINAPI *T)(HGDIOBJ); T del = (T)(void *)kex_sysproc("GDI32.DLL", "DeleteObject"); if (del) del(d); d = NULL; }
-    if (a) ddc(a);
-    if (b) ddc(b);
-    rdc(NULL, scr);
-    return d;
+    if ((d = ccdc(NULL)) != NULL) { if ((o = so(d, b)) != NULL) { pb(d, 0, 0, w, h, BLACKNESS); so(d, o); } ddc(d); }
+    SetLastError(e);
 }
-/* fills n with padded copies; 0 = nothing to do */
-static int cur_fix(const KII *o, KII *n)
+/* build NEXT: cursors with an alpha channel. Windows XP draws a 32-bit cursor by its alpha values and does not look at the mask, so
+ * OneNote 2010 leaves the mask of its pen cursors unfilled; Windows 98 knows only the mask and showed 32 x 32 pixels of whatever
+ * the memory held (measured: mask 32x32x1, colour 32x32x32; a red dot and coloured noise around it). For a cursor whose
+ * colour bitmap has alpha values the mask is made from them: below one half = transparent (mask 1, colour 0). */
+typedef struct { BOOL icon; DWORD x, y; HBITMAP mask, color; } KII;
+/* fills n with new bitmaps for Windows 98; 0 = no such cursor, nothing changed */
+static int cur_alpha(const KII *o, KII *n)
 {
-    static int (WINAPI *go)(HGDIOBJ, int, void *); static int (WINAPI *gsm)(int); BITMAP m; int cw, ch, h;
-    if (!o || IsBadReadPtr(o, sizeof(*o)) || o->icon || !o->mask) return 0;
-    if (!go) go = (void *)kex_sysproc("GDI32.DLL", "GetObjectA");
-    if (!gsm) gsm = (void *)kex_sysproc("USER32.DLL", "GetSystemMetrics");
-    if (!go || !gsm || go(o->mask, sizeof(m), &m) != sizeof(m)) return 0;
-    cw = gsm(SM_CXCURSOR); ch = gsm(SM_CYCURSOR); h = o->color ? m.bmHeight : m.bmHeight / 2;
-    if (m.bmWidth < 1 || h < 1 || m.bmWidth > cw || h > ch || (m.bmWidth == cw && h == ch) || m.bmBitsPixel != 1) return 0;
-    *n = *o; n->color = NULL;
-    if (!(n->mask = cur_pad(o->mask, m.bmWidth, h, cw, ch, 1, o->color ? 1 : 2))) return 0;
-    if (o->color && !(n->color = cur_pad(o->color, m.bmWidth, h, cw, ch, 0, 1))) { typedef BOOL (WINAPI *T)(HGDIOBJ); T del = (T)(void *)kex_sysproc("GDI32.DLL", "DeleteObject"); if (del) del(n->mask); return 0; }
-    return 1;
+    static int (WINAPI *go)(HGDIOBJ, int, void *); static int (WINAPI *gdb)(HDC, HBITMAP, UINT, UINT, void *, BITMAPINFO *, UINT); static HDC (WINAPI *gdc)(HWND);
+    static int (WINAPI *rdc)(HWND, HDC); static HBITMAP (WINAPI *cb)(int, int, UINT, UINT, const void *); static HBITMAP (WINAPI *cdib)(HDC, const BITMAPINFOHEADER *, DWORD, const void *, const BITMAPINFO *, UINT);
+    BITMAP m; DIBSECTION ds; BITMAPINFO bi; HDC dc; DWORD *px; BYTE *mk; int x, y, w, h, ws, any = 0, ok = 0, have = 0;
+    if (!o || IsBadReadPtr(o, sizeof(*o)) || o->icon || !o->color) return 0;
+    if (!cdib) {
+        go = (void *)kex_sysproc("GDI32.DLL", "GetObjectA"); gdb = (void *)kex_sysproc("GDI32.DLL", "GetDIBits"); cb = (void *)kex_sysproc("GDI32.DLL", "CreateBitmap");
+        gdc = (void *)kex_sysproc("USER32.DLL", "GetDC"); rdc = (void *)kex_sysproc("USER32.DLL", "ReleaseDC");
+        if (go && gdb && cb && gdc && rdc) cdib = (void *)kex_sysproc("GDI32.DLL", "CreateDIBitmap");
+        if (!cdib) return 0;
+    }
+    if (go(o->color, sizeof(m), &m) != sizeof(m) || m.bmBitsPixel != 32 || m.bmWidth < 1 || m.bmHeight < 1 || m.bmWidth > 256 || m.bmHeight > 256) return 0;
+    w = m.bmWidth; h = m.bmHeight; ws = ((w + 15) >> 4) * 2;
+    if (!(px = (DWORD *)HeapAlloc(GetProcessHeap(), 0, w * h * 4 + ws * h))) return 0;
+    mk = (BYTE *)(px + w * h); memset(mk, 0, ws * h); memset(&bi, 0, sizeof(bi));
+    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER); bi.bmiHeader.biWidth = w; bi.bmiHeader.biHeight = -h; bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 32;
+    if ((dc = gdc(NULL)) != NULL) {
+        /* the alpha byte: Windows 98's GetDIBits does not hand it out, a DIB section's own memory has it */
+        if (go(o->color, sizeof(ds), &ds) == sizeof(ds) && ds.dsBm.bmBits && !IsBadReadPtr(ds.dsBm.bmBits, w * h * 4)) {
+            for (y = 0; y < h; y++) memcpy(px + y * w, (BYTE *)ds.dsBm.bmBits + (ds.dsBmih.biHeight > 0 ? h - 1 - y : y) * w * 4, w * 4);
+            have = 1;
+        }
+        {   static LONG nl; if (InterlockedIncrement(&nl) <= 6) kex_crashnote("CreateIconIndirect: 32-bit cursor (WxH, DIB section, first pixel, -)", (w << 16) | h, have, have ? px[0] : 0, 0); }
+        if (have || gdb(dc, o->color, 0, h, px, &bi, DIB_RGB_COLORS) == h) {
+            for (x = 0; x < w * h; x++) any |= px[x] >> 24;
+            if (any) {
+                for (y = 0; y < h; y++) for (x = 0; x < w; x++) {
+                    DWORD *p = &px[y * w + x];
+                    if ((*p >> 24) < 0x80) { *p = 0; mk[y * ws + (x >> 3)] |= (BYTE)(0x80 >> (x & 7)); }
+                }
+                *n = *o; n->mask = cb(w, h, 1, 1, mk); n->color = cdib(dc, &bi.bmiHeader, CBM_INIT, px, &bi, DIB_RGB_COLORS);
+                ok = n->mask && n->color;
+                if (!ok) { BOOL (WINAPI *del)(HGDIOBJ) = (void *)kex_sysproc("GDI32.DLL", "DeleteObject"); if (del && n->mask) del(n->mask); if (del && n->color) del(n->color); }
+            }
+        }
+        rdc(NULL, dc);
+    }
+    HeapFree(GetProcessHeap(), 0, px);
+    return ok;
 }
 static void ix_init(void)
 {
@@ -1417,6 +1507,7 @@ static void ix_init(void)
         else if (!lstrcmpA(n, "SetWindowsHookExW")) g_ix_swhw = i;
         else if (!lstrcmpA(n, "UnhookWindowsHookEx")) g_ix_uwh = i;
         else if (!lstrcmpA(n, "CreateIconIndirect")) g_ix_cii = i;
+        else if (!lstrcmpA(n, "CreateCompatibleBitmap")) g_ix_ccb = i;
         else if (!lstrcmpA(n, "SendMessageA")) g_ix_sma = i;
         else if (!lstrcmpA(n, "SendDlgItemMessageA")) g_ix_sdma = i;
         else if (!lstrcmpA(n, "SendDlgItemMessageW")) g_ix_sdmw = i;
@@ -1750,18 +1841,26 @@ DWORD kexg_dispatch(int idx, const DWORD *args)
         InterlockedExchange((LONG *)(ULONG_PTR)args[0], 0);
         return TRUE;
     }
-    if (idx == g_ix_cii && args) {                                /* build NEXT: small cursors (cur_pad above) */
+    if (idx == g_ix_ccb && args && (int)args[1] > 0 && (int)args[2] > 0 && (int)args[1] <= 256 && (int)args[2] <= 256) {
+        r = guarded_in(kexg_dlls[kexg_dll[idx]], n, &kexg_cache[idx], kexg_nargs[idx], args);
+        if (r) ccb_clear((HBITMAP)(ULONG_PTR)r, (int)args[1], (int)args[2]);
+        return r;
+    }
+    if (idx == g_ix_cii && args) {                                /* build NEXT: cursors with alpha (cur_alpha above) */
         KII ni; DWORD na[1];
-        if (cur_fix((const KII *)(ULONG_PTR)args[0], &ni)) {
+        if (cur_alpha((const KII *)(ULONG_PTR)args[0], &ni)) {
             typedef BOOL (WINAPI *T)(HGDIOBJ); static T del;
             na[0] = (DWORD)(ULONG_PTR)&ni;
             r = guarded_in(kexg_dlls[kexg_dll[idx]], n, &kexg_cache[idx], kexg_nargs[idx], na);
             if (!del) del = (T)(void *)kex_sysproc("GDI32.DLL", "DeleteObject");
-            if (del) { DWORD le = GetLastError(); del(ni.mask); if (ni.color) del(ni.color); SetLastError(le); }   /* the cursor has copies */
+            if (del) { DWORD le = GetLastError(); del(ni.mask); del(ni.color); SetLastError(le); }   /* the cursor has copies */
             return r;
         }
     }
-    if (idx == g_ix_gqs && (args[0] & ~0xFFu)) { fixed[0] = args[0] & 0xFFu; args = fixed; }   /* build 63: 98 wake bits only */
+    if (idx == g_ix_gqs && args) {                               /* build 63: 98 wake bits only; build NEXT: qs_stale */
+        fixed[0] = args[0] & 0xFFu;
+        return qs_stale(guarded_in(kexg_dlls[kexg_dll[idx]], n, &kexg_cache[idx], kexg_nargs[idx], fixed));
+    }
     if (args && (idx == g_ix_ef[0] || idx == g_ix_ef[1] || idx == g_ix_ef[2] || idx == g_ix_ef[3] || idx == g_ix_ef[4] || idx == g_ix_ef[5]) && args[2]) {
         kex_webfont_cleanup();                            /* build 162: first enumeration - remove fonts of ended processes */
         efc.real = (T_EFP)(ULONG_PTR)args[2]; efc.lp = (LPARAM)args[3];

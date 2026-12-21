@@ -18,7 +18,6 @@ CloseMetaFile 4
 ColorCorrectPalette 16
 ColorMatchToTarget 12
 CombineRgn 16
-CombineTransform 12
 CopyEnhMetaFileA 8
 CopyEnhMetaFileW 8
 CopyMetaFileA 8

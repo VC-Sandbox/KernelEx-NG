@@ -6342,6 +6342,51 @@ static void test_oddio(void)
     CHECK(!badpos, "file position after them: %lu wrong", badpos);
     CloseHandle(h); DeleteFileA(path); VirtualFree(a, 0, MEM_RELEASE); VirtualFree(b, 0, MEM_RELEASE);
 }
+/* build NEXT: message waits (gdiguard_ext.c): one object behind two handles; a timer flag Windows 98 leaves on for good */
+static LRESULT CALLBACK mw_proc(HWND w, UINT m, WPARAM a, LPARAM l) { return DefWindowProcA(w, m, a, l); }
+static void test_queuewait(void)
+{
+    typedef DWORD (WINAPI *T_MW)(DWORD, const HANDLE *, BOOL, DWORD, DWORD); typedef DWORD (WINAPI *T_MX)(DWORD, const HANDLE *, DWORD, DWORD, DWORD);
+    typedef DWORD (WINAPI *T_QS)(UINT); typedef BOOL (WINAPI *T_PM)(LPMSG, HWND, UINT, UINT, UINT); typedef BOOL (WINAPI *T_CT)(XFORM *, const XFORM *, const XFORM *);
+    HMODULE kx = GetModuleHandleA("KEXNT.DLL"); T_MW mw = (T_MW)GetProcAddress(kx, "MsgWaitForMultipleObjects"); T_MX mx = (T_MX)GetProcAddress(kx, "MsgWaitForMultipleObjectsEx");
+    T_QS qs = (T_QS)GetProcAddress(kx, "GetQueueStatus"); T_PM pm = (T_PM)GetProcAddress(kx, "PeekMessageA"); T_CT ct = (T_CT)GetProcAddress(kx, "CombineTransform");
+    HANDLE a, b, h[3], P = GetCurrentProcess(); WNDCLASSA c; HWND w; MSG m; DWORD r, t, q; int i, got;
+    LOG("[message waits]\n");
+    CHECK(mw && mx && qs && pm && ct, "functions exported by kexnt"); if (!mw || !mx || !qs || !pm || !ct) return;
+    while (pm(&m, NULL, 0, 0, PM_REMOVE)) DispatchMessageA(&m);
+    a = CreateEventA(NULL, TRUE, FALSE, NULL); b = CreateEventA(NULL, TRUE, FALSE, NULL); h[0] = b; h[1] = a; DuplicateHandle(P, a, P, &h[2], 0, FALSE, DUPLICATE_SAME_ACCESS);
+    r = mw(3, h, FALSE, 30, 0); CHECK(r == WAIT_TIMEOUT, "wait for b, a, a again: timeout (%lx)", r);
+    SetEvent(a); r = mw(3, h, FALSE, 30, 0); CHECK(r == 1, "a set: first index of a (%lx)", r);
+    r = mx(3, h, 30, 0, 0); CHECK(r == 1, "the same with ...Ex (%lx)", r); ResetEvent(a);
+    PostThreadMessageA(GetCurrentThreadId(), WM_APP + 5, 0, 0); r = mw(3, h, FALSE, 500, 0xFF); CHECK(r == 3, "a message arrives: index 3 = the count (%lx)", r);
+    while (pm(&m, NULL, 0, 0, PM_REMOVE)) ;
+    ZeroMemory(&c, sizeof c); c.lpfnWndProc = mw_proc; c.hInstance = GetModuleHandleA(NULL); c.lpszClassName = "KEXMW"; RegisterClassA(&c);
+    w = CreateWindowA("KEXMW", "", WS_POPUP, 0, 0, 5, 5, NULL, NULL, c.hInstance, NULL);
+    SetTimer(w, 9, 50, NULL); Sleep(300); SetTimer(w, 9, 60000, NULL); KillTimer(w, 9);          /* set again after it expired, before its message was read */
+    while (pm(&m, NULL, 0, 0, PM_REMOVE)) DispatchMessageA(&m);
+    q = qs(0xFF); while (pm(&m, NULL, 0, 0, PM_REMOVE)) DispatchMessageA(&m); q = qs(0xFF);
+    CHECK(!q, "queue status with nothing in the queue: 0 (%08lx)", q);
+    t = GetTickCount(); r = mx(0, NULL, 300, 0xFF, 4 /* MWMO_INPUTAVAILABLE */); t = GetTickCount() - t; CHECK(r == WAIT_TIMEOUT && t >= 250, "wait for input: full 300 ms (result %lx after %lu ms)", r, t);
+    SetTimer(w, 9, 60, NULL); t = GetTickCount();                                                 /* later timers still arrive, each way */
+    r = mx(0, NULL, 2000, 0xFF, 4); CHECK(r == 0 && GetTickCount() - t < 1500, "a new timer ends the wait (%lx, %lu ms)", r, GetTickCount() - t);
+    got = pm(&m, NULL, 0, 0, PM_REMOVE); CHECK(got && m.message == WM_TIMER, "its message is there (%d, %x)", got, m.message);
+    for (i = got = 0, t = GetTickCount(); GetTickCount() - t < 1500 && got < 5; ) { if (qs(0xFF)) { if (pm(&m, NULL, 0, 0, PM_REMOVE)) { if (m.message == WM_TIMER) got++; } } else Sleep(5); }
+    CHECK(got == 5, "five more, looking only when the status says so: %d", got);
+    PostMessageA(w, WM_APP + 1, 0, 0); r = mx(0, NULL, 500, 0xFF, 4); CHECK(r == 0, "a posted message ends the wait (%lx)", r);
+    r = mx(0, NULL, 500, 0xFF, 4); CHECK(r == 0, "and again while it is still in the queue (%lx)", r);
+    KillTimer(w, 9); DestroyWindow(w); while (pm(&m, NULL, 0, 0, PM_REMOVE)) ;
+    CloseHandle(a); CloseHandle(b); CloseHandle(h[2]);
+    {   XFORM x = { 2, 0, 0, 3, 10, 20 }, y = { 0, 1, -1, 0, 5, 7 }, z; ZeroMemory(&z, sizeof z);  /* scale + move, then a quarter turn + move */
+        CHECK(ct(&z, &x, &y) && z.eM11 == 0 && z.eM12 == 2 && z.eM21 == -3 && z.eM22 == 0 && z.eDx == -15 && z.eDy == 17, "CombineTransform (%d %d %d %d %d %d)", (int)z.eM11, (int)z.eM12, (int)z.eM21, (int)z.eM22, (int)z.eDx, (int)z.eDy);
+        z = x; CHECK(ct(&z, &z, &y) && z.eDx == -15 && z.eM12 == 2, "the result may be one of the inputs"); }
+    {   HDC s = GetDC(NULL); HBITMAP bm[8]; BYTE bits[32 * 4 * 32]; BITMAPINFO bi; int k, bad = 0;    /* CreateCompatibleBitmap: black, as on NT */
+        for (k = 0; k < 8; k++) { HDC d = CreateCompatibleDC(s); HGDIOBJ o; bm[k] = CreateCompatibleBitmap(s, 32, 32); o = SelectObject(d, bm[k]); PatBlt(d, 0, 0, 32, 32, WHITENESS); SelectObject(d, o); DeleteDC(d); }
+        for (k = 0; k < 8; k++) DeleteObject(bm[k]);
+        for (k = 0; k < 8; k++) { int j; bm[k] = CreateCompatibleBitmap(s, 32, 32); ZeroMemory(&bi, sizeof bi); bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER); bi.bmiHeader.biWidth = 32; bi.bmiHeader.biHeight = 32; bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 24;
+            FillMemory(bits, sizeof bits, 0xCC); GetDIBits(s, bm[k], 0, 32, bits, &bi, DIB_RGB_COLORS); for (j = 0; j < 96 * 32; j++) if (bits[j]) { bad++; break; } }
+        for (k = 0; k < 8; k++) DeleteObject(bm[k]);
+        ReleaseDC(NULL, s); CHECK(!bad, "new compatible bitmaps are black: %d of 8 are not", bad); }
+}
 /* build NEXT: AES keys on PROV_RSA_AES handles (aes_ext.c): FIPS 197 / HMAC-SHA1 values computed with OpenSSL, export size */
 static void test_aes(void)
 {
@@ -6398,7 +6443,7 @@ static const struct { const char *n; void (*f)(void); } g_only[] = {
     { "svcshape", test_svcshape },
     { "ntobj", test_ntobj },
     { "mitig", test_mitig },
-    { "pids", test_pids }, { "aes", test_aes }, { "oddio", test_oddio },
+    { "pids", test_pids }, { "aes", test_aes }, { "oddio", test_oddio }, { "queuewait", test_queuewait },
     { "shm", test_shm },
     { "stubs", test_stubs },
     { "spawn", test_spawn },
@@ -6589,7 +6634,7 @@ int main(int argc, char **argv)
     test_ntreg();
     test_svcshape();
     test_ntobj();
-    test_pids(); test_aes(); test_oddio();
+    test_pids(); test_aes(); test_oddio(); test_queuewait();
     test_shm();
     test_stubs();
     test_spawn();

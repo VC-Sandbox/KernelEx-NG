@@ -209,3 +209,21 @@ BOOL kex_comsync_create(const GUID *clsid, void *outer, const GUID *riid, void *
                       (DWORD)manual, riid ? riid->Data1 : 0, (DWORD)*hr, 0); }
     return TRUE;
 }
+
+/* ---- CoWaitForMultipleHandles (build NEXT) ----
+ * KernelEx 4.5.2's ends an alertable wait (COWAIT_ALERTABLE) that a queued APC interrupted with E_UNEXPECTED and leaves the index
+ * alone; Windows NT returns S_OK with the index WAIT_IO_COMPLETION, and an error of the wait itself as HRESULT_FROM_WIN32. The ink
+ * engine (INKOBJ.DLL's thread that reads the pen data) gets every new context by QueueUserAPC, found "index 0" - its own stop event -
+ * and ended: OneNote 2010 was in pen mode and no stroke appeared. */
+FARPROC kex_prev_impl(const char *dll, const char *name);   /* gdiguard_ext.c */
+HRESULT KEXAPI kex_CoWaitForMultipleHandles(DWORD flags, DWORD ms, ULONG n, HANDLE *h, DWORD *idx)
+{
+    typedef HRESULT (WINAPI *T)(DWORD, DWORD, ULONG, HANDLE *, DWORD *); static T prev; HRESULT hr; DWORD r;
+    if (!prev && !(prev = (T)(void *)kex_prev_impl("OLE32.DLL", "CoWaitForMultipleHandles"))) return E_NOTIMPL;
+    hr = prev(flags, ms, n, h, idx);
+    if (hr != E_UNEXPECTED || !(flags & 2 /* COWAIT_ALERTABLE */) || !h || !idx || !n || n > MAXIMUM_WAIT_OBJECTS) return hr;
+    r = WaitForMultipleObjects(n, h, flags & 1 /* COWAIT_WAITALL */, 0);   /* the wait is over: a bad handle, one signalled since, or the APC */
+    if (r == WAIT_FAILED) return HRESULT_FROM_WIN32(GetLastError());
+    *idx = r < WAIT_OBJECT_0 + n ? r - WAIT_OBJECT_0 : r >= WAIT_ABANDONED_0 && r < WAIT_ABANDONED_0 + n ? r : WAIT_IO_COMPLETION;
+    return S_OK;
+}
