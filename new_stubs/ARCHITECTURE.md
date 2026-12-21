@@ -574,6 +574,20 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
 - prof_ext.c: Gecko child processes ("-contentproc ... <type>") write KEXPROF_<exe>_<type>_<pid>.LOG; before, every
   Firefox/Mypal/Basilisk child overwrote KEXPROF_<exe>.LOG.
 
+## Build NEXT - RpcImpersonateClient with SandboxEnforce=1 (Office 2007 setup 0x800703F0)
+
+- rpc_ext.c: with KexNG\SandboxEnforce=1 OpenThreadToken answers from token_ext.c's thread tokens, which the build-187 mark
+  of an RPC impersonation (nttoken_ext.c g_imp_tid) did not reach: ERROR_NO_TOKEN. Office 2007's OSE.EXE (RpcImpersonate-
+  Client, OpenThreadToken, DuplicateToken) then failed the first download package and setup ended with 30029. The thread
+  now impersonates the server's own token, as kex_CoImpersonateClient already did (Windows 98 has one user, and its RPC
+  cannot name the calling process); RpcRevertToSelf(Ex) gives it back only on a thread that call marked. With the switch
+  off nothing changes.
+- token_ext.c: the shared token table had 48 token slots for the whole system. OSE keeps its caller's token per download
+  (about four per package): after 12 packages impersonation failed -> "Download error 0x80070005", "Setup cannot find
+  ...Proof.xml". Now 512 tokens, 512 threads, 1024 handles (layout 7); a full table is noted in the crash log.
+- Reproduced on b212 with SandboxEnforce=1 (30029, 0x800703F0); fixed build on a fresh Windows 98 SE with the switch on:
+  Office 2007 installs from its disc, 19 packages cached without an error. kextest 866/0 with the switch on and off.
+
 ## Build 212 - LockServiceDatabase (an Office 2007 disc's AutoHotkey launcher)
 
 - stubfix_ext.c: LockServiceDatabase, UnlockServiceDatabase, QueryServiceLockStatusA/W on KernelEx's placeholder service

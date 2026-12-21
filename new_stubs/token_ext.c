@@ -120,10 +120,13 @@ typedef struct { LONG refs; DWORD kind, builtin; LONG parent; WCHAR name[UO_NAME
 #define OSD_DACL 192
 typedef struct { void *obj; DWORD type, il, ilpol, dacl_len; BYTE dacl[OSD_DACL]; } TOSD;   /* named object -> its DACL */
 
-#define NSLOT 48
+/* 2026-12-21: 48 token slots were too few: Office 2007's caching service (OSE) keeps its caller's token for every download,
+ * about four per package - after 12 packages impersonation failed ("Download error 0x80070005", "Setup cannot find
+ * ...Proof.xml"). NT has no such limit. */
+#define NSLOT 512
 #define NPROC 128
-#define NTHR  192
-#define NHND  384
+#define NTHR  512
+#define NHND  1024
 #define NOSD  96
 typedef struct {
     DWORD magic, gen, next_id;
@@ -134,7 +137,7 @@ typedef struct {
     TOSD  osd[NOSD];
     TUO   uo[NUO];
 } TTAB;
-#define TTAB_MAGIC 0x4B585436UL       /* 'KXT6' (layout 6: nochild; layout 5 added claimed flags against reused ids) */
+#define TTAB_MAGIC 0x4B585437UL       /* 'KXT7' (layout 7: larger tables; layout 6: nochild; layout 5 added claimed flags against reused ids) */
 
 static TTAB *g_t; static HANDLE g_tmtx; static LONG g_tinit;
 static TTAB *tab(void)
@@ -208,6 +211,7 @@ static LONG slot_new(const TOK *from)
         g_t->slot[i].refs = 0; g_t->slot[i].id = g_t->next_id++; g_t->slot[i].modid = g_t->slot[i].id;
         return i;
     }
+    {   static LONG n; if (InterlockedIncrement(&n) <= 3) kex_crashnote("sandbox tokens: every token slot is in use (slots)", NSLOT, 0, 0, 0); }
     return -1;
 }
 static void slot_ref(LONG s) { if (s >= 0) g_t->slot[s].refs++; }

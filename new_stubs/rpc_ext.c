@@ -88,19 +88,33 @@ void *__cdecl kex_c_NdrAsyncClientCall(void *stub, void *format, ...)
 FARPROC kex_prev_impl(const char *dll, const char *name);   /* gdiguard_ext.c */
 void kex_crashnote(const char *what, DWORD a, DWORD b, DWORD c, DWORD d);
 void kex_rpc_impersonating(DWORD tid, BOOL on);             /* nttoken_ext.c */
+BOOL kex_rpc_imp_active(DWORD tid); BOOL KEXAPI kex_ImpersonateSelf(DWORD level); BOOL KEXAPI kex_RevertToSelf(void);   /* nttoken_ext.c */
+int kex_tok_on(void);                                       /* token_ext.c */
 long KEXAPI kex_RpcImpersonateClient(void *binding)
 {
     typedef long (WINAPI *T)(void *); static T prev; long r;
     if (!prev && !(prev = (T)(void *)kex_prev_impl("RPCRT4.DLL", "RpcImpersonateClient"))) return K_RPC_S_OK;
     r = prev(binding);
     if (r == K_RPC_S_CANNOT_SUPPORT) r = K_RPC_S_OK;
-    if (r == K_RPC_S_OK) kex_rpc_impersonating(GetCurrentThreadId(), TRUE);   /* nttoken_ext.c: OpenThreadToken */
+    if (r == K_RPC_S_OK) {
+        kex_rpc_impersonating(GetCurrentThreadId(), TRUE);   /* nttoken_ext.c: OpenThreadToken */
+        /* 2026-12-21: with the sandbox support on (KexNG\SandboxEnforce) OpenThreadToken answers from token_ext.c's thread
+         * tokens, which knew nothing of this call: ERROR_NO_TOKEN, and Office 2007's setup ended when its Source Engine
+         * (OSE) checked its caller ("Failed to create download ... 0x800703f0"). The thread takes the server's own token,
+         * as kex_CoImpersonateClient does (Windows 98: one user; the transport cannot name the calling process). */
+        if (kex_tok_on() && !kex_ImpersonateSelf(2 /* SecurityImpersonation */)) { kex_rpc_impersonating(GetCurrentThreadId(), FALSE); r = 5 /* RPC_S_ACCESS_DENIED */; }
+    }
     return r;
+}
+/* the end of an RPC impersonation; only a thread RpcImpersonateClient marked gives its token back */
+static void rpc_revert(void)
+{
+    if (kex_rpc_imp_active(GetCurrentThreadId())) kex_RevertToSelf();   /* also clears the mark */
 }
 long KEXAPI kex_RpcRevertToSelf(void)
 {
     typedef long (WINAPI *T)(void); static T prev; long r;
-    kex_rpc_impersonating(GetCurrentThreadId(), FALSE);
+    rpc_revert();
     if (!prev && !(prev = (T)(void *)kex_prev_impl("RPCRT4.DLL", "RpcRevertToSelf"))) return K_RPC_S_OK;
     r = prev();
     return r == K_RPC_S_CANNOT_SUPPORT ? K_RPC_S_OK : r;
@@ -108,7 +122,7 @@ long KEXAPI kex_RpcRevertToSelf(void)
 long KEXAPI kex_RpcRevertToSelfEx(void *binding)
 {
     typedef long (WINAPI *T)(void *); static T prev; long r;
-    kex_rpc_impersonating(GetCurrentThreadId(), FALSE);   /* (the calling thread: binding NULL is the usual case) */
+    rpc_revert();   /* (the calling thread: binding NULL is the usual case) */
     if (!prev && !(prev = (T)(void *)kex_prev_impl("RPCRT4.DLL", "RpcRevertToSelfEx"))) return K_RPC_S_OK;
     r = prev(binding);
     return r == K_RPC_S_CANNOT_SUPPORT ? K_RPC_S_OK : r;
