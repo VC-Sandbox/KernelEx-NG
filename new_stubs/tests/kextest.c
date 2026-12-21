@@ -6311,6 +6311,37 @@ static void test_pids(void)
         } else CHECK(0, "CreateProcess(sleeper) %lu", GetLastError());
     }
 }
+/* build NEXT: large ReadFile/WriteFile whose buffer and file position do not match modulo 4 go through a buffer of kexnt's
+ * (pipe_ext.c disk_rw): same bytes, counts and file position as a plain call, also over 64 KB, at the end of the file and
+ * with an OVERLAPPED position */
+static void test_oddio(void)
+{
+    typedef BOOL (WINAPI *T_RW)(HANDLE, LPVOID, DWORD, LPDWORD, LPOVERLAPPED);
+    static const DWORD P[] = { 0, 1, 2, 3, 511, 0xDD7B }; HMODULE kx = GetModuleHandleA("KEXNT.DLL"); char path[MAX_PATH];
+    T_RW rd = (T_RW)GetProcAddress(kx, "ReadFile"), wr = (T_RW)GetProcAddress(kx, "WriteFile"); BYTE *a, *b; DWORD i, k, n, bad = 0, badpos = 0, N = 200001; HANDLE h; OVERLAPPED ov;
+    LOG("[mismatched file transfers]\n");
+    a = (BYTE *)VirtualAlloc(NULL, 0x40000, MEM_COMMIT, PAGE_READWRITE); b = (BYTE *)VirtualAlloc(NULL, 0x40000, MEM_COMMIT, PAGE_READWRITE);
+    if (!rd || !wr || !a || !b) { CHECK(0, "ReadFile/WriteFile exported by kexnt"); return; }
+    for (i = 0; i < 0x40000; i++) a[i] = (BYTE)(i * 7 + (i >> 8) * 13 + (i >> 16));
+    GetTempPathA(MAX_PATH - 14, path); lstrcatA(path, "KEXODD.TMP");
+    h = CreateFileA(path, GENERIC_READ | GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_TEMPORARY, NULL);
+    CHECK(h != INVALID_HANDLE_VALUE, "temporary file %lu", GetLastError()); if (h == INVALID_HANDLE_VALUE) return;
+    for (i = 0; i < 6; i++) for (k = 0; k < 4; k++) {
+        SetFilePointer(h, 0, NULL, FILE_BEGIN); SetEndOfFile(h);
+        if (P[i]) wr(h, a, P[i], &n, NULL);
+        n = 0; if (!wr(h, a + k, N, &n, NULL) || n != N) bad++;
+        if (SetFilePointer(h, 0, NULL, FILE_CURRENT) != P[i] + N) badpos++;
+        FillMemory(b, 0x40000, 0xCC); SetFilePointer(h, (LONG)P[i], NULL, FILE_BEGIN);
+        n = 0; if (!rd(h, b + 5 - k, 0x38000, &n, NULL) || n != N || memcmp(b + 5 - k, a + k, N) || b[5 - k + N] != 0xCC || b[4 - k] != 0xCC) bad++;   /* reads up to the end */
+        if (SetFilePointer(h, 0, NULL, FILE_CURRENT) != P[i] + N) badpos++;
+        n = 9; if (!rd(h, b + 1, 0x4000, &n, NULL) || n) bad++;                                                                    /* at the end: TRUE, 0 bytes */
+        ZeroMemory(&ov, sizeof ov); ov.Offset = P[i] + 100001; n = 0; FillMemory(b, 0x40000, 0xCC);
+        if (!rd(h, b + k, 0x10001, &n, &ov) || n != 0x10001 || memcmp(b + k, a + k + 100001, n)) bad++;
+    }
+    CHECK(!bad, "24 combinations of file position and buffer address: %lu wrong", bad);
+    CHECK(!badpos, "file position after them: %lu wrong", badpos);
+    CloseHandle(h); DeleteFileA(path); VirtualFree(a, 0, MEM_RELEASE); VirtualFree(b, 0, MEM_RELEASE);
+}
 /* build NEXT: AES keys on PROV_RSA_AES handles (aes_ext.c): FIPS 197 / HMAC-SHA1 values computed with OpenSSL, export size */
 static void test_aes(void)
 {
@@ -6367,7 +6398,7 @@ static const struct { const char *n; void (*f)(void); } g_only[] = {
     { "svcshape", test_svcshape },
     { "ntobj", test_ntobj },
     { "mitig", test_mitig },
-    { "pids", test_pids }, { "aes", test_aes },
+    { "pids", test_pids }, { "aes", test_aes }, { "oddio", test_oddio },
     { "shm", test_shm },
     { "stubs", test_stubs },
     { "spawn", test_spawn },
@@ -6558,7 +6589,7 @@ int main(int argc, char **argv)
     test_ntreg();
     test_svcshape();
     test_ntobj();
-    test_pids(); test_aes();
+    test_pids(); test_aes(); test_oddio();
     test_shm();
     test_stubs();
     test_spawn();

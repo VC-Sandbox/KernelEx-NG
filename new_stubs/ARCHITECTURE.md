@@ -604,6 +604,18 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
 - The SIMPLEBLOB layout was measured, not assumed: probe probes/aeskey.c exports an RC4 key of Windows 98's own provider to a
   test RSA key and the private half unwraps it. Same probe with the new build: FIPS 197 vectors, CBC with padding, HMAC and
   CryptDeriveKey equal OpenSSL's / Python's results.
+- Service pack: Office's setup calls MsiConfigureProductEx with PATCH="..." per update and no REINSTALL. (1) msicompat_ext.c
+  needs_conversion took the first \x05SummaryInformation in the compound file's directory, which in these patches belongs to a
+  transform: "no conversion needed", and Windows Installer 2.0 refused word count 5 (2754, 1637). root_summary() walks the
+  root storage. (2) For a version-3 patch file only the summary is rewritten in a plain copy (copy_and_fix), and only when the
+  patch is applied, not for MsiOpenDatabase / MsiGetSummaryInformation (setup inspects 70 patches). (3) Windows Installer
+  2.0 registered the patch with every component "Action: Null"; 3.x picks the features itself. patch_each_w /
+  cmd_reinstall_w: one transaction per patch, REINSTALL=ALL REINSTALLMODE=omus added when the caller gave neither.
+  MsiApplyMultiplePatches goes the same way. KEXMSI.LOG lists the property names of these calls, never values.
+- pipe_ext.c disk_rw: ReadFile/WriteFile of 8 KB or more (no OVERLAPPED, or the emulated one) whose buffer address and file
+  position differ modulo 4 go through a 64 KB buffer placed at the position's page offset. Windows 98 transfers whole sectors
+  directly from the program's memory; misaligned, ESDI_506 falls back to PIO in 1 KB pieces (rep outsw). Probe randcopy.c:
+  1.3-1.6 MB/s falling to 0.2, against 14-90 MB/s. msi.dll copies a patch with one block of 0xDD7B bytes in between.
 - OneNote 2010 (open): its server test omits VER_PRODUCT_TYPE, so it asks on every Windows for CLSID InkDisp
   {937C1A34-...} (or WMI's Win32_ServerFeature "Desktop Experience"). ProPlusWW.msi installs INKOBJ.DLL only with "VersionNT<600
   AND VersionNT>=500 AND IsTabletPC=0", and Windows Installer 2.0 on 98 leaves VersionNT empty. INKOBJ.DLL also needs ATL,
