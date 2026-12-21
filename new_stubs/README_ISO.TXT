@@ -42,6 +42,10 @@ Microsoft Office 2010 (in progress)
   Office 2007 and 2010: exit Groove (it starts with Windows) and the other Office programs before a Repair or an
   update. Windows 98 replaces files in use at the restart and then keeps only their short names (GrooveUtil.dll
   becomes GROOVE~N.DLL and Groove no longer starts).
+  Setup itself asks for MSXML 6 (msxml6.msi from Microsoft; KernelEx-NG's .msi helper installs it) and Outlook needs
+  Internet Explorer 6 SP1. OneNote 2010 does not start yet ("the Desktop Experience feature is not installed"): it needs
+  Windows XP's ink component, which Office's setup installs on Windows 2000/XP only.
+  Builds 210-213 could not verify the trial license of a fresh installation (see "Build NEXT" below).
   A volume-license (KMS) copy shows the Activation Wizard, as on Windows XP without a KMS server. The first Office
   start after a restart no longer says "cannot verify the license": Office's licensing service loads its license store
   in a check that Windows NT runs before every call to the service and Windows 98 never ran; KernelEx now runs it.
@@ -83,6 +87,9 @@ Explorer crash diagnosis (EXPLDBG) - independent of KernelEx-NG
 Build history (most recent first)
   Build NEXT: Office 2007's setup no longer ends with "setup did not complete successfully" when the experimental
     Chromium sandbox support is on (TOOLS\SANDBOX\SBXON.REG): Office's Source Engine could not identify its caller.
+    Office 2010: a freshly installed copy (30-day trial) said "Microsoft Office Professional Plus 2010 cannot verify the
+    license for this product" in every program. Office checks its licensing service with AES encryption, which Windows
+    98's CryptoAPI does not have; KernelEx-NG now provides AES keys (128, 192, 256 bits) there.
   Build 213 (2026-12-21): Java programs can add to the end of an existing file (log files; they stopped with "The parameter is
     incorrect").
   Build 212 (2026-12-20): installers' launchers written with AutoHotkey (an Office 2007 disc's Launcher.exe, set to Windows XP) no

@@ -588,6 +588,27 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
 - Reproduced on b212 with SandboxEnforce=1 (30029, 0x800703F0); fixed build on a fresh Windows 98 SE with the switch on:
   Office 2007 installs from its disc, 19 packages cached without an error. kextest 866/0 with the switch on and off.
 
+## Build NEXT - AES keys in CryptoAPI (Office 2010 "cannot verify the license")
+
+- With a valid license every Office 2010 program authenticates its licensing service (MSO.DLL): CryptAcquireContext(type 24,
+  VERIFYCONTEXT), CryptGenKey(CALG_AES_256, EXPORTABLE), CryptImportKey(service's RSA key), CryptExportKey(SIMPLEBLOB),
+  SLSetAuthenticationData; the answer is checked with CryptCreateHash(CALG_HMAC, AES key) + HMAC_INFO SHA-1. The type 1
+  provider that stands in for type 24 since build 138 has no AES (any IE): NTE_BAD_ALGID -> alert "cannot verify the
+  license for this product". Builds 210-213 have it; it went unseen because the test copy's license was no longer valid
+  (0xC004FE00), and then Office shows the Activation Wizard instead.
+- aes_ext.c: provider handles opened as type 24 are remembered (reference counted); on them kexnt makes AES-128/192/256 keys:
+  CryptGenKey, CryptImportKey (PLAINTEXTKEYBLOB), CryptDeriveKey, CryptDuplicateKey, CryptDestroyKey, CryptGet/SetKeyParam,
+  CryptEncrypt/Decrypt (CBC, ECB, PKCS #5), CryptExportKey (PLAINTEXTKEYBLOB, SIMPLEBLOB to the provider's RSA key).
+  authsha2_ext.c: HMAC with SHA-1 / SHA-256 keyed with such a key. Everything else goes to Windows unchanged. Not offered:
+  CFB/OFB, import of an AES SIMPLEBLOB, AES in PP_ENUMALGS.
+- The SIMPLEBLOB layout was measured, not assumed: probe probes/aeskey.c exports an RC4 key of Windows 98's own provider to a
+  test RSA key and the private half unwraps it. Same probe with the new build: FIPS 197 vectors, CBC with padding, HMAC and
+  CryptDeriveKey equal OpenSSL's / Python's results.
+- OneNote 2010 (open): its server test omits VER_PRODUCT_TYPE, so it asks on every Windows for CLSID InkDisp
+  {937C1A34-...} (or WMI's Win32_ServerFeature "Desktop Experience"). ProPlusWW.msi installs INKOBJ.DLL only with "VersionNT<600
+  AND VersionNT>=500 AND IsTabletPC=0", and Windows Installer 2.0 on 98 leaves VersionNT empty. INKOBJ.DLL also needs ATL,
+  MSVCP60 and CoEnable/DisableCallCancellation, CoGetCancelObject.
+
 ## Build 212 - LockServiceDatabase (an Office 2007 disc's AutoHotkey launcher)
 
 - stubfix_ext.c: LockServiceDatabase, UnlockServiceDatabase, QueryServiceLockStatusA/W on KernelEx's placeholder service

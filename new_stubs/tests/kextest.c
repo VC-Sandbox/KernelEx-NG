@@ -6267,6 +6267,7 @@ static void test_mitig(void)
 
 /* build 131: process ids as NT shows them (pid_ext.c) - every source agrees, all below 2^31 (Firefox reads its
  * parent's id back with strtol: Windows 98's 0xFFFxxxxx ids saturated to 0x7FFFFFFF) */
+static void test_aes(void);
 static void test_pids(void)
 {
     typedef LONG (WINAPI *T_NQIP)(HANDLE, ULONG, PVOID, ULONG, PULONG);
@@ -6310,6 +6311,45 @@ static void test_pids(void)
         } else CHECK(0, "CreateProcess(sleeper) %lu", GetLastError());
     }
 }
+/* build NEXT: AES keys on PROV_RSA_AES handles (aes_ext.c): FIPS 197 / HMAC-SHA1 values computed with OpenSSL, export size */
+static void test_aes(void)
+{
+    typedef BOOL (WINAPI *T_ACQ)(ULONG_PTR *, LPCSTR, LPCSTR, DWORD, DWORD); typedef BOOL (WINAPI *T_REL)(ULONG_PTR, DWORD);
+    typedef BOOL (WINAPI *T_IMP)(ULONG_PTR, const BYTE *, DWORD, ULONG_PTR, DWORD, ULONG_PTR *); typedef BOOL (WINAPI *T_SKP)(ULONG_PTR, DWORD, const BYTE *, DWORD);
+    typedef BOOL (WINAPI *T_ENC)(ULONG_PTR, ULONG_PTR, BOOL, DWORD, BYTE *, DWORD *, DWORD); typedef BOOL (WINAPI *T_DEC)(ULONG_PTR, ULONG_PTR, BOOL, DWORD, BYTE *, DWORD *);
+    typedef BOOL (WINAPI *T_GEN)(ULONG_PTR, UINT, DWORD, ULONG_PTR *); typedef BOOL (WINAPI *T_DK)(ULONG_PTR); typedef BOOL (WINAPI *T_EXP)(ULONG_PTR, ULONG_PTR, DWORD, DWORD, BYTE *, DWORD *);
+    typedef BOOL (WINAPI *T_CH)(ULONG_PTR, UINT, ULONG_PTR, DWORD, ULONG_PTR *); typedef BOOL (WINAPI *T_HD)(ULONG_PTR, const BYTE *, DWORD, DWORD); typedef BOOL (WINAPI *T_GHP)(ULONG_PTR, DWORD, BYTE *, DWORD *, DWORD);
+    static const BYTE E1[16] = { 0x8e,0xa2,0xb7,0xca,0x51,0x67,0x45,0xbf,0xea,0xfc,0x49,0x90,0x4b,0x49,0x60,0x89 };
+    static const BYTE H1[20] = { 0xfd,0xe2,0x5b,0xea,0x45,0xb9,0x07,0x44,0x71,0x50,0x78,0xc1,0x76,0xca,0xef,0x99,0x42,0xf7,0x74,0x98 };
+    HMODULE kx = GetModuleHandleA("KEXNT.DLL"); ULONG_PTR p = 0, k = 0, g = 0, h = 0, q = 0; BYTE b[96]; DWORD n, m, i, info[5]; BOOL r;
+    T_ACQ acq = (T_ACQ)GetProcAddress(kx, "CryptAcquireContextA"); T_REL rel = (T_REL)GetProcAddress(kx, "CryptReleaseContext");
+    T_IMP imp = (T_IMP)GetProcAddress(kx, "CryptImportKey"); T_SKP skp = (T_SKP)GetProcAddress(kx, "CryptSetKeyParam");
+    T_ENC enc = (T_ENC)GetProcAddress(kx, "CryptEncrypt"); T_DEC dec = (T_DEC)GetProcAddress(kx, "CryptDecrypt");
+    T_GEN gen = (T_GEN)GetProcAddress(kx, "CryptGenKey"); T_DK dk = (T_DK)GetProcAddress(kx, "CryptDestroyKey"); T_EXP ex = (T_EXP)GetProcAddress(kx, "CryptExportKey");
+    T_CH ch = (T_CH)GetProcAddress(kx, "CryptCreateHash"); T_HD hd = (T_HD)GetProcAddress(kx, "CryptHashData"); T_GHP ghp = (T_GHP)GetProcAddress(kx, "CryptGetHashParam");
+    T_SKP shp = (T_SKP)GetProcAddress(kx, "CryptSetHashParam"); T_DK dh = (T_DK)GetProcAddress(kx, "CryptDestroyHash");
+    LOG("[aes]\n");
+    CHECK(acq && rel && imp && skp && enc && dec && gen && dk && ex && ch && hd && ghp && shp && dh, "CryptoAPI functions exported by kexnt");
+    if (!(acq && rel && imp && skp && enc && dec && gen && dk && ex && ch && hd && ghp && shp && dh)) return;
+    r = acq(&p, NULL, NULL, 24, 0xF0000000UL);
+    CHECK(r, "PROV_RSA_AES opens (%08lx)", r ? 0 : GetLastError()); if (!r) return;
+    memset(b, 0, sizeof b); b[0] = 8; b[1] = 2; *(DWORD *)(b + 4) = 0x6610; *(DWORD *)(b + 8) = 32; for (i = 0; i < 32; i++) b[12 + i] = (BYTE)i;
+    r = imp(p, b, 44, 0, 1, &k); CHECK(r, "import an AES-256 key (%08lx)", r ? 0 : GetLastError());
+    if (r) {
+        m = 2; skp(k, 4, (BYTE *)&m, 0); for (i = 0; i < 16; i++) b[i] = (BYTE)(i * 17);
+        n = 16; r = enc(k, 0, FALSE, 0, b, &n, sizeof b); CHECK(r && !memcmp(b, E1, 16), "AES-256 ECB = the FIPS 197 example");
+        r = dec(k, 0, FALSE, 0, b, &n); for (i = 0; i < 16 && b[i] == (BYTE)(i * 17); i++) ; CHECK(r && i == 16, "and back");
+        m = 1; skp(k, 4, (BYTE *)&m, 0); memset(b, 5, sizeof b); n = 33; r = enc(k, 0, TRUE, 0, b, &n, sizeof b); m = n;
+        r = r && dec(k, 0, TRUE, 0, b, &n); for (i = 0; i < 33 && b[i] == 5; i++) ; CHECK(r && m == 48 && n == 33 && i == 33, "CBC with padding: 33 -> %lu -> %lu bytes", m, n);
+        memset(info, 0, sizeof info); info[0] = 0x8004; n = sizeof b;
+        r = ch(p, 0x8009, k, 0, &h) && shp(h, 5, (BYTE *)info, 0) && hd(h, (const BYTE *)"abc", 3, 0) && ghp(h, 2, b, &n, 0);
+        CHECK(r && n == 20 && !memcmp(b, H1, 20), "HMAC-SHA1 keyed with it"); if (h) dh(h);
+        dk(k);
+    }
+    r = gen(p, 0x6610, 1, &g); n = 0; if (r) { ex(g, 0, 8, 0, NULL, &n); dk(g); } CHECK(r && n == 44, "generated key exports %lu bytes", n);
+    rel(p, 0);
+    r = acq(&q, NULL, NULL, 1, 0xF0000000UL); if (r) { SetLastError(0); r = gen(q, 0x6610, 1, &g); CHECK(!r && GetLastError() == 0x80090008UL, "a type 1 provider still has no AES (%08lx)", GetLastError()); rel(q, 0); }
+}
 
 /* build 131: "kextest only NAME... [nopause]" runs the named tests in that order (hang bisection) */
 static const struct { const char *n; void (*f)(void); } g_only[] = {
@@ -6327,7 +6367,7 @@ static const struct { const char *n; void (*f)(void); } g_only[] = {
     { "svcshape", test_svcshape },
     { "ntobj", test_ntobj },
     { "mitig", test_mitig },
-    { "pids", test_pids },
+    { "pids", test_pids }, { "aes", test_aes },
     { "shm", test_shm },
     { "stubs", test_stubs },
     { "spawn", test_spawn },
@@ -6518,7 +6558,7 @@ int main(int argc, char **argv)
     test_ntreg();
     test_svcshape();
     test_ntobj();
-    test_pids();
+    test_pids(); test_aes();
     test_shm();
     test_stubs();
     test_spawn();
