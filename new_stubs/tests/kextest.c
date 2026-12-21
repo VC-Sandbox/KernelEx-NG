@@ -4846,6 +4846,18 @@ static void test_zero_grow(void)
     memset(&ov, 0, sizeof(ov)); ov.Offset = 400000;
     CHECK(wf(f, &one, 1, &put, &ov), "write at offset 400000 (OVERLAPPED) past the end");
     CHECK(zero_range(f, 200001, 400000), "the bytes from 200001 to 400000 read back as zeros");
+    /* 2b: Offset and OffsetHigh 0xFFFFFFFF = at the end of the file, wherever the file pointer is (Java's append mode) */
+    {   BYTE two[2] = { 0xA1, 0xA2 }, back[2] = { 0, 0 }; DWORD got = 0;
+        SetFilePointer(f, 5, NULL, FILE_BEGIN);
+        memset(&ov, 0, sizeof(ov)); ov.Offset = ov.OffsetHigh = 0xFFFFFFFF; put = 0;
+        CHECK(wf(f, &two[0], 1, &put, &ov) && put == 1, "write at the end of the file (OVERLAPPED offset -1)");
+        memset(&ov, 0, sizeof(ov)); ov.Offset = ov.OffsetHigh = 0xFFFFFFFF; put = 0;
+        CHECK(wf(f, &two[1], 1, &put, &ov) && put == 1, "a second write at the end follows the first");
+        SetFilePointer(f, 400001, NULL, FILE_BEGIN);
+        CHECK(GetFileSize(f, NULL) == 400003 && ReadFile(f, back, 2, &got, NULL) && got == 2 && back[0] == 0xA1 && back[1] == 0xA2,
+              "both bytes are at 400001 and 400002, nothing else changed size");
+        SetFilePointer(f, 400001, NULL, FILE_BEGIN); SetEndOfFile(f);
+    }
     /* 3: SetEndOfFile further out */
     SetFilePointer(f, 700000, NULL, FILE_BEGIN);
     CHECK(seof(f), "SetEndOfFile at 700000");

@@ -2399,3 +2399,18 @@ Results: WPFSTEP 14/14 (RenderTargetBitmap pixel FFFF0000), WPF 5/5 (PNG), XPS 3
 - Real-PC result (unmuted, D3D9 layer on, 1202 frames each): all clips with audio 40.1-40.9 s (the first clip after an
   empty AudioQueueMs 42.5 s); dropped H.264 360/480 1-6 / 0-1 (no-audio copy 2), stereo 44.1/48 kHz 0-2, VP9 360 0-5
   (2), H.264 720 211-310 (72), VP9 480 279-395 (177) - the last two are CPU-bound, audio costs ~10 % CPU there.
+
+## Build 213 - WriteFile at the end of the file (Java append mode)
+
+- pipe_ext.c kex_WriteFile_0: an OVERLAPPED with Offset and OffsetHigh both 0xFFFFFFFF means "write at the end of the
+  file" on NT, also on a handle opened without FILE_FLAG_OVERLAPPED. Windows 98 refuses OVERLAPPED on disk files, and our
+  fallback took the -1/-1 as a position: SetFilePointer failed with ERROR_INVALID_PARAMETER. Java 8 appends that way
+  (FileOutputStream(f, true), FileWriter(f, true)): "java.io.IOException: The parameter is incorrect", nothing written.
+  Now it seeks to the end under the file position lock; the read-only views (fview_ext.c) and the position check get the
+  real offset, the program's OVERLAPPED keeps its -1.
+- Checked: kextest [zero grow] writes twice at the end with the pointer elsewhere; a Java 8 test (FileWriter,
+  FileOutputStream and Files.write APPEND) fails on build 211 on a real Windows 98 SE PC and passes in the VM with this
+  change on Java 8u181 and 8u513.
+- probes/hostname.c: time of gethostname / gethostbyname(own name). Written for Minecraft 1.12.2's world start, which
+  waited 80-100 s in Java's getLocalHostName while another thread's DNS lookup of a dead server hung; alone both calls
+  take under 40 ms, as a 4.0 and as a 6.0 program.
