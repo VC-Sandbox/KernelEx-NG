@@ -1515,24 +1515,33 @@ BOOL KEXAPI kex_WriteFile_0(HANDLE h, LPCVOID buf, DWORD n, LPDWORD put, LPOVERL
         return TRUE;
     }
     if (ov && GetLastError() == ERROR_INVALID_PARAMETER) {
-        LONG high = (LONG)ov->OffsetHigh; BOOL r;
+        LONG high = (LONG)ov->OffsetHigh; BOOL r; DWORD pos;
+        /* Offset and OffsetHigh both 0xFFFFFFFF = "write at the end of the file" (documented for WriteFile). Java's
+         * append mode (FileOutputStream(f, true), FileWriter(f, true)) writes that way; taken as a position it failed
+         * with "The parameter is incorrect" and the file stayed empty. */
+        BOOL append = ov->Offset == 0xFFFFFFFF && ov->OffsetHigh == 0xFFFFFFFF;
+        OVERLAPPED at = *ov;                            /* where the data really goes; the program's structure keeps its -1 */
         SetLastError(le);
         kex_fpos_lock(h);
-        kex_zero_gap(h, ov->Offset, ov->OffsetHigh);    /* build 92: a write past the end - zeros in between */
-        if (SetFilePointer(h, ov->Offset, &high, FILE_BEGIN) == INVALID_SET_FILE_POINTER && GetLastError() != NO_ERROR) {
+        if (append) high = 0;
+        else kex_zero_gap(h, ov->Offset, ov->OffsetHigh);    /* build 92: a write past the end - zeros in between */
+        SetLastError(NO_ERROR);
+        pos = SetFilePointer(h, append ? 0 : (LONG)ov->Offset, &high, append ? FILE_END : FILE_BEGIN);
+        if (pos == INVALID_SET_FILE_POINTER && GetLastError() != NO_ERROR) {
             le = GetLastError(); kex_fpos_unlock(h); SetLastError(le);
             return FALSE;
         }
+        at.Offset = pos; at.OffsetHigh = (DWORD)high;
         if (ov->hEvent) ResetEvent(ov->hEvent);
         ov->Internal = S_PENDING_K; ov->InternalHigh = 0;
         r = WriteFile(h, buf, n, (LPDWORD)&ov->InternalHigh, NULL);
         le = GetLastError();
-        if (r) fpos_check(h, ov->Offset, ov->OffsetHigh, (DWORD)ov->InternalHigh, 1);
+        if (r) fpos_check(h, at.Offset, at.OffsetHigh, (DWORD)ov->InternalHigh, 1);
         kex_fpos_unlock(h);
         ov->Internal = 0;
         if (ov->hEvent) SetEvent(ov->hEvent);
         if (r) kex_iocp_done(h, ov, (DWORD)ov->InternalHigh, 0, TRUE);   /* completion port packet, as on NT */
-        if (r) file_written(h, (const BYTE *)buf, (DWORD)ov->InternalHigh, ov);
+        if (r) file_written(h, (const BYTE *)buf, (DWORD)ov->InternalHigh, &at);
         SetLastError(le);
         if (put) *put = (DWORD)ov->InternalHigh;
         return r;

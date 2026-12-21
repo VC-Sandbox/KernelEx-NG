@@ -81,6 +81,8 @@ Explorer crash diagnosis (EXPLDBG) - independent of KernelEx-NG
   c) The log is appended after each crash. Run EXPLDBG.BAT again after each Windows start.
 
 Build history (most recent first)
+  Build NEXT: Java programs can add to the end of an existing file (log files; they stopped with "The parameter is
+    incorrect").
   Build 212 (2026-12-20): installers' launchers written with AutoHotkey (an Office 2007 disc's Launcher.exe, set to Windows XP) no
     longer say "You must be an Administrator": they test it by locking the service database, which Windows 98 lacks.
   Build 211 (2026-12-20): Mypal 78 plays video with sound in real time and closes in seconds.
