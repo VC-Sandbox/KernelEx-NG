@@ -8,7 +8,8 @@ for line in open(sys.argv[2]):
     p = line.split()
     if len(p) == 3: syms[p[2].lstrip('_').split('@')[0]] = int(p[0], 16)
 ranges = [(syms['kxpic_section_start'], syms['kxpic_fwd_end'], 4096 - 320, 'kxpic'),
-          (syms['kxpic_sxs_start'], syms['kxpic_sxs_end'], 4096 - 512, 'kxpic_sxs')]   # build 206: sxs_pic.c
+          (syms['kxpic_sxs_start'], syms['kxpic_sxs_end'], 4096 - 512, 'kxpic_sxs'),   # build 206: sxs_pic.c
+          (syms['kxpic_cpp_start'], syms['kxpic_cpp_end'], 4096 - 512, 'kxpic_cpp')]   # cpp_pic.c
 o = struct.unpack_from('<I', d, 0x3c)[0]; base = struct.unpack_from('<I', d, o + 0x34)[0]
 n = struct.unpack_from('<H', d, o + 6)[0]; so = o + 0x18 + struct.unpack_from('<H', d, o + 0x14)[0]
 secs = [struct.unpack_from('<IIII', d, so + i * 40 + 8) for i in range(n)]

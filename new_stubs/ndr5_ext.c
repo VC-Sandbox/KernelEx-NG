@@ -556,7 +556,17 @@ static const NDR_OI *ndr_xlate_oif(const void *stub, const u8 *procs, const unsi
     o->stub = stub; o->procs = procs; o->offs = offs; o->n = n;
     if (!procs || !offs || n < 3 || n > 1024) return NULL;
     for (k = 3; k < n && !corr; k++) if (offs[k] != 0xffff) corr = ndr_proc_corr(procs + offs[k], &hdr, &ext);
-    if (!corr || !(o->s = ndr_stub(stub, corr))) return NULL;
+    /* build NEXT: an interface with no procedure of its own (every method forwarded to its base interface's proxy: offset FFFF,
+     * TPCPS.DLL of the ink engine) has nothing to translate but the stub's version: a copy of its own, not the cached one, whose
+     * type string depends on the correlation size of the interfaces that do have procedures */
+    if (!corr) {
+        NSTUB *p = (NSTUB *)ndr_alloc(sizeof(NSTUB) + STUBDESC_SIZE);
+        if (!p) return NULL;
+        p->orig = stub; p->desc = (u8 *)(p + 1); memcpy(p->desc, stub, STUBDESC_SIZE);
+        *(DWORD *)(p->desc + 0x28) = NDR_OLD_VERSION; memset(p->desc + 0x3c, 0, STUBDESC_SIZE - 0x3c);
+        o->s = p;
+    }
+    else if (!(o->s = ndr_stub(stub, corr))) return NULL;
     for (k = 3; k < n; k++) {
         unsigned m;
         if (offs[k] == 0xffff) continue;
@@ -637,12 +647,34 @@ static const void *const *ndr_xlate_pflist(const void *const *list)
     return nl ? nl : list;
 }
 
+/* build NEXT: KernelEx 4.5.2's NdrDllGetClassObject patches the format strings of stubs newer than 0x20000 in place and takes
+ * every offset as one, also FFFF = "forwarded to the base interface": page fault at kexbasen+aa8c (TPCPS.DLL: procedure string +
+ * FFFF), which COM reported as RPC_E_SERVERFAULT. A list that still holds such an interface goes to RPCRT4 itself. */
+static int ndr_forwarding_left(const void *const *list)
+{
+    int k; unsigned i, j, n;
+    for (k = 0; list && k < 64 && list[k]; k++) {
+        const u8 *pfi = (const u8 *)list[k]; const u8 *const *sl = *(const u8 *const *const *)(pfi + 4);
+        if (*(const unsigned short *)(pfi + 0x16) < 2 || !sl) continue;
+        for (i = 0, n = *(const unsigned short *)(pfi + 0x14); i < n && i < 512; i++) {
+            const u8 *sv = sl[i], *si; const unsigned short *offs; DWORD cnt;
+            if (!sv || IsBadReadPtr(sv, 12) || !(si = *(const u8 *const *)(sv + 4)) || IsBadReadPtr(si, 16) || !*(const u8 *const *)si ||
+                IsBadReadPtr(*(const u8 *const *)si, 0x2c) || *(const DWORD *)(*(const u8 *const *)si + 0x28) <= NDR_OLD_VERSION) continue;
+            offs = *(const unsigned short *const *)(si + 12); cnt = *(const DWORD *)(sv + 8);
+            if (!offs || cnt > 1024 || IsBadReadPtr(offs, cnt * 2)) continue;
+            for (j = 3; j < cnt; j++) if (offs[j] == 0xffff) return 1;
+        }
+    }
+    return 0;
+}
 HRESULT KEXAPI kex_NdrDllGetClassObject(const void *clsid, const void *iid, void **ppv, const void *const *list, const void *pclsid, void *factory)
 {
     typedef HRESULT (WINAPI *T)(const void *, const void *, void **, const void *const *, const void *, void *);
-    static T prev;
+    static T prev, sys;
     if (!prev && !(prev = (T)(void *)kex_prev_impl("RPCRT4.DLL", "NdrDllGetClassObject"))) { if (ppv) *ppv = NULL; return E_NOTIMPL; }
-    return prev(clsid, iid, ppv, ndr_xlate_pflist(list), pclsid, factory);
+    list = ndr_xlate_pflist(list);
+    if (ndr_forwarding_left(list) && (sys || (sys = (T)(void *)kex_sysproc("RPCRT4.DLL", "NdrDllGetClassObject")) != NULL)) return sys(clsid, iid, ppv, list, pclsid, factory);
+    return prev(clsid, iid, ppv, list, pclsid, factory);
 }
 
 #ifdef NDR5_HOST_TEST

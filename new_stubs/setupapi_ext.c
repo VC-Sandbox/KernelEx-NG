@@ -455,7 +455,6 @@ BOOL KEXAPI kex_SetupVerifyInfFileW(PCWSTR inf, PVOID alt, PVOID signer)
  * SP_DEVINFO_DATA and every function without strings stay Windows 98's own. String properties come back in UTF-16
  * under NT's size rules (bytes, terminating zeros included); the ID lists are REG_MULTI_SZ as on NT. */
 typedef HANDLE (WINAPI *T_GCDA)(const GUID *, PCSTR, HWND, DWORD);
-typedef HANDLE (WINAPI *T_GCDXA)(const GUID *, PCSTR, HWND, DWORD, HANDLE, PCSTR, PVOID);
 typedef BOOL (WINAPI *T_GDRPA)(HANDLE, PVOID, DWORD, PDWORD, PBYTE, DWORD, PDWORD);
 typedef BOOL (WINAPI *T_GDIIA)(HANDLE, PVOID, PSTR, DWORD, PDWORD);
 
@@ -469,15 +468,14 @@ HANDLE KEXAPI kex_SetupDiGetClassDevsW(const GUID *cls, PCWSTR enumr, HWND paren
     a_free(a);
     return h;
 }
+/* build NEXT: Windows 98 SE's SetupDiGetClassDevsExA has six parameters (ret 18h: no DeviceInfoSet), not Windows 2000's seven;
+ * calling it with seven left the stack wrong and the caller crashed (probe devifs.c; found with the ink engine's WISPTIS.EXE).
+ * Without a list to extend and another machine it is SetupDiGetClassDevs; those two do not exist on Windows 98. */
 HANDLE KEXAPI kex_SetupDiGetClassDevsExW(const GUID *cls, PCWSTR enumr, HWND parent, DWORD flags, HANDLE set, PCWSTR machine, PVOID res)
 {
-    T_GCDXA f = (T_GCDXA)sa("SetupDiGetClassDevsExA"); char *a, *m; HANDLE h;
-    if (!f) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return INVALID_HANDLE_VALUE; }
-    a = a_dup(enumr); m = a_dup(machine);
-    if ((enumr && !a) || (machine && !m)) { a_free(a); a_free(m); SetLastError(ERROR_NOT_ENOUGH_MEMORY); return INVALID_HANDLE_VALUE; }
-    h = f(cls, a, parent, flags, set, m, res);
-    a_free(a); a_free(m);
-    return h;
+    if (res) { SetLastError(ERROR_INVALID_PARAMETER); return INVALID_HANDLE_VALUE; }
+    if (set || machine) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return INVALID_HANDLE_VALUE; }
+    return kex_SetupDiGetClassDevsW(cls, enumr, parent, flags);
 }
 BOOL KEXAPI kex_SetupDiGetDeviceInstanceIdW(HANDLE set, PVOID dd, PWSTR buf, DWORD size, PDWORD req)
 {

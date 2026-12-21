@@ -569,6 +569,7 @@ static const char *g_gecko_exes[] = { "*\\MYPAL.EXE", "*\\PALEMOON.EXE", "*\\BAS
                                       "*\\OFFICE14\\WINWORD.EXE", "*\\OFFICE14\\EXCEL.EXE", "*\\OFFICE14\\POWERPNT.EXE",
                                       "*\\OFFICE14\\MSACCESS.EXE", "*\\OFFICE14\\MSPUB.EXE", "*\\OFFICE14\\ONENOTE.EXE",
                                       "*\\OFFICE14\\OUTLOOK.EXE", "*\\OFFICE14\\INFOPATH.EXE", "*\\OFFICE14\\GROOVE.EXE",
+                                      "*\\WISPTIS.EXE",   /* build NEXT: the ink engine's server process, from Office 2010's disc (ink_ext.c) */
                                       /* build 208: Office 2010's own Uniscribe (Common Files\Microsoft Shared\OFFICE14\USP10.DLL),
                                        * as OFFICE12's above: under KernelEx 4.5.2's *\USP10.DLL = 1 flag it did not load ("expects
                                        * a newer version of Windows"), Word fell back to Windows 98's USP10 and its delay-load of
@@ -609,6 +610,7 @@ static const char *default_profile(const char *exe)
     if (is_jdk_tool(exe)) return "WIN98VER";   /* build 168: Java 9+ tools (kexver.c shows them Windows 8.1, as java.exe) */
     if (!strcmp(exe, "*\\OFFICE SETUP CONTROLLER\\SETUP.EXE") ||
         (!strncmp(exe, "*\\OFFICE12\\", 11) && strstr(exe, ".EXE"))) return "WINXPSP3";   /* build 189 */
+    if (!strcmp(exe, "*\\WISPTIS.EXE")) return "WINXPSP3";
     if (!strncmp(exe, "*\\OFFICE14\\", 11)) return "WINXPSP3";   /* build 208: Office 2010 programs and MSO.DLL */
     return "WINXP";
 }
@@ -1730,6 +1732,9 @@ int main(int argc, char **argv)
         join(path, g_sysdir, "KEXSCHAN.DLL");
         if (GetFileAttributesA(src) == 0xFFFFFFFF) LOG("  kexschan.dll not next to kexsetup.exe - skipped\n");
         else install_file(src, path);
+        srcfile(src, "kexcpp60.dll");               /* build NEXT: two MSVCP60 functions for XP's ink component (cpp_pic.c) */
+        join(path, g_kexdir, "KEXCPP60.DLL");
+        if (GetFileAttributesA(src) != 0xFFFFFFFF) install_file(src, path);
         srcfile(src, "kexmsi.exe");                 /* build 174: double-clicked .msi packages Windows 98 cannot install */
         join(path, g_kexdir, "KEXMSI.EXE");
         if (GetFileAttributesA(src) == 0xFFFFFFFF) LOG("  kexmsi.exe not next to kexsetup.exe - .msi Open verb left alone\n");
@@ -1808,6 +1813,8 @@ int main(int argc, char **argv)
         if (GetFileAttributesA(path) != 0xFFFFFFFF) remove_file(path);
         known_dll(FALSE); xul_rule(FALSE); wpf_software(FALSE); root_cert(FALSE); loader_boot(FALSE); nt_csd(FALSE); nt_curtype(FALSE); nls_casing(FALSE); nt_data_dll(FALSE, "PIDGEN.DLL"); nt_data_dll(FALSE, "HAL.DLL"); nt_data_dll(FALSE, "MSFTEDIT.DLL"); wbem_mofcomp(FALSE); shared_mscoree(FALSE);
         msi_open_verb(FALSE, NULL);
+        join(path, g_kexdir, "KEXCPP60.DLL");
+        if (GetFileAttributesA(path) != 0xFFFFFFFF) remove_file(path);
         join(path, g_kexdir, "KEXMSI.EXE");
         if (GetFileAttributesA(path) != 0xFFFFFFFF) remove_file(path);
         audio_register(FALSE, NULL);

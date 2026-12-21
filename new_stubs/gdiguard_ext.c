@@ -1357,6 +1357,54 @@ static int g_ix_ef[6] = { -1, -1, -1, -1, -1, -1 };   /* build 162: EnumFontFami
 static int g_ix_swha = -1, g_ix_swhw = -1, g_ix_uwh = -1;   /* build 191: low-level hooks (below) */
 static int g_ix_sma = -1, g_ix_sdma = -1, g_ix_sdmw = -1;    /* build 195: WM_MEASUREITEM item data (above) */
 static volatile LONG g_ll_used[16];
+static int g_ix_cii = -1;                                     /* build NEXT: CreateIconIndirect (below) */
+/* build NEXT: cursors smaller than the system's cursor size. Windows NT takes any size; Windows 98 keeps cursors of
+ * SM_CXCURSOR x SM_CYCURSOR only and reads that many pixels whatever the bitmaps hold: OneNote 2010's pen (a dot of 4 x 4
+ * pixels) was followed by the memory behind it, 32 x 32 coloured pixels under the dot. The bitmaps are copied into the top left
+ * corner of full-size ones, the rest transparent (mask 1, colour 0). Icons and larger cursors are left to Windows. */
+typedef struct { BOOL icon; DWORD x, y; HBITMAP mask, color; } KII;
+static HBITMAP cur_pad(HBITMAP src, int w, int h, int cw, int ch, int mono, int parts)
+{
+    static HDC (WINAPI *ccdc)(HDC); static BOOL (WINAPI *ddc)(HDC); static HBITMAP (WINAPI *cb)(int, int, UINT, UINT, const void *); static HBITMAP (WINAPI *ccb)(HDC, int, int);
+    static HGDIOBJ (WINAPI *so)(HDC, HGDIOBJ); static BOOL (WINAPI *bb)(HDC, int, int, int, int, HDC, int, int, DWORD); static BOOL (WINAPI *pb)(HDC, int, int, int, int, DWORD);
+    static HDC (WINAPI *gdc)(HWND); static int (WINAPI *rdc)(HWND, HDC); HDC a, b, scr; HBITMAP d; HGDIOBJ oa, ob; int i;
+    if (!pb) {
+        ccdc = (void *)kex_sysproc("GDI32.DLL", "CreateCompatibleDC"); ddc = (void *)kex_sysproc("GDI32.DLL", "DeleteDC"); cb = (void *)kex_sysproc("GDI32.DLL", "CreateBitmap");
+        ccb = (void *)kex_sysproc("GDI32.DLL", "CreateCompatibleBitmap"); so = (void *)kex_sysproc("GDI32.DLL", "SelectObject"); bb = (void *)kex_sysproc("GDI32.DLL", "BitBlt");
+        gdc = (void *)kex_sysproc("USER32.DLL", "GetDC"); rdc = (void *)kex_sysproc("USER32.DLL", "ReleaseDC");
+        pb = (void *)kex_sysproc("GDI32.DLL", "PatBlt");
+        if (!ccdc || !ddc || !cb || !ccb || !so || !bb || !gdc || !rdc || !pb) { pb = NULL; return NULL; }
+    }
+    if (!(scr = gdc(NULL))) return NULL;
+    d = mono ? cb(cw, ch * parts, 1, 1, NULL) : ccb(scr, cw, ch);
+    a = ccdc(scr); b = ccdc(scr);
+    if (d && a && b) {
+        oa = so(a, src); ob = so(b, d);
+        pb(b, 0, 0, cw, ch, mono ? WHITENESS : BLACKNESS);                        /* AND mask 1 / colour 0 = transparent */
+        if (parts == 2) pb(b, 0, ch, cw, ch, BLACKNESS);                          /* XOR half of a mask-only cursor */
+        for (i = 0; i < parts; i++) bb(b, 0, i * ch, w, h, a, 0, i * h, SRCCOPY);
+        so(a, oa); so(b, ob);
+    } else if (d) { typedef BOOL (WINAPI *T)(HGDIOBJ); T del = (T)(void *)kex_sysproc("GDI32.DLL", "DeleteObject"); if (del) del(d); d = NULL; }
+    if (a) ddc(a);
+    if (b) ddc(b);
+    rdc(NULL, scr);
+    return d;
+}
+/* fills n with padded copies; 0 = nothing to do */
+static int cur_fix(const KII *o, KII *n)
+{
+    static int (WINAPI *go)(HGDIOBJ, int, void *); static int (WINAPI *gsm)(int); BITMAP m; int cw, ch, h;
+    if (!o || IsBadReadPtr(o, sizeof(*o)) || o->icon || !o->mask) return 0;
+    if (!go) go = (void *)kex_sysproc("GDI32.DLL", "GetObjectA");
+    if (!gsm) gsm = (void *)kex_sysproc("USER32.DLL", "GetSystemMetrics");
+    if (!go || !gsm || go(o->mask, sizeof(m), &m) != sizeof(m)) return 0;
+    cw = gsm(SM_CXCURSOR); ch = gsm(SM_CYCURSOR); h = o->color ? m.bmHeight : m.bmHeight / 2;
+    if (m.bmWidth < 1 || h < 1 || m.bmWidth > cw || h > ch || (m.bmWidth == cw && h == ch) || m.bmBitsPixel != 1) return 0;
+    *n = *o; n->color = NULL;
+    if (!(n->mask = cur_pad(o->mask, m.bmWidth, h, cw, ch, 1, o->color ? 1 : 2))) return 0;
+    if (o->color && !(n->color = cur_pad(o->color, m.bmWidth, h, cw, ch, 0, 1))) { typedef BOOL (WINAPI *T)(HGDIOBJ); T del = (T)(void *)kex_sysproc("GDI32.DLL", "DeleteObject"); if (del) del(n->mask); return 0; }
+    return 1;
+}
 static void ix_init(void)
 {
     int i;
@@ -1368,6 +1416,7 @@ static void ix_init(void)
         else if (!lstrcmpA(n, "SetWindowsHookExA")) g_ix_swha = i;
         else if (!lstrcmpA(n, "SetWindowsHookExW")) g_ix_swhw = i;
         else if (!lstrcmpA(n, "UnhookWindowsHookEx")) g_ix_uwh = i;
+        else if (!lstrcmpA(n, "CreateIconIndirect")) g_ix_cii = i;
         else if (!lstrcmpA(n, "SendMessageA")) g_ix_sma = i;
         else if (!lstrcmpA(n, "SendDlgItemMessageA")) g_ix_sdma = i;
         else if (!lstrcmpA(n, "SendDlgItemMessageW")) g_ix_sdmw = i;
@@ -1686,7 +1735,8 @@ DWORD kexg_dispatch(int idx, const DWORD *args)
      * code into every other process. So the hook is accepted with a handle of kexnt's own that Windows never calls:
      * the program runs, without keystroke-based idle detection. UnhookWindowsHookEx of such a handle succeeds. */
     if ((idx == g_ix_swha || idx == g_ix_swhw) && (args[0] == 13 || args[0] == 14)) {
-        int k;
+        int k; DWORD kex_ll_mouse(DWORD proc), lh;                  /* build NEXT, ink_ext.c: WISPTIS.EXE gets a working one */
+        if (args[0] == 14 && (lh = kex_ll_mouse(args[1])) != 0) return lh;
         for (k = 0; k < 16; k++)
             if (InterlockedCompareExchange(&g_ll_used[k], 1, 0) == 0) {
                 static LONG nl; if (InterlockedIncrement(&nl) <= 10)
@@ -1695,9 +1745,21 @@ DWORD kexg_dispatch(int idx, const DWORD *args)
             }
         SetLastError(ERROR_NOT_ENOUGH_MEMORY); return 0;
     }
+    {   int kex_ll_unhook(DWORD h); if (idx == g_ix_uwh && kex_ll_unhook(args[0])) return TRUE; }
     if (idx == g_ix_uwh && args[0] >= (DWORD)(ULONG_PTR)&g_ll_used[0] && args[0] < (DWORD)(ULONG_PTR)&g_ll_used[16]) {
         InterlockedExchange((LONG *)(ULONG_PTR)args[0], 0);
         return TRUE;
+    }
+    if (idx == g_ix_cii && args) {                                /* build NEXT: small cursors (cur_pad above) */
+        KII ni; DWORD na[1];
+        if (cur_fix((const KII *)(ULONG_PTR)args[0], &ni)) {
+            typedef BOOL (WINAPI *T)(HGDIOBJ); static T del;
+            na[0] = (DWORD)(ULONG_PTR)&ni;
+            r = guarded_in(kexg_dlls[kexg_dll[idx]], n, &kexg_cache[idx], kexg_nargs[idx], na);
+            if (!del) del = (T)(void *)kex_sysproc("GDI32.DLL", "DeleteObject");
+            if (del) { DWORD le = GetLastError(); del(ni.mask); if (ni.color) del(ni.color); SetLastError(le); }   /* the cursor has copies */
+            return r;
+        }
     }
     if (idx == g_ix_gqs && (args[0] & ~0xFFu)) { fixed[0] = args[0] & 0xFFu; args = fixed; }   /* build 63: 98 wake bits only */
     if (args && (idx == g_ix_ef[0] || idx == g_ix_ef[1] || idx == g_ix_ef[2] || idx == g_ix_ef[3] || idx == g_ix_ef[4] || idx == g_ix_ef[5]) && args[2]) {

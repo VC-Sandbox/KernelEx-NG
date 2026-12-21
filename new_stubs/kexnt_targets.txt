@@ -2321,6 +2321,14 @@ HICON_UserSize OLE32
 HICON_UserMarshal OLE32
 HICON_UserUnmarshal OLE32
 HICON_UserFree OLE32
+HDC_UserSize OLE32
+HDC_UserMarshal OLE32
+HDC_UserUnmarshal OLE32
+HDC_UserFree OLE32
+CoEnableCallCancellation OLE32
+CoDisableCallCancellation OLE32
+CoGetCancelObject OLE32
+SetupDiGetDeviceInterfaceDetailW SETUPAPI
 RegQueryValueExW ADVAPI32
 OpenPrinterW WINSPOOL.DRV
 ClosePrinter WINSPOOL.DRV

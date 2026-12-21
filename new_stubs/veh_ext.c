@@ -1702,6 +1702,37 @@ typedef struct sxs_ctx {
 } sxs_ctx;
 BOOL WINAPI kxpic_sxs_known(sxs_ctx *c, char *name, const char *ext);   /* sxs_pic.c */
 void kxpic_sxs_start(void); void kxpic_sxs_end(void);
+/* cpp_pic.c (build NEXT): second page, asked after kxpic_sxs_known */
+typedef struct cpp_ctx {
+    BYTE ***ppdbcur, ***ppmte;
+    BOOL (WINAPI *next)(char *, const char *);
+    BOOL (WINAPI *badread)(const void *, UINT_PTR);
+    DWORD (WINAPI *search)(LPCSTR, LPCSTR, LPCSTR, DWORD, LPSTR, LPSTR *);
+    DWORD (WINAPI *gle)(void); void (WINAPI *sle)(DWORD);
+    volatile LONG redirects;
+    char s_name[12], s_mod[3][16], path[MAX_PATH];
+} cpp_ctx;
+BOOL WINAPI kxpic_cpp_known(cpp_ctx *c, char *name, const char *ext);
+void kxpic_cpp_start(void); void kxpic_cpp_end(void);
+/* fills the page (16 glue, 64 context, 512 code); returns the entry for the chain, 0 = leave it out */
+static DWORD cpp_page(BYTE *page, DWORD ppdb, DWORD mte_ins, DWORD old)
+{
+    cpp_ctx *x = (cpp_ctx *)(page + 64); BYTE *start = (BYTE *)kxpic_cpp_start, *g; DWORD len = (DWORD)((BYTE *)kxpic_cpp_end - start), n;
+    if (len < 64 || len > 4096 - 512 || sizeof(cpp_ctx) > 512 - 64) return 0;
+    n = GetWindowsDirectoryA(x->path, MAX_PATH - 32);
+    if (!n || n >= MAX_PATH - 32) return 0;
+    lstrcatA(x->path, x->path[n - 1] == '\\' ? "KERNELEX\\KEXCPP60.DLL" : "\\KERNELEX\\KEXCPP60.DLL");
+    if (GetFileAttributesA(x->path) == INVALID_FILE_ATTRIBUTES) return 0;
+    x->ppdbcur = (BYTE ***)(ULONG_PTR)ppdb; x->ppmte = (BYTE ***)(ULONG_PTR)mte_ins; x->next = (void *)(ULONG_PTR)old;
+    x->badread = k32_export("IsBadReadPtr"); x->search = k32_export("SearchPathA"); x->gle = k32_export("GetLastError"); x->sle = k32_export("SetLastError");
+    if (!x->badread || !x->search || !x->gle || !x->sle) return 0;
+    lstrcpyA(x->s_name, "MSVCP60.DLL"); lstrcpyA(x->s_mod[0], "\\INKOBJ.DLL"); lstrcpyA(x->s_mod[1], "\\WISPTIS.EXE"); lstrcpyA(x->s_mod[2], "\\INKDIV.DLL");
+    memcpy(page + 512, start, len);
+    g = page + 16;                                    /* as sxs_install's glue */
+    *g++ = 0x58; *g++ = 0x68; *(DWORD *)g = (DWORD)(ULONG_PTR)x; g += 4; *g++ = 0x50;
+    *g++ = 0xE9; *(LONG *)g = (LONG)((page + 512 + ((BYTE *)kxpic_cpp_known - start)) - (g + 4));
+    return (DWORD)(ULONG_PTR)(page + 16);
+}
 static LONG g_sxs_state;
 static DWORD *sxs_jtab(void)
 {
@@ -1749,11 +1780,11 @@ static LONG sxs_install(void)
     for (mte_ins = 0, g = o23; g && g < o23 + 0x1A; g++) if (g[0] == 0x8B && g[1] == 0x0D) { if (mte_ins) { mte_ins = 0; break; } mte_ins = *(DWORD *)(g + 2); }
     if (!mte_ins || !find_ppdbcur()) { why = -14; goto out; }
     if (ps_init() != 1) { why = -23; goto out; }
-    addr = vxd3(0x00010000, 0x80060000, 1, 0x10);                     /* _PageReserve(PR_SHARED, 1, PR_STATIC) */
+    addr = vxd3(0x00010000, 0x80060000, 2, 0x10);                     /* _PageReserve(PR_SHARED, 2, PR_STATIC) */
     if (addr == 0xFFFFFFFF || addr < 0x80000000UL) { why = -4; goto out; }
-    if (!vxd5(0x00010001, addr >> 12, 1, 1, 0, 0x20060000)) { why = -5; goto out; }
+    if (!vxd5(0x00010001, addr >> 12, 2, 1, 0, 0x20060000)) { why = -5; goto out; }
     page = (BYTE *)(ULONG_PTR)addr;
-    if (IsBadWritePtr(page, 4096)) { why = -11; goto out; }
+    if (IsBadWritePtr(page, 8192)) { why = -11; goto out; }
     code = page + 512;
     memcpy(code, start, len);
     x = (sxs_ctx *)(page + 64);
@@ -1764,6 +1795,7 @@ static LONG sxs_install(void)
     if (!x->cfile || !x->rfile || !x->cclose || !x->badread || !x->valloc || x->ps_slot <= 0) { why = -24; goto out; }
     lstrcpyA(x->s_dep, "dependentAssembly"); lstrcpyA(x->s_ident, "assemblyIdentity"); lstrcpyA(x->s_pkt, "publicKeyToken");
     lstrcpyA(x->s_name, "name="); lstrcpyA(x->s_file, "<file"); lstrcpyA(x->s_man, ".manifest"); lstrcpyA(x->s_bs, "\\");
+    {   DWORD cp = cpp_page(page + 4096, find_ppdbcur(), mte_ins, old); if (cp) x->next = (void *)(ULONG_PTR)cp; }   /* build NEXT */
     x->magic = SXS_MAGIC; *(DWORD *)page = SXS_MAGIC;
     g = page + 16;
     *g++ = 0x58;                                                          /* pop eax (return address) */

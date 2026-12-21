@@ -461,6 +461,80 @@ static void nt_component_conditions(const char *path)
     MsiCloseHandle(db);
 }
 
+/* ---- the ink component of Office 2010 (build NEXT) ----
+ * OneNote 2010 does not start without Windows XP's ink component (ink_ext.c). Office's package brings it as two merge modules,
+ * for Windows 2000/XP only: InkObj, InkEd, tpcps, wisptis with exactly the condition INK_COND, RtsCom with one on VersionNT and
+ * its own IsTabletPC properties. On Windows 98 the modules' custom actions work (IsTabletPC = 0), only VersionNT is empty
+ * (Windows Installer log: "Request: Local; Action: Null"). nt_component_conditions leaves the package alone because its VC++
+ * runtime rows name Version9X. So here VersionNT reads 501 in these five rows and nowhere else; a fixed value, since the
+ * profile's (601 for a setup set to Windows 7) would make "VersionNT<600" false. Only packages with OneNote; Office 2007 has the
+ * modules with another text ("VersionNT>=500 AND IsTabletPC=0") and is not changed: its OneNote runs without them. The components
+ * are transitive (attribute 64): a repair evaluates the condition again. */
+#define INK_MOD ".90B92711_707E_4B8F_BC75_2D5171F9C340"
+#define INK_COND "VersionNT<600 AND VersionNT>=500 AND IsTabletPC=0"
+#define INK_RTS "RtsCom.99741D6B_FCC2_4B3D_83AB_413A37786D04"
+static int ink_conditions(const char *path)
+{
+#define MP(t, n) t n = (t)(void *)kex_sysproc("MSI.DLL", #n)
+    MP(T_MODA, MsiOpenDatabaseA); MP(T_MOVA, MsiDatabaseOpenViewA); MP(T_MVE, MsiViewExecute); MP(T_MVF, MsiViewFetch);
+    MP(T_MRGS, MsiRecordGetStringA); MP(T_MCR, MsiCreateRecord); MP(T_MRSS, MsiRecordSetStringA); MP(T_MCH, MsiCloseHandle);
+    MP(T_MDC, MsiDatabaseCommit);
+#undef MP
+    static const char *const val[4] = { "501", "ServicePackLevel", "WindowsBuild", "Version9X" };
+    char comp[8][80], cond[8][256]; DWORD db = 0, v = 0, rec = 0; int n = 0, i, done = 0, ink = 0, onenote = 0, pass;
+    if (!MsiOpenDatabaseA || !MsiDatabaseOpenViewA || !MsiViewExecute || !MsiViewFetch || !MsiRecordGetStringA || !MsiCreateRecord ||
+        !MsiRecordSetStringA || !MsiCloseHandle || !MsiDatabaseCommit) return 0;
+    for (pass = 0; pass < 2; pass++) {              /* read-only first: most packages have no such rows */
+        if (MsiOpenDatabaseA(path, (LPCSTR)(ULONG_PTR)pass /* 0 read-only, 1 MSIDBOPEN_TRANSACT */, &db)) return 0;
+        if (pass) break;
+        if (!MsiDatabaseOpenViewA(db, "SELECT `Feature` FROM `Feature` WHERE `Feature` = 'OneNoteFiles'", &v) && !MsiViewExecute(v, 0) &&
+            !MsiViewFetch(v, &rec)) { onenote = 1; MsiCloseHandle(rec); }
+        if (v) { MsiCloseHandle(v); v = 0; }
+        if (onenote && !MsiDatabaseOpenViewA(db, "SELECT `Component`, `Condition` FROM `Component`", &v) && !MsiViewExecute(v, 0))
+            while (n < 8 && !MsiViewFetch(v, &rec)) {
+                DWORD a = sizeof(comp[0]), b = sizeof(cond[0]); int l;
+                if (!MsiRecordGetStringA(rec, 1, comp[n], &a) && !MsiRecordGetStringA(rec, 2, cond[n], &b)) {
+                    l = lstrlenA(comp[n]) - (int)sizeof(INK_MOD) + 1;
+                    if (l > 0 && !lstrcmpA(comp[n] + l, INK_MOD) && !lstrcmpA(cond[n], INK_COND)) { ink++; n++; }
+                    else if (!lstrcmpA(comp[n], INK_RTS) && has(cond[n], "VersionNT")) n++;
+                }
+                MsiCloseHandle(rec);
+            }
+        if (v) { MsiCloseHandle(v); v = 0; }
+        MsiCloseHandle(db); db = 0;
+        if (!ink) return 0;
+    }
+    for (i = 0; i < n; i++) {
+        char nc[512]; DWORD r, uv = 0;
+        if (!cond_subst(cond[i], nc, sizeof(nc), val) || !(r = MsiCreateRecord(2))) continue;
+        MsiRecordSetStringA(r, 1, nc); MsiRecordSetStringA(r, 2, comp[i]);
+        if (!MsiDatabaseOpenViewA(db, "UPDATE `Component` SET `Condition` = ? WHERE `Component` = ?", &uv)) {
+            if (!MsiViewExecute(uv, r)) { done++; msilog("  ink component, as on Windows XP:", comp[i], 0); }
+            MsiCloseHandle(uv);
+        }
+        MsiCloseHandle(r);
+    }
+    if (done) MsiDatabaseCommit(db);
+    MsiCloseHandle(db);
+    return done;
+}
+/* Office is already installed: its conditions are in the package Windows Installer keeps (LocalPackage). Repair and service
+ * packs come through MsiConfigureProductEx with REINSTALL= or PATCH=; then the kept package gets the same change first. */
+static void ink_cached(LPCWSTR prod, LPCWSTR cmd)
+{
+    typedef UINT (WINAPI *T_GPI)(LPCSTR, LPCSTR, LPSTR, DWORD *); static T_GPI gpi; char p[64], f[MAX_PATH]; DWORD n = MAX_PATH, at; const WCHAR *c; int hit = 0;
+    if (!prod || !cmd || IsBadStringPtrW(prod, 63) || IsBadStringPtrW(cmd, 32767)) return;
+    for (c = cmd; *c && !hit; c++)
+        hit = (c == cmd || c[-1] == L' ') && (((c[0] | 32) == 'r' && (c[1] | 32) == 'e' && (c[2] | 32) == 'i' && (c[3] | 32) == 'n' && (c[4] | 32) == 's' && (c[5] | 32) == 't') ||
+                                              ((c[0] | 32) == 'p' && (c[1] | 32) == 'a' && (c[2] | 32) == 't' && (c[3] | 32) == 'c' && (c[4] | 32) == 'h' && c[5] == L'='));
+    if (!hit || !WideCharToMultiByte(CP_ACP, 0, prod, -1, p, sizeof(p), NULL, NULL)) return;
+    if (!gpi) gpi = (T_GPI)(void *)kex_sysproc("MSI.DLL", "MsiGetProductInfoA");
+    if (!gpi || gpi(p, "LocalPackage", f, &n) || !f[0] || (at = GetFileAttributesA(f)) == INVALID_FILE_ATTRIBUTES) return;
+    if (at & FILE_ATTRIBUTE_READONLY) SetFileAttributesA(f, at & ~FILE_ATTRIBUTE_READONLY);
+    if (ink_conditions(f)) msilog("ink components added to the installed product's package", f, 0);
+    if (at & FILE_ATTRIBUTE_READONLY) SetFileAttributesA(f, at);
+}
+
 /* ---- "system32" folders of downlevel merge modules (build 126) ----
  * Measured (Visual C++ 2008 SP1 redistributable, MSI log + MSIQ.EXE): its merge modules carry "nosxs" components
  * for systems without side-by-side assemblies, condition "(VersionNT < 501) or Version9X", installed to a folder
@@ -584,7 +658,7 @@ static BOOL convert(const char *src, char *tmp_out, int exact)
                   (DWORD)why, c.ss, (DWORD)g_fixed, 0);
     cfb_close(&c);
     if (!ok) { DeleteFileA(tmp_out); return FALSE; }
-    if (!exact && is_db == 1) { xp_launch_conditions(tmp_out); nt_component_conditions(tmp_out); drop_service_config(tmp_out); sys32_rows(tmp_out, 1); }
+    if (!exact && is_db == 1) { xp_launch_conditions(tmp_out); nt_component_conditions(tmp_out); ink_conditions(tmp_out); drop_service_config(tmp_out); sys32_rows(tmp_out, 1); }
     kex_spin_acquire(&g_lock);
     if (g_nconv < 64) { lstrcpynA(g_conv[g_nconv].src, src, MAX_PATH); g_conv[g_nconv].wt = wt; g_conv[g_nconv].size = size;
                         lstrcpynA(g_conv[g_nconv].tmp, tmp_out, MAX_PATH); g_conv[g_nconv].in_temp = in_temp; g_conv[g_nconv].exact = exact; g_nconv++; }
@@ -826,6 +900,7 @@ UINT KEXAPI kex_MsiConfigureProductExW(LPCWSTR prod, int level, int state, LPCWS
 {
     WCHAR *nc; UINT r; MSIFN(MsiConfigureProductExW);
     log_props("MsiConfigureProductEx properties:", cmd, (DWORD)state);
+    ink_cached(prod, cmd);
     if (patch_each_w((T_CPXW)p_MsiConfigureProductExW, prod, level, state, cmd, &r)) return r;
     nc = cmd_patch_w(cmd); r = ((T_CPXW)p_MsiConfigureProductExW)(prod, level, state, nc ? nc : cmd); xfree(nc); return r;
 }
