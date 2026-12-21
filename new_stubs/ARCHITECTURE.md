@@ -622,7 +622,8 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
 - OneNote 2010 (open): its server test omits VER_PRODUCT_TYPE, so it asks on every Windows for CLSID InkDisp
   {937C1A34-...} (or WMI's Win32_ServerFeature "Desktop Experience"). ProPlusWW.msi installs INKOBJ.DLL only with "VersionNT<600
   AND VersionNT>=500 AND IsTabletPC=0", and Windows Installer 2.0 on 98 leaves VersionNT empty. INKOBJ.DLL also needs ATL,
-  MSVCP60 and CoEnable/DisableCallCancellation, CoGetCancelObject.
+  MSVCP60 and CoEnable/DisableCallCancellation, CoGetCancelObject. InfoPath 2010 SP2 (open, not diagnosed): the process runs,
+  no window appears.
 
 ## Build 212 - LockServiceDatabase (an Office 2007 disc's AutoHotkey launcher)
 

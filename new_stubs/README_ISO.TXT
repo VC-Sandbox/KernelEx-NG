@@ -44,7 +44,7 @@ Microsoft Office 2010 (in progress)
   becomes GROOVE~N.DLL and Groove no longer starts).
   Setup itself asks for MSXML 6 (msxml6.msi from Microsoft; KernelEx-NG's .msi helper installs it) and Outlook needs
   Internet Explorer 6 SP1. OneNote 2010 does not start yet ("the Desktop Experience feature is not installed"): it needs
-  Windows XP's ink component, which Office's setup installs on Windows 2000/XP only.
+  Windows XP's ink component, which Office's setup installs on Windows 2000/XP only. InfoPath 2010 shows no window yet.
   Builds 210-213 could not verify the trial license of a fresh installation (see "Build NEXT" below).
   A volume-license (KMS) copy shows the Activation Wizard, as on Windows XP without a KMS server. The first Office
   start after a restart no longer says "cannot verify the license": Office's licensing service loads its license store
