@@ -206,6 +206,11 @@ BOOL KEXAPI kex_ConvertSecurityDescriptorToStringSecurityDescriptorW(PSECURITY_D
     return TRUE;
 }
 
+void kex_aes_prov(ULONG_PTR h, int on);   /* build NEXT, aes_ext.c: AES keys on handles opened as PROV_RSA_AES */
+void kex_aes_prov_ref(ULONG_PTR h, int d);
+int kex_aes_genkey(ULONG_PTR prov, UINT alg, DWORD flags, ULONG_PTR *key);
+int kex_aes_import(ULONG_PTR prov, const BYTE *d, DWORD len, DWORD flags, ULONG_PTR *key);
+int kex_aes_key(ULONG_PTR h, const BYTE **key, DWORD *len);
 /* ---------------------------------------------------------------- CryptoAPI wide-string entry points */
 typedef BOOL (WINAPI *T_CACA)(ULONG_PTR *, LPCSTR, LPCSTR, DWORD, DWORD);
 BOOL KEXAPI kex_CryptAcquireContextA(ULONG_PTR *prov, LPCSTR container, LPCSTR provider, DWORD type, DWORD flags);
@@ -308,6 +313,7 @@ BOOL KEXAPI kex_CryptContextAddRef(ULONG_PTR prov, DWORD *res, DWORD flags)
     if (!f) f = (T)(void *)kex_sysproc("ADVAPI32.DLL", "CryptContextAddRef");
     if (!f) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
     r = f(prov, res, flags);
+    if (r) kex_aes_prov_ref(prov, 1);
     if (r && prov) { kex_spin_acquire(&g_ephlk); for (i = 0; i < EPH_N; i++) if (g_eph[i].prov == prov) { g_eph[i].refs++; break; } InterlockedExchange((LONG *)&g_ephlk, 0); }
     return r;
 }
@@ -319,6 +325,7 @@ BOOL KEXAPI kex_CryptReleaseContext(ULONG_PTR prov, DWORD flags)
     if (!a) a = (T_CACA)(void *)kex_sysproc("ADVAPI32.DLL", "CryptAcquireContextA");
     if (!f) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
     r = f(prov, flags);
+    if (r) kex_aes_prov_ref(prov, -1);
     if (r && prov) {
         kex_spin_acquire(&g_ephlk);
         for (i = 0; i < EPH_N; i++) if (g_eph[i].prov == prov) { if (--g_eph[i].refs <= 0) { e = g_eph[i]; g_eph[i].prov = 0; } break; }
@@ -344,11 +351,13 @@ BOOL KEXAPI kex_CryptAcquireContextA(ULONG_PTR *prov, LPCSTR container, LPCSTR p
     /* build 138: PROV_RSA_AES (24) is an XP SP3 provider type; Windows 98 defines types 1, 3 and 13 only (probe
      * cryptprov.c: 24 -> NTE_PROV_TYPE_NOT_DEF, the AES provider by name -> NTE_KEYSET_NOT_DEF). .NET 2.0 SP2 asks for it
      * on "XP or later" for its static handle (SHA1CryptoServiceProvider, RSA, Remoting identities), so all of those
-     * failed with 0x80090017. The Enhanced RSA provider (type 1) offers the same RSA/SHA-1/MD5/3DES; AES keys stay
-     * unavailable through CryptoAPI. */
+     * failed with 0x80090017. The Enhanced RSA provider (type 1) offers the same RSA/SHA-1/MD5/3DES; build
+     * NEXT: AES keys on such a handle are kexnt's own (aes_ext.c). */
+    if (r && prov) kex_aes_prov(*prov, 0);
     if (!r && type == 24 && (GetLastError() == 0x80090017UL || GetLastError() == 0x80090019UL)) {
         r = acq(f, prov, container, "Microsoft Enhanced Cryptographic Provider v1.0", 1, flags & ~0x40UL);
         if (!r) r = acq(f, prov, container, NULL, 1, flags & ~0x40UL);
+        if (r && prov) kex_aes_prov(*prov, 1);
     }
     /* build 190: "Microsoft Strong Cryptographic Provider" (Windows 2000+) is rsaenh.dll registered under a second name
      * - the same algorithms and key lengths as the Enhanced provider (only some default key lengths differ). Windows 98
@@ -379,6 +388,7 @@ BOOL KEXAPI kex_CryptGenKey(ULONG_PTR prov, UINT alg, DWORD flags, ULONG_PTR *ke
     r = f(prov, alg, flags, key);
     e = GetLastError();
     if (!r && e == 0x80090010UL /* NTE_PERM */) { ULONG_PTR x = eph_for(prov); if (x) { r = f(x, alg, flags, key); e = GetLastError(); } }   /* build 148 */
+    if (!r && e == 0x80090008UL /* NTE_BAD_ALGID */) { SetLastError(e); r = kex_aes_genkey(prov, alg, flags, key) > 0; e = GetLastError(); }
     kex_trace("crypt CryptGenKey alg/flags/ok/err", alg, flags, r, r ? 0 : e);
     {   void kex_ft_crypt(const char *, DWORD, DWORD, void *, int, DWORD, DWORD, DWORD, DWORD);
         kex_ft_crypt("CryptGenKey prov/alg/flags/key", r, r ? 0 : e, __builtin_return_address(0), 4, (DWORD)prov, alg, flags, r && key ? (DWORD)*key : 0); }
@@ -392,6 +402,8 @@ BOOL KEXAPI kex_CryptImportKey(ULONG_PTR prov, const BYTE *data, DWORD len, ULON
     static T_CIK f; BOOL r; DWORD e;
     if (!f) f = (T_CIK)(void *)kex_sysproc("ADVAPI32.DLL", "CryptImportKey");
     if (!f) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
+    if (kex_aes_key(pub, NULL, NULL)) { SetLastError(0x80090003UL /* NTE_BAD_KEY: a blob wrapped with an AES key */); return FALSE; }
+    {   int a = kex_aes_import(prov, data, len, flags, key); if (a) return a > 0; }
     r = f(prov, data, len, pub, flags, key); e = GetLastError();
     if (!r && e == 0x80090010UL /* NTE_PERM */) { ULONG_PTR x = eph_for(prov); if (x) { r = f(x, data, len, pub, flags, key); e = GetLastError(); } }
     {   void kex_ft_crypt(const char *, DWORD, DWORD, void *, int, DWORD, DWORD, DWORD, DWORD);
@@ -420,13 +432,13 @@ BOOL KEXAPI kex_CryptCreateHash(ULONG_PTR prov, UINT alg, ULONG_PTR key, DWORD f
     static T_CCH f; ULONG_PTR e = eph_have(prov);
     if (!f) f = (T_CCH)(void *)kex_sysproc("ADVAPI32.DLL", "CryptCreateHash");
     if (!f) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
-    if (f(e ? e : prov, alg, key, flags, hash)) {
+    if (!kex_aes_key(key, NULL, NULL) && f(e ? e : prov, alg, key, flags, hash)) {
         void kex_ft_crypt(const char *, DWORD, DWORD, void *, int, DWORD, DWORD, DWORD, DWORD);
         kex_ft_crypt("CryptCreateHash alg/key/hash", 1, 0, __builtin_return_address(0), 3, alg, (DWORD)key, hash ? (DWORD)*hash : 0, 0);
         return TRUE;
     }
     {   int kex_swhash_create(UINT alg, ULONG_PTR key, ULONG_PTR *out);   /* build 168: authsha2_ext.c, SHA-256 */
-        DWORD le = GetLastError();
+        DWORD le = kex_aes_key(key, NULL, NULL) ? 0x80090008UL : GetLastError();
         if (le == 0x80090008UL /* NTE_BAD_ALGID */ && kex_swhash_create(alg, key, hash)) return TRUE;
         SetLastError(le); }
     return FALSE;

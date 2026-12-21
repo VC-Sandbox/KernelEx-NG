@@ -2504,6 +2504,11 @@ CryptDuplicateHash ADVAPI32
 CryptSignHashA ADVAPI32
 CryptVerifySignatureA ADVAPI32
 CryptEncrypt ADVAPI32
+CryptDestroyKey ADVAPI32
+CryptDuplicateKey ADVAPI32
+CryptSetKeyParam ADVAPI32
+CryptGetKeyParam ADVAPI32
+CryptDeriveKey ADVAPI32
 CryptDecrypt ADVAPI32
 CryptExportKey ADVAPI32
 RegSetKeySecurity ADVAPI32
