@@ -574,6 +574,17 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
 - prof_ext.c: Gecko child processes ("-contentproc ... <type>") write KEXPROF_<exe>_<type>_<pid>.LOG; before, every
   Firefox/Mypal/Basilisk child overwrote KEXPROF_<exe>.LOG.
 
+## Build 212 - LockServiceDatabase (an Office 2007 disc's AutoHotkey launcher)
+
+- stubfix_ext.c: LockServiceDatabase, UnlockServiceDatabase, QueryServiceLockStatusA/W on KernelEx's placeholder service
+  manager (0xCAFE). Windows 98's are stubs (error 120). AutoHotkey 1.0's A_IsAdmin on NT = OpenSCManager(SC_MANAGER_LOCK) +
+  LockServiceDatabase, so a disc's Launcher.exe set to Windows XP said "You must be an Administrator to install Office
+  2007" (reproduced on b211). The lock is one system-wide named event: a second locker gets 1055
+  (ERROR_SERVICE_DATABASE_LOCKED); it ends with its process. Windows 98 programs keep Windows 98's stubs (gate).
+- probes/svclock.c (0 fails; error 120 on b211). Full Office 2007 Enterprise install (setup.exe set to Windows XP) on a
+  fresh Windows 98 SE + MSXML 3: completes, Word and Excel start. Without MSXML 3, setup ends at once
+  (CoCreateInstance 80040154 in its log).
+
 ## Build 211 - opt-in Direct3D 9 layer (D3D9Layer)
 
 - loader_ext.c layer_pick: the build-208 OpenGLLayer hook, generalised. HKLM\Software\KernelEx\KexNG "D3D9Layer" = the
