@@ -654,6 +654,50 @@ BOOL KEXAPI kex_CloseServiceHandle(ULONG_PTR h)
     SetLastError(ERROR_INVALID_HANDLE); return FALSE;
 }
 
+/* LockServiceDatabase / UnlockServiceDatabase / QueryServiceLockStatus (2026-12-20). Windows 98's are stubs
+ * (ERROR_CALL_NOT_IMPLEMENTED). AutoHotkey 1.0's A_IsAdmin opens the service manager and tries this lock - only an
+ * administrator may take it on NT - so an AutoHotkey launcher set to Windows XP (an Office 2007 disc's Launcher.exe)
+ * said "You must be an Administrator". Windows 98 has one user who may do everything (as CheckTokenMembership and
+ * IsUserAnAdmin say). The lock is a system-wide named event: a second locker gets ERROR_SERVICE_DATABASE_LOCKED, and
+ * it goes away with its process, as on NT. */
+#define SCLK_MAGIC 0x4B4C4353UL   /* "SCLK" */
+#define SCLK_NAME "KexNG_ServiceDatabaseLock"
+typedef struct { DWORD magic; HANDLE ev; } KSCLOCK;
+PVOID KEXAPI kex_LockServiceDatabase(ULONG_PTR scm)
+{
+    KSCLOCK *l; HANDLE ev;
+    if (scm != 0xCAFE) { SetLastError(ERROR_INVALID_HANDLE); return NULL; }
+    SetLastError(0);
+    ev = CreateEventA(NULL, TRUE, FALSE, SCLK_NAME);
+    if (!ev) return NULL;
+    if (GetLastError() == ERROR_ALREADY_EXISTS) { CloseHandle(ev); SetLastError(1055 /* ERROR_SERVICE_DATABASE_LOCKED */); return NULL; }
+    l = (KSCLOCK *)HeapAlloc(GetProcessHeap(), 0, sizeof(*l));
+    if (!l) { CloseHandle(ev); SetLastError(ERROR_NOT_ENOUGH_MEMORY); return NULL; }
+    l->magic = SCLK_MAGIC; l->ev = ev;
+    return l;
+}
+BOOL KEXAPI kex_UnlockServiceDatabase(PVOID lock)
+{
+    KSCLOCK *l = (KSCLOCK *)lock;
+    if (!l || IsBadWritePtr(l, sizeof(*l)) || l->magic != SCLK_MAGIC) { SetLastError(1071 /* ERROR_INVALID_SERVICE_LOCK */); return FALSE; }
+    l->magic = 0; CloseHandle(l->ev); HeapFree(GetProcessHeap(), 0, l);
+    return TRUE;
+}
+/* QUERY_SERVICE_LOCK_STATUS: fIsLocked, lpLockOwner, dwLockDuration; the owner's name is not known here (empty) */
+static BOOL sclk_status(ULONG_PTR scm, DWORD *st, DWORD cb, DWORD *need)
+{
+    HANDLE ev; DWORD n = 3 * sizeof(DWORD) + sizeof(WCHAR);
+    if (scm != 0xCAFE) { SetLastError(ERROR_INVALID_HANDLE); return FALSE; }
+    if (need) *need = n;
+    if (!st || cb < n) { SetLastError(ERROR_INSUFFICIENT_BUFFER); return FALSE; }
+    ev = OpenEventA(SYNCHRONIZE, FALSE, SCLK_NAME);
+    st[0] = ev != NULL; st[1] = (DWORD)(ULONG_PTR)(st + 3); st[2] = 0; *(WCHAR *)(st + 3) = 0;
+    if (ev) CloseHandle(ev);
+    return TRUE;
+}
+BOOL KEXAPI kex_QueryServiceLockStatusA(ULONG_PTR scm, DWORD *st, DWORD cb, DWORD *need) { return sclk_status(scm, st, cb, need); }
+BOOL KEXAPI kex_QueryServiceLockStatusW(ULONG_PTR scm, DWORD *st, DWORD cb, DWORD *need) { return sclk_status(scm, st, cb, need); }
+
 /* ---------------------------------------------------------------- event log (build 138)
  * Windows 98 has no event log; its ADVAPI32 RegisterEventSourceW/ReportEventW are stubs. NT programs write their
  * diagnostics there - the .NET runtime puts the message of Environment.FailFast (WPF's Invariant.Assert) into it, and

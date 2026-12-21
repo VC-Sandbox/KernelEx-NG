@@ -2277,6 +2277,10 @@ NtReplyPort NTDLL
 NtReplyWaitReceivePort NTDLL
 NtReplyWaitReceivePortEx NTDLL
 CloseServiceHandle ADVAPI32
+LockServiceDatabase ADVAPI32
+UnlockServiceDatabase ADVAPI32
+QueryServiceLockStatusA ADVAPI32
+QueryServiceLockStatusW ADVAPI32
 LsaLookupSids ADVAPI32
 LsaGetLogonSessionData SECUR32
 RegisterEventSourceW ADVAPI32
