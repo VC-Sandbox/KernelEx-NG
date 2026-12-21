@@ -638,7 +638,6 @@ BOOL KEXAPI kex_SHGetSpecialFolderPathA(HWND w, LPSTR path, int csidl, BOOL crea
 }
 
 HRESULT KEXAPI kex_SHCreateAssociationRegistration(REFIID riid, void **out) { if (out) *out = NULL; return HR_NOTIMPL; }
-HRESULT KEXAPI kex_SHGetPropertyStoreForWindow(HWND h, REFIID riid, void **out) { if (out) *out = NULL; return HR_NOTIMPL; }
 HRESULT KEXAPI kex_SHGetStockIconInfo(int id, UINT flags, void *info) { return HR_NOTIMPL; }
 HRESULT KEXAPI kex_SHOpenWithDialog(HWND h, const void *info) { return HR_NOTIMPL; }
 HRESULT KEXAPI kex_SHQueryUserNotificationState(int *state) { if (!state) return HR_INVALIDARG; *state = 5; /* QUNS_ACCEPTS_NOTIFICATIONS */ return S_OK; }

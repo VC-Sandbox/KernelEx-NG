@@ -449,6 +449,73 @@ void *__cdecl kex_c_NdrClientCall2(void *stub, void *fmt, void *args)
         return r; }
 }
 
+/* ---- type pickling (build NEXT): NdrMesTypeDecode2 / Encode2 / AlignSize2 / Free2 of NT 5. ----
+ * Outlook 2010's junk mail filter (OUTLFLTR.DLL) reads its data file with them and could not load. The first three are NT 4's
+ * functions with a translated stub description and type; MIDL_TYPE_PICKLING_INFO's flag 2 (HasNewCorrDesc) says which
+ * correlation form the types have. Free2 releases what a decoded object points to with the engine's own Ndr...Free. */
+static int mes_xlate(const DWORD *pick, const void *stub, const u8 *fmt, const void **ns, const u8 **nf)
+{
+    const NSTUB *s; unsigned at;
+    *ns = stub; *nf = fmt;
+    if (!stub || !fmt || *(DWORD *)((char *)stub + 0x28) <= NDR_OLD_VERSION) return 1;
+    kex_spin_acquire(&g_ndr_lock);
+    s = ndr_stub(stub, pick && (pick[1] & 2) ? 6 : 4);
+    InterlockedExchange(&g_ndr_lock, 0);
+    if (!s || fmt < s->otypes || (at = (unsigned)(fmt - s->otypes)) >= s->maplen || s->map[at] == 0xffff) { ndr_note("pickled type", stub); return 0; }
+    *ns = s->desc; *nf = s->types + s->map[at];
+    return 1;
+}
+#define MES_FAIL() do { ULONG_PTR a_ = 1829; RaiseException(1829 /* RPC_X_WRONG_STUB_VERSION */, EXCEPTION_NONCONTINUABLE, 1, &a_); } while (0)
+void KEXAPI kex_NdrMesTypeDecode2(void *h, const DWORD *pick, const void *stub, const u8 *fmt, void *obj)
+{
+    typedef void (WINAPI *T)(void *, const void *, const u8 *, void *); static T f; const void *ns; const u8 *nf;
+    if (!f) f = (T)(void *)kex_sysproc("RPCRT4.DLL", "NdrMesTypeDecode");
+    if (!f || !mes_xlate(pick, stub, fmt, &ns, &nf)) { MES_FAIL(); return; }
+    f(h, ns, nf, obj);
+}
+void KEXAPI kex_NdrMesTypeEncode2(void *h, const DWORD *pick, const void *stub, const u8 *fmt, const void *obj)
+{
+    typedef void (WINAPI *T)(void *, const void *, const u8 *, const void *); static T f; const void *ns; const u8 *nf;
+    if (!f) f = (T)(void *)kex_sysproc("RPCRT4.DLL", "NdrMesTypeEncode");
+    if (!f || !mes_xlate(pick, stub, fmt, &ns, &nf)) { MES_FAIL(); return; }
+    f(h, ns, nf, obj);
+}
+SIZE_T KEXAPI kex_NdrMesTypeAlignSize2(void *h, const DWORD *pick, const void *stub, const u8 *fmt, const void *obj)
+{
+    typedef SIZE_T (WINAPI *T)(void *, const void *, const u8 *, const void *); static T f; const void *ns; const u8 *nf;
+    if (!f) f = (T)(void *)kex_sysproc("RPCRT4.DLL", "NdrMesTypeAlignSize");
+    if (!f || !mes_xlate(pick, stub, fmt, &ns, &nf)) { MES_FAIL(); return 0; }
+    return f(h, ns, nf, obj);
+}
+void KEXAPI kex_NdrMesTypeFree2(void *h, const DWORD *pick, const void *stub, const u8 *fmt, void *obj)
+{
+    typedef void (WINAPI *T)(DWORD *, void *, const u8 *); T f; const void *ns; const u8 *nf; const char *n = NULL; DWORD msg[64]; int ind = 0;
+    if (!obj || !mes_xlate(pick, stub, fmt, &ns, &nf)) return;
+    switch (nf[0]) {
+        case 0x11: case 0x12: case 0x13: case 0x14: n = "NdrPointerFree"; ind = 1; break;
+        case 0x15: case 0x16: n = "NdrSimpleStructFree"; break;
+        case 0x17: case 0x18: n = "NdrConformantStructFree"; break;
+        case 0x19: n = "NdrConformantVaryingStructFree"; break;
+        case 0x1a: n = "NdrComplexStructFree"; break;
+        case 0x1b: n = "NdrConformantArrayFree"; break;
+        case 0x1c: n = "NdrConformantVaryingArrayFree"; break;
+        case 0x1d: case 0x1e: n = "NdrFixedArrayFree"; break;
+        case 0x1f: case 0x20: n = "NdrVaryingArrayFree"; break;
+        case 0x21: n = "NdrComplexArrayFree"; break;
+        case 0x2a: n = "NdrEncapsulatedUnionFree"; break;
+        case 0x2b: n = "NdrNonEncapsulatedUnionFree"; break;
+        case 0x2f: n = "NdrInterfacePointerFree"; ind = 1; break;
+        case 0xb4: n = "NdrUserMarshalFree"; break;
+        default: return;                                   /* base types and strings held in place: nothing to free */
+    }
+    if (ind) { obj = *(void **)obj; if (!obj) return; }
+    if (!(f = (T)(void *)kex_sysproc("RPCRT4.DLL", n))) return;
+    memset(msg, 0, sizeof(msg));                           /* MIDL_STUB_MESSAGE, x86 */
+    msg[0x48 / 4] = *(DWORD *)((char *)ns + 4); msg[0x4C / 4] = *(DWORD *)((char *)ns + 8);   /* pfnAllocate, pfnFree */
+    msg[0x60 / 4] = (DWORD)(ULONG_PTR)ns;                  /* StubDesc */
+    f(msg, obj, nf);
+}
+
 /* ---- server: NdrServerCall2(PRPC_MESSAGE). The interface's MIDL_SERVER_INFO is reached through
  *      RPC_MESSAGE.RpcInterfaceInformation (+0x18); the system engine gets a translated interface copy:
  *      RPC_SERVER_INTERFACE | MIDL_SERVER_INFO | count | new offsets | refused flags | procedures ---- */

@@ -345,3 +345,7 @@ winscard.dll SCardListCardsW hr:8010001D
 winscard.dll SCardGetStatusChangeW hr:8010001D
 winscard.dll SCardGetCardTypeProviderNameW hr:8010001D
 winscard.dll SCardFreeMemory val:0
+# Office 2010's ink analysis (IACOM2.DLL, OneNote) links ReportFault: "no report made" (build NEXT)
+faultrep.dll ReportFault val:4
+faultrep.dll AddERExcludedApplicationA bool:120
+faultrep.dll AddERExcludedApplicationW bool:120

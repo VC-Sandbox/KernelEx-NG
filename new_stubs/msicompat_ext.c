@@ -518,6 +518,52 @@ static int ink_conditions(const char *path)
     MsiCloseHandle(db);
     return done;
 }
+/* ---- Office 2010's own GDI+ and the Segoe UI fonts (build NEXT) ----
+ * ProPlusWW.msi installs OGL.DLL (GDI+ 1.1, which MSO.DLL prefers) and Segoe UI with the condition "VersionNT < 600", which an empty
+ * VersionNT fails. Without OGL.DLL, Office uses the system's gdiplus.dll - KernelEx-NG's, which cannot save pictures or read GIF and
+ * TIFF without Microsoft's imaging component. Only these two component names with exactly this text; a third component with the same
+ * text (Access_DdeIfexecBeforeXp) stays off. They become transitive (attribute 64), so a repair of an installed Office adds them. */
+static int office14_components(const char *path)
+{
+#define MP(t, n) t n = (t)(void *)kex_sysproc("MSI.DLL", #n)
+    MP(T_MODA, MsiOpenDatabaseA); MP(T_MOVA, MsiDatabaseOpenViewA); MP(T_MVE, MsiViewExecute); MP(T_MVF, MsiViewFetch);
+    MP(T_MRGS, MsiRecordGetStringA); MP(T_MCR, MsiCreateRecord); MP(T_MRSS, MsiRecordSetStringA); MP(T_MCH, MsiCloseHandle);
+    MP(T_MDC, MsiDatabaseCommit);
+#undef MP
+    static const char *const name[2] = { "OGL_Dll", "Fonts_SegoeUI" };
+    DWORD db = 0, v = 0, rec = 0, r; int i, pass, done = 0, want[2] = { 0, 0 }; char attr[2][16];
+    if (!MsiOpenDatabaseA || !MsiDatabaseOpenViewA || !MsiViewExecute || !MsiViewFetch || !MsiRecordGetStringA || !MsiCreateRecord ||
+        !MsiRecordSetStringA || !MsiCloseHandle || !MsiDatabaseCommit) return 0;
+    for (pass = 0; pass < 2; pass++) {
+        if (MsiOpenDatabaseA(path, (LPCSTR)(ULONG_PTR)pass, &db)) return 0;
+        for (i = 0; i < 2; i++) {
+            char q[200], c[64], a[16]; DWORD nc = sizeof(c), na = sizeof(a); int at; char *p;
+            if (pass && !want[i]) continue;
+            v = 0;
+            if (!pass) {
+                lstrcpyA(q, "SELECT `Condition`, `Attributes` FROM `Component` WHERE `Component` = '"); lstrcatA(q, name[i]); lstrcatA(q, "'");
+                if (!MsiDatabaseOpenViewA(db, q, &v) && !MsiViewExecute(v, 0) && !MsiViewFetch(v, &rec)) {
+                    if (!MsiRecordGetStringA(rec, 1, c, &nc) && !MsiRecordGetStringA(rec, 2, a, &na) && !lstrcmpA(c, "VersionNT < 600")) {
+                        for (at = 0, p = a; *p >= '0' && *p <= '9'; p++) at = at * 10 + *p - '0';
+                        at |= 64; p = attr[i] + 15; *p = 0; do *--p = (char)('0' + at % 10); while (at /= 10);
+                        memmove(attr[i], p, lstrlenA(p) + 1); want[i] = 1;
+                    }
+                    MsiCloseHandle(rec);
+                }
+                if (v) MsiCloseHandle(v);
+                continue;
+            }
+            lstrcpyA(q, "UPDATE `Component` SET `Condition` = '501 < 600', `Attributes` = "); lstrcatA(q, attr[i]); lstrcatA(q, " WHERE `Component` = '"); lstrcatA(q, name[i]); lstrcatA(q, "'");
+            if (!(r = MsiDatabaseOpenViewA(db, q, &v)) && !(r = MsiViewExecute(v, 0))) { done++; msilog("  Office component, as on Windows XP:", name[i], 0); }
+            else msilog("  Office component not changed (error):", name[i], r);
+            if (v) MsiCloseHandle(v);
+        }
+        if (pass && done) MsiDatabaseCommit(db);
+        MsiCloseHandle(db); db = 0;
+        if (!want[0] && !want[1]) return 0;
+    }
+    return done;
+}
 /* Office is already installed: its conditions are in the package Windows Installer keeps (LocalPackage). Repair and service
  * packs come through MsiConfigureProductEx with REINSTALL= or PATCH=; then the kept package gets the same change first. */
 static void ink_cached(LPCWSTR prod, LPCWSTR cmd)
@@ -532,6 +578,7 @@ static void ink_cached(LPCWSTR prod, LPCWSTR cmd)
     if (!gpi || gpi(p, "LocalPackage", f, &n) || !f[0] || (at = GetFileAttributesA(f)) == INVALID_FILE_ATTRIBUTES) return;
     if (at & FILE_ATTRIBUTE_READONLY) SetFileAttributesA(f, at & ~FILE_ATTRIBUTE_READONLY);
     if (ink_conditions(f)) msilog("ink components added to the installed product's package", f, 0);
+    if (office14_components(f)) msilog("OGL.DLL / Segoe UI added to the installed product's package", f, 0);
     if (at & FILE_ATTRIBUTE_READONLY) SetFileAttributesA(f, at);
 }
 
@@ -658,7 +705,7 @@ static BOOL convert(const char *src, char *tmp_out, int exact)
                   (DWORD)why, c.ss, (DWORD)g_fixed, 0);
     cfb_close(&c);
     if (!ok) { DeleteFileA(tmp_out); return FALSE; }
-    if (!exact && is_db == 1) { xp_launch_conditions(tmp_out); nt_component_conditions(tmp_out); ink_conditions(tmp_out); drop_service_config(tmp_out); sys32_rows(tmp_out, 1); }
+    if (!exact && is_db == 1) { xp_launch_conditions(tmp_out); nt_component_conditions(tmp_out); ink_conditions(tmp_out); office14_components(tmp_out); drop_service_config(tmp_out); sys32_rows(tmp_out, 1); }
     kex_spin_acquire(&g_lock);
     if (g_nconv < 64) { lstrcpynA(g_conv[g_nconv].src, src, MAX_PATH); g_conv[g_nconv].wt = wt; g_conv[g_nconv].size = size;
                         lstrcpynA(g_conv[g_nconv].tmp, tmp_out, MAX_PATH); g_conv[g_nconv].in_temp = in_temp; g_conv[g_nconv].exact = exact; g_nconv++; }

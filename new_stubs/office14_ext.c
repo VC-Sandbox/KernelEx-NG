@@ -1,0 +1,253 @@
+/*
+ * office14_ext.c - KernelEx-NG: functions of Windows XP (and one of Windows 7) that parts of Office 2010 need and Windows 98 SE lacks.
+ * Found by comparing the imports of all 372 Office 2010 SP2 modules with what Windows 98, KernelEx and kexnt provide, and in the
+ * debugger. Written from the public documentation; for modern programs only (kexnt).
+ *
+ *   SHGetPropertyStoreForWindow     InfoPath 2010 (its window never appeared)
+ *   SHGetFolderPathAndSubDirA/W     contextual spelling (MSCSS7EN.DLL) in OneNote, Word, Outlook, PowerPoint; OneNoteSyncPC.DLL
+ *   SHPathPrepareForWriteA/W        Office Picture Manager (OISAPP.DLL)
+ *   SetSecurityDescriptorControl    SharePoint Workspace 2010 (GROOVE.EXE)
+ *   SHGetIconOverlayIndexA/W        its Outlook and Explorer add-in (GROOVEEX.DLL)
+ *   CredDeleteW, CoInternetSetFeatureEnabled   Outlook Social Connector
+ *   RpcError*, RpcCancelThreadEx    Exchange accounts (EMSMDB32.DLL)
+ *   DsGetDcNameA/W                  MSO.DLL (loaded on demand): there is no domain
+ */
+#include "kexnt_common.h"
+
+#define HR32(e) ((HRESULT)(0x80070000UL | (DWORD)(e)))
+#define HR_OK 0
+#define HR_ARG ((HRESULT)0x80070057L)
+#define HR_NOIF ((HRESULT)0x80004002L)
+#define HR_MEM ((HRESULT)0x8007000EL)
+
+/* ---- SHGetPropertyStoreForWindow (build NEXT) ----
+ * The per-window property store of Windows 7 (taskbar identity: AppUserModel.ID and relatives). Until now it answered
+ * E_NOTIMPL. InfoPath 2010 asks for the function on every Windows (its version test takes the wrong branch below Windows 7;
+ * on XP the export is missing and the step is skipped), and a failing call ended its start-up without a message: the window was
+ * made and never shown (InfoPath.exe 3004ff03 -> 80004001, measured). Now a real store: values live as long as the window, in
+ * this process; Windows 98 has no taskbar that would read them. */
+typedef struct { GUID fmtid; DWORD pid; } KPKEY;
+typedef struct { WORD vt, r1, r2, r3; DWORD v[2]; } KPV;                     /* PROPVARIANT on x86 */
+typedef struct { HWND w; KPKEY k; KPV v; } WPVAL;
+typedef struct { void **vt; LONG ref; HWND w; } WPS;
+#define NWPV 256
+static WPVAL g_wpv[NWPV]; static volatile LONG g_wpv_lock;
+static const GUID IID_IUnknown_o = {0x00000000,0,0,{0xC0,0,0,0,0,0,0,0x46}};
+static const GUID IID_IPropertyStore_o = {0x886D8EEB,0x8CF2,0x4446,{0x8D,0x02,0xCD,0xBA,0x1D,0xBD,0xCF,0x99}};
+typedef HRESULT (WINAPI *T_PVC)(KPV *, const KPV *); typedef HRESULT (WINAPI *T_PVCL)(KPV *);
+static T_PVC pv_copy(void) { static T_PVC f; if (!f) f = (T_PVC)(void *)kex_sysproc("OLE32.DLL", "PropVariantCopy"); return f; }
+static T_PVCL pv_clear(void) { static T_PVCL f; if (!f) f = (T_PVCL)(void *)kex_sysproc("OLE32.DLL", "PropVariantClear"); return f; }
+static BOOL is_window(HWND w) { typedef BOOL (WINAPI *T)(HWND); static T f; if (!f) f = (T)(void *)kex_sysproc("USER32.DLL", "IsWindow"); return f && f(w); }
+static HRESULT WINAPI wps_qi(WPS *t, const GUID *iid, void **out)
+{
+    if (!out) return HR_ARG;
+    *out = NULL;
+    if (!iid || (memcmp(iid, &IID_IUnknown_o, 16) && memcmp(iid, &IID_IPropertyStore_o, 16))) return HR_NOIF;
+    InterlockedIncrement(&t->ref); *out = t; return HR_OK;
+}
+static ULONG WINAPI wps_addref(WPS *t) { return (ULONG)InterlockedIncrement(&t->ref); }
+static ULONG WINAPI wps_release(WPS *t) { LONG r = InterlockedDecrement(&t->ref); if (!r) HeapFree(GetProcessHeap(), 0, t); return (ULONG)r; }
+static HRESULT WINAPI wps_getcount(WPS *t, DWORD *n)
+{
+    int i; DWORD c = 0;
+    if (!n) return HR_ARG;
+    kex_spin_acquire(&g_wpv_lock);
+    for (i = 0; i < NWPV; i++) if (g_wpv[i].w == t->w) c++;
+    InterlockedExchange((LONG *)&g_wpv_lock, 0);
+    *n = c; return HR_OK;
+}
+static HRESULT WINAPI wps_getat(WPS *t, DWORD at, KPKEY *k)
+{
+    int i; HRESULT hr = HR_ARG;
+    if (!k) return HR_ARG;
+    kex_spin_acquire(&g_wpv_lock);
+    for (i = 0; i < NWPV; i++) if (g_wpv[i].w == t->w && !at--) { *k = g_wpv[i].k; hr = HR_OK; break; }
+    InterlockedExchange((LONG *)&g_wpv_lock, 0);
+    return hr;
+}
+static HRESULT WINAPI wps_getvalue(WPS *t, const KPKEY *k, KPV *v)
+{
+    int i; HRESULT hr = HR_OK;
+    if (!k || !v) return HR_ARG;
+    memset(v, 0, sizeof(*v));                                                /* not set: VT_EMPTY, success */
+    if (!pv_copy()) return HR_OK;
+    kex_spin_acquire(&g_wpv_lock);
+    for (i = 0; i < NWPV; i++) if (g_wpv[i].w == t->w && !memcmp(&g_wpv[i].k, k, sizeof(*k))) { hr = pv_copy()(v, &g_wpv[i].v); break; }
+    InterlockedExchange((LONG *)&g_wpv_lock, 0);
+    return hr;
+}
+static HRESULT WINAPI wps_setvalue(WPS *t, const KPKEY *k, const KPV *v)
+{
+    KPV nv, old; HRESULT hr; int i, at = -1, fr = -1;
+    if (!k || !v) return HR_ARG;
+    if (!is_window(t->w)) return HR32(ERROR_INVALID_WINDOW_HANDLE);
+    memset(&nv, 0, sizeof(nv)); memset(&old, 0, sizeof(old));
+    if (!pv_copy() || !pv_clear()) return HR32(ERROR_PROC_NOT_FOUND);
+    if (FAILED(hr = pv_copy()(&nv, v))) return hr;
+    kex_spin_acquire(&g_wpv_lock);
+    for (i = 0; i < NWPV && at < 0; i++) {
+        if (g_wpv[i].w == t->w && !memcmp(&g_wpv[i].k, k, sizeof(*k))) at = i;
+        else if (!g_wpv[i].w && fr < 0) fr = i;
+    }
+    if (at >= 0) { old = g_wpv[at].v; if (nv.vt) g_wpv[at].v = nv; else memset(&g_wpv[at], 0, sizeof(WPVAL)); }   /* VT_EMPTY removes it */
+    else if (nv.vt && fr >= 0) { g_wpv[fr].w = t->w; g_wpv[fr].k = *k; g_wpv[fr].v = nv; }
+    else if (nv.vt) hr = HR_MEM;
+    InterlockedExchange((LONG *)&g_wpv_lock, 0);
+    if (hr == HR_MEM) pv_clear()(&nv);
+    if (old.vt) pv_clear()(&old);
+    return hr;
+}
+static HRESULT WINAPI wps_commit(WPS *t) { return HR_OK; }
+static void *const g_wps_vt[8] = { (void *)wps_qi, (void *)wps_addref, (void *)wps_release, (void *)wps_getcount,
+                                   (void *)wps_getat, (void *)wps_getvalue, (void *)wps_setvalue, (void *)wps_commit };
+HRESULT KEXAPI kex_SHGetPropertyStoreForWindow(HWND w, const GUID *riid, void **out)
+{
+    WPS *t; HRESULT hr; int i;
+    if (!out) return HR_ARG;
+    *out = NULL;
+    if (!is_window(w)) return HR32(ERROR_INVALID_WINDOW_HANDLE);
+    for (i = 0; i < NWPV; i++) {                                              /* values of windows that are gone */
+        HWND g = g_wpv[i].w; KPV v;
+        if (!g || is_window(g)) continue;
+        memset(&v, 0, sizeof(v));
+        kex_spin_acquire(&g_wpv_lock);
+        if (g_wpv[i].w == g) { v = g_wpv[i].v; memset(&g_wpv[i], 0, sizeof(WPVAL)); }
+        InterlockedExchange((LONG *)&g_wpv_lock, 0);
+        if (v.vt && pv_clear()) pv_clear()(&v);
+    }
+    if (!(t = (WPS *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(WPS)))) return HR_MEM;
+    t->vt = (void **)g_wps_vt; t->ref = 1; t->w = w;
+    hr = wps_qi(t, riid, out);
+    wps_release(t);
+    return hr;
+}
+
+/* ---- folders ---- */
+/* make every missing level of a full path ("C:\a\b", "\\server\share\a"); 0 or a Windows error */
+static DWORD make_path(const char *path)
+{
+    char p[MAX_PATH]; int i, n = lstrlenA(path), s = 0; DWORD a;
+    if (n < 3 || n >= MAX_PATH) return n >= MAX_PATH ? ERROR_FILENAME_EXCED_RANGE : ERROR_PATH_NOT_FOUND;
+    lstrcpyA(p, path);
+    while (n > 3 && p[n - 1] == '\\') p[--n] = 0;
+    if (p[0] == '\\' && p[1] == '\\') { for (i = 2, a = 0; p[i] && a < 2; i++) if (p[i] == '\\') a++; s = i; }
+    else if (p[1] == ':' && p[2] == '\\') s = 3;
+    else return ERROR_BAD_PATHNAME;
+    for (i = s; i <= n; i++) {
+        char c = p[i];
+        if (c && IsDBCSLeadByte((BYTE)c)) { i++; continue; }
+        if (c && c != '\\') continue;
+        p[i] = 0; a = GetFileAttributesA(p);
+        if (a == INVALID_FILE_ATTRIBUTES) { if (!CreateDirectoryA(p, NULL) && GetLastError() != ERROR_ALREADY_EXISTS) { a = GetLastError(); return a ? a : ERROR_PATH_NOT_FOUND; } }
+        else if (!(a & FILE_ATTRIBUTE_DIRECTORY)) return ERROR_DIRECTORY;
+        p[i] = c;
+        if (!c) break;
+    }
+    return 0;
+}
+HRESULT KEXAPI kex_SHGetFolderPathA(HWND w, int csidl, HANDLE tok, DWORD flags, LPSTR path);   /* sysdll_ext.c */
+HRESULT KEXAPI kex_SHGetFolderPathAndSubDirA(HWND w, int csidl, HANDLE tok, DWORD flags, LPCSTR sub, LPSTR out)
+{
+    char p[MAX_PATH]; HRESULT hr; int n; DWORD a, e;
+    if (!out) return HR_ARG;
+    out[0] = 0; p[0] = 0;
+    hr = kex_SHGetFolderPathA(w, csidl, tok, flags, p);
+    if (hr != HR_OK) return hr;
+    if (sub && *sub) {
+        while (*sub == '\\') sub++;
+        n = lstrlenA(p); if (n && p[n - 1] == '\\') p[--n] = 0;
+        if (n + 1 + lstrlenA(sub) >= MAX_PATH) return HR32(ERROR_FILENAME_EXCED_RANGE);
+        p[n] = '\\'; lstrcpyA(p + n + 1, sub);
+        n = lstrlenA(p); while (n > 3 && p[n - 1] == '\\') p[--n] = 0;
+    }
+    a = GetFileAttributesA(p);
+    if (a == INVALID_FILE_ATTRIBUTES || !(a & FILE_ATTRIBUTE_DIRECTORY)) {
+        if (!(csidl & 0x4000 /* CSIDL_FLAG_DONT_VERIFY */)) {
+            if (!(csidl & 0x8000 /* CSIDL_FLAG_CREATE */)) return HR32(ERROR_PATH_NOT_FOUND);
+            if ((e = make_path(p)) != 0) return HR32(e);
+        }
+    }
+    lstrcpyA(out, p);
+    return HR_OK;
+}
+HRESULT KEXAPI kex_SHGetFolderPathAndSubDirW(HWND w, int csidl, HANDLE tok, DWORD flags, LPCWSTR sub, LPWSTR out)
+{
+    char s[MAX_PATH] = "", p[MAX_PATH]; HRESULT hr;
+    if (!out) return HR_ARG;
+    out[0] = 0;
+    if (sub && !WideCharToMultiByte(CP_ACP, 0, sub, -1, s, MAX_PATH, NULL, NULL)) return HR_ARG;
+    hr = kex_SHGetFolderPathAndSubDirA(w, csidl, tok, flags, s, p);
+    if (hr == HR_OK && !MultiByteToWideChar(CP_ACP, 0, p, -1, out, MAX_PATH)) hr = HR_ARG;
+    return hr;
+}
+/* flags: 1 create the folder, 2 create it after asking, 4 the last part of the path is a file name, 8 no write check, 10h media only */
+HRESULT KEXAPI kex_SHPathPrepareForWriteA(HWND w, void *site, LPCSTR path, DWORD flags)
+{
+    char p[MAX_PATH], root[4]; DWORD a, e; int i, cut = 0;
+    if (!path || !*path) return HR_ARG;
+    if (lstrlenA(path) >= MAX_PATH) return HR32(ERROR_FILENAME_EXCED_RANGE);
+    lstrcpyA(p, path);
+    if (flags & 4) {
+        for (i = 0; p[i]; i++) { if (IsDBCSLeadByte((BYTE)p[i]) && p[i + 1]) { i++; continue; } if (p[i] == '\\') cut = i; }
+        if (cut) p[(p[1] == ':' && cut == 2) ? 3 : cut] = 0;
+    }
+    if (p[1] == ':') {                                                         /* the drive must be there */
+        root[0] = p[0]; root[1] = ':'; root[2] = '\\'; root[3] = 0;
+        if (GetFileAttributesA(root) == INVALID_FILE_ATTRIBUTES) { e = GetLastError(); return HR32(e ? e : ERROR_PATH_NOT_FOUND); }
+    }
+    if (flags & 0x10) return HR_OK;
+    a = GetFileAttributesA(p);
+    if (a != INVALID_FILE_ATTRIBUTES) return a & FILE_ATTRIBUTE_DIRECTORY ? HR_OK : HR32(ERROR_DIRECTORY);
+    if (!(flags & 3)) return HR32(ERROR_PATH_NOT_FOUND);
+    if ((flags & 2) && w) {
+        typedef int (WINAPI *T_MB)(HWND, LPCSTR, LPCSTR, UINT); T_MB mb = (T_MB)(void *)kex_sysproc("USER32.DLL", "MessageBoxA");
+        char m[MAX_PATH + 80]; lstrcpyA(m, "The folder '"); lstrcatA(m, p); lstrcatA(m, "' does not exist.\n\nDo you want to create it?");
+        if (mb && mb(w, m, "Create Folder", MB_YESNO | MB_ICONQUESTION) != IDYES) return HR32(ERROR_CANCELLED);
+    }
+    e = make_path(p);
+    return e ? HR32(e) : HR_OK;
+}
+HRESULT KEXAPI kex_SHPathPrepareForWriteW(HWND w, void *site, LPCWSTR path, DWORD flags)
+{
+    char p[MAX_PATH];
+    if (!path || !*path) return HR_ARG;
+    if (!WideCharToMultiByte(CP_ACP, 0, path, -1, p, MAX_PATH, NULL, NULL)) return HR32(ERROR_FILENAME_EXCED_RANGE);
+    return kex_SHPathPrepareForWriteA(w, site, p, flags);
+}
+/* no icon overlay handlers on Windows 98 */
+int KEXAPI kex_SHGetIconOverlayIndexA(LPCSTR path, int icon) { return -1; }
+int KEXAPI kex_SHGetIconOverlayIndexW(LPCWSTR path, int icon) { return -1; }
+
+/* ---- security, credentials, Internet features ---- */
+BOOL KEXAPI kex_SetSecurityDescriptorControl(void *sd, DWORD mask, DWORD bits)   /* both are WORDs, 4 bytes each on the stack */
+{
+    struct { BYTE rev, sbz; WORD control; } *s = sd; WORD m = (WORD)mask, b = (WORD)bits;
+    if (!s || (m & ~0x3F00) || (b & ~m)) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }   /* inheritance and "protected" bits only */
+    if (s->rev != 1) { SetLastError(ERROR_UNKNOWN_REVISION); return FALSE; }
+    s->control = (WORD)((s->control & ~m) | b);
+    return TRUE;
+}
+BOOL KEXAPI kex_CredDeleteW(LPCWSTR target, DWORD type, DWORD flags) { SetLastError(1168 /* ERROR_NOT_FOUND */); return FALSE; }   /* as CredDeleteA */
+HRESULT KEXAPI kex_CoInternetSetFeatureEnabled(int feature, DWORD flags, BOOL on) { return feature >= 0 && feature < 28 ? HR_OK : (HRESULT)0x80004005L; }
+
+/* ---- RPC extended error information: there never is any ---- */
+#define RPC_NONE 1761L                                                            /* RPC_S_ENTRY_NOT_FOUND */
+LONG KEXAPI kex_RpcErrorStartEnumeration(void *h) { if (h) memset(h, 0, 12); return RPC_NONE; }
+LONG KEXAPI kex_RpcErrorGetNextRecord(void *h, BOOL copy, void *rec) { return RPC_NONE; }
+LONG KEXAPI kex_RpcErrorEndEnumeration(void *h) { return 0; }
+LONG KEXAPI kex_RpcErrorResetEnumeration(void *h) { return 0; }
+LONG KEXAPI kex_RpcErrorGetNumberOfRecords(void *h, int *n) { if (n) *n = 0; return 0; }
+LONG KEXAPI kex_RpcErrorSaveErrorInfo(void *h, void **blob, SIZE_T *size) { if (blob) *blob = NULL; if (size) *size = 0; return RPC_NONE; }
+LONG KEXAPI kex_RpcErrorLoadErrorInfo(void *blob, SIZE_T size, void *h) { return ERROR_INVALID_PARAMETER; }
+LONG KEXAPI kex_RpcErrorAddRecord(void *rec) { return 0; }
+void KEXAPI kex_RpcErrorClearInformation(void) { }
+LONG KEXAPI kex_RpcCancelThreadEx(HANDLE th, LONG timeout)                       /* Windows 98 has the form without a time limit */
+{
+    typedef LONG (WINAPI *T)(HANDLE); static T f;
+    if (!f) f = (T)(void *)kex_sysproc("RPCRT4.DLL", "RpcCancelThread");
+    return f ? f(th) : 1764L /* RPC_S_CANNOT_SUPPORT */;
+}
+
+/* ---- no Active Directory domain ---- */
+DWORD KEXAPI kex_DsGetDcNameA(LPCSTR pc, LPCSTR domain, const GUID *g, LPCSTR site, ULONG flags, void **info) { if (!info) return ERROR_INVALID_PARAMETER; *info = NULL; return 1355; /* ERROR_NO_SUCH_DOMAIN */ }
+DWORD KEXAPI kex_DsGetDcNameW(LPCWSTR pc, LPCWSTR domain, const GUID *g, LPCWSTR site, ULONG flags, void **info) { if (!info) return ERROR_INVALID_PARAMETER; *info = NULL; return 1355; }

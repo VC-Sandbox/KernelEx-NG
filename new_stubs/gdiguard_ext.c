@@ -1382,10 +1382,65 @@ LRESULT KEXAPI kex_SendMessageW(HWND w, UINT m, WPARAM wp, LPARAM lp)
 /* M5 S5b: a window of a process outside the caller's job (JOB_OBJECT_UILIMIT_HANDLES) is not usable, as on NT */
 #define UI_HWND_OR(w, fail) do { if (kex_job_ui() && !kex_ui_hwnd_ok(w)) { SetLastError(ERROR_INVALID_WINDOW_HANDLE); return fail; } } while (0)
 static FARPROC c_DefWindowProcW, c_DefWindowProcA, c_SetWindowTextW, c_GetWindowTextW;
+/* build NEXT: WM_NCACTIVATE with lParam -1 = "take over the new state, do not repaint" (documented; NT's DefWindowProc). Windows 98
+ * does not look at lParam and paints its caption. Office 2010 draws its own title bar in a child window over that place and
+ * answers WM_NCACTIVATE with DefWindowProc(..., -1): the Windows 98 caption stayed over it whenever the state had not really
+ * changed (OneNote after opening the ribbon, Outlook after its first start). While the window counts as hidden, Windows 98
+ * records the state and does not paint; the visible bit goes right back. Only a program that passes -1 comes here. */
+static LRESULT nc_quiet(const char *name, FARPROC *cache, DWORD *a)
+{
+    typedef LONG (WINAPI *T_G)(HWND, int); typedef LONG (WINAPI *T_S)(HWND, int, LONG); static T_G g; static T_S s; LRESULT r; LONG st; DWORD le;
+    HWND w = (HWND)(ULONG_PTR)a[0];
+    if (!g) g = (T_G)(void *)kex_sysproc("USER32.DLL", "GetWindowLongA");
+    if (!s) s = (T_S)(void *)kex_sysproc("USER32.DLL", "SetWindowLongA");
+    if (!g || !s || !((st = g(w, GWL_STYLE)) & WS_VISIBLE)) return (LRESULT)guarded_in("USER32.DLL", name, cache, 4, a);
+    le = GetLastError();
+    s(w, GWL_STYLE, st & ~WS_VISIBLE);
+    r = (LRESULT)guarded_in("USER32.DLL", name, cache, 4, a);
+    st = g(w, GWL_STYLE); if (st) s(w, GWL_STYLE, st | WS_VISIBLE);
+    SetLastError(le);
+    return r;
+}
+/* a top-level window with a caption style whose client area reaches up into the caption row: the program draws the bar */
+static int owns_caption(HWND w)
+{
+    typedef LONG (WINAPI *T_G)(HWND, int); typedef BOOL (WINAPI *T_WR)(HWND, RECT *); typedef BOOL (WINAPI *T_CS)(HWND, POINT *); typedef int (WINAPI *T_M)(int);
+    static T_G g; static T_WR wr; static T_CS cs; static T_M sm; LONG st; RECT r; POINT p = { 0, 0 };
+    if (!g) g = (T_G)(void *)kex_sysproc("USER32.DLL", "GetWindowLongA");
+    if (!wr) wr = (T_WR)(void *)kex_sysproc("USER32.DLL", "GetWindowRect");
+    if (!cs) cs = (T_CS)(void *)kex_sysproc("USER32.DLL", "ClientToScreen");
+    if (!sm) sm = (T_M)(void *)kex_sysproc("USER32.DLL", "GetSystemMetrics");
+    if (!g || !wr || !cs || !sm) return 0;
+    st = g(w, GWL_STYLE);
+    if ((st & WS_CAPTION) != WS_CAPTION || !(st & WS_VISIBLE) || (st & (WS_CHILD | WS_MINIMIZE)) || !wr(w, &r) || !cs(w, &p)) return 0;
+    return p.y - r.top < sm(g(w, GWL_EXSTYLE) & WS_EX_TOOLWINDOW ? SM_CYSMCAPTION : SM_CYCAPTION);
+}
+/* build NEXT: WM_SETCURSOR over the sizing border of such a window. Windows 98's DefWindowProc brings the system menu up to date first
+ * (16-bit USER 3:3da2 -> 7:af18: EnableMenuItem for five commands) and each call repaints the minimize / maximize / close
+ * buttons: they appeared in Office's own title bar whenever the mouse crossed the border (measured in OneNote 2010). NT does not
+ * paint there. The cursor is chosen here instead. 0 = not such a case */
+static int size_cursor(HWND w, WPARAM wp, LPARAM lp)
+{
+    typedef HCURSOR (WINAPI *T_LC)(HINSTANCE, LPCSTR); typedef HCURSOR (WINAPI *T_SC)(HCURSOR); typedef LONG (WINAPI *T_G)(HWND, int);
+    static const WORD id[8] = { 32644, 32644, 32645, 32642, 32643, 32645, 32643, 32642 };   /* HTLEFT .. HTBOTTOMRIGHT */
+    static T_LC lc; static T_SC sc; static T_G g; int ht = (short)LOWORD(lp); LONG st; HCURSOR c;
+    if (ht < HTLEFT || ht > HTBOTTOMRIGHT || (HWND)wp != w || !owns_caption(w)) return 0;
+    if (!lc) lc = (T_LC)(void *)kex_sysproc("USER32.DLL", "LoadCursorA");
+    if (!sc) sc = (T_SC)(void *)kex_sysproc("USER32.DLL", "SetCursor");
+    if (!g) g = (T_G)(void *)kex_sysproc("USER32.DLL", "GetWindowLongA");
+    if (!lc || !sc || !g) return 0;
+    st = g(w, GWL_STYLE);
+    c = lc(NULL, (LPCSTR)(ULONG_PTR)((st & WS_THICKFRAME) && !(st & WS_MAXIMIZE) ? id[ht - HTLEFT] : 32512 /* IDC_ARROW */));
+    if (!c) return 0;
+    sc(c);
+    return 1;
+}
 LRESULT KEXAPI kex_DefWindowProcW(HWND w, UINT m, WPARAM wp, LPARAM lp)
 {
     DWORD a[5] = { D(w), m, wp, lp };
     UI_HWND_OR(w, 0);
+    if (m == WM_NCACTIVATE && lp == -1) return nc_quiet("DefWindowProcW", &c_DefWindowProcW, a);
+    if (m == WM_SETCURSOR && size_cursor(w, wp, lp)) return TRUE;
     LRESULT r = (LRESULT)guarded_in("USER32.DLL", "DefWindowProcW", &c_DefWindowProcW, 4, a);
     return m == WM_SETTEXT ? TRUE : r;
 }
@@ -1393,6 +1448,8 @@ LRESULT KEXAPI kex_DefWindowProcA(HWND w, UINT m, WPARAM wp, LPARAM lp)
 {
     DWORD a[5] = { D(w), m, wp, lp };
     UI_HWND_OR(w, 0);
+    if (m == WM_NCACTIVATE && lp == -1) return nc_quiet("DefWindowProcA", &c_DefWindowProcA, a);
+    if (m == WM_SETCURSOR && size_cursor(w, wp, lp)) return TRUE;
     LRESULT r = (LRESULT)guarded_in("USER32.DLL", "DefWindowProcA", &c_DefWindowProcA, 4, a);
     return m == WM_SETTEXT ? TRUE : r;
 }

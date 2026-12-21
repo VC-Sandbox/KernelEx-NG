@@ -640,6 +640,45 @@ static void wpf_software(BOOL add)
     RegCloseKey(k); RegCloseKey(ng);
 }
 
+/* build NEXT: rules earlier builds added without recording them. Up to build 213 ExeRules held 2 KB; once full, a further rule was
+ * set but not recorded, so an uninstall left it. The names lost that way always come in the same blocks, each with one value.
+ * A block is taken over (recorded) only when every name of it is there with exactly our value and none is recorded; the names in
+ * the second list go with their block. KernelEx's own rules (OFFICE12\\MSO.DLL, WORDCONV.EXE = NT2K) are not among them. */
+static const char *const g_lost[3][11] = {
+    { "*\\OFFICE12\\GROOVE.EXE", "*\\OFFICE12\\INFOPATH.EXE", "*\\OFFICE12\\ONENOTE.EXE", "*\\OFFICE12\\OUTLOOK.EXE", "*\\OFFICE12\\USP10.DLL", NULL },
+    { "*\\OFFICE14\\WINWORD.EXE", "*\\OFFICE14\\EXCEL.EXE", "*\\OFFICE14\\POWERPNT.EXE", "*\\OFFICE14\\MSACCESS.EXE", "*\\OFFICE14\\MSPUB.EXE",
+      "*\\OFFICE14\\ONENOTE.EXE", "*\\OFFICE14\\OUTLOOK.EXE", "*\\OFFICE14\\INFOPATH.EXE", "*\\OFFICE14\\GROOVE.EXE", "*\\OFFICE14\\USP10.DLL", NULL },
+    { "*\\GOOGLE\\CHROME\\APPLICATION\\CHROME_PROXY.EXE", "*\\GOOGLE\\CHROME\\APPLICATION\\*\\INSTALLER\\SETUP.EXE",
+      "*\\GOOGLE\\GOOGLEUPDATER\\*\\UPDATER.EXE", NULL } };
+static const char *const g_lost_with[3][3] = { { "*\\OFFICE12\\MSPUB.EXE", "*\\OFFICE12\\MSACCESS.EXE", NULL }, { "*\\OFFICE14\\MSO.DLL", NULL }, { NULL } };
+static BOOL rec_has(const char *rec, const char *name)          /* whole ';'-separated entries: names contain each other */
+{
+    int n = lstrlenA(name);
+    while (*rec) { const char *e = strchr(rec, ';'); int l = e ? (int)(e - rec) : lstrlenA(rec); if (l == n && !strncmp(rec, name, n)) return TRUE; if (!e) break; rec = e + 1; }
+    return FALSE;
+}
+static BOOL rule_is_ours(HKEY k, const char *name)
+{
+    char cur[64] = ""; DWORD t, n = sizeof(cur);
+    return RegQueryValueExA(k, name, NULL, &t, (BYTE *)cur, &n) == ERROR_SUCCESS && !strcmp(cur, default_profile(name));
+}
+static void adopt_rules(HKEY k, char *rec, int cap)
+{
+    int b, i, ok;
+    for (b = 0; b < 3; b++) {
+        for (i = 0, ok = 1; g_lost[b][i] && ok; i++) ok = rule_is_ours(k, g_lost[b][i]) && !rec_has(rec, g_lost[b][i]);
+        if (!ok) continue;
+        for (i = 0; i < 14; i++) {
+            const char *n = i < 11 ? g_lost[b][i] : g_lost_with[b][i - 11];
+            if (!n) { if (i < 11) { i = 10; continue; } break; }
+            if (i >= 11 && (!rule_is_ours(k, n) || rec_has(rec, n))) continue;
+            if (lstrlenA(rec) + lstrlenA(n) + 2 >= cap) return;
+            lstrcatA(rec, n); lstrcatA(rec, ";");
+            LOG("  default rule %s: written by an earlier build, recorded now\n", n);
+        }
+    }
+}
+
 static void xul_rule(BOOL add)
 {
     HKEY k, ng; char v[64] = "", old[64] = "", added[8192] = ""; DWORD t, n = sizeof(v), no = sizeof(old), na = sizeof(added);
@@ -654,7 +693,8 @@ static void xul_rule(BOOL add)
             RegSetValueExA(ng, "XulRule", 0, REG_SZ, (BYTE *)(v[0] ? v : "-"), lstrlenA(v[0] ? v : "-") + 1);
         if (v[0]) { RegDeleteValueA(k, name); LOG("  app rule %s (%s) removed: xul.dll now follows its program's KernelEx setting\n", name, v); }
         else LOG("  app rule %s: none (xul.dll follows its program's KernelEx setting)\n", name);
-        RegQueryValueExA(ng, "ExeRules", NULL, &t, (BYTE *)added, &na);
+        if (RegQueryValueExA(ng, "ExeRules", NULL, &t, (BYTE *)added, &na) != ERROR_SUCCESS) added[0] = 0;
+        adopt_rules(k, added, sizeof(added));
         for (i = 0; i < (int)(sizeof(g_gecko_exes) / sizeof(g_gecko_exes[0])); i++) {
             char cur[64] = ""; DWORD nc = sizeof(cur);
             const char *want = default_profile(g_gecko_exes[i]);
@@ -722,7 +762,9 @@ static void xul_rule(BOOL add)
             RegDeleteValueA(ng, "XulRule");
             LOG("  app rule %s restored to %s\n", name, old);
         }
-        if (RegQueryValueExA(ng, "ExeRules", NULL, &t, (BYTE *)added, &na) == ERROR_SUCCESS) {
+        if (RegQueryValueExA(ng, "ExeRules", NULL, &t, (BYTE *)added, &na) != ERROR_SUCCESS) added[0] = 0;
+        adopt_rules(k, added, sizeof(added));
+        if (added[0]) {
             char *p = added, *e;
             while (*p && (e = strchr(p, ';'))) { *e = 0; RegDeleteValueA(k, p); LOG("  default rule %s removed\n", p); p = e + 1; }
             RegDeleteValueA(ng, "ExeRules");
