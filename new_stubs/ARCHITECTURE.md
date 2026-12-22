@@ -574,6 +574,35 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
 - prof_ext.c: Gecko child processes ("-contentproc ... <type>") write KEXPROF_<exe>_<type>_<pid>.LOG; before, every
   Firefox/Mypal/Basilisk child overwrote KEXPROF_<exe>.LOG.
 
+## Build NEXT - Office 2010 with .NET 3.5, InfoPath, title bars, table limits
+
+- Setup errors 1304 / 2350 / 1334 (reported by a user with .NET 3.5 and 4.0; reproduced with 3.5 alone). Windows Installer opens every
+  .NET assembly of a package through IAssemblyCacheItem and commits them all at the end; fusion maps each file as SEC_IMAGE once
+  its stream is committed, two views each. imgsec_ext.c held 64 mappings / 128 views; the 65th got Windows 98's flat view, fusion
+  refused it and MSI reported "Error writing to file" for whichever assembly came 65th. Found with KexNG\FileTrace (a gdb breakpoint in
+  that thread killed it). Lists now. Audit of the other tables: climg, dirhandle, sharedel, authsha2, aes, WinTrust states, ndr5, tpwork,
+  IFileOperation had the same fault. kextest imgmany, manyobj; probe gacwrite.c.
+- After setup, Excel / PowerPoint / OneNote / Publisher stopped: loader_ext.c gdiplus_pick gave MSO.DLL the GDI+ 1.0 of the .NET 2.0
+  folder. MSO delay-loads GDI+ 1.1 names; such a module keeps KernelEx-NG's gdiplus.dll (wants_gdiplus11).
+- stubs msctf.dll: Office 2010 registers text services (CTF\TIP), so WPF calls TF_CreateThreadMgr; the missing DLL was an unhandled
+  exception, an error result is not.
+- msicompat_ext.c source_back(): a product installed through a converted copy is registered under <name>_kx98.msi; when its folder was
+  refreshed, the copy is made again before a configure / repair / patch call.
+- InfoPath 2010: SHGetPropertyStoreForWindow returned E_NOTIMPL, a fatal start-up error there (InfoPath.exe 3004ff03; on XP the export is
+  missing and the step is skipped). office14_ext.c has a real per-window store. The other functions of that file came from comparing the
+  imports of all 372 Office 2010 modules with what is provided.
+- SHCreateFileExtractIconW is a real object: without the icon OneNote left a recording at the page's corner.
+- Title bars drawn by the program (gdiguard_ext.c, owns_caption: the client area reaches into the caption row). Windows 98 paints its
+  own caption there (a) for DefWindowProc(WM_NCACTIVATE, -1), (b) whenever it brings the system menu up to date (USER 7:af18:
+  EnableMenuItem repaints the buttons): resize cursor (WM_SETCURSOR), button down on the border (WM_NCLBUTTONDOWN), GetSystemMenu,
+  EnableMenuItem; also through DefFrameProc (PowerPoint is an MDI program). Found with a breakpoint on the 16-bit caption painter
+  (USER 6:3998).
+- Scaled text: KernelEx's SetWorldTransform keeps whole and 1/n scales only (0.64 became 1). The exact matrix is remembered per DC
+  and SaveDC level, and ExtTextOutW is drawn in device space. Probe wxscale.c.
+- Not done on purpose: Office's own OGL.DLL (component condition "VersionNT < 600") - with it OneNote's page is not cleared.
+- Open: PowerPoint's leftover frame edges. It rasterises frames itself; the invalidated region ends one column before the drawn right
+  edge ([41,287) against x = 287). PathToRegion equals NT's (probe pathrgn.c).
+
 ## Build 214 - RpcImpersonateClient with SandboxEnforce=1 (Office 2007 setup 0x800703F0)
 
 - rpc_ext.c: with KexNG\SandboxEnforce=1 OpenThreadToken answers from token_ext.c's thread tokens, which the build-187 mark

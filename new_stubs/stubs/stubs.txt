@@ -349,3 +349,12 @@ winscard.dll SCardFreeMemory val:0
 faultrep.dll ReportFault val:4
 faultrep.dll AddERExcludedApplicationA bool:120
 faultrep.dll AddERExcludedApplicationW bool:120
+# Text Services Framework of Windows XP: "not available". WPF asks for it when a program (Office 2010) has registered text services, and
+# crashed without the file (DllNotFoundException in TextServicesLoader.Load); it copes with an error result (build NEXT)
+msctf.dll TF_CreateThreadMgr hr:80004005:1
+msctf.dll TF_GetThreadMgr hr:80004005:1
+msctf.dll TF_CreateInputProcessorProfiles hr:80004005:1
+msctf.dll TF_CreateCategoryMgr hr:80004005:1
+msctf.dll TF_CreateLangBarMgr hr:80004005:1
+msctf.dll TF_CreateLangBarItemMgr hr:80004005:1
+msctf.dll TF_CreateDisplayAttributeMgr hr:80004005:1
