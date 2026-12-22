@@ -588,6 +588,29 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
   the recording falls back to 4 kbps voice. OneNote's own arithmetic, not Windows 98's. The options page then shows "Windows Media
   Audio 9 Voice" again although 4 kbps stays in use; pressing OK there once stores the shown codec (tried once).
 
+## Build NEXT - servers that do not answer (SharePoint Workspace 2010 closes slowly)
+
+- Symptom: GROOVE.EXE "is not responding" for up to 45 s when Windows is shut down. Its window thread waits for a critical section whose
+  owner, a worker, is inside WININET: in gethostbyname (no DNS server answers) or in a blocking connect (the server's address does not
+  answer). Proven with probe wintime.c (WM_NULL with a time limit, kexnt thread dump, owner of the critical section). The program does not cancel
+  the call (closesocket / InternetCloseHandle from another thread would end it at once: conntime.c cases 4 and 5), so it lasts as long as Windows
+  tries. Closing in the middle of one still takes up to 17-22 s (lookup) or 21 s (connect).
+- sock_ext.c kex_connect / kex_WSAConnect: a blocking connect without an answer ends after 21 s instead of Windows 98's 45 s. 21 s is what
+  Windows XP is documented to need (3 SYNs, TcpMaxConnectRetransmissions 2); not measured on XP. The call stays Windows' own blocking connect; a
+  thread of kexnt, there only while connects run, removes the unanswered attempt (state SYN_SENT) from Windows' TCP table with SetTcpEntry
+  (DELETE_TCB). connect returns WSAETIMEDOUT and the socket can be connected again, as after Windows' own time-out (probe tcbdel.c). Entries of
+  sockets that kexnt sees closed are dropped before the number can be given out again. Not affected: non-blocking connects, 127.x.x.x, more than
+  64 connects at a time (the rest keep 45 s), PCs where MSTCP\MaxConnectRetries is set.
+  Do not do this with a non-blocking connect + select on the program's socket: the attempt goes on inside Windows (next connect: WSAEINVAL),
+  and switching back to blocking can hit another socket that got the number after a closesocket in another thread. Both were seen.
+- WS2_32 connect is routed now; WSOCK32 and WININET get it through GetProcAddress, so WININET's synchronous requests (which ignore
+  INTERNET_OPTION_CONNECT_TIMEOUT) are covered.
+- ws_ext.c: a name without any answer costs 17 s in Windows 98 (1.5 + 2.5 + 4.5 + 8.5) plus 4-5 s for kexnt's own lookup, and did so again at every
+  lookup. Now it is remembered as failed for 30 s, per name and process (XP: NetFailureCacheTime, documented, not measured). Only when Windows took
+  10 s or more AND kexnt's own query was sent and nothing at all came back; a "no such name" or "server failure" is a reply and is not remembered,
+  and a name only kexnt's query finds is still found. Limit: the name keeps failing for up to 30 s after the network is back.
+- Probes conntime.c, dnstime.c (4.0 build = Windows 98's own times), tcbdel.c, connlim.c, wintime.c; kextest blkconnect.
+
 ## Build 215 - Office 2010 with .NET 3.5, InfoPath, title bars, table limits
 
 - Setup errors 1304 / 2350 / 1334 (reported by a user with .NET 3.5 and 4.0; reproduced with 3.5 alone). Windows Installer opens every

@@ -24,6 +24,7 @@
 #include "kexnt_common.h"
 #include <winsock2.h>
 #include <mswsock.h>
+#include <iphlpapi.h>
 #include <string.h>
 
 void kex_crashnote(const char *what, DWORD a, DWORD b, DWORD c, DWORD d);
@@ -306,6 +307,7 @@ BOOL kex_sock_axresult(LPWSAOVERLAPPED ov, LPDWORD n, BOOL *ok)
 
 static void evs_nb(SOCKET real, LONG nb);   /* select() after WSAEventSelect, below */
 static void evs_forget(SOCKET real);
+static void cw_closed(SOCKET real);                 /* time limit of a blocking connect, below */
 /* ---------------------------------------------------------------- the socket calls .NET makes */
 #define FWD(name, T) static T f; if (!f) f = (T)wsf(name); if (!f) { wsset(WSANOTINITIALISED); return SOCKET_ERROR; }
 typedef SOCKET (WSAAPI *T_ACC2)(SOCKET, struct sockaddr *, int *);
@@ -320,6 +322,7 @@ int KEXAPI kex_closesocket(SOCKET s)
     FWD("closesocket", T_CLS)
     {   SOCKET real = map_take(s); int r;
         evs_forget(s); if (real) evs_forget(real);
+        cw_closed(real ? real : s);
         if (clr()) kex_iocp_close((HANDLE)s);
         if (!real) return f(s);
         r = f(real); f(s);                               /* the accepted connection, then the program's placeholder */
@@ -358,8 +361,10 @@ typedef int (WSAAPI *T_ST)(SOCKET, const char *, int, int, const struct sockaddr
 int KEXAPI kex_sendto(SOCKET s, const char *b, int n, int fl, const struct sockaddr *a, int l) { FWD("sendto", T_ST) return f(kex_sock_real(s), b, n, fl, a, l); }
 typedef int (WSAAPI *T_SHUT)(SOCKET, int);
 int KEXAPI kex_shutdown(SOCKET s, int h) { FWD("shutdown", T_SHUT) return f(kex_sock_real(s), h); }
+static int cw_begin(SOCKET real, const struct sockaddr *a, int l);
+static int cw_end(int slot, int r);
 typedef int (WSAAPI *T_WCON)(SOCKET, const struct sockaddr *, int, LPWSABUF, LPWSABUF, LPQOS, LPQOS);
-int KEXAPI kex_WSAConnect(SOCKET s, const struct sockaddr *a, int l, LPWSABUF ci, LPWSABUF co, LPQOS q, LPQOS gq) { FWD("WSAConnect", T_WCON) return f(kex_sock_real(s), a, l, ci, co, q, gq); }
+int KEXAPI kex_WSAConnect(SOCKET s, const struct sockaddr *a, int l, LPWSABUF ci, LPWSABUF co, LPQOS q, LPQOS gq) { FWD("WSAConnect", T_WCON) { SOCKET real = kex_sock_real(s); int k = cw_begin(real, a, l); return cw_end(k, f(real, a, l, ci, co, q, gq)); } }
 typedef int (WSAAPI *T_DUPA)(SOCKET, DWORD, LPWSAPROTOCOL_INFOA);
 int KEXAPI kex_WSADuplicateSocketA(SOCKET s, DWORD pid, LPWSAPROTOCOL_INFOA pi) { FWD("WSADuplicateSocketA", T_DUPA) return f(kex_sock_real(s), pid, pi); }
 typedef int (WSAAPI *T_DUPW)(SOCKET, DWORD, LPWSAPROTOCOL_INFOW);
@@ -534,4 +539,133 @@ int KEXAPI kex_select(int nfds, fd_set *rd, fd_set *wr, fd_set *ex, const struct
     if (r >= 0) { if (rd) fs_out(rd, &r2); if (wr) fs_out(wr, &w2); if (ex) fs_out(ex, &e2); }
     (void)nfds;
     return r;
+}
+
+/* ---------------------------------------------------------------- how long a blocking connect() tries (build NEXT)
+ * To an address that does not answer, Windows 98 sends four SYNs (0, 3, 9, 21 s) and gives up after 45 s (probe
+ * conntime.c). Windows XP is documented to send three (TcpMaxConnectRetransmissions 2), which makes 21 s; that was not
+ * measured. WININET's synchronous requests connect with a blocking socket and no limit of their own
+ * (INTERNET_OPTION_CONNECT_TIMEOUT of 5 s: still 45 s), and SharePoint Workspace 2010 makes them with a lock held that
+ * its window needs when it closes. WSOCK32 and WININET take connect from WS2_32 with GetProcAddress, so they arrive here.
+ * The call itself stays Windows' own, on the program's socket as it is. A thread of ours (only there while connects run)
+ * looks after 21 s whether it still waits, and then removes that one connection attempt from Windows' TCP table
+ * (SetTcpEntry, MIB_TCP_STATE_DELETE_TCB). connect() returns at once (WSAECONNABORTED, given to the program as the
+ * WSAETIMEDOUT it would have got) and the socket can be connected again, as after Windows' own time-out: probe tcbdel.c.
+ * (Waiting with select() on a socket switched to non-blocking, the first try, did neither: the attempt went on inside
+ * Windows, so the next connect gave WSAEINVAL, and the switch back could hit another socket that had got the number.)
+ * A non-blocking connect returns at once and is not affected. Without IPHLPAPI, or with more than NCW connects at a time,
+ * Windows' 45 s stay. MaxConnectRetries in the registry (Windows 98's own setting) is the user's choice and switches this off. */
+#define CONNECT_MS 21000
+#define NCW 64
+static struct { int used, cut, done; SOCKET s; ULONG ip; USHORT port; DWORD t0; } g_cw[NCW];
+static volatile LONG g_cwlk, g_ncw;
+static int g_cwth;                                       /* the thread runs (under g_cwlk) */
+static int own_retries(void)
+{
+    static LONG v = -1; HKEY k;
+    if (v < 0) {
+        LONG x = 0;
+        if (!RegOpenKeyExA(HKEY_LOCAL_MACHINE, "System\\CurrentControlSet\\Services\\VxD\\MSTCP", 0, KEY_READ, &k)) {
+            x = RegQueryValueExA(k, "MaxConnectRetries", NULL, NULL, NULL, NULL) == ERROR_SUCCESS;
+            RegCloseKey(k);
+        }
+        v = x;
+    }
+    return v;
+}
+typedef DWORD (WINAPI *T_GTT)(PMIB_TCPTABLE, PDWORD, BOOL);
+typedef DWORD (WINAPI *T_STE)(PMIB_TCPROW);
+/* under g_cwlk, so that the socket cannot be closed (and its number given to another) meanwhile: kex_closesocket waits */
+static void cw_cut(int i, T_GTT gtt, T_STE ste)
+{
+    typedef int (WSAAPI *T_GSN)(SOCKET, struct sockaddr *, int *);
+    static T_GSN gsn; struct sockaddr_in me; int l = sizeof(me); DWORD n = 0, k; PMIB_TCPTABLE t;
+    g_cw[i].done = 1;
+    if (!gsn) gsn = (T_GSN)wsf("getsockname");
+    memset(&me, 0, sizeof(me));
+    if (!gsn || gsn(g_cw[i].s, (struct sockaddr *)&me, &l) || !me.sin_port) return;
+    gtt(NULL, &n, FALSE); n += 16 * sizeof(MIB_TCPROW);
+    if (!(t = (PMIB_TCPTABLE)HeapAlloc(GetProcessHeap(), 0, n))) return;
+    if (gtt(t, &n, FALSE) == NO_ERROR)
+        for (k = 0; k < t->dwNumEntries; k++) {
+            MIB_TCPROW w = t->table[k];
+            if (w.dwState != MIB_TCP_STATE_SYN_SENT || w.dwRemoteAddr != g_cw[i].ip || (USHORT)w.dwRemotePort != g_cw[i].port
+                || (USHORT)w.dwLocalPort != me.sin_port || (me.sin_addr.s_addr && me.sin_addr.s_addr != w.dwLocalAddr)) continue;
+            w.dwState = MIB_TCP_STATE_DELETE_TCB;
+            g_cw[i].cut = 1;                             /* before: connect() returns inside SetTcpEntry */
+            if (ste(&w) != NO_ERROR) g_cw[i].cut = 0;
+            break;
+        }
+    HeapFree(GetProcessHeap(), 0, t);
+}
+static DWORD WINAPI cw_thread(LPVOID arg)
+{
+    T_GTT gtt = NULL; T_STE ste = NULL; int loaded = 0;
+    (void)arg;
+    for (;;) {
+        DWORD left = CONNECT_MS, now; int i, any = 0, load = 0;
+        kex_spin_acquire(&g_cwlk);
+        now = GetTickCount();
+        for (i = 0; i < NCW; i++) {
+            DWORD el = now - g_cw[i].t0;
+            if (!g_cw[i].used || g_cw[i].done) continue;
+            if (el < CONNECT_MS) { any = 1; if (CONNECT_MS - el < left) left = CONNECT_MS - el; }
+            else if (!loaded) any = load = 1;            /* IPHLPAPI only when needed, and not under the lock */
+            else if (gtt && ste) cw_cut(i, gtt, ste);
+            else g_cw[i].done = 1;
+        }
+        if (!any) g_cwth = 0;
+        InterlockedExchange((LONG *)&g_cwlk, 0);
+        if (!any) return 0;
+        if (load) { gtt = (T_GTT)kex_sysproc("IPHLPAPI.DLL", "GetTcpTable"); ste = (T_STE)kex_sysproc("IPHLPAPI.DLL", "SetTcpEntry"); loaded = 1; }
+        else Sleep(left);
+    }
+}
+/* The threads of the program take the lock with a limit: the owner can be a thread that ExitProcess ended */
+static int cw_begin(SOCKET real, const struct sockaddr *a, int l)      /* -1 = no limit for this one */
+{
+    const struct sockaddr_in *in = (const struct sockaddr_in *)a; int i, start; HANDLE th; DWORD id;
+    if (!a || l < (int)sizeof(*in) || IsBadReadPtr(a, sizeof(*in)) || in->sin_family != AF_INET || *(const BYTE *)&in->sin_addr == 127 || own_retries()) return -1;
+    if (!kex_spin_try(&g_cwlk, 2000)) return -1;
+    for (i = 0; i < NCW && g_cw[i].used; i++) ;
+    start = i < NCW && !g_cwth;
+    if (i < NCW) {
+        g_cw[i].used = 1; g_cw[i].cut = g_cw[i].done = 0; g_cw[i].s = real; g_cw[i].ip = in->sin_addr.s_addr; g_cw[i].port = in->sin_port;
+        g_cw[i].t0 = GetTickCount(); g_cwth = 1; InterlockedIncrement((LONG *)&g_ncw);
+    }
+    InterlockedExchange((LONG *)&g_cwlk, 0);
+    if (i == NCW) return -1;
+    if (start) {
+        if ((th = CreateThread(NULL, 0, cw_thread, NULL, 0, &id))) CloseHandle(th);
+        else if (kex_spin_try(&g_cwlk, 2000)) { g_cwth = 0; InterlockedExchange((LONG *)&g_cwlk, 0); }   /* the next connect tries again */
+    }
+    return i;
+}
+static int cw_end(int i, int r)
+{
+    int e, cut;
+    if (i < 0) return r;
+    e = r ? wserr() : 0;
+    if (!kex_spin_try(&g_cwlk, 2000)) { if (r) wsset(e); return r; }
+    cut = g_cw[i].cut; g_cw[i].used = 0; InterlockedDecrement((LONG *)&g_ncw);
+    InterlockedExchange((LONG *)&g_cwlk, 0);
+    if (r && cut && e != WSAENOTSOCK && e != WSAEINTR) {
+        kex_trace("sock blocking connect: no answer for 21 s (error Windows gave)", (DWORD)e, 0, 0, 0);
+        e = WSAETIMEDOUT;
+    }
+    if (r) wsset(e);
+    return r;
+}
+static void cw_closed(SOCKET real)                       /* its number may belong to another socket from now on */
+{
+    int i;
+    if (!g_ncw || !kex_spin_try(&g_cwlk, 2000)) return;
+    for (i = 0; i < NCW; i++) if (g_cw[i].used && g_cw[i].s == real) g_cw[i].done = 1;
+    InterlockedExchange((LONG *)&g_cwlk, 0);
+}
+typedef int (WSAAPI *T_CON)(SOCKET, const struct sockaddr *, int);
+int KEXAPI kex_connect(SOCKET s, const struct sockaddr *a, int l)
+{
+    FWD("connect", T_CON)
+    {   SOCKET real = kex_sock_real(s); int k = cw_begin(real, a, l); return cw_end(k, f(real, a, l)); }
 }
