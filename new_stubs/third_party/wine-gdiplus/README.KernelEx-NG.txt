@@ -36,7 +36,8 @@ KernelEx-NG changes and additions
                         from the published formats, used when Windows has no WIC. Without them PowerPoint 2010 saved
                         slides as JPEG or TIFF with 0 bytes. Not written: GIF, several pictures in one file, other
                         encoder parameters (compression, colour depth, rotation)
-  src/image.c           encode_image_wic: without WIC, kx_encode_fallback. GdipLoadImageFromStream: when Wine's WIC decoder fails, kx_decode_fallback (two marked lines)
+  src/image.c           encode_image_wic: without WIC, kx_encode_fallback; with an old WIC, PNG no longer fails for an unknown
+                        option, and the JPEG quality is passed on. GdipLoadImageFromStream: when Wine's WIC decoder fails, kx_decode_fallback (two marked lines)
   src/graphics.c        Pens in bitmaps and display DCs follow the rule measured on Microsoft's GDI+, with and without
                         PixelOffsetModeHalf / HighQuality (probes/gdipline.c, probes/gdippen.c):
                         - wider than a pixel: draw_wide_path widens the path at the scale of the target (a pen may be

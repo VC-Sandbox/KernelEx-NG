@@ -285,11 +285,23 @@ done:
     if (j) HeapFree(GetProcessHeap(), 0, j);
 }
 
+/* the quality a program asked for (0 to 100), or "none" */
+int kx_jpeg_quality(const EncoderParameters *params, int none)
+{
+    static const GUID quality_param = { 0x1D5BE4B5, 0xFA4A, 0x452D, { 0x9C, 0xDD, 0x5D, 0xB3, 0x51, 0x05, 0xE7, 0xEB } };
+    UINT i;
+    if (params) for (i = 0; i < params->Count; i++) {
+        const EncoderParameter *e = &params->Parameter[i];
+        if (IsEqualGUID(&e->Guid, &quality_param) && e->Type == EncoderParameterValueTypeLong && e->NumberOfValues && e->Value)
+            return (int)min(*(const ULONG *)e->Value, 100UL);
+    }
+    return none;
+}
+
 /* "type": 'B', 'P', 'T' or 'J'. NotImplemented for anything else. */
 GpStatus kx_encode_fallback(GpImage *image, IStream *stream, int type, const EncoderParameters *params)
 {
-    static const GUID quality_param = { 0x1D5BE4B5, 0xFA4A, 0x452D, { 0x9C, 0xDD, 0x5D, 0xB3, 0x51, 0x05, 0xE7, 0xEB } };
-    OUT_ o = {0}; PIC p; BitmapData bd; GpRect rc; PixelFormat fmt; GpStatus st; ULONG done; UINT i; int quality = 75;
+    OUT_ o = {0}; PIC p; BitmapData bd; GpRect rc; PixelFormat fmt; GpStatus st; ULONG done; int quality = kx_jpeg_quality(params, 75);
     if (type != 'B' && type != 'P' && type != 'T' && type != 'J') return NotImplemented;
     if ((st = GdipGetImageWidth(image, &p.w)) != Ok || (st = GdipGetImageHeight(image, &p.h)) != Ok ||
         (st = GdipGetImagePixelFormat(image, &fmt)) != Ok) return st;
@@ -297,11 +309,6 @@ GpStatus kx_encode_fallback(GpImage *image, IStream *stream, int type, const Enc
     if (GdipGetImageHorizontalResolution(image, &p.dpix) != Ok || !(p.dpix >= 1.0f && p.dpix < 65535.0f)) p.dpix = 96.0f;
     if (GdipGetImageVerticalResolution(image, &p.dpiy) != Ok || !(p.dpiy >= 1.0f && p.dpiy < 65535.0f)) p.dpiy = 96.0f;
     p.alpha = (fmt & PixelFormatAlpha) != 0;
-    if (params) for (i = 0; i < params->Count; i++) {
-        const EncoderParameter *e = &params->Parameter[i];
-        if (IsEqualGUID(&e->Guid, &quality_param) && e->Type == EncoderParameterValueTypeLong && e->NumberOfValues && e->Value)
-            quality = (int)min(*(const ULONG *)e->Value, 100UL);
-    }
     rc.X = rc.Y = 0; rc.Width = p.w; rc.Height = p.h;
     if ((st = GdipBitmapLockBits((GpBitmap *)image, &rc, ImageLockModeRead, PixelFormat32bppARGB, &bd)) != Ok) return st;
     p.px = bd.Scan0; p.stride = bd.Stride;

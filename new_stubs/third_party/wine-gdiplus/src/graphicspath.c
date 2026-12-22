@@ -2351,7 +2351,8 @@ static void add_anchor(const GpPointF *endpoint, const GpPointF *nextpoint,
             const BYTE *types = custom->pathdata.Types;
             INT start, end;
 
-            /* KernelEx-NG (build NEXT): each figure backwards. Where the cap covers the line, the directions of both decide
+            /* KernelEx-NG (build NEXT): each figure of a program's cap backwards (customlinecap.c makes the adjustable arrow the
+             * right way round). Where the cap covers the line, the directions of both decide
              * whether the pixels are set (winding rule); measured on Microsoft's GDI+, with the cap's own direction it was the
              * other way round, and the arrows of PowerPoint 2010 had holes. */
             for (start = 0; start < custom->pathdata.Count; start = end)
@@ -2359,11 +2360,13 @@ static void add_anchor(const GpPointF *endpoint, const GpPointF *nextpoint,
                 end = start + 1;
                 while (end < custom->pathdata.Count && (types[end] & PathPointTypePathTypeMask) != PathPointTypeStart) end++;
 
-                for (INT i = end - 1; i >= start; i--)
+                for (INT n = start; n < end; n++)
                 {
-                    BYTE type = i == end - 1 ? PathPointTypeStart : types[i + 1] & PathPointTypePathTypeMask;
+                    BOOL backwards = custom->type != CustomLineCapTypeAdjustableArrow;
+                    INT i = backwards ? start + end - 1 - n : n;
+                    BYTE type = n == start ? PathPointTypeStart : types[backwards ? i + 1 : i] & PathPointTypePathTypeMask;
 
-                    if (i == start) type |= PathPointTypeCloseSubpath;
+                    if (n == end - 1) type |= PathPointTypeCloseSubpath;
 
                     /* rotation of CustomCap according to line */
                     perp_dx = custom->pathdata.Points[i].X * cosa + (custom->pathdata.Points[i].Y - 1.0) * sina;

@@ -605,6 +605,7 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
   - why DCs keep the outline although GDI pens are simpler: GDI pens give wrong caps, joins, dashes and widths there (that ellipse:
     553 pixels differ from Microsoft's, with the outline 38), at no gain in speed now. If the outline fails, the GDI pen draws.
 - gdiplus.dll saves BMP, PNG, TIFF and JPEG without WIC (kx/kxencode.c); PowerPoint's slides as JPEG / TIFF had 0 bytes.
+  With the WIC of .NET 3.0, PNG failed on the option FilterOption, which that version lacks (.NET Image.Save, too); GIF still fails.
 - gdiplus.dll had DllCharacteristics 0x140 (ASLR / NX, the linker's default); built without now, like the others.
 - kx_PolyDraw: CloseFigure works only inside a path; a GDI+ rectangle or polygon drawn straight into a DC lacked its last side.
 - GdiCallTrace also logs CreateRectRgnIndirect's rectangle. %WINDIR%\GDIPDBG.TXT shows each thin path's offset / smoothing mode.
