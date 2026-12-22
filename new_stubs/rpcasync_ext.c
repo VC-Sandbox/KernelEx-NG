@@ -14,6 +14,10 @@
  *   - RpcAsyncCompleteCall: the reply is unmarshalled into the program's [out] parameters. The arguments are kept in a copy.
  * RpcAsyncCancelCall(abort) completes the call at once with RPC_S_CALL_CANCELLED (1818); the reply that comes later is thrown away. Without
  * abort the worker's thread gets RpcCancelThread, and the call completes when the server answers.
+ * Who owns what: a call is finished once, by whoever sets `claim` first (the worker or a cancel); only that one writes the status and sends
+ * the notification. The worker never reads the program's RPC_ASYNC_STATE, which may be gone after a cancel: what the notification
+ * needs is copied when the call starts. The reply buffer belongs to RpcAsyncCompleteCall when the worker finished the call, else to the
+ * worker. The record itself is counted: one reference for the program's state, one for the worker, one for each API call at work.
  * The bytes on the wire are the same as a synchronous call's. The parameters are walked as the public documentation of MIDL's
  * -Oif procedure format strings describes; the types themselves are handled by RPCRT4's own exported Ndr... functions, with the NT 5
  * formats translated as for synchronous calls (ndr5_ext.c). Not supported: pipes, implicit handles, full pointers (the call
@@ -47,12 +51,13 @@ typedef struct {                            /* RPC_ASYNC_STATE (x86) */
 } ASTATE;
 
 typedef struct {
-    volatile LONG refs, done;               /* done: 0 running, 1 finished (status valid) */
-    long status; ASTATE *as;                /* as: only until the notification has been sent */
+    volatile LONG refs, claim, done, told;  /* claim: somebody finishes it; done: finished, status valid; told: the program's handle is not needed any more */
+    long status; ASTATE *as;                /* as: handed to the notification, never read */
+    ASTATE n;                               /* the notification asked for, as it was when the call started */
     RPC_MESSAGE rpc;
     union { MIDL_STUB_MESSAGE m; u8 room[512]; } s;
     const u8 *params; unsigned nparams; const u8 *types; handle_t binding;
-    HANDLE thread; DWORD tid;
+    HANDLE thread, apc; DWORD tid;          /* apc: our handle of the calling thread */
     u8 args[4];                             /* the program's arguments (StackTop) */
 } ACALL;
 
@@ -149,10 +154,12 @@ static void clear_out(u8 *mem, const u8 *f)
 }
 
 /* ---------------------------------------------------------------------------------------------- the worker */
+static LONG g_state_lock;                   /* RuntimeInfo -> record and its count, against a completion on another thread */
 static void call_release(ACALL *c)
 {
     if (InterlockedDecrement(&c->refs)) return;
     if (c->thread) CloseHandle(c->thread);
+    if (c->apc) CloseHandle(c->apc);
     HeapFree(GetProcessHeap(), 0, c);
 }
 static void reply_free(ACALL *c)
@@ -168,26 +175,46 @@ static VOID CALLBACK apc_run(ULONG_PTR p)
     HeapFree(GetProcessHeap(), 0, (void *)p);
     ((T_NOTIFY)j.routine)(j.as, NULL, 0 /* RpcCallComplete */);
 }
-/* The call is finished: set the state, then tell the program. Everything needed is read first: once the state is set another thread
- * may complete the call and free the RPC_ASYNC_STATE. */
+/* An exception on its way through one of our functions: give the call record (and its RPC buffer) back when the stack is unwound. */
+typedef struct { void *next, *handler; ACALL *c; BOOL buf; } CLEANUP;
+static EXCEPTION_DISPOSITION __cdecl cleanup_handler(EXCEPTION_RECORD *r, void *frame, CONTEXT *ctx, void *disp)
+{
+    CLEANUP *g = (CLEANUP *)frame; ACALL *c = g->c;
+    if ((r->ExceptionFlags & 6 /* unwinding */) && c) { g->c = NULL; if (g->buf) reply_free(c); call_release(c); }
+    return ExceptionContinueSearch;
+}
+static __inline void cleanup_push(CLEANUP *g)
+{
+    void *old; __asm__ volatile("movl %%fs:0, %0" : "=r"(old));
+    g->next = old; g->handler = (void *)cleanup_handler;
+    __asm__ volatile("movl %0, %%fs:0" : : "r"(g) : "memory");
+}
+static __inline void cleanup_pop(CLEANUP *g) { __asm__ volatile("movl %0, %%fs:0" : : "r"(g->next) : "memory"); }
+
+/* The call is finished: FALSE when it was already. Once `done` is set another thread may complete the call and free the RPC_ASYNC_STATE and
+ * the event or port; RpcAsyncCompleteCall waits for `told` first. A callback completes the call itself, so nothing waits for it. */
 static BOOL call_finish(ACALL *c, long status)
 {
-    ASTATE *as = c->as, n = *as;
+    ASTATE *as = c->as; const ASTATE *n = &c->n;
+    if (InterlockedExchange((LONG *)&c->claim, 1)) return FALSE;
     c->status = status;
-    if (__sync_val_compare_and_swap(&c->done, 0, 1) != 0) return FALSE;
-    switch (n.NotificationType) {
-    case 1: SetEvent(n.u.event); break;
+    if (n->NotificationType != 1 && n->NotificationType != 3) c->told = 1;
+    InterlockedExchange((LONG *)&c->done, 1);
+    switch (n->NotificationType) {
+    case 1: SetEvent(n->u.event); break;
     case 2: {
         APCJOB *j = (APCJOB *)HeapAlloc(GetProcessHeap(), 0, sizeof(*j));
-        if (j) { j->routine = n.u.apc.routine; j->as = as; if (!n.u.apc.thread || !QueueUserAPC(apc_run, n.u.apc.thread, (ULONG_PTR)j)) HeapFree(GetProcessHeap(), 0, j); }
+        HANDLE t = n->u.apc.thread ? n->u.apc.thread : c->apc;
+        if (j) { j->routine = n->u.apc.routine; j->as = as; if (!t || !QueueUserAPC(apc_run, t, (ULONG_PTR)j)) HeapFree(GetProcessHeap(), 0, j); }
         break; }
-    case 3: kex_PostQueuedCompletionStatus(n.u.ioc.port, n.u.ioc.bytes, n.u.ioc.key, n.u.ioc.ov); break;
+    case 3: kex_PostQueuedCompletionStatus(n->u.ioc.port, n->u.ioc.bytes, n->u.ioc.key, n->u.ioc.ov); break;
     case 4: {
         typedef BOOL (WINAPI *T)(HWND, UINT, WPARAM, LPARAM); T f = (T)(void *)kex_sysproc("USER32.DLL", "PostMessageA");
-        if (f) f(n.u.hwnd.wnd, n.u.hwnd.msg, 0, (LPARAM)as);
+        if (f) f(n->u.hwnd.wnd, n->u.hwnd.msg, 0, (LPARAM)as);
         break; }
-    case 5: if (n.u.routine) ((T_NOTIFY)n.u.routine)(as, NULL, 0); break;
+    case 5: if (n->u.routine) ((T_NOTIFY)n->u.routine)(as, NULL, 0); break;
     }
+    InterlockedExchange((LONG *)&c->told, 1);
     return TRUE;
 }
 static DWORD WINAPI call_thread(LPVOID arg)
@@ -211,8 +238,9 @@ static void lq_release(LISTENQ *q)
 {
     typedef long (WINAPI *T)(handle_t *); RP(T, "RpcBindingFree");
     if (InterlockedDecrement(&q->refs)) return;
-    if (f) f(&q->h);
-    CloseHandle(q->ev); HeapFree(GetProcessHeap(), 0, q);
+    if (f && q->h) f(&q->h);
+    if (q->ev) CloseHandle(q->ev);
+    HeapFree(GetProcessHeap(), 0, q);
 }
 static DWORD WINAPI lq_thread(LPVOID a)
 {
@@ -245,7 +273,8 @@ static BOOL local_server_missing(handle_t h)
     if (state) return state == 2;
     if (!(q = (LISTENQ *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*q)))) return FALSE;
     q->refs = 2;
-    if (cp(h, &q->h) || !(q->ev = CreateEventA(NULL, TRUE, FALSE, NULL)) || !(th = CreateThread(NULL, 0x10000, lq_thread, q, 0, &tid))) return FALSE;
+    if (cp(h, &q->h)) q->h = NULL;
+    if (!q->h || !(q->ev = CreateEventA(NULL, TRUE, FALSE, NULL)) || !(th = CreateThread(NULL, 0x10000, lq_thread, q, 0, &tid))) { q->refs = 1; lq_release(q); return FALSE; }
     CloseHandle(th);
     WaitForSingleObject(q->ev, 1500);
     state = !q->done || q->r == 1722 ? 2 : 1;                                  /* RPC_S_SERVER_UNAVAILABLE */
@@ -265,23 +294,34 @@ long KEXAPI kex_RpcAsyncInitializeHandle(void *async, unsigned int size)
     a->StubInfo = NULL; a->RuntimeInfo = NULL;
     return 0;
 }
-static ACALL *call_of(void *async)
+/* the call of a state, with a reference (call_release). take: a finished call leaves the state and brings the state's own reference along,
+ * for one caller only; *pending: it is not finished, no reference */
+static ACALL *call_of(void *async, BOOL take, BOOL *pending)
 {
-    ASTATE *a = (ASTATE *)async;
-    return a && !IsBadReadPtr(a, sizeof(*a)) && a->Signature == A_SIGNATURE ? (ACALL *)a->RuntimeInfo : NULL;
+    ASTATE *a = (ASTATE *)async; ACALL *c;
+    if (!a || IsBadReadPtr(a, sizeof(*a)) || a->Signature != A_SIGNATURE) return NULL;
+    kex_spin_acquire(&g_state_lock);
+    if ((c = (ACALL *)a->RuntimeInfo) != NULL) { if (!take) InterlockedIncrement(&c->refs); else if (c->done) a->RuntimeInfo = NULL; else { *pending = TRUE; c = NULL; } }
+    InterlockedExchange(&g_state_lock, 0);
+    return c;
 }
 long KEXAPI kex_RpcAsyncGetCallStatus(void *async)
 {
-    ACALL *c = call_of(async);
-    return !c ? A_INVALID : c->done ? c->status : A_PENDING;
+    ACALL *c = call_of(async, FALSE, NULL); long r;
+    if (!c) return A_INVALID;
+    r = c->done ? c->status : A_PENDING;
+    call_release(c);
+    return r;
 }
 long KEXAPI kex_RpcAsyncCancelCall(void *async, int abort)
 {
-    ACALL *c = call_of(async); typedef long (WINAPI *T)(HANDLE); RP(T, "RpcCancelThread");
+    ACALL *c = call_of(async, FALSE, NULL); typedef long (WINAPI *T)(HANDLE); RP(T, "RpcCancelThread");
     if (!c) return A_INVALID;
-    if (c->done) return 0;
-    if (f && c->thread) f(c->thread);
-    if (abort) call_finish(c, A_CANCELLED);
+    if (!c->done) {
+        if (abort) call_finish(c, A_CANCELLED);               /* first, so that the status does not depend on the worker */
+        if (f && c->thread) f(c->thread);
+    }
+    call_release(c);
     return 0;
 }
 
@@ -291,7 +331,7 @@ void *__cdecl kex_c_NdrAsyncClientCall(void *stub, void *format, void *args)
     typedef u8 *(WINAPI *T_GETB)(MIDL_STUB_MESSAGE *, unsigned long, handle_t);
     typedef handle_t (WINAPI *T_CBIND)(NDR_CCONTEXT); typedef void (WINAPI *T_CM)(MIDL_STUB_MESSAGE *, NDR_CCONTEXT, int);
     static T_INIT init; static T_GETB getb; static T_CBIND cbind; static T_CM cmarsh;
-    const void *vs, *vf; const u8 *p, *h, *bind = NULL; unsigned i, k, ss, procnum; DWORD flags = 0; ACALL *c; ASTATE *as; MIDL_STUB_MESSAGE *m; PARAM q;
+    const void *vs, *vf; const u8 *p, *h, *bind = NULL; unsigned i, k, ss, procnum; DWORD flags = 0; ACALL *c; ASTATE *as; MIDL_STUB_MESSAGE *m; PARAM q; CLEANUP g;
     if (!init) { getb = (T_GETB)(void *)rp("NdrGetBuffer"); cbind = (T_CBIND)(void *)rp("NDRCContextBinding");
                  cmarsh = (T_CM)(void *)rp("NdrClientContextMarshall"); init = (T_INIT)(void *)rp("NdrClientInitializeNew"); }
     if (!init || !getb || !cbind || !cmarsh || !kex_ndr_client_formats(stub, format, &vs, &vf)) { a_raise(1764); return NULL; }
@@ -306,7 +346,8 @@ void *__cdecl kex_c_NdrAsyncClientCall(void *stub, void *format, void *args)
     as = *(ASTATE **)args;
     if (!as || as->Signature != A_SIGNATURE || as->RuntimeInfo) { a_raise(A_INVALID); return NULL; }
     if (!(c = (ACALL *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*c) + ss))) { a_raise(14); return NULL; }
-    c->refs = 2; c->as = as; memcpy(c->args, args, ss);
+    c->refs = 1; c->as = as; c->n = *as; memcpy(c->args, args, ss);
+    g.c = c; g.buf = FALSE; cleanup_push(&g);                  /* any exception from here on, ours or RPCRT4's */
     c->nparams = p[i + 5]; c->params = p + i + 6;
     m = &c->s.m;
     init(&c->rpc, m, (PMIDL_STUB_DESC)vs, procnum);
@@ -317,7 +358,7 @@ void *__cdecl kex_c_NdrAsyncClientCall(void *stub, void *format, void *args)
     h = c->args + *(const unsigned short *)(bind + 2);
     if (bind[1] & 0x80) h = *(const u8 **)h;
     c->binding = bind[0] == 0x32 ? *(handle_t *)h : cbind(*(NDR_CCONTEXT *)h);
-    if (bind[0] == 0x32 && local_server_missing(c->binding)) { HeapFree(GetProcessHeap(), 0, c); a_raise(1722); return NULL; }
+    if (bind[0] == 0x32 && local_server_missing(c->binding)) { a_raise(1722); return NULL; }
     /* sizes */
     m->BufferLength = 0;
     for (k = 0; k < c->nparams; k++) {
@@ -331,6 +372,7 @@ void *__cdecl kex_c_NdrAsyncClientCall(void *stub, void *format, void *args)
         else ((T_SIZE)(void *)fc_fn(t[0], "BufferSize"))(m, mem, t);
     }
     getb(m, m->BufferLength, c->binding);
+    g.buf = TRUE;
     /* the [in] parameters */
     for (k = 0; k < c->nparams; k++) {
         const u8 *t; u8 *mem; unsigned n;
@@ -346,23 +388,26 @@ void *__cdecl kex_c_NdrAsyncClientCall(void *stub, void *format, void *args)
         else ((T_MARSH)(void *)fc_fn(t[0], "Marshall"))(m, mem, t);
     }
     c->rpc.BufferLength = (unsigned)(m->Buffer - (u8 *)c->rpc.Buffer);
-    if (as->NotificationType == 2 && !as->u.apc.thread)       /* APC to the calling thread: a real handle for the worker */
-        DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &as->u.apc.thread, 0, FALSE, DUPLICATE_SAME_ACCESS);
-    as->RuntimeInfo = c;
+    if (c->n.NotificationType == 2 && !c->n.u.apc.thread)     /* APC to the calling thread: a real handle for the worker */
+        DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &c->apc, 0, FALSE, DUPLICATE_SAME_ACCESS);
     c->thread = CreateThread(NULL, 0x10000, call_thread, c, CREATE_SUSPENDED, &c->tid);
-    if (!c->thread) { as->RuntimeInfo = NULL; reply_free(c); c->refs = 1; call_release(c); a_raise(14); return NULL; }
+    if (!c->thread) { a_raise(14); return NULL; }
+    cleanup_pop(&g);
+    c->refs = 3;                                               /* the state, the worker, and this thread until the worker runs */
+    as->RuntimeInfo = c;
     ResumeThread(c->thread);
+    call_release(c);
     return NULL;
 }
 
 long KEXAPI kex_RpcAsyncCompleteCall(void *async, void *reply)
 {
     typedef void (WINAPI *T_CU)(MIDL_STUB_MESSAGE *, NDR_CCONTEXT *, handle_t); typedef void (WINAPI *T_CNV)(MIDL_STUB_MESSAGE *, const u8 *, long);
-    static T_CU cunm; ACALL *c = call_of(async); long r; MIDL_STUB_MESSAGE *m; unsigned k; PARAM q;
-    if (!c) return A_INVALID;
-    if (!c->done) return A_PENDING;
-    if (InterlockedExchange((LONG *)&((ASTATE *)async)->RuntimeInfo, 0) != (LONG)c) return A_INVALID;
+    static T_CU cunm; BOOL pending = FALSE; ACALL *c = call_of(async, TRUE, &pending); long r; MIDL_STUB_MESSAGE *m; unsigned k; PARAM q; CLEANUP g;
+    if (!c) return pending ? A_PENDING : A_INVALID;
+    for (k = 0; !c->told; k++) Sleep(k < 200 ? 0 : 1);         /* the program may close its event or port now */
     if ((r = c->status) != 0) { call_release(c); return r; }
+    g.c = c; g.buf = TRUE; cleanup_push(&g);                   /* a bad reply raises an exception */
     m = &c->s.m;
     m->Buffer = m->BufferStart = (u8 *)c->rpc.Buffer; m->BufferEnd = m->Buffer + c->rpc.BufferLength; m->BufferLength = c->rpc.BufferLength;
     if ((c->rpc.DataRepresentation & 0xffff) != 0x10) {         /* big-endian or EBCDIC server */
@@ -388,6 +433,7 @@ long KEXAPI kex_RpcAsyncCompleteCall(void *async, void *reply)
             if (cunm) cunm(m, (NDR_CCONTEXT *)mem, c->binding);
         } else ((T_UNM)(void *)fc_fn(t[0], "Unmarshall"))(m, &mem, t, 0);
     }
+    cleanup_pop(&g);
     reply_free(c);
     call_release(c);
     return r;
