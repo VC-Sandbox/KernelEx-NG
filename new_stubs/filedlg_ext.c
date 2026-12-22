@@ -804,7 +804,4 @@ HRESULT KEXAPI kex_SHCreateItemFromIDList(const void *pidl, const GUID *riid, vo
 HRESULT KEXAPI kex_Shell_NotifyIconGetRect(const void *ident, RECT *r) { (void)ident; if (r) r->left = r->top = r->right = r->bottom = 0; return E_FAIL_; }
 /* SHGetImageList (SHELL32 #727, Windows XP): no system image list object here; callers fall back to SHGetFileInfo */
 HRESULT KEXAPI kex_SHGetImageList(int list, const GUID *riid, void **out) { if (out) *out = NULL; return E_NOTIMPL_; }
-/* build 189: SHCreateFileExtractIconW (SHELL32 #743, Windows XP; by name from Vista on), imported by ordinal by OneNote
- * 2007's ONMAIN.DLL (ONENOTE.EXE: CreateProcess error 31). Windows 98's shell has no such object: E_NOTIMPL, callers
- * fall back to SHGetFileInfo */
-HRESULT KEXAPI kex_SHCreateFileExtractIconW(LPCWSTR file, DWORD attr, const GUID *riid, void **out) { (void)file; (void)attr; (void)riid; if (out) *out = NULL; return E_NOTIMPL_; }
+/* SHCreateFileExtractIconW (SHELL32 #743 on Windows XP, by name from Vista on): office14_ext.c */

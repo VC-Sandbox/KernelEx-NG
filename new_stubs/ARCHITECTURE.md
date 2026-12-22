@@ -1103,7 +1103,7 @@ Publisher start and exit cleanly. Each cause was proven before the change (KEXIM
     folder first) raised c06d007e and Publisher crashed at start and exit. KernelEx takes the first matching wildcard in
     sorted order: *\OFFICE12\USP10.DLL sorts before *\USP10.DLL.
 - kexnt for OneNote and Outlook (KEXIMP in WINXPSP3 mode; they failed with CreateProcess error 31):
-  SHCreateFileExtractIconW (SHELL32 #743, E_NOTIMPL), NetShareDel; CredReadW/CredWriteW (nothing stored, as CredReadA);
+  SHCreateFileExtractIconW (SHELL32 #743, E_NOTIMPL until the build after 214), NetShareDel; CredReadW/CredWriteW (nothing stored, as CredReadA);
   SystemFunction040/041 = RtlEncryptMemory/RtlDecryptMemory (in place, size multiple of 8, ChaCha20 keystream: a
   per-process random key, or the user's DPAPI key for CROSS_PROCESS/SAME_LOGON); the delay-loads GetBestInterfaceEx,
   WSANSPIoctl, RasGetEntryPropertiesW, DsGetSiteNameW answer as NT without the feature; credui stub

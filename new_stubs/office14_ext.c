@@ -4,6 +4,7 @@
  * debugger. Written from the public documentation; for modern programs only (kexnt).
  *
  *   SHGetPropertyStoreForWindow     InfoPath 2010 (its window never appeared)
+ *   SHCreateFileExtractIconW        OneNote: recordings and attached files (icon and place on the page)
  *   SHGetFolderPathAndSubDirA/W     contextual spelling (MSCSS7EN.DLL) in OneNote, Word, Outlook, PowerPoint; OneNoteSyncPC.DLL
  *   SHPathPrepareForWriteA/W        Office Picture Manager (OISAPP.DLL)
  *   SetSecurityDescriptorControl    SharePoint Workspace 2010 (GROOVE.EXE)
@@ -120,6 +121,67 @@ HRESULT KEXAPI kex_SHGetPropertyStoreForWindow(HWND w, const GUID *riid, void **
     hr = wps_qi(t, riid, out);
     wps_release(t);
     return hr;
+}
+
+/* ---- SHCreateFileExtractIconW (build NEXT; E_NOTIMPL since build 189) ----
+ * The icon of a file that need not exist, by name and attributes. OneNote 2010 takes the icon of a recording or an attached file from
+ * it and has no other way: without an icon it gave up half-way, and the note stayed at the page's corner without its icon
+ * (ONMAIN 3af04de4). The object asks Windows 98's shell (SHGetFileInfo with SHGFI_USEFILEATTRIBUTES). */
+typedef struct { void **vt; LONG ref; DWORD attr; char name[MAX_PATH]; } XICO;
+static const GUID IID_IExtractIconW_o = {0x000214FA,0,0,{0xC0,0,0,0,0,0,0,0x46}}, IID_IExtractIconA_o = {0x000214EB,0,0,{0xC0,0,0,0,0,0,0,0x46}};
+typedef struct { HICON icon; int idx; DWORD attr; char disp[MAX_PATH]; char type[80]; } KSHFI;
+static ULONG WINAPI xi_addref(XICO *t) { return (ULONG)InterlockedIncrement(&t->ref); }
+static ULONG WINAPI xi_release(XICO *t) { LONG r = InterlockedDecrement(&t->ref); if (!r) HeapFree(GetProcessHeap(), 0, t); return (ULONG)r; }
+static HICON xi_icon(XICO *t, int small)
+{
+    typedef DWORD (WINAPI *T)(LPCSTR, DWORD, KSHFI *, UINT, UINT); static T f; KSHFI i;
+    if (!f) f = (T)(void *)kex_sysproc("SHELL32.DLL", "SHGetFileInfoA");
+    memset(&i, 0, sizeof(i));
+    return f && f(t->name, t->attr, &i, sizeof(i), 0x100 /* SHGFI_ICON */ | 0x10 /* USEFILEATTRIBUTES */ | (small ? 1 : 0)) ? i.icon : NULL;
+}
+/* no file holds the icon: the caller has to ask Extract */
+static HRESULT xi_loc(XICO *t, int wide, void *file, UINT cch, int *idx, UINT *fl)
+{
+    if (!file || !cch || !idx || !fl) return HR_ARG;
+    if (wide) { if (!MultiByteToWideChar(CP_ACP, 0, t->name, -1, (LPWSTR)file, (int)cch)) return HR32(ERROR_INSUFFICIENT_BUFFER); }
+    else { if ((UINT)lstrlenA(t->name) >= cch) return HR32(ERROR_INSUFFICIENT_BUFFER); lstrcpyA((LPSTR)file, t->name); }
+    *idx = 0; *fl = 0x8 /* GIL_NOTFILENAME */;
+    return HR_OK;
+}
+static HRESULT WINAPI xi_loc_w(XICO *t, UINT f, LPWSTR file, UINT cch, int *idx, UINT *fl) { return xi_loc(t, 1, file, cch, idx, fl); }
+static HRESULT WINAPI xi_loc_a(XICO *t, UINT f, LPSTR file, UINT cch, int *idx, UINT *fl) { return xi_loc(t, 0, file, cch, idx, fl); }
+static HRESULT WINAPI xi_extract(XICO *t, const void *file, UINT idx, HICON *large, HICON *small, UINT size)
+{
+    if (large && !(*large = xi_icon(t, 0))) return (HRESULT)0x80004005L;
+    if (small) *small = xi_icon(t, 1);                      /* both belong to the caller (DestroyIcon) */
+    return HR_OK;
+}
+static HRESULT WINAPI xi_qi(XICO *t, const GUID *iid, void **out);
+static void *const g_xiw_vt[5] = { (void *)xi_qi, (void *)xi_addref, (void *)xi_release, (void *)xi_loc_w, (void *)xi_extract };
+static void *const g_xia_vt[5] = { (void *)xi_qi, (void *)xi_addref, (void *)xi_release, (void *)xi_loc_a, (void *)xi_extract };
+static HRESULT xi_make(const char *name, DWORD attr, const GUID *iid, void **out)
+{
+    XICO *t; int a = !memcmp(iid, &IID_IExtractIconA_o, 16);
+    if (!a && memcmp(iid, &IID_IExtractIconW_o, 16) && memcmp(iid, &IID_IUnknown_o, 16)) return HR_NOIF;
+    if (!(t = (XICO *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(XICO)))) return HR_MEM;
+    t->vt = (void **)(a ? g_xia_vt : g_xiw_vt); t->ref = 1; t->attr = attr; lstrcpynA(t->name, name, MAX_PATH);
+    *out = t; return HR_OK;
+}
+static HRESULT WINAPI xi_qi(XICO *t, const GUID *iid, void **out)
+{
+    if (!out) return HR_ARG;
+    *out = NULL;
+    if (!iid) return HR_ARG;
+    if (!memcmp(iid, &IID_IUnknown_o, 16) || !memcmp(iid, t->vt == (void **)g_xia_vt ? &IID_IExtractIconA_o : &IID_IExtractIconW_o, 16)) { xi_addref(t); *out = t; return HR_OK; }
+    return xi_make(t->name, t->attr, iid, out);              /* the other of the two forms */
+}
+HRESULT KEXAPI kex_SHCreateFileExtractIconW(LPCWSTR file, DWORD attr, const GUID *riid, void **out)
+{
+    char n[MAX_PATH];
+    if (!out) return HR_ARG;
+    *out = NULL;
+    if (!file || !riid || !WideCharToMultiByte(CP_ACP, 0, file, -1, n, MAX_PATH, NULL, NULL)) return HR_ARG;
+    return xi_make(n, attr ? attr : FILE_ATTRIBUTE_NORMAL, riid, out);
 }
 
 /* ---- folders ---- */

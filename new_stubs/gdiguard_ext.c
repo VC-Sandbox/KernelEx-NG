@@ -752,17 +752,17 @@ static int wx_text(const WXREC *w, const DWORD *a, DWORD *r)   /* ExtTextOutW(dc
     typedef HGDIOBJ (WINAPI *T_GCO)(HDC, UINT); typedef int (WINAPI *T_GOA)(HGDIOBJ, int, LPVOID); typedef HFONT (WINAPI *T_CFI)(const LOGFONTA *);
     typedef HGDIOBJ (WINAPI *T_SO)(HDC, HGDIOBJ); typedef BOOL (WINAPI *T_DO)(HGDIOBJ); typedef int (WINAPI *T_SDC)(HDC); typedef BOOL (WINAPI *T_RDC)(HDC, int);
     typedef BOOL (WINAPI *T_ORG)(HDC, int, int, LPPOINT); typedef BOOL (WINAPI *T_ETO)(HDC, int, int, UINT, const RECT *, LPCWSTR, UINT, const INT *);
-    static T_GCO gco; static T_GOA goa; static T_CFI cfi; static T_SO so; static T_DO dlo; static T_SDC sdc; static T_RDC rdc; static T_ORG vorg, worg; static T_ETO eto;
+    static T_GCO gco; static T_GOA goa; static T_CFI cfi; static T_SO so; static T_DO dlo; static T_SDC sdc; static T_RDC rdc; static T_ORG vorg, worg; static T_ETO eto; typedef int (WINAPI *T_SMM)(HDC, int); static T_SMM smm;
     static LONG nn;
     HDC dc = (HDC)(ULONG_PTR)a[0]; UINT opt = (UINT)a[3], n = (UINT)a[6]; const INT *dx = (const INT *)(ULONG_PTR)a[7];
     double x = (double)(int)a[1], y = (double)(int)a[2], sx, sy, ang, X, Y; LOGFONTA lf; HFONT f, of; INT *ndx = NULL, sdx[64]; UINT i;
     RECT wrc; const RECT *prc = NULL;
-    if (!gco) { gco = (T_GCO)(void *)kex_sysproc("GDI32.DLL", "GetCurrentObject"); goa = (T_GOA)(void *)kex_sysproc("GDI32.DLL", "GetObjectA");
+    if (!gco) { smm = (T_SMM)(void *)kex_sysproc("GDI32.DLL", "SetMapMode"); gco = (T_GCO)(void *)kex_sysproc("GDI32.DLL", "GetCurrentObject"); goa = (T_GOA)(void *)kex_sysproc("GDI32.DLL", "GetObjectA");
                 cfi = (T_CFI)(void *)kex_sysproc("GDI32.DLL", "CreateFontIndirectA"); so = (T_SO)(void *)kex_sysproc("GDI32.DLL", "SelectObject");
                 dlo = (T_DO)(void *)kex_sysproc("GDI32.DLL", "DeleteObject"); sdc = (T_SDC)(void *)kex_sysproc("GDI32.DLL", "SaveDC");
                 rdc = (T_RDC)(void *)kex_sysproc("GDI32.DLL", "RestoreDC"); vorg = (T_ORG)(void *)kex_sysproc("GDI32.DLL", "SetViewportOrgEx");
                 worg = (T_ORG)(void *)kex_sysproc("GDI32.DLL", "SetWindowOrgEx"); eto = (T_ETO)(void *)kex_sysproc("GDI32.DLL", "ExtTextOutW"); }
-    if (!gco || !goa || !cfi || !so || !dlo || !sdc || !rdc || !vorg || !worg || !eto) return 0;
+    if (!gco || !goa || !cfi || !so || !dlo || !sdc || !rdc || !vorg || !worg || !eto || !smm) return 0;
     if (n == 0 || n > 4096) return 0;
     if (opt & (ETO_OPAQUE | ETO_CLIPPED)) {            /* build 208: a rect only matters with these; map it when unrotated */
         const RECT *rc = (const RECT *)(ULONG_PTR)a[4];
@@ -784,10 +784,10 @@ static int wx_text(const WXREC *w, const DWORD *a, DWORD *r)   /* ExtTextOutW(dc
         if (IsBadReadPtr(dx, n * stride * sizeof(INT))) return 0;
         ndx = n <= 64 ? sdx : (INT *)HeapAlloc(GetProcessHeap(), 0, n * sizeof(INT));
         if (!ndx) return 0;
-        for (i = 0; i < n; i++) ndx[i] = wx_round(dx[i * stride] * sx);
+        { double at = 0; int was = 0, now; for (i = 0; i < n; i++) { at += dx[i * stride]; now = wx_round(at * sx); ndx[i] = now - was; was = now; } }   /* build NEXT: rounding errors do not add up */
     }
     if ((f = cfi(&lf)) == NULL) { if (ndx && ndx != sdx) HeapFree(GetProcessHeap(), 0, ndx); return 0; }
-    sdc(dc); vorg(dc, 0, 0, NULL); worg(dc, 0, 0, NULL);                         /* device coordinates for this call */
+    sdc(dc); smm(dc, MM_TEXT); vorg(dc, 0, 0, NULL); worg(dc, 0, 0, NULL);                         /* device coordinates for this call */
     of = (HFONT)so(dc, f);
     *r = (DWORD)eto(dc, wx_round(X), wx_round(Y), opt & ~0x2000u, prc, (LPCWSTR)(ULONG_PTR)a[5], n, ndx);
     so(dc, of); rdc(dc, -1); dlo(f);
@@ -822,6 +822,11 @@ static void wx_metrics(const WXREC *w, GLYPHMETRICS *gm)
     gm->gmBlackBoxX = (UINT)wx_round(maxx - minx); gm->gmBlackBoxY = (UINT)wx_round(maxy - miny);
     gm->gmCellIncX = (short)wx_round(ax); gm->gmCellIncY = (short)-wx_round(ay);
 }
+static int scale_kept(float f)   /* what SetWorldTransform_NT makes of f: (int)f or 1/(int)(1/f) - close enough? */
+{
+    double g = f >= 1 ? (double)(int)f : 1.0 / (int)(1.0 / f + 1e-6), e = g / f - 1;
+    return e < 0.002 && e > -0.002;
+}
 static DWORD swt_call(const DWORD *args)
 {
     typedef BOOL (WINAPI *T_SWT)(HDC, const XFORM *);
@@ -850,7 +855,14 @@ static DWORD swt_call(const DWORD *args)
         return nt((HDC)(ULONG_PTR)args[0], &y);
     }
     wx_forget(args[0]);
-    return nt((HDC)(ULONG_PTR)args[0], x);
+    /* build NEXT: a scale KernelEx's emulation cannot hold. It keeps whole numbers and 1/n only: 0.64 became 1 (probe wxscale.c), so
+     * OneNote 2010 drew a zoomed page's text at full size, cut off at the scaled edges. The exact matrix is remembered and
+     * ExtTextOutW draws with it in device space (wx_text), as for ModifyWorldTransform; everything else stays as it was. */
+    if (nt((HDC)(ULONG_PTR)args[0], x)) {
+        if (x && x->eM11 > 0.01f && x->eM22 > 0.01f && (!scale_kept(x->eM11) || !scale_kept(x->eM22))) wx_remember(args[0], x);
+        return TRUE;
+    }
+    return FALSE;
 }
 
 /* build 208: ModifyWorldTransform with MWT_LEFTMULTIPLY / MWT_RIGHTMULTIPLY. KernelEx 4.5.2 accepts only MWT_IDENTITY
@@ -1387,20 +1399,20 @@ static FARPROC c_DefWindowProcW, c_DefWindowProcA, c_SetWindowTextW, c_GetWindow
  * answers WM_NCACTIVATE with DefWindowProc(..., -1): the Windows 98 caption stayed over it whenever the state had not really
  * changed (OneNote after opening the ribbon, Outlook after its first start). While the window counts as hidden, Windows 98
  * records the state and does not paint; the visible bit goes right back. Only a program that passes -1 comes here. */
-static LRESULT nc_quiet(const char *name, FARPROC *cache, DWORD *a)
+static DWORD quiet_call(HWND w, const char *name, FARPROC *cache, int n, const DWORD *a)   /* the call, while w counts as hidden */
 {
-    typedef LONG (WINAPI *T_G)(HWND, int); typedef LONG (WINAPI *T_S)(HWND, int, LONG); static T_G g; static T_S s; LRESULT r; LONG st; DWORD le;
-    HWND w = (HWND)(ULONG_PTR)a[0];
+    typedef LONG (WINAPI *T_G)(HWND, int); typedef LONG (WINAPI *T_S)(HWND, int, LONG); static T_G g; static T_S s; DWORD r, le; LONG st;
     if (!g) g = (T_G)(void *)kex_sysproc("USER32.DLL", "GetWindowLongA");
     if (!s) s = (T_S)(void *)kex_sysproc("USER32.DLL", "SetWindowLongA");
-    if (!g || !s || !((st = g(w, GWL_STYLE)) & WS_VISIBLE)) return (LRESULT)guarded_in("USER32.DLL", name, cache, 4, a);
-    le = GetLastError();
+    if (!g || !s || !((st = g(w, GWL_STYLE)) & WS_VISIBLE)) return guarded_in("USER32.DLL", name, cache, n, a);
     s(w, GWL_STYLE, st & ~WS_VISIBLE);
-    r = (LRESULT)guarded_in("USER32.DLL", name, cache, 4, a);
+    r = guarded_in("USER32.DLL", name, cache, n, a);
+    le = GetLastError();
     st = g(w, GWL_STYLE); if (st) s(w, GWL_STYLE, st | WS_VISIBLE);
     SetLastError(le);
     return r;
 }
+static LRESULT nc_quiet(const char *name, FARPROC *cache, DWORD *a) { return (LRESULT)quiet_call((HWND)(ULONG_PTR)a[0], name, cache, 4, a); }
 /* a top-level window with a caption style whose client area reaches up into the caption row: the program draws the bar */
 static int owns_caption(HWND w)
 {
@@ -1415,6 +1427,24 @@ static int owns_caption(HWND w)
     if ((st & WS_CAPTION) != WS_CAPTION || !(st & WS_VISIBLE) || (st & (WS_CHILD | WS_MINIMIZE)) || !wr(w, &r) || !cs(w, &p)) return 0;
     return p.y - r.top < sm(g(w, GWL_EXSTYLE) & WS_EX_TOOLWINDOW ? SM_CYSMCAPTION : SM_CYCAPTION);
 }
+/* build NEXT: the system menu of such a window. On Windows 98 GetSystemMenu brings the menu up to date and EnableMenuItem repaints the
+ * minimize / maximize / close buttons after every change; NT paints nothing. The menus handed out are remembered with their window. */
+static volatile DWORD g_sysmenu[16][2]; static volatile LONG g_sysmenu_n;
+static DWORD sysmenu_call(const char *name, FARPROC *cache, int n, const DWORD *a)
+{
+    DWORD r; int i; HWND w = NULL;
+    if (name[0] == 'G') {                                    /* GetSystemMenu(window, revert) */
+        w = (HWND)(ULONG_PTR)a[0];
+        if (!owns_caption(w)) return guarded_in("USER32.DLL", name, cache, n, a);
+        r = quiet_call(w, name, cache, n, a);
+        for (i = 0; i < 16; i++) if (g_sysmenu[i][0] == a[0]) break;
+        if (i == 16) i = InterlockedIncrement(&g_sysmenu_n) & 15;
+        if (r && !a[1]) { g_sysmenu[i][1] = r; g_sysmenu[i][0] = a[0]; }
+        return r;
+    }
+    for (i = 0; i < 16; i++) if (a[0] && g_sysmenu[i][1] == a[0]) { w = (HWND)(ULONG_PTR)g_sysmenu[i][0]; break; }
+    return w && owns_caption(w) ? quiet_call(w, name, cache, n, a) : guarded_in("USER32.DLL", name, cache, n, a);
+}
 /* build NEXT: WM_SETCURSOR over the sizing border of such a window. Windows 98's DefWindowProc brings the system menu up to date first
  * (16-bit USER 3:3da2 -> 7:af18: EnableMenuItem for five commands) and each call repaints the minimize / maximize / close
  * buttons: they appeared in Office's own title bar whenever the mouse crossed the border (measured in OneNote 2010). NT does not
@@ -1424,7 +1454,7 @@ static int size_cursor(HWND w, WPARAM wp, LPARAM lp)
     typedef HCURSOR (WINAPI *T_LC)(HINSTANCE, LPCSTR); typedef HCURSOR (WINAPI *T_SC)(HCURSOR); typedef LONG (WINAPI *T_G)(HWND, int);
     static const WORD id[8] = { 32644, 32644, 32645, 32642, 32643, 32645, 32643, 32642 };   /* HTLEFT .. HTBOTTOMRIGHT */
     static T_LC lc; static T_SC sc; static T_G g; int ht = (short)LOWORD(lp); LONG st; HCURSOR c;
-    if (ht < HTLEFT || ht > HTBOTTOMRIGHT || (HWND)wp != w || !owns_caption(w)) return 0;
+    if (ht < HTLEFT || ht > HTBOTTOMRIGHT || !owns_caption(w)) return 0;   /* wParam may be a child over the border (PowerPoint) */
     if (!lc) lc = (T_LC)(void *)kex_sysproc("USER32.DLL", "LoadCursorA");
     if (!sc) sc = (T_SC)(void *)kex_sysproc("USER32.DLL", "SetCursor");
     if (!g) g = (T_G)(void *)kex_sysproc("USER32.DLL", "GetWindowLongA");
@@ -1498,7 +1528,7 @@ extern FARPROC kexg_cache[];
 extern const int kexg_count;
 static int g_ix_setcap = -1, g_ix_relcap = -1, g_ix_gmei = -1;
 static int g_ix_bblt = -1, g_ix_sblt = -1;
-static int g_ix_enw = -1, g_ix_gqs = -1, g_ix_liw = -1, g_ix_lia = -1, g_ix_gwdc = -1, g_ix_gdc = -1, g_ix_gdcx = -1;
+static int g_ix_enw = -1, g_ix_gqs = -1, g_ix_gsm = -1, g_ix_emi = -1, g_ix_liw = -1, g_ix_lia = -1, g_ix_gwdc = -1, g_ix_gdc = -1, g_ix_gdcx = -1;
 static int g_ix_cwa = -2, g_ix_cww, g_ix_setp, g_ix_fwa, g_ix_fww, g_ix_rcw, g_ix_rcxw, g_ix_rca, g_ix_rcxa, g_ix_eds[4];
 static int g_ix_ef[6] = { -1, -1, -1, -1, -1, -1 };   /* build 162: EnumFontFamiliesA/W, ExA/ExW, EnumFontsA/W */
 static int g_ix_swha = -1, g_ix_swhw = -1, g_ix_uwh = -1;   /* build 191: low-level hooks (below) */
@@ -1585,6 +1615,8 @@ static void ix_init(void)
         else if (!lstrcmpA(n, "SendDlgItemMessageW")) g_ix_sdmw = i;
         else if (!lstrcmpA(n, "EnableWindow")) g_ix_enw = i;
         else if (!lstrcmpA(n, "GetQueueStatus")) g_ix_gqs = i;
+        else if (!lstrcmpA(n, "GetSystemMenu")) g_ix_gsm = i;
+        else if (!lstrcmpA(n, "EnableMenuItem")) g_ix_emi = i;
         else if (!lstrcmpA(n, "BitBlt")) g_ix_bblt = i;
         else if (!lstrcmpA(n, "StretchBlt")) g_ix_sblt = i;
         else if (!lstrcmpA(n, "GetWindowDC")) g_ix_gwdc = i;
@@ -1929,6 +1961,7 @@ DWORD kexg_dispatch(int idx, const DWORD *args)
             return r;
         }
     }
+    if ((idx == g_ix_gsm || idx == g_ix_emi) && args) return sysmenu_call(n, &kexg_cache[idx], kexg_nargs[idx], args);   /* build NEXT */
     if (idx == g_ix_gqs && args) {                               /* build 63: 98 wake bits only; build 214: qs_stale */
         fixed[0] = args[0] & 0xFFu;
         return qs_stale(guarded_in(kexg_dlls[kexg_dll[idx]], n, &kexg_cache[idx], kexg_nargs[idx], fixed));
