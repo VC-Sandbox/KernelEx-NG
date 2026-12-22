@@ -38,6 +38,7 @@
 
 FARPROC kex_prev_impl(const char *dll, const char *name);   /* gdiguard_ext.c */
 void kex_crashlog_text(const char *s);                      /* crashlog_ext.c */
+void kex_trace(const char *what, DWORD a, DWORD b, DWORD c, DWORD d);
 
 typedef unsigned char u8;
 
@@ -56,7 +57,7 @@ typedef struct {
     unsigned on, corr;                              /* bytes written; size of a correlation descriptor (6 or 4) */
     unsigned nfix; unsigned (*fix)[2];              /* offset fields: new position, old target */
     unsigned arms[64]; int narms;                   /* union arm blocks still to come */
-    int err;
+    int err, parr;                                  /* parr: has arrays of pointers in the "complex array" form */
 } NX;
 #define NX_FIXMAX 4096
 
@@ -153,6 +154,18 @@ static void nx_arms(NX *x, unsigned *p)              /* union arms: count|align<
     }
 }
 
+/* build NEXT: FC_BOGUS_ARRAY whose elements are pointers, named in place: attributes and an offset (or a simple string). Only
+ * the forms that pa_mine() below can marshal; Windows 98's engine cannot (see there). */
+static int nx_corr_ok(const u8 *c) { u8 h = c[0] & 0xf0; return (h == 0x10 || h == 0x20 || h == 0x40) && (h == 0x40 || c[1] == 0 || (c[1] >= 0x54 && c[1] <= 0x58)); }
+static void nx_ptr_array(NX *x, unsigned *p)
+{
+    const u8 *c = x->in + *p + 4, *e = c + 2 * x->corr; u8 t = e[2];
+    static const u8 none[4] = { 0xff, 0xff, 0xff, 0xff };
+    if ((memcmp(c, none, 4) && !nx_corr_ok(c)) || memcmp(c + x->corr, none, 4) || e[0] == 0x14 || (e[1] != 0 && !(e[1] == 0x08 && (t == 0x22 || t == 0x25)))) { x->err = 1; return; }
+    x->parr = 1;
+    nx_cp(x, p, 4); nx_corr(x, p); nx_corr(x, p); nx_ptr(x, p); nx_members(x, p);
+}
+
 static void nx_type(NX *x, unsigned *p)
 {
     u8 c = x->in[*p]; int i;
@@ -177,7 +190,10 @@ static void nx_type(NX *x, unsigned *p)
     case 0x1e: nx_cp(x, p, 6); nx_array_tail(x, p); return;                        /* FC_LGFARRAY */
     case 0x1f: nx_cp(x, p, 8); nx_corr(x, p); nx_array_tail(x, p); return;         /* FC_SMVARRAY */
     case 0x20: nx_cp(x, p, 14); nx_corr(x, p); nx_array_tail(x, p); return;        /* FC_LGVARRAY */
-    case 0x21: nx_cp(x, p, 4); nx_corr(x, p); nx_corr(x, p); nx_members(x, p); return;      /* FC_BOGUS_ARRAY */
+    case 0x21:
+        i = x->in[*p + 4 + 2 * x->corr];
+        if (i >= 0x11 && i <= 0x14) { nx_ptr_array(x, p); return; }
+        nx_cp(x, p, 4); nx_corr(x, p); nx_corr(x, p); nx_members(x, p); return;      /* FC_BOGUS_ARRAY */
     case 0x22: case 0x23: case 0x25:                                               /* conformant strings */
         if (x->in[*p + 1] == 0x44) { nx_cp(x, p, 2); nx_corr(x, p); }              /* FC_STRING_SIZED */
         else if (x->in[*p + 1] == 0x5c) nx_cp(x, p, 2);
@@ -213,6 +229,8 @@ static void nx_type(NX *x, unsigned *p)
     x->err = 1;
 }
 
+static int pa_install(void);
+
 /* rewrite a whole type format string; returns the new string (and its old -> new map), NULL if not possible */
 static u8 *nx_rewrite(const u8 *in, unsigned corr, unsigned short **mapout, unsigned *oldlen)
 {
@@ -227,7 +245,7 @@ static u8 *nx_rewrite(const u8 *in, unsigned corr, unsigned short **mapout, unsi
     if (in[0] || in[1]) goto done;                   /* MIDL/widl strings start with NdrFcShort(0) */
     nx_cp(&x, &p, 2);
     while (!x.err && p < TYPES_MAX - 32 && in[p]) nx_type(&x, &p);
-    if (x.err || x.narms || p >= TYPES_MAX - 32) goto done;
+    if (x.err || x.narms || p >= TYPES_MAX - 32 || (x.parr && !pa_install())) goto done;
     x.map[p] = (unsigned short)x.on;
     nx_emit(&x, 0);
     for (k = 0; k < x.nfix; k++) {
@@ -246,6 +264,172 @@ static u8 *nx_rewrite(const u8 *in, unsigned corr, unsigned short **mapout, unsi
 done:
     ndr_free(x.out); ndr_free(x.map); ndr_free(x.fix);
     return res;
+}
+
+/* ======================================================================== arrays of pointers (build NEXT)
+ * PowerPoint's and Word's Insert > Chart (Office 2010) failed with 800706E6. The chart engine in OART.DLL talks to Excel through
+ * COM interfaces of its own (ChDataSource, ChDataSourceFactory, ChDataSink; stub version 0x50002), and one of their types is an
+ * array of [unique] pointers to arrays of double, whose length is a member of the structure around both. MIDL writes that as a
+ * "complex" array with the pointer as its element. The rewriter did not know that form and refused the whole type string; the
+ * interfaces went on to KernelEx's in-place patch, which left the 6-byte correlation descriptors, and RPCRT4 raised 1766.
+ * Translated, it is still too much for RPCRT4 4.71: NdrComplexArrayMarshall hands its pointer routine a NULL for the place of the
+ * pointer's id and faults (measured: write to 0 at RPCRT4+3025), and NdrComplexArrayBufferSize does not count the ids. It only
+ * ever knew [ref] elements there. So these arrays are marshalled here, in the NDR form of the public DCE specification: the
+ * conformance count, one 4-byte id per element (0 = NULL), then what each pointer points to.
+ * The engine finds the routine for a type through five tables (index: the type's number & 7F) that it reaches by pointers in its
+ * data section. When a program brings the first such type, three of these pointers (size, marshal, unmarshal) are set to copies of
+ * the tables with our entry for 21h, in that process only; every other array goes to the engine's own routine. The pointers
+ * are found by content: a table is one whose entries for simple structures, conformant arrays and complex arrays are
+ * RPCRT4's exported routines. Not found (another RPCRT4) = such a type is refused as before. NdrComplexArrayFree is right as it is. */
+enum { SM_BUF = 0x04, SM_BUFSTART = 0x08, SM_BUFEND = 0x0c, SM_BUFLEN = 0x14, SM_MEMORY = 0x1c, SM_IGNOREPTR = 0x30, SM_PTRMARK = 0x34,
+       SM_MAXCOUNT = 0x3c, SM_OFFSET = 0x40, SM_ACTUAL = 0x44, SM_STACKTOP = 0x50, SM_ARRAYINFO = 0x88 };   /* MIDL_STUB_MESSAGE, x86 */
+#define SM(m, o) (*(DWORD *)((u8 *)(m) + (o)))
+typedef void (WINAPI *T_SIZE)(void *, u8 *, const u8 *);
+typedef u8 *(WINAPI *T_MAR)(void *, u8 *, const u8 *);
+typedef u8 *(WINAPI *T_UNM)(void *, u8 **, const u8 *, u8);
+#define PA_ENTRIES 0x36
+static const void *g_pa_tab[3][PA_ENTRIES];     /* our copies: size, marshal, unmarshal */
+static const void *g_pa_orig[3];
+static const void **volatile g_pa_slot[3];
+
+static void pa_raise(DWORD code)
+{
+    typedef void (WINAPI *T)(LONG); T f = (T)(void *)kex_sysproc("RPCRT4.DLL", "RpcRaiseException");
+    if (f) f((LONG)code);
+}
+static int pa_mine(const void *m, const u8 *f)   /* the form nx_ptr_array accepts, with 4-byte correlation descriptors */
+{
+    return f[0] == 0x21 && f[12] >= 0x11 && f[12] <= 0x13 && *(const DWORD *)(f + 8) == 0xffffffffUL && !SM(m, SM_ARRAYINFO)
+        && (*(const DWORD *)(f + 4) == 0xffffffffUL || nx_corr_ok(f + 4)) && (f[13] == 0 || (f[13] == 0x08 && (f[14] == 0x22 || f[14] == 0x25)));
+}
+static const u8 *pa_target(const u8 *f) { return f[13] & 0x08 ? f + 14 : f + 14 + *(const short *)(f + 14); }
+static DWORD pa_count(void *m, const u8 *f, int *conf)
+{
+    const u8 *c = f + 4, *a; DWORD v;
+    *conf = *(const DWORD *)c != 0xffffffffUL;
+    if (!*conf) return *(const unsigned short *)(f + 2);
+    if ((c[0] & 0xf0) == 0x40) v = ((DWORD)c[1] << 16) | *(const unsigned short *)(c + 2);
+    else {
+        a = (const u8 *)(ULONG_PTR)SM(m, (c[0] & 0xf0) == 0x10 ? SM_MEMORY : SM_STACKTOP);
+        if (!a) v = SM(m, SM_MAXCOUNT);
+        else {
+            a += *(const short *)(c + 2);
+            if (c[1] == 0x54) a = *(const u8 *const *)a;
+            switch (c[0] & 0x0f) {
+                case 0x03: v = (DWORD)(LONG)*(const signed char *)a; break;
+                case 0x01: case 0x02: case 0x04: v = *a; break;
+                case 0x06: v = (DWORD)(LONG)*(const short *)a; break;
+                case 0x05: case 0x07: case 0x0d: v = *(const unsigned short *)a; break;
+                default: v = *(const DWORD *)a;
+            }
+            switch (c[1]) { case 0x55: v = (DWORD)((LONG)v / 2); break; case 0x56: v *= 2; break; case 0x57: v++; break; case 0x58: v--; break; }
+        }
+    }
+    if (v > 0x1fffffffUL) { pa_raise(1734); v = 0; }          /* RPC_S_INVALID_BOUND */
+    SM(m, SM_MAXCOUNT) = v;
+    return v;
+}
+static void WINAPI pa_size(void *m, u8 *mem, const u8 *f)
+{
+    DWORD n, i, base = SM(m, SM_MEMORY); int conf; const u8 *t;
+    if (!pa_mine(m, f)) { ((T_SIZE)g_pa_orig[0])(m, mem, f); return; }
+    n = pa_count(m, f, &conf); t = pa_target(f);
+    if (n && !mem) { pa_raise(1780); return; }                /* RPC_X_NULL_REF_POINTER */
+    SM(m, SM_BUFLEN) = ((SM(m, SM_BUFLEN) + 3) & ~3UL) + (conf ? 4 : 0) + n * 4;
+    if (SM(m, SM_IGNOREPTR)) return;
+    for (i = 0; i < n; i++) {
+        u8 *e = ((u8 **)mem)[i];
+        if (!e) { if (f[12] == 0x11) pa_raise(1780); continue; }
+        ((T_SIZE)g_pa_tab[0][t[0] & 0x7f])(m, e, t);
+        SM(m, SM_MEMORY) = base; SM(m, SM_ARRAYINFO) = 0;
+    }
+}
+static u8 *WINAPI pa_marshal(void *m, u8 *mem, const u8 *f)
+{
+    DWORD n, i, base = SM(m, SM_MEMORY), mark, *id, end; int conf; const u8 *t;
+    if (!pa_mine(m, f)) return ((T_MAR)g_pa_orig[1])(m, mem, f);
+    n = pa_count(m, f, &conf); t = pa_target(f);
+    if (n && !mem) { pa_raise(1780); return NULL; }
+    id = (DWORD *)(ULONG_PTR)((SM(m, SM_BUF) + 3) & ~3UL);
+    if (conf) *id++ = n;
+    end = (DWORD)(ULONG_PTR)(id + n);
+    mark = SM(m, SM_PTRMARK);                                 /* set: the pointees belong behind the structure around this array */
+    SM(m, SM_BUF) = mark ? mark : end; SM(m, SM_PTRMARK) = 0;
+    for (i = 0; i < n; i++) {
+        u8 *e = ((u8 **)mem)[i];
+        id[i] = (DWORD)(ULONG_PTR)e;
+        if (!e) { if (f[12] == 0x11) pa_raise(1780); continue; }
+        ((T_MAR)g_pa_tab[1][t[0] & 0x7f])(m, e, t);
+        SM(m, SM_MEMORY) = base; SM(m, SM_ARRAYINFO) = 0;
+    }
+    if (mark) { SM(m, SM_PTRMARK) = SM(m, SM_BUF); SM(m, SM_BUF) = end; }
+    return NULL;
+}
+static u8 *WINAPI pa_unmarshal(void *m, u8 **pmem, const u8 *f, u8 must)
+{
+    typedef void *(WINAPI *T_AL)(void *, SIZE_T); static T_AL al;
+    DWORD n, i, base = SM(m, SM_MEMORY), mark, *id, end; const u8 *t; u8 **a;
+    if (!pa_mine(m, f)) return ((T_UNM)g_pa_orig[2])(m, pmem, f, must);
+    t = pa_target(f);
+    id = (DWORD *)(ULONG_PTR)((SM(m, SM_BUF) + 3) & ~3UL);
+    if (*(const DWORD *)(f + 4) != 0xffffffffUL) n = *id++; else n = *(const unsigned short *)(f + 2);
+    end = SM(m, SM_BUFEND);
+    if (n > 0x1fffffffUL || (end > (DWORD)(ULONG_PTR)id && n > (end - (DWORD)(ULONG_PTR)id) / 4)) { pa_raise(1783); return NULL; }   /* RPC_X_BAD_STUB_DATA */
+    SM(m, SM_MAXCOUNT) = n; SM(m, SM_OFFSET) = 0; SM(m, SM_ACTUAL) = n;
+    end = (DWORD)(ULONG_PTR)(id + n);
+    if (must || !*pmem) {
+        if (!al) al = (T_AL)(void *)kex_sysproc("RPCRT4.DLL", "NdrAllocate");
+        if (!al || !(*pmem = (u8 *)al(m, n * 4 + 4))) { pa_raise(ERROR_NOT_ENOUGH_MEMORY); return NULL; }
+        memset(*pmem, 0, n * 4);
+    }
+    a = (u8 **)*pmem;
+    mark = SM(m, SM_PTRMARK);
+    SM(m, SM_BUF) = mark ? mark : end; SM(m, SM_PTRMARK) = 0;
+    for (i = 0; i < n; i++) {
+        if (!id[i]) { a[i] = NULL; if (f[12] == 0x11) pa_raise(1780); continue; }
+        ((T_UNM)g_pa_tab[2][t[0] & 0x7f])(m, &a[i], t, must);
+        SM(m, SM_MEMORY) = base; SM(m, SM_ARRAYINFO) = 0;
+    }
+    if (mark) { SM(m, SM_PTRMARK) = SM(m, SM_BUF); SM(m, SM_BUF) = end; }
+    return NULL;
+}
+static int pa_install(void)
+{
+    static const char *const nm[3][3] = {
+        { "NdrSimpleStructBufferSize", "NdrConformantArrayBufferSize", "NdrComplexArrayBufferSize" },
+        { "NdrSimpleStructMarshall", "NdrConformantArrayMarshall", "NdrComplexArrayMarshall" },
+        { "NdrSimpleStructUnmarshall", "NdrConformantArrayUnmarshall", "NdrComplexArrayUnmarshall" } };
+    static const void *const mine[3] = { (const void *)pa_size, (const void *)pa_marshal, (const void *)pa_unmarshal };
+    static volatile LONG lock;
+    const u8 *b = (const u8 *)GetModuleHandleA("RPCRT4.DLL"); const IMAGE_NT_HEADERS *nh; const IMAGE_SECTION_HEADER *sh; int k, i, ok = 0;
+    if (!b) return 0;
+    nh = (const IMAGE_NT_HEADERS *)(b + ((const IMAGE_DOS_HEADER *)b)->e_lfanew);
+    kex_spin_acquire(&lock);
+    for (k = 0; k < 3; k++) {
+        const void *want[3]; DWORD size = nh->OptionalHeader.SizeOfImage;
+        if (g_pa_slot[k] && !IsBadReadPtr((void *)g_pa_slot[k], 4) && *g_pa_slot[k] == (const void *)g_pa_tab[k]) { ok++; continue; }
+        for (i = 0; i < 3; i++) want[i] = (const void *)kex_sysproc("RPCRT4.DLL", nm[k][i]);
+        if (!want[0] || !want[1] || !want[2]) break;
+        sh = IMAGE_FIRST_SECTION(nh);
+        for (i = 0; i < nh->FileHeader.NumberOfSections; i++, sh++) {
+            const u8 *q = b + sh->VirtualAddress, *qe = q + sh->Misc.VirtualSize;
+            if (!(sh->Characteristics & IMAGE_SCN_MEM_WRITE) || (sh->Characteristics & IMAGE_SCN_CNT_CODE)) continue;
+            for (; q + 4 <= qe; q += 4) {
+                const void *const *t = *(const void *const *const *)q; DWORD off = (DWORD)((const u8 *)t - b);
+                if ((off & 3) || off < 0x1000 || off > size - PA_ENTRIES * 4) continue;
+                if (t[0x15] != want[0] || t[0x1b] != want[1] || t[0x21] != want[2]) continue;
+                memcpy(g_pa_tab[k], t, sizeof(g_pa_tab[k]));
+                g_pa_orig[k] = t[0x21]; g_pa_tab[k][0x21] = mine[k];
+                g_pa_slot[k] = (const void **)q;
+                break;
+            }
+            if (q + 4 <= qe) { ok++; break; }
+        }
+    }
+    if (ok == 3) for (k = 0; k < 3; k++) *g_pa_slot[k] = (const void *)g_pa_tab[k];   /* all or nothing */
+    InterlockedExchange(&lock, 0);
+    kex_trace("NDR: arrays of pointers handled by kexnt (tables found, RPCRT4)", (DWORD)ok, (DWORD)(ULONG_PTR)b, 0, 0);
+    return ok == 3;
 }
 
 /* ======================================================================== procedures */

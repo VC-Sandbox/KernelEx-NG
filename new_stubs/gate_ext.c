@@ -352,6 +352,11 @@ void *__cdecl kexgate_resolve(int i)
         if (t && InterlockedCompareExchange((volatile LONG *)&g_prev, (LONG)(ULONG_PTR)t, 0) != 0) HeapFree(GetProcessHeap(), 0, t);
     }
     if (g_prev && (p = g_prev[i]) != NULL) return (void *)p;
+    if (kexgate_tab[i].name[0] == '#') {   /* build NEXT: an ordinal that is another function on Windows 98 (WINSPOOL 201-204) */
+        const char *d; WORD o = 0;
+        for (d = kexgate_tab[i].name + 1; *d; d++) o = (WORD)(o * 10 + (*d - '0'));
+        p = kex_sysproc(kexgate_tab[i].dll, (LPCSTR)(ULONG_PTR)o);
+    } else
     p = kex_prev_impl(kexgate_tab[i].dll, kexgate_tab[i].name);
     {   /* build 131: a "previous" implementation inside kexnt itself is kexnt too (regsvr32 registering K-Lite's
          * VSFilter: FlsAlloc ran with kexnt never started -> page fault on its uninitialised lock) */

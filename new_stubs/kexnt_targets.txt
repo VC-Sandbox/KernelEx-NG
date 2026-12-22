@@ -2339,6 +2339,23 @@ RegQueryValueExW ADVAPI32
 OpenPrinterW WINSPOOL.DRV
 ClosePrinter WINSPOOL.DRV
 EnumPrintersW WINSPOOL.DRV
+# build NEXT: Office 2010's printing (spool_ext.c). Windows XP's WINSPOOL has these four by number too (201-204), and Word / OneNote
+# import them by number, where Windows 98 has other functions
+GetDefaultPrinterA WINSPOOL.DRV,WINSPOOL.DRV@201!
+SetDefaultPrinterA WINSPOOL.DRV,WINSPOOL.DRV@202!
+GetDefaultPrinterW WINSPOOL.DRV,WINSPOOL.DRV@203!
+SetDefaultPrinterW WINSPOOL.DRV,WINSPOOL.DRV@204!
+GetPrinterW WINSPOOL.DRV
+GetPrinterDriverW WINSPOOL.DRV
+GetPrinterDataW WINSPOOL.DRV
+GetPrinterDataExW WINSPOOL.DRV
+EnumJobsW WINSPOOL.DRV
+GetJobW WINSPOOL.DRV
+EnumPortsW WINSPOOL.DRV
+DeviceCapabilitiesW WINSPOOL.DRV
+DocumentPropertiesW WINSPOOL.DRV
+IsValidDevmodeW WINSPOOL.DRV
+IsValidDevmodeA WINSPOOL.DRV
 I_RpcExceptionFilter RPCRT4
 RpcAsyncInitializeHandle RPCRT4
 RpcAsyncCompleteCall RPCRT4

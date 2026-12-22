@@ -11,6 +11,7 @@
 #define WIN32_LEAN_AND_MEAN
 #define _WIN32_WINNT 0x0A00
 #include <windows.h>
+#include <setjmp.h>
 #include <aclapi.h>
 #include <sddl.h>
 #include <psapi.h>
@@ -6559,6 +6560,131 @@ static void test_blkconnect(void)
     }
 }
 /* build 214: AES keys on PROV_RSA_AES handles (aes_ext.c): FIPS 197 / HMAC-SHA1 values computed with OpenSSL, export size */
+/* build NEXT: the printer calls Office 2010 makes (spool_ext.c); right with and without an installed printer */
+typedef BOOL (WINAPI *T_PEW)(DWORD, LPWSTR, DWORD, LPBYTE, DWORD, LPDWORD, LPDWORD);
+static DWORD WINAPI prn_thread(void *p)
+{
+    LONG *c = (LONG *)p; T_PEW ep = (T_PEW)GetProcAddress(GetModuleHandleA("KEXNT.DLL"), "EnumPrintersW"); BYTE *b = (BYTE *)HeapAlloc(GetProcessHeap(), 0, 65536); DWORD n, k; int i;
+    for (i = 0; i < 100; i++) { n = k = 0; if (!ep(2, NULL, 2, b, 65536, &n, &k)) InterlockedIncrement(c); }
+    HeapFree(GetProcessHeap(), 0, b);
+    return 0;
+}
+static void test_printing(void)
+{
+    typedef BOOL (WINAPI *T_GD)(void *, LPDWORD); typedef BOOL (WINAPI *T_SD)(const void *); typedef BOOL (WINAPI *T_OP)(LPWSTR, LPHANDLE, LPVOID); typedef BOOL (WINAPI *T_CL)(HANDLE);
+    typedef BOOL (WINAPI *T_GP)(HANDLE, DWORD, LPBYTE, DWORD, LPDWORD); typedef BOOL (WINAPI *T_DR)(HANDLE, LPWSTR, DWORD, LPBYTE, DWORD, LPDWORD);
+    typedef BOOL (WINAPI *T_EJ)(HANDLE, DWORD, DWORD, DWORD, LPBYTE, DWORD, LPDWORD, LPDWORD); typedef DWORD (WINAPI *T_DC)(LPCWSTR, LPCWSTR, WORD, LPWSTR, const DEVMODEW *);
+    typedef LONG (WINAPI *T_DP)(HWND, HANDLE, LPWSTR, PDEVMODEW, PDEVMODEW, DWORD); typedef BOOL (WINAPI *T_IV)(PDEVMODEW, SIZE_T); typedef BOOL (WINAPI *T_PO)(LPWSTR, DWORD, LPBYTE, DWORD, LPDWORD, LPDWORD);
+    typedef LONG (WINAPI *T_RO)(HKEY, LPCWSTR, DWORD, REGSAM, PHKEY); typedef LONG (WINAPI *T_RQ)(HKEY, LPCWSTR, LPDWORD, LPDWORD, LPBYTE, LPDWORD);
+    HMODULE kx = GetModuleHandleA("KEXNT.DLL"); DWORD n, k, i, n2; WCHAR def[300], w[300]; char da[300]; HANDLE h = NULL, th[2]; LONG bad = 0, l; BYTE *b, *d; BOOL r; HKEY hk;
+    T_PEW ep = (T_PEW)GetProcAddress(kx, "EnumPrintersW"); T_GD gw = (T_GD)GetProcAddress(kx, "GetDefaultPrinterW"), ga = (T_GD)GetProcAddress(kx, "GetDefaultPrinterA");
+    T_SD sw = (T_SD)GetProcAddress(kx, "SetDefaultPrinterW"); T_OP op = (T_OP)GetProcAddress(kx, "OpenPrinterW"); T_CL cl = (T_CL)GetProcAddress(kx, "ClosePrinter");
+    T_GP gp = (T_GP)GetProcAddress(kx, "GetPrinterW"); T_DR dr = (T_DR)GetProcAddress(kx, "GetPrinterDriverW"); T_EJ ej = (T_EJ)GetProcAddress(kx, "EnumJobsW");
+    T_DC dc = (T_DC)GetProcAddress(kx, "DeviceCapabilitiesW"); T_DP dp = (T_DP)GetProcAddress(kx, "DocumentPropertiesW"); T_IV iv = (T_IV)GetProcAddress(kx, "IsValidDevmodeW");
+    T_PO po = (T_PO)GetProcAddress(kx, "EnumPortsW"); T_RO ro = (T_RO)GetProcAddress(kx, "RegOpenKeyExW"); T_RQ rq = (T_RQ)GetProcAddress(kx, "RegQueryValueExW");
+    LOG("[printer calls]\n");
+    CHECK(gw && ga && sw && op && cl && gp && dr && ej && dc && dp && iv && po && ep && ro && rq, "printer functions exported by kexnt");
+    if (!(gw && ga && sw && op && cl && gp && dr && ej && dc && dp && iv && po && ep && ro && rq)) return;
+    b = (BYTE *)VirtualAlloc(NULL, 0x20000, MEM_COMMIT, PAGE_READWRITE); d = b + 0x10000;
+    n = 0; r = po(NULL, 1, NULL, 0, &n, &k); CHECK(!r && GetLastError() == ERROR_INSUFFICIENT_BUFFER && n, "EnumPortsW size: %d err %lu need %lu", r, GetLastError(), n);
+    r = po(NULL, 1, b, 0x10000, &n, &k); CHECK(r && k && lstrlenW(*(LPWSTR *)b) > 2, "EnumPortsW: %d err %lu, %lu ports", r, GetLastError(), k);
+    CHECK(!iv(NULL, 0), "IsValidDevmodeW(NULL)");
+    n = 0; SetLastError(0); r = gw(NULL, &n);
+    if (!r && GetLastError() == ERROR_FILE_NOT_FOUND) { LOG("    no default printer\n"); VirtualFree(b, 0, MEM_RELEASE); return; }
+    CHECK(!r && GetLastError() == ERROR_INSUFFICIENT_BUFFER && n > 1 && n < 300, "GetDefaultPrinterW size: %d err %lu need %lu", r, GetLastError(), n);
+    if (n < 2 || n >= 300) return;
+    k = n; def[0] = 0; r = gw(def, &k); CHECK(r && k == n && (DWORD)lstrlenW(def) + 1 == n, "GetDefaultPrinterW: %d err %lu, %lu of %lu", r, GetLastError(), k, n);
+    k = 300; r = ga(da, &k); CHECK(r && k == n && (DWORD)lstrlenA(da) + 1 == k, "GetDefaultPrinterA: %d err %lu, %lu", r, GetLastError(), k);
+    r = sw(def); CHECK(r, "SetDefaultPrinterW(the same): err %lu", GetLastError());
+    MultiByteToWideChar(CP_ACP, 0, "KexNG no such printer", -1, w, 300); r = sw(w); CHECK(!r && GetLastError() == ERROR_INVALID_PRINTER_NAME, "SetDefaultPrinterW(unknown): %d err %lu", r, GetLastError());
+    r = op(def, &h, NULL); CHECK(r && h, "OpenPrinterW: err %lu", GetLastError()); if (!r) { VirtualFree(b, 0, MEM_RELEASE); return; }
+    for (i = 1; i <= 5; i++) {
+        static const BYTE at[] = { 0, 8, 4, 0, 0, 0 };          /* where the printer's name is in PRINTER_INFO_n */
+        if (i == 3) continue;                                    /* a security descriptor: not on Windows 98 */
+        n = 0; r = gp(h, i, NULL, 0, &n); CHECK(!r && GetLastError() == ERROR_INSUFFICIENT_BUFFER && n >= 12, "GetPrinterW level %lu size: %d err %lu need %lu", i, r, GetLastError(), n);
+        n2 = 0; r = gp(h, i, b, n, &n2); CHECK(r && !lstrcmpW(*(LPWSTR *)(b + at[i]), def), "GetPrinterW level %lu: %d err %lu", i, r, GetLastError());
+        if (r && i == 2) { DEVMODEW *m = *(DEVMODEW **)(b + 28); CHECK(!m || (iv(m, m->dmSize + m->dmDriverExtra) && !iv(m, m->dmSize - 1)), "GetPrinterW level 2: its DEVMODEW"); }
+    }
+    n = 0; dr(h, NULL, 2, NULL, 0, &n); r = dr(h, NULL, 2, b, 0x10000, &n); CHECK(r && lstrlenW(((LPWSTR *)b)[1]) && lstrlenW(((LPWSTR *)b)[3]), "GetPrinterDriverW level 2: %d err %lu", r, GetLastError());
+    n = k = 0; r = ej(h, 0, 99, 1, b, 0x10000, &n, &k); CHECK(r, "EnumJobsW: err %lu", GetLastError());
+    l = dp(NULL, h, def, NULL, NULL, 0); CHECK(l >= (LONG)sizeof(DEVMODEW) && l < 0x8000, "DocumentPropertiesW size %ld", l);
+    n = dc(def, NULL, DC_SIZE, NULL, NULL); CHECK(n >= 188 && n <= 220, "DC_SIZE %ld is a DEVMODEW's", (LONG)n);
+    if (l > 0 && l < 0x8000) {
+        DEVMODEW *a = (DEVMODEW *)b, *o = (DEVMODEW *)d; FillMemory(b + l, 64, 0xCC);
+        l = dp(NULL, h, def, a, NULL, DM_OUT_BUFFER); CHECK(l == IDOK && a->dmSize >= 188 && iv(a, a->dmSize + a->dmDriverExtra), "DocumentPropertiesW out: %ld size %u", l, a->dmSize);
+        n = dp(NULL, h, def, NULL, NULL, 0); for (i = 0; i < 64 && b[n + i] == 0xCC; i++) ; CHECK(i == 64, "DocumentPropertiesW stays in the size it named");
+        if (a->dmFields & DM_ORIENTATION) {
+            a->dmOrientation = DMORIENT_LANDSCAPE; a->dmFields = DM_ORIENTATION; l = dp(NULL, h, def, o, a, DM_IN_BUFFER | DM_OUT_BUFFER);
+            CHECK(l == IDOK && o->dmOrientation == DMORIENT_LANDSCAPE, "DocumentPropertiesW landscape: %ld, %d", l, o->dmOrientation);
+        }
+    }
+    cl(h);
+    MultiByteToWideChar(CP_ACP, 0, "Software\\Microsoft\\Windows NT\\CurrentVersion\\Devices", -1, w, 300);
+    l = ro(HKEY_CURRENT_USER, w, 0, KEY_READ, &hk); CHECK(!l, "NT's key of printers: %ld", l);
+    if (!l) { n = 600; l = rq(hk, def, NULL, NULL, b, &n); CHECK(!l && ((WCHAR *)b)[8] == ',', "default printer in NT's key: %ld", l); RegCloseKey(hk); }
+    for (i = 0; i < 2; i++) th[i] = CreateThread(NULL, 0, prn_thread, &bad, 0, &k);
+    k = WaitForMultipleObjects(2, th, TRUE, 60000); CHECK(k != WAIT_TIMEOUT && !bad, "two threads list the printers: %ld of 200 calls failed", bad);
+    CloseHandle(th[0]); CloseHandle(th[1]);
+    if (k != WAIT_TIMEOUT) VirtualFree(b, 0, MEM_RELEASE);
+}
+
+/* build NEXT: an NT 5 type with an array of pointers to arrays (ndr5_ext.c), as Office 2010's chart data source interfaces have:
+ * struct { ULONG rows, cols; [size_is(rows, cols)] double **v; } written and read back through NdrMesTypeEncode2/Decode2 */
+typedef struct PFRAME { struct PFRAME *prev; void *handler; jmp_buf jb; DWORD code; } PFRAME;
+static EXCEPTION_DISPOSITION __cdecl pa_seh(EXCEPTION_RECORD *er, void *frame, CONTEXT *c, void *dc)
+{
+    PFRAME *f = (PFRAME *)frame; (void)c; (void)dc;
+    if (er->ExceptionFlags & 6) return ExceptionContinueSearch;      /* unwinding */
+    f->code = er->ExceptionCode;
+    longjmp(f->jb, 1);
+}
+static DWORD pa_call(void (WINAPI *f)(HANDLE, const DWORD *, const void *, const BYTE *, void *), HANDLE h, const DWORD *pick, const void *stub, const BYTE *ty, void *obj)
+{
+    PFRAME fr; fr.handler = (void *)pa_seh; fr.code = 0;             /* an RPC failure is an exception */
+    __asm__ volatile("movl %%fs:0, %0" : "=r"(fr.prev)); __asm__ volatile("movl %0, %%fs:0" :: "r"(&fr) : "memory");
+    if (!setjmp(fr.jb)) f(h, pick, stub, ty, obj);
+    __asm__ volatile("movl %0, %%fs:0" :: "r"(fr.prev) : "memory");
+    return fr.code;
+}
+static void *WINAPI pa_alloc(SIZE_T n) { return HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, n); }
+static void WINAPI pa_free(void *p) { HeapFree(GetProcessHeap(), 0, p); }
+static void test_ndrptrs(void)
+{
+    typedef struct { DWORD rows, cols; double **v; } T;
+    typedef LONG (WINAPI *T_ME)(char *, ULONG, ULONG *, HANDLE *); typedef LONG (WINAPI *T_MD)(char *, ULONG, HANDLE *); typedef LONG (WINAPI *T_MF)(HANDLE);
+    typedef void (WINAPI *T_X)(HANDLE, const DWORD *, const void *, const BYTE *, void *);
+    static const BYTE ty[] = { 0, 0,
+        /* 2 */  0x21, 7, 0, 0, 0x19, 0, 4, 0, 1, 0, 0xff, 0xff, 0xff, 0xff, 0, 0, 0x0c, 0x5b,
+        /* 20 */ 0x21, 3, 0, 0, 0x19, 0, 0, 0, 1, 0, 0xff, 0xff, 0xff, 0xff, 0, 0, 0x12, 0, 0xdc, 0xff, 0x5c, 0x5b,
+        /* 42 */ 0x16, 3, 12, 0, 0x4b, 0x5c, 0x46, 0x5c, 8, 0, 8, 0, 0x12, 0, 0xdc, 0xff, 0x5b, 8, 8, 8, 0x5c, 0x5b, 0, 0, 0, 0 };
+    static const DWORD pick[6] = { 0x33205054, 3, 0, 0, 0, 0 };   /* MIDL_TYPE_PICKLING_INFO: signature, flags (2 = new correlation form) */
+    static const BYTE uuid[16] = { 0x53, 0x1f, 0x3c, 0x6b, 0x1e, 0x9a, 0x8b, 0x4d, 0x8f, 0x2a, 0x3c, 0x5d, 0x7e, 0x9f, 0x1a, 0x2c };
+    static DWORD iface[17], stub[20]; HMODULE kx = GetModuleHandleA("KEXNT.DLL"), rp = LoadLibraryA("RPCRT4.DLL");
+    T_ME me = (T_ME)GetProcAddress(rp, "MesEncodeFixedBufferHandleCreate"); T_MD md = (T_MD)GetProcAddress(rp, "MesDecodeBufferHandleCreate"); T_MF mf = (T_MF)GetProcAddress(rp, "MesHandleFree");
+    T_X en = (T_X)GetProcAddress(kx, "NdrMesTypeEncode2"), de = (T_X)GetProcAddress(kx, "NdrMesTypeDecode2");
+    static double val[4][3]; double *row[4]; static double space[256]; char *buf = (char *)space; T t, u; HANDLE h = NULL; ULONG used = 0; LONG st; DWORD i, j, k, bad = 0, *w = (DWORD *)space;
+    LOG("[NDR arrays of pointers]\n");
+    CHECK(me && md && mf && en && de, "pickling functions"); if (!(me && md && mf && en && de)) return;
+    iface[0] = sizeof iface; memcpy(iface + 1, uuid, 16); iface[5] = 1;                       /* RPC_CLIENT_INTERFACE; transfer syntax NDR 2.0 */
+    { static const BYTE ndr[20] = { 4, 0x5d, 0x88, 0x8a, 0xeb, 0x1c, 0xc9, 0x11, 0x9f, 0xe8, 8, 0, 0x2b, 0x10, 0x48, 0x60, 2, 0, 0, 0 }; memcpy(iface + 6, ndr, 20); }
+    stub[0] = (DWORD)(DWORD_PTR)iface; stub[1] = (DWORD)(DWORD_PTR)pa_alloc; stub[2] = (DWORD)(DWORD_PTR)pa_free; stub[8] = (DWORD)(DWORD_PTR)ty; stub[9] = 1; stub[10] = 0x50002; stub[12] = 0x6000169; stub[15] = 1;
+    for (i = 0; i < 4; i++) { row[i] = val[i]; for (j = 0; j < 3; j++) val[i][j] = i * 10 + j + 0.5; }
+    row[2] = NULL; t.rows = 4; t.cols = 3; t.v = row;
+    st = me(buf, sizeof space, &used, &h); CHECK(!st, "encoding handle %ld", st); if (st) return;
+    k = pa_call(en, h, pick, stub, ty + 42, &t); mf(h); CHECK(!k, "encoding raised %lu", k); if (k) return;
+    CHECK(used >= 40 + 3 * 32 && used <= 40 + 3 * 32 + 24, "encoded size %lu", used);
+    for (i = 0; i + 8 < used / 4; i++) if (w[i] == 4 && w[i + 1] == 3 && w[i + 2] && w[i + 3] == 4) break;   /* rows, cols, id of v, count */
+    CHECK(i + 8 < used / 4 && w[i + 4] && w[i + 5] && !w[i + 6] && w[i + 7] && w[i + 8] == 3, "encoded form: count, four ids, the first row's count");
+    st = md(buf, used, &h); CHECK(!st, "decoding handle %ld", st); if (st) return;
+    ZeroMemory(&u, sizeof u);
+    k = pa_call(de, h, pick, stub, ty + 42, &u); mf(h); CHECK(!k, "decoding raised %lu", k); if (k) return;
+    CHECK(u.rows == 4 && u.cols == 3 && u.v && u.v != row, "decoded %lu x %lu %p", u.rows, u.cols, (void *)u.v);
+    if (u.rows == 4 && u.v) {
+        for (i = 0; i < 4; i++) { if (i == 2) { if (u.v[i]) bad++; continue; } if (!u.v[i] || u.v[i] == row[i]) { bad++; continue; } for (j = 0; j < 3; j++) if (u.v[i][j] != val[i][j]) bad++; }
+        CHECK(!bad, "decoded rows: %lu wrong", bad);
+    }
+}
+
 static void test_aes(void)
 {
     typedef BOOL (WINAPI *T_ACQ)(ULONG_PTR *, LPCSTR, LPCSTR, DWORD, DWORD); typedef BOOL (WINAPI *T_REL)(ULONG_PTR, DWORD);
@@ -6746,7 +6872,7 @@ static const struct { const char *n; void (*f)(void); } g_only[] = {
     { "svcshape", test_svcshape },
     { "ntobj", test_ntobj },
     { "mitig", test_mitig },
-    { "pids", test_pids }, { "aes", test_aes }, { "oddio", test_oddio }, { "queuewait", test_queuewait }, { "blkconnect", test_blkconnect }, { "imgmany", test_imgmany }, { "manyobj", test_manyobj }, { "variant64", test_variant64 },
+    { "pids", test_pids }, { "aes", test_aes }, { "oddio", test_oddio }, { "printing", test_printing }, { "ndrptrs", test_ndrptrs }, { "queuewait", test_queuewait }, { "blkconnect", test_blkconnect }, { "imgmany", test_imgmany }, { "manyobj", test_manyobj }, { "variant64", test_variant64 },
     { "shm", test_shm },
     { "stubs", test_stubs },
     { "spawn", test_spawn },
@@ -6937,7 +7063,7 @@ int main(int argc, char **argv)
     test_ntreg();
     test_svcshape();
     test_ntobj();
-    test_pids(); test_aes(); test_oddio(); test_queuewait(); test_blkconnect();
+    test_pids(); test_aes(); test_oddio(); test_printing(); test_ndrptrs(); test_queuewait(); test_blkconnect();
     test_office2010net(); test_imgmany(); test_manyobj(); test_variant64();
     test_shm();
     test_stubs();
