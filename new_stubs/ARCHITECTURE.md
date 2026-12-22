@@ -587,9 +587,19 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
   added up in one WM_INPUT for up to 100 ms; it is frozen by the first read.
 - Buttons and wheel: the same hook; background buttons (RIDEV_INPUTSINK): GetAsyncKeyState. RIDEV_NOLEGACY: the hook turns the
   legacy message into WM_NULL. A wait for QS_RAWINPUT also waits for QS_POSTMESSAGE while the mouse is registered.
-- Limits: pixels after pointer acceleration, not mickeys; motion ends at the screen / clip edge until the program recentres; another
+- Programs that never recentre (keep_room): SDL 2 pins the cursor with a one-pixel ClipCursor, Chromium's pointer lock with
+  unadjustedMovement hides and clips it; both take motion from WM_INPUT only. A successful registration also takes their old fallback
+  away, so motion must not end at the edge. A pinned cursor (clip rectangle up to 16 pixels wide or high) gets the client area of its
+  window as the real clip rectangle; a pinned, or hidden (ShowCursor, SetCursor(NULL), an empty picture) and clipped cursor is put back to the
+  middle when it is more than 1/8 of the rectangle away. GetClipCursor, GetCursorPos, GetCursorInfo and mouse messages show the program its own
+  rectangle and position; its ClipCursor, RIDEV_REMOVE or a visible cursor end it. When another program comes to the front a widened
+  rectangle is released, as NT does. GetMessagePos is not corrected.
+- Hooks are set only by the hooked thread or by the 10 ms thread (it checks every round): Windows removes a hook with the thread that set it.
+- Limits: pixels after pointer acceleration, not mickeys; motion ends at the edge for a cursor that is visible or not confined to the
+  program's window, until the program recentres; a move that falls between the look and kexnt's own SetCursorPos is lost (about 1 in 1000); another
   program's SetCursorPos counts as motion; no wheel in the background; RIDEV_CAPTUREMOUSE is accepted without effect.
-- Probe: probes/rawmouse.c (57 checks). Run so far under Wine only, with the functions taken from kexnt.dll: 57/0. Not yet run on Windows 98.
+- Probe: probes/rawmouse.c (78 checks, with the SDL 2 and Chromium patterns). Run so far under Wine only (Graphics=null driver; with the X11 driver a
+  cursor moved by another thread jumps back, also without kexnt), functions taken from kexnt.dll: 78/0. Not yet run on Windows 98.
 
 ## Build 215 - Office 2010 with .NET 3.5, InfoPath, title bars, table limits
 

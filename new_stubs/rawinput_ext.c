@@ -15,8 +15,14 @@
  *     what takes the legacy messages away for RIDEV_NOLEGACY (they become WM_NULL).
  *   - motion the program has not fetched yet is added up in one WM_INPUT, so a slow program gets a few big steps instead of a
  *     queue that never empties.
- * Limits: the motion is in pixels, after Windows' pointer acceleration, and ends where the cursor stops (screen or clip edge)
- * unless the program recentres it; a cursor moved by another program counts as motion; in the background (sink) there is
+ *   - on NT raw motion does not end where the cursor stops, and programs rely on it: SDL 2 pins the cursor with a ClipCursor of
+ *     one pixel, Chromium (pointer lock, unadjustedMovement) hides and clips it, and neither ever recentres it. keep_room() does it
+ *     for them: a pinned cursor gets the client area of its window as the real clip rectangle, and a pinned or hidden, clipped cursor
+ *     is put back to the middle before it reaches the edge. The program goes on seeing its own clip rectangle and the
+ *     position it would have (GetClipCursor, GetCursorPos, GetCursorInfo, mouse messages). A visible cursor in a normal clip
+ *     rectangle (a strategy game, a visible pointer) is never touched.
+ * Limits: the motion is in pixels, after Windows' pointer acceleration; it ends at the edge for a cursor that is visible, or not
+ * confined to the program's window, unless the program recentres it; a cursor moved by another program counts as motion; in the background (sink) there is
  * no wheel; a thread that only ever takes WM_INPUT out of its queue gets motion but no buttons.
  * Keyboard and other HID registrations fail with ERROR_CALL_NOT_IMPLEMENTED, as before: nothing would ever be delivered.
  * Only programs built for newer Windows reach this file (gate_ext.c), and nothing runs before a successful registration. */
@@ -31,6 +37,7 @@ BOOL KEXAPI kex_PeekMessageA(LPMSG m, HWND w, UINT a1, UINT a2, UINT r);
 #define NRING       512
 #define STALE_MS    100                                  /* unread motion is added to for this long, then a new WM_INPUT is sent */
 #define NHOOK       16
+#define PINNED      16                                   /* a clip rectangle this narrow holds the cursor in place */
 #define F_MODE      0x00F0u                              /* RIDEV_EXCLUDE / PAGEONLY / NOLEGACY are values, not bits */
 #define F_SINK      (RIDEV_INPUTSINK | 0x1000u /* RIDEV_EXINPUTSINK */)
 #define F_DEVNOTIFY 0x2000u
@@ -43,10 +50,13 @@ static HWND g_to; static DWORD g_fl;                     /* the registration */
 static POINT g_last; static LONG g_cx, g_cy;             /* known position; motion collected but not sent yet */
 static LONG g_epoch, g_busy;                             /* g_last changed; a SetCursorPos / ClipCursor is running */
 static LONG g_sw, g_sh;                                  /* screen size: a mode change moves the cursor */
-static volatile LONG g_gen;                              /* poll thread generation */
+static volatile LONG g_gen, g_polltid;                   /* poll thread generation, id */
 static int g_down, g_bypoll, g_back;                     /* physical buttons: 1 left, 2 right, 4 middle; state set by the poll thread; it is looking */
 static RSLOT *g_ring; static DWORD g_seq; static int g_open = -1;
-static struct { volatile LONG tid; HHOOK hk; } g_hk[NHOOK];
+static struct { volatile LONG tid, owner; HHOOK hk; } g_hk[NHOOK];     /* owner: the thread that set the hook; it goes when that one ends */
+static volatile LONG g_own;                              /* somebody is moving the cursor or changing the clip rectangle */
+static int g_virt, g_wide;                               /* the program is shown g_v, not the real position; the real clip rectangle is g_r, not g_c */
+static POINT g_v; static RECT g_c, g_r;                  /* what the program sees: position, clip rectangle; the real, wider one */
 
 static struct {
     BOOL (WINAPI *pos)(LPPOINT); SHORT (WINAPI *key)(int); HWND (WINAPI *fg)(void); DWORD (WINAPI *tid)(HWND, LPDWORD);
@@ -54,16 +64,25 @@ static struct {
     HHOOK (WINAPI *hook)(int, HOOKPROC, HINSTANCE, DWORD); BOOL (WINAPI *unhook)(HHOOK); LRESULT (WINAPI *next)(HHOOK, int, WPARAM, LPARAM);
     HWND (WINAPI *focus)(void); void (WINAPI *quit)(int);
     BOOL (WINAPI *gui)(DWORD, PGUITHREADINFO);           /* Windows 98 / NT 4 SP3; may be missing */
+    BOOL (WINAPI *cinfo)(PCURSORINFO);                   /* the same */
+    BOOL (WINAPI *setpos)(int, int); BOOL (WINAPI *setclip)(const RECT *); HWND (WINAPI *at)(POINT);
+    BOOL (WINAPI *wrect)(HWND, LPRECT); BOOL (WINAPI *crect)(HWND, LPRECT); BOOL (WINAPI *c2s)(HWND, LPPOINT); BOOL (WINAPI *s2c)(HWND, LPPOINT);
+    BOOL (WINAPI *icon)(HICON, PICONINFO); int (WINAPI *obj)(HANDLE, int, LPVOID); LONG (WINAPI *bits)(HBITMAP, LONG, LPVOID); BOOL (WINAPI *del)(HGDIOBJ);
 } U;
 static BOOL u32(void)
 {
 #define S(f, n) (U.f || (U.f = (void *)kex_sysproc("USER32.DLL", n)) != NULL)
 #define P(f, n) (U.f || (U.f = (void *)kex_prev_impl("USER32.DLL", n)) != NULL)   /* KernelEx's own: no 16-bit thunk */
+#define G(f, n) (U.f || (U.f = (void *)kex_sysproc("GDI32.DLL", n)) != NULL)
     if (!U.gui) U.gui = (void *)kex_sysproc("USER32.DLL", "GetGUIThreadInfo");
+    if (!U.cinfo) U.cinfo = (void *)kex_sysproc("USER32.DLL", "GetCursorInfo");
     return P(pos, "GetCursorPos") && P(key, "GetAsyncKeyState") && S(fg, "GetForegroundWindow") && S(tid, "GetWindowThreadProcessId") &&
            S(post, "PostMessageA") && S(isw, "IsWindow") && S(clip, "GetClipCursor") && S(metric, "GetSystemMetrics") &&
            S(hook, "SetWindowsHookExA") && S(unhook, "UnhookWindowsHookEx") && S(next, "CallNextHookEx") && S(focus, "GetFocus") &&
-           S(quit, "PostQuitMessage");
+           S(quit, "PostQuitMessage") && S(setpos, "SetCursorPos") && S(setclip, "ClipCursor") && S(at, "WindowFromPoint") &&
+           S(wrect, "GetWindowRect") && S(crect, "GetClientRect") && S(c2s, "ClientToScreen") && S(s2c, "ScreenToClient") &&
+           S(icon, "GetIconInfo") && G(obj, "GetObjectA") && G(bits, "GetBitmapBits") && G(del, "DeleteObject");
+#undef G
 #undef S
 #undef P
 }
@@ -134,6 +153,8 @@ static void clamp(POINT *p, const RECT *r)
     if (p->y >= r->bottom) p->y = r->bottom - 1;
     if (p->y < r->top) p->y = r->top;
 }
+/* (lock held) the position the program sees follows the motion, but stays inside its clip rectangle */
+static void follow(LONG dx, LONG dy) { if (g_virt) { g_v.x += dx; g_v.y += dy; clamp(&g_v, &g_c); } }
 /* mine: called inside this thread's own SetCursorPos / ClipCursor */
 static void raw_sample(int mine)
 {
@@ -153,6 +174,7 @@ static void raw_sample(int mine)
         lock();
         if (!kex_raw_on || g_epoch != e) { unlock(); continue; }   /* another thread looked, or moved it, meanwhile */
         g_epoch++; g_last = p; g_sw = sw; g_sh = sh;
+        follow(q.x - base.x, q.y - base.y);
         dx = q.x - base.x + g_cx; dy = q.y - base.y + g_cy; g_cx = g_cy = 0;
         if (to && (dx || dy)) h = put(to, code, dx, dy, 0, 0);
         unlock();
@@ -168,24 +190,21 @@ static void button(USHORT btn, USHORT data)
     if (h) post(h, to, code);
 }
 
-/* around the program's own SetCursorPos / ClipCursor (gdiguard_ext.c) */
-int kex_raw_move_begin(void)
+/* ---- moving the cursor ---- */
+/* the motion made so far, before the cursor or the clip rectangle is changed; no sampling by others until settle() */
+static void collect(void)
 {
-    POINT p; DWORD le = GetLastError();
-    lock();
-    if (!kex_raw_on) { unlock(); return 0; }
-    g_busy++; unlock();
+    POINT p;
+    lock(); g_busy++; unlock();
     raw_sample(1);
     if (U.pos(&p)) {                                     /* what came while that was being sent; next, at once, the call itself */
-        lock(); g_cx += p.x - g_last.x; g_cy += p.y - g_last.y; g_last = p; g_epoch++; unlock();
+        lock(); follow(p.x - g_last.x, p.y - g_last.y); g_cx += p.x - g_last.x; g_cy += p.y - g_last.y; g_last = p; g_epoch++; unlock();
     }
-    SetLastError(le);
-    return 1;
 }
 static LONG dist(const POINT *a, const POINT *b) { LONG x = a->x - b->x, y = a->y - b->y; return (x < 0 ? -x : x) + (y < 0 ? -y : y); }
-void kex_raw_move_end(BOOL ok, const POINT *want /* NULL: ClipCursor */)
+static void settle(BOOL ok, const POINT *want /* NULL: ClipCursor */, BOOL shown /* the program moved it, not keep_room() */)
 {
-    POINT p, c[3]; RECT rc; int i, b = 0; DWORD le = GetLastError();
+    POINT p, c[3]; RECT rc; int i, b = 0;
     if (ok && U.pos(&p)) {
         /* the place asked for, held inside the screen or inside the clip rectangle - whichever this implementation of
          * SetCursorPos did is the one nearest to the cursor; what is left over is motion of the last microseconds */
@@ -194,9 +213,137 @@ void kex_raw_move_end(BOOL ok, const POINT *want /* NULL: ClipCursor */)
         clamp(&c[1], &rc);
         if (U.clip(&rc)) clamp(&c[2], &rc);
         for (i = 1; i < 3; i++) if (dist(&c[i], &p) < dist(&c[b], &p)) b = i;
-        lock(); g_last = c[b]; g_epoch++; unlock();
+        lock(); g_last = c[b]; if (shown) g_v = c[b]; g_epoch++; unlock();
     }
     lock(); if (g_busy > 0) g_busy--; unlock();
+}
+static void jump(POINT to) { collect(); settle(U.setpos(to.x, to.y), &to, FALSE); }
+
+/* one at a time; not a lock to wait for without end: the other side is inside USER32 */
+static void own(void) { DWORD t = GetTickCount(); while (InterlockedExchange((LONG *)&g_own, 1) && GetTickCount() - t < 200) Sleep(1); }
+static void disown(void) { InterlockedExchange((LONG *)&g_own, 0); }
+static BOOL same(const RECT *a, const RECT *b) { return a->left == b->left && a->top == b->top && a->right == b->right && a->bottom == b->bottom; }
+static BOOL inside(const RECT *a, const RECT *b) { return a->left >= b->left && a->top >= b->top && a->right <= b->right && a->bottom <= b->bottom; }
+
+/* a cursor whose picture has no pixel (SDL and others use one to hide it) */
+static BOOL blank(HCURSOR c)
+{
+    ICONINFO ii; BITMAP bm; BYTE *b; LONG n, i, half; BOOL yes = FALSE;
+    memset(&ii, 0, sizeof ii);
+    if (!U.icon((HICON)c, &ii)) return FALSE;
+    b = (BYTE *)HeapAlloc(GetProcessHeap(), 0, 0x10000);
+    if (b && ii.hbmMask && U.obj(ii.hbmMask, sizeof bm, &bm) && (n = bm.bmWidthBytes * bm.bmHeight) > 0 && n <= 0x10000 && U.bits(ii.hbmMask, n, b) == n) {
+        half = ii.hbmColor ? n : n / 2;                  /* black and white: the AND mask, below it the XOR mask */
+        for (i = 0; i < half && b[i] == 0xFF; i++) ;
+        if (i == half) {
+            for (; i < n && !b[i]; i++) ;
+            yes = i == n;
+            if (yes && ii.hbmColor) {
+                yes = U.obj(ii.hbmColor, sizeof bm, &bm) && (n = bm.bmWidthBytes * bm.bmHeight) > 0 && n <= 0x10000 && U.bits(ii.hbmColor, n, b) == n;
+                for (i = 0; yes && i < n; i++) if (b[i]) yes = FALSE;
+            }
+        }
+    }
+    if (b) HeapFree(GetProcessHeap(), 0, b);
+    if (ii.hbmMask) U.del(ii.hbmMask);
+    if (ii.hbmColor) U.del(ii.hbmColor);
+    return yes;
+}
+static BOOL hidden(void)
+{
+    static HCURSOR last; static DWORD when; static BOOL was; CURSORINFO ci; DWORD now;   /* only under g_own */
+    memset(&ci, 0, sizeof ci); ci.cbSize = sizeof ci;
+    if (!U.cinfo || !U.cinfo(&ci)) return FALSE;
+    if (!(ci.flags & CURSOR_SHOWING) || !ci.hCursor) return TRUE;
+    now = GetTickCount();
+    if (ci.hCursor != last || now - when > 500) { was = blank(ci.hCursor); last = ci.hCursor; when = now; }
+    return was;
+}
+/* the program confined the cursor to its window and does not want to see it: then it must not notice an edge either (top of the file) */
+static void keep_room(void)
+{
+    RECT now, r; POINT p, m; HWND fg, w; int pinned; LONG dx, dy;
+    if (!kex_raw_on || InterlockedExchange((LONG *)&g_own, 1)) return;
+    if (!kex_raw_on || !(fg = U.fg()) || !U.clip(&now) || !U.pos(&p)) goto out;
+    if (g_wide && !same(&now, &g_r)) { lock(); g_wide = g_virt = 0; unlock(); }     /* somebody else changed it */
+    if (!ours(fg)) {
+        if (g_wide) U.setclip(NULL);                     /* as NT does when another program comes to the front */
+        lock(); g_wide = g_virt = 0; unlock();
+        goto out;
+    }
+    if (!g_wide) {
+        if (g_virt) { lock(); g_c = now; unlock(); }
+        pinned = now.right - now.left <= PINNED || now.bottom - now.top <= PINNED;
+        dx = (now.right - now.left) * 3 / 8; dy = (now.bottom - now.top) * 3 / 8;
+        if (!pinned && !g_virt && p.x >= now.left + dx && p.x < now.right - dx && p.y >= now.top + dy && p.y < now.bottom - dy) goto out;   /* room enough */
+        if (!U.wrect(fg, &r) || !inside(&now, &r) || (!pinned && !hidden())) {      /* no clip rectangle of its own, or a cursor one can see */
+            if (g_virt) { jump(g_v); lock(); g_virt = 0; unlock(); }
+            goto out;
+        }
+        if (pinned) {
+            m.x = (now.left + now.right) / 2; m.y = (now.top + now.bottom) / 2;
+            w = U.at(m); if (!ours(w)) w = fg;           /* the cursor stays over the window that gets the clicks now */
+            m.x = m.y = 0;
+            if (!U.crect(w, &r) || !U.c2s(w, &m)) goto out;
+            r.left += m.x; r.right += m.x; r.top += m.y; r.bottom += m.y;
+            if (r.right - r.left < 4 * PINNED || r.bottom - r.top < 4 * PINNED || !inside(&now, &r)) goto out;
+            collect();
+            if (U.setclip(&r) && U.clip(&r)) { lock(); g_c = now; g_r = r; g_v = g_last; g_wide = g_virt = 1; unlock(); }
+            settle(FALSE, NULL, FALSE);
+            if (!g_wide) goto out;
+            kex_trace("raw input: the cursor is pinned; real clip rectangle (left, top, right, bottom)", r.left, r.top, r.right, r.bottom);
+        }
+    }
+    r = g_wide ? g_r : now;
+    m.x = (r.left + r.right) / 2; m.y = (r.top + r.bottom) / 2;
+    dx = p.x - m.x; dy = p.y - m.y;
+    if ((dx < 0 ? -dx : dx) <= (r.right - r.left) / 8 && (dy < 0 ? -dy : dy) <= (r.bottom - r.top) / 8) goto out;
+    if (!g_virt) { lock(); g_c = now; g_v = g_last; g_virt = 1; unlock(); }
+    jump(m);
+out:
+    disown();
+}
+/* what the program is to see instead of the real thing */
+void kex_raw_see_pos(POINT *p)
+{
+    lock();
+    if (g_virt) {
+        LONG e = g_epoch; POINT q;
+        unlock();
+        if (!U.pos(&q)) return;                          /* *p may be from before a jump: look again */
+        lock();
+        if (g_virt) {
+            if (e != g_epoch || g_busy) *p = g_v;        /* being moved just now */
+            else { p->x = g_v.x + q.x - g_last.x; p->y = g_v.y + q.y - g_last.y; clamp(p, &g_c); }
+        }
+    }
+    unlock();
+}
+void kex_raw_see_clip(RECT *r) { lock(); if (g_wide && same(r, &g_r)) *r = g_c; unlock(); }
+
+/* around the program's own SetCursorPos (want) / ClipCursor (clip, may be NULL); gdiguard_ext.c. 0: nothing to do, 1: make the call,
+ * then kex_raw_move_end; 2: ClipCursor with the rectangle it has already: done */
+int kex_raw_move_begin(POINT *want, const RECT *clip)
+{
+    RECT now; DWORD le = GetLastError(); int r = 1;
+    if (!kex_raw_on) return 0;
+    own();
+    if (want) { if (g_wide) clamp(want, &g_c); }
+    else if (g_wide && clip && !IsBadReadPtr(clip, sizeof *clip) && same(clip, &g_c) && U.clip(&now) && same(&now, &g_r)) r = 2;
+    else {
+        if (g_virt) jump(g_v);
+        lock(); g_wide = g_virt = 0; unlock();
+    }
+    if (r == 2) disown(); else collect();
+    SetLastError(le);
+    return r;
+}
+void kex_raw_move_end(BOOL ok, const POINT *want /* NULL: ClipCursor */)
+{
+    DWORD le = GetLastError();
+    settle(ok, want, TRUE);
+    disown();
+    if (!want && ok) keep_room();
     SetLastError(le);
 }
 
@@ -214,7 +361,13 @@ static void legacy_message(MSG *m, BOOL removed)
     UINT k = m->message;
     if (k >= WM_NCMOUSEMOVE && k <= 0x00A9 /* WM_NCMBUTTONDBLCLK */) k += WM_MOUSEMOVE - WM_NCMOUSEMOVE;
     if (k < WM_MOUSEMOVE || k > WM_MOUSEWHEEL) return;
-    raw_sample(0);
+    raw_sample(0); keep_room();
+    if (g_virt) {                                        /* the place in the message: the one the program is to see */
+        POINT v; lock(); v = g_v; unlock();
+        m->pt = v;
+        if (k == m->message && k != WM_MOUSEWHEEL) U.s2c(m->hwnd, &v);
+        m->lParam = MAKELPARAM(v.x, v.y);
+    }
     if (removed && k == WM_MOUSEWHEEL) button(RI_MOUSE_WHEEL, HIWORD(m->wParam));
     else if (removed && k != WM_MOUSEMOVE) {
         int b = (int)(k - WM_LBUTTONDOWN) / 3, up = (k - WM_LBUTTONDOWN) % 3 == 1, bit;   /* down, up, double click = down */
@@ -235,28 +388,46 @@ static LRESULT CALLBACK msg_hook(int code, WPARAM wp, LPARAM lp)
     }
     return U.next(my_hook(), code, wp, lp);
 }
+/* Windows removes a hook when the thread that set it ends. So only two threads set one: the hooked thread itself, or the poll
+ * thread, which lives as long as the registration and looks after it in every round. */
 static void hook_thread(DWORD tid)
 {
-    int i;
-    if (!tid) return;
+    DWORD me = GetCurrentThreadId(); LONG gen = g_gen; HHOOK h; int i;
+    if (!tid || (tid != me && (LONG)me != g_polltid)) return;
     for (i = 0; i < NHOOK; i++) if (g_hk[i].tid == (LONG)tid) return;
     lock();
     for (i = 0; i < NHOOK; i++) if (g_hk[i].tid == (LONG)tid) { unlock(); return; }
-    for (i = 0; i < NHOOK; i++) if (!g_hk[i].tid) { g_hk[i].hk = NULL; g_hk[i].tid = (LONG)tid; break; }
+    for (i = 0; i < NHOOK; i++) if (!g_hk[i].tid) { g_hk[i].hk = NULL; g_hk[i].owner = (LONG)me; g_hk[i].tid = (LONG)tid; break; }
     unlock();
     if (i == NHOOK) return;
-    g_hk[i].hk = U.hook(WH_GETMESSAGE, msg_hook, NULL, tid);
-    if (!g_hk[i].hk) { kex_trace("raw input: no message hook on thread (id, error)", tid, GetLastError(), 0, 0); g_hk[i].tid = 0; }
+    h = U.hook(WH_GETMESSAGE, msg_hook, NULL, tid);
+    if (!h) kex_trace("raw input: no message hook on thread (id, error)", tid, GetLastError(), 0, 0);
+    lock();
+    if (g_hk[i].tid == (LONG)tid && g_hk[i].owner == (LONG)me) {
+        if (h && kex_raw_on && gen == g_gen) { g_hk[i].hk = h; h = NULL; }
+        else g_hk[i].tid = 0;
+    }
+    unlock();
+    if (h) U.unhook(h);                                  /* the registration went away meanwhile */
 }
-static void unhook_all(void)
+static void unhook_all(LONG owner /* 0: every one */)
 {
-    int i;
-    for (i = 0; i < NHOOK; i++) if (g_hk[i].tid) { HHOOK h = g_hk[i].hk; g_hk[i].hk = NULL; g_hk[i].tid = 0; if (h) U.unhook(h); }
+    int i; HHOOK h;
+    for (i = 0; i < NHOOK; i++) {
+        lock();
+        h = NULL;
+        if (g_hk[i].tid && (!owner || g_hk[i].owner == owner)) { h = g_hk[i].hk; g_hk[i].hk = NULL; g_hk[i].tid = 0; }
+        unlock();
+        if (h) U.unhook(h);
+    }
 }
 void kex_raw_thread_detach(void)                          /* kexnt.c: Windows removes the hook, the thread id may come back */
 {
     LONG t = (LONG)GetCurrentThreadId(); int i;
-    if (g_ring) for (i = 0; i < NHOOK; i++) if (g_hk[i].tid == t) { g_hk[i].hk = NULL; g_hk[i].tid = 0; }
+    if (!g_ring) return;
+    lock();
+    for (i = 0; i < NHOOK; i++) if (g_hk[i].tid && (g_hk[i].tid == t || g_hk[i].owner == t)) { g_hk[i].hk = NULL; g_hk[i].tid = 0; }
+    unlock();
 }
 
 /* RIDEV_INPUTSINK while another program is in front: its messages are not ours to see, the button state is */
@@ -275,11 +446,16 @@ static void background_buttons(void)
 }
 static DWORD WINAPI poll(LPVOID gen)
 {
+    LONG me = (LONG)GetCurrentThreadId(); BYTE code; HWND to;
+    lock(); if (g_gen == (LONG)(LONG_PTR)gen) g_polltid = me; unlock();
     while (kex_raw_on && g_gen == (LONG)(LONG_PTR)gen) {
-        raw_sample(0);
+        to = g_to; if (!to) to = route(&code);
+        if (to) hook_thread(U.tid(to, NULL));
+        raw_sample(0); keep_room();
         if (g_fl & F_SINK) background_buttons();
         Sleep(10);
     }
+    unhook_all(me);
     return 0;
 }
 
@@ -300,7 +476,7 @@ static BOOL mouse_on(const RAWINPUTDEVICE *d)
         for (i = 0; i < 3; i++) if (U.key(i == 0 ? VK_LBUTTON : i == 1 ? VK_RBUTTON : VK_MBUTTON) < 0) dn |= 1 << i;
         lock();
         g_to = d->hwndTarget; g_fl = d->dwFlags; g_last = p; g_cx = g_cy = 0; g_busy = 0; g_epoch++; g_down = dn; g_bypoll = g_back = 0;
-        g_open = -1; g_sw = sw; g_sh = sh;
+        g_open = -1; g_sw = sw; g_sh = sh; g_wide = g_virt = 0;
         gen = ++g_gen; kex_raw_on = 1;
         unlock();
         th = CreateThread(NULL, 0x10000, poll, (LPVOID)(LONG_PTR)gen, 0, &id);
@@ -316,10 +492,15 @@ static BOOL mouse_on(const RAWINPUTDEVICE *d)
 }
 static void mouse_off(void)
 {
+    RECT now;
     if (!kex_raw_on) return;
     raw_sample(0);
-    lock(); kex_raw_on = 0; g_gen++; g_to = NULL; g_fl = 0; unlock();
-    unhook_all();
+    own();                                               /* give the program its own position and clip rectangle back */
+    if (g_virt && ours(U.fg())) jump(g_v);
+    if (g_wide && U.clip(&now) && same(&now, &g_r)) U.setclip(&g_c);
+    lock(); g_wide = g_virt = 0; kex_raw_on = 0; g_gen++; g_to = NULL; g_fl = 0; unlock();
+    disown();
+    unhook_all(0);
 }
 BOOL KEXAPI kex_RegisterRawInputDevices(const RAWINPUTDEVICE *d, UINT n, UINT cb)
 {

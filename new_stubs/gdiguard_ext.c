@@ -1268,7 +1268,8 @@ HDC KEXAPI kex_CreateCompatibleDC(HDC dc) { DWORD a[1]; a[0] = (DWORD)(ULONG_PTR
  * The extra bits are dropped (they can never be set on 98 anyway); PM_QS_* in PeekMessage's high word likewise. */
 /* raw input (rawinput_ext.c): WM_INPUT is a posted message on 98, so a wait for QS_RAWINPUT is one for QS_POSTMESSAGE */
 extern volatile LONG kex_raw_on;
-int kex_raw_move_begin(void); void kex_raw_move_end(BOOL ok, const POINT *want);
+int kex_raw_move_begin(POINT *want, const RECT *clip); void kex_raw_move_end(BOOL ok, const POINT *want);
+void kex_raw_see_pos(POINT *p); void kex_raw_see_clip(RECT *r);
 #define QS98(x) (((x) & 0x00FFu) | (kex_raw_on && ((x) & 0x0400u) ? QS_POSTMESSAGE : 0u))
 #define PM98(x) ((x) & 0x00FFFFFFu)
 /* build 214: a stale QS_TIMER. Windows 98 can go on reporting "a timer message is in the queue" (GetQueueStatus = 00100000: in the
@@ -1617,7 +1618,7 @@ extern FARPROC kexg_cache[];
 extern const int kexg_count;
 static int g_ix_setcap = -1, g_ix_relcap = -1, g_ix_gmei = -1;
 static int g_ix_bblt = -1, g_ix_sblt = -1;
-static int g_ix_scp = -1, g_ix_clip = -1, g_ix_enw = -1, g_ix_gqs = -1, g_ix_gsm = -1, g_ix_emi = -1, g_ix_dfa = -1, g_ix_dfw = -1, g_ix_liw = -1, g_ix_lia = -1, g_ix_gwdc = -1, g_ix_gdc = -1, g_ix_gdcx = -1;
+static int g_ix_scp = -1, g_ix_clip = -1, g_ix_gcp = -1, g_ix_gclip = -1, g_ix_gci = -1, g_ix_enw = -1, g_ix_gqs = -1, g_ix_gsm = -1, g_ix_emi = -1, g_ix_dfa = -1, g_ix_dfw = -1, g_ix_liw = -1, g_ix_lia = -1, g_ix_gwdc = -1, g_ix_gdc = -1, g_ix_gdcx = -1;
 static int g_ix_anim = -1, g_ix_cwa = -2, g_ix_cww, g_ix_setp, g_ix_fwa, g_ix_fww, g_ix_rcw, g_ix_rcxw, g_ix_rca, g_ix_rcxa, g_ix_eds[4];
 static int g_ix_ef[6] = { -1, -1, -1, -1, -1, -1 };   /* build 162: EnumFontFamiliesA/W, ExA/ExW, EnumFontsA/W */
 static int g_ix_swha = -1, g_ix_swhw = -1, g_ix_uwh = -1;   /* build 191: low-level hooks (below) */
@@ -1707,6 +1708,9 @@ static void ix_init(void)
         else if (!lstrcmpA(n, "GetQueueStatus")) g_ix_gqs = i;
         else if (!lstrcmpA(n, "SetCursorPos")) g_ix_scp = i;
         else if (!lstrcmpA(n, "ClipCursor")) g_ix_clip = i;
+        else if (!lstrcmpA(n, "GetCursorPos")) g_ix_gcp = i;
+        else if (!lstrcmpA(n, "GetClipCursor")) g_ix_gclip = i;
+        else if (!lstrcmpA(n, "GetCursorInfo")) g_ix_gci = i;
         else if (!lstrcmpA(n, "GetSystemMenu")) g_ix_gsm = i;
         else if (!lstrcmpA(n, "EnableMenuItem")) g_ix_emi = i;
         else if (!lstrcmpA(n, "DefFrameProcA")) g_ix_dfa = i;
@@ -1970,10 +1974,23 @@ DWORD kexg_dispatch(int idx, const DWORD *args)
         if (kex_job_ui() && kex_ui_dispatch(idx, (DWORD *)args, &ur, ui_call)) return ur;
     }
     if (g_ix_cwa == -2) ix_init();
-    if (kex_raw_on && args && (idx == g_ix_scp || idx == g_ix_clip) && kex_raw_move_begin()) {   /* a cursor jump is no mouse motion (rawinput_ext.c) */
-        POINT want; want.x = (LONG)args[0]; want.y = idx == g_ix_scp ? (LONG)args[1] : 0;
+    if (kex_raw_on && args && (idx == g_ix_scp || idx == g_ix_clip)) {   /* a cursor jump is no mouse motion (rawinput_ext.c) */
+        POINT want; DWORD a2[2]; BOOL set = idx == g_ix_scp; int k;
+        a2[0] = args[0]; a2[1] = set ? args[1] : 0; want.x = (LONG)a2[0]; want.y = (LONG)a2[1];
+        k = kex_raw_move_begin(set ? &want : NULL, set ? NULL : (const RECT *)(ULONG_PTR)args[0]);
+        if (k == 2) return TRUE;
+        if (k) {
+            if (set) { a2[0] = (DWORD)want.x; a2[1] = (DWORD)want.y; }
+            r = guarded_at(kexg_dlls[kexg_dll[idx]], n, &kexg_cache[idx], kexg_nargs[idx], a2, caller);
+            kex_raw_move_end((BOOL)r, set ? &want : NULL);
+            return r;
+        }
+    }
+    if (kex_raw_on && args && args[0] && (idx == g_ix_gcp || idx == g_ix_gclip || idx == g_ix_gci)) {
         r = guarded_at(kexg_dlls[kexg_dll[idx]], n, &kexg_cache[idx], kexg_nargs[idx], args, caller);
-        kex_raw_move_end((BOOL)r, idx == g_ix_scp ? &want : NULL);
+        if (r && idx == g_ix_gcp) kex_raw_see_pos((POINT *)(ULONG_PTR)args[0]);
+        else if (r && idx == g_ix_gclip) kex_raw_see_clip((RECT *)(ULONG_PTR)args[0]);
+        else if (r) kex_raw_see_pos(&((CURSORINFO *)(ULONG_PTR)args[0])->ptScreenPos);
         return r;
     }
     if (g_ix_cfw == -2) { int i; g_ix_cfw = g_ix_cfiw = -1;

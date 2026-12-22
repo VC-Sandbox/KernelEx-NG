@@ -1,7 +1,8 @@
 /* rawmouse.c - RAWMOUSE.EXE: raw mouse input as GLFW / SDL use it (RegisterRawInputDevices, WM_INPUT, GetRawInputData ...).
  *   RAWMOUSE.EXE [log file] [a DLL to take the functions from, e.g. C:\WINDOWS\KERNELEX\KEXNT.DLL; default USER32.DLL]
- * Own window, motion made with mouse_event: leave the mouse alone for ten seconds. PASS / FAIL lines on the screen and in the log
+ * Own window, motion made with mouse_event: leave the mouse alone for half a minute. PASS / FAIL lines on the screen and in the log
  * (default RAWMOUSE.TXT in the current folder). Runs as a modern program; also runs on Windows XP and later, for comparison.
+ * Under Wine set HKCU\Software\Wine\Drivers, Graphics = null: with the X11 driver a cursor moved by another thread jumps back at times.
  * i686-w64-mingw32-gcc -O1 -march=i686 -mno-sse -Wall -std=gnu99 -fno-stack-protector -Wl,--subsystem,console:4.0
  *   -Wl,--major-os-version,4 -Wl,--minor-os-version,0 -o RAWMOUSE.EXE rawmouse.c -luser32 -lkernel32 */
 #define _WIN32_WINNT 0x0501
@@ -19,12 +20,15 @@ typedef UINT (WINAPI *T_REGD)(PRAWINPUTDEVICE, PUINT, UINT);
 typedef LRESULT (WINAPI *T_DEF)(PRAWINPUT *, INT, UINT);
 typedef BOOL (WINAPI *T_SCP)(int, int);
 typedef BOOL (WINAPI *T_CLIP)(const RECT *);
+typedef BOOL (WINAPI *T_GCP)(LPPOINT);
+typedef BOOL (WINAPI *T_GCLIP)(LPRECT);
 static T_REG reg; static T_DATA data; static T_BUF buf; static T_LIST list; static T_INFO infoa, infow; static T_REGD regd; static T_DEF defp;
-static T_SCP setpos; static T_CLIP clip;
+static T_SCP setpos; static T_CLIP clip; static T_GCP getpos; static T_GCLIP getclip;
 
 static FILE *g_f; static int g_pass, g_fail;
 static HWND g_w; static int g_cx, g_cy;                     /* window, screen position of its middle */
 static LONG g_x, g_y; static int g_n, g_bad, g_sink, g_legmove, g_legbtn; static char g_ev[256];   /* what WM_INPUT brought */
+static int g_hide; static HCURSOR g_blank;                  /* WM_SETCURSOR: 1 no cursor, 2 an empty one */
 static HRAWINPUT g_h; static int g_keep;                    /* keep: remember a handle, do not read it */
 
 static void say(const char *f, ...)
@@ -59,6 +63,7 @@ static LRESULT CALLBACK proc(HWND w, UINT m, WPARAM wp, LPARAM lp)
         else note(&ri.data.mouse);
     }
     if (m == WM_MOUSEMOVE || m == WM_NCMOUSEMOVE) g_legmove++;
+    if (m == WM_SETCURSOR && g_hide) { SetCursor(g_hide == 2 ? g_blank : NULL); return TRUE; }
     if (m == WM_RBUTTONUP) { g_legbtn++; return 0; }          /* no context menu */
     if ((m >= WM_LBUTTONDOWN && m <= WM_MOUSEWHEEL) || (m > WM_NCMOUSEMOVE && m <= WM_NCMBUTTONDBLCLK)) g_legbtn++;
     return DefWindowProcA(w, m, wp, lp);
@@ -74,6 +79,9 @@ static void mv(int x, int y) { mouse_event(MOUSEEVENTF_MOVE, (DWORD)x, (DWORD)y,
 static BOOL on(DWORD flags, HWND w) { RAWINPUTDEVICE d; d.usUsagePage = 1; d.usUsage = 2; d.dwFlags = flags; d.hwndTarget = w; return reg(&d, 1, sizeof d); }
 static DWORD regerr(USHORT page, USHORT usage, DWORD flags, HWND w, UINT n, UINT cb)
 { RAWINPUTDEVICE d; d.usUsagePage = page; d.usUsage = usage; d.dwFlags = flags; d.hwndTarget = w; SetLastError(0); return reg(&d, n, cb) ? 0 : GetLastError(); }
+
+/* kexnt moves the cursor from a thread of its own here; one of 300 moves can fall between its look and its SetCursorPos: 1 % allowed */
+static int near1(LONG got, LONG want) { LONG d = got - want; return (d < 0 ? -d : d) <= 27; }
 
 static void t_registration(void)
 {
@@ -117,17 +125,78 @@ static void t_motion(void)
     clip(NULL); pump(50);
 }
 /* GLFW 3.3 with a disabled cursor and raw motion: once per frame, back to the middle if WM_INPUT said the cursor had moved */
-static void t_glfw(void)
+static void t_glfw(int hide)
 {
     int f, i, sets = 0; LONG sx = 0, sy = 0; RECT r;
-    r.left = g_cx - 200; r.right = g_cx + 200; r.top = g_cy - 130; r.bottom = g_cy + 130; middle(); clip(&r); pump(50); clear();
+    r.left = g_cx - 200; r.right = g_cx + 200; r.top = g_cy - 130; r.bottom = g_cy + 130; middle(); g_hide = hide; if (hide) SetCursor(NULL); clip(&r); pump(50); clear();
     for (f = 0; f < 100; f++) {
         for (i = 0; i < 3; i++) { mv(9, -7); Sleep(3); }
         pump(0);
         if (g_x != sx || g_y != sy) { sx = g_x; sy = g_y; setpos(g_cx, g_cy); sets++; }
     }
-    pump(100); clip(NULL);
-    check(g_x == 2700 && g_y == -2100, "GLFW's loop, 100 frames -> 2700,-2100 expected, got %ld,%ld (recentred %d times)", g_x, g_y, sets);
+    pump(100); clip(NULL); g_hide = 0;
+    check(hide ? near1(g_x, 2700) && near1(g_y, -2100) : g_x == 2700 && g_y == -2100, "GLFW's loop, %s cursor, 100 frames -> 2700,-2100 expected, got %ld,%ld (recentred %d times)", hide ? "hidden" : "visible", g_x, g_y, sets);
+}
+/* SDL 2 in relative mode: the cursor pinned in a clip rectangle of one pixel, never recentred */
+static void t_pinned(void)
+{
+    RECT r, c; POINT p; int i, k, moved = 0;
+    check(on(0, NULL), "pinned cursor: registered without a window"); middle();
+    r.left = g_cx; r.top = g_cy; r.right = g_cx + 1; r.bottom = g_cy + 1;
+    for (k = 0; k < 2; k++) {                              /* in one direction, much farther than the screen is wide; then back */
+        clip(&r); pump(100); clear();
+        for (i = 0; i < 300; i++) {
+            mv(k ? -9 : 9, k ? 4 : -4); Sleep(2); if (i % 4 == 3) pump(0);
+            if (i % 50 == 49) clip(&r);                    /* set again: must change nothing */
+            getpos(&p); if (p.x != g_cx || p.y != g_cy) moved++;
+        }
+        pump(100);
+        check(near1(g_x, k ? -2700 : 2700) && near1(g_y, k ? 1200 : -1200), "pinned in one pixel, 300 moves -> %d,%d expected, got %ld,%ld", k ? -2700 : 2700, k ? 1200 : -1200, g_x, g_y);
+    }
+    memset(&c, 0, sizeof c); getclip(&c); check(!memcmp(&c, &r, sizeof c), "the program sees its own clip rectangle (%ld,%ld,%ld,%ld)", c.left, c.top, c.right, c.bottom);
+    check(!moved, "and a cursor that stands still (%d times not)", moved);
+    clear(); mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0); mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0); pump(100);
+    check(strstr(g_ev, "L+L-") && g_legbtn == 2, "a click while pinned: %s, legacy messages %d of 2", g_ev, g_legbtn);
+    mv(30, 20); pump(100); clear(); clip(NULL); pump(100); getpos(&p);
+    check(p.x == g_cx && p.y == g_cy && !g_x && !g_y, "released: the cursor is where it was pinned (%ld,%ld of %d,%d), no motion (%ld,%ld)", p.x, p.y, g_cx, g_cy, g_x, g_y);
+    mv(7, 0); pump(100); getpos(&p); check(p.x == g_cx + 7 && g_x == 7, "and moves as usual again (%ld)", p.x - g_cx);
+    clip(&r); pump(50); on(RIDEV_REMOVE, NULL); getclip(&c); GetCursorPos(&p);
+    check(!memcmp(&c, &r, sizeof c) && p.x == g_cx && p.y == g_cy, "RIDEV_REMOVE while pinned: clip rectangle and cursor are the program's");
+    clip(NULL); on(0, g_w);
+}
+/* Chromium's pointer lock with unadjustedMovement: hidden, clipped to the window, never recentred */
+static void t_hidden(void)
+{
+    static BYTE and[128], xor[128]; RECT w, c, r; POINT p; int i, k;
+    memset(and, 0xFF, sizeof and); g_blank = CreateCursor(GetModuleHandleA(NULL), 0, 0, 32, 32, and, xor);
+    GetWindowRect(g_w, &w); InflateRect(&w, -5, -5); r = w;
+    for (k = 1; k <= 2; k++) {
+        on(RIDEV_INPUTSINK, g_w); middle(); g_hide = k; SetCursor(k == 2 ? g_blank : NULL); clip(&r); pump(50); clear();
+        for (i = 0; i < 300; i++) { mv(9, 0); Sleep(2); if (i % 4 == 3) pump(0); }
+        pump(100); getpos(&p); getclip(&c);
+        check(near1(g_x, 2700) && g_y == 0, "%s cursor clipped to the window, 300 moves -> 2700,0 expected, got %ld,%ld", k == 1 ? "hidden" : "empty", g_x, g_y);
+        check(p.x == r.right - 1 && p.y == g_cy && !memcmp(&c, &r, sizeof c), "the program sees it at the edge (%ld of %ld)", p.x, r.right - 1);
+        setpos(g_cx + 10, g_cy); clear(); mv(5, 0); pump(100); getpos(&p);
+        check(p.x == g_cx + 15 && g_x == 5, "SetCursorPos meanwhile: +10, move 5 -> +%ld, motion %ld", p.x - g_cx, g_x);
+        for (i = 0; i < 100; i++) { mv(-9, 0); Sleep(2); if (i % 4 == 3) pump(0); }
+        g_hide = 0; clip(NULL); SetCursor(LoadCursorA(NULL, (LPCSTR)IDC_ARROW)); pump(100); GetCursorPos(&p);
+        check(p.x == r.left, "released at the edge where it was (%ld of %ld)", p.x, r.left);
+    }
+    /* a cursor one can see must not jump */
+    on(0, g_w); middle(); clip(&r); pump(50); for (i = 0; i < 100; i++) { mv(9, 0); Sleep(2); if (i % 4 == 3) pump(0); }
+    pump(100); GetCursorPos(&p); check(p.x == r.right - 1, "a visible cursor stays at the edge (%ld of %ld)", p.x, r.right - 1);
+    clip(NULL);
+}
+/* registered by a thread that ends at once: buttons must go on coming (Windows removes a hook with the thread that set it) */
+static DWORD WINAPI registrar(LPVOID r) { *(BOOL *)r = on(0, g_w); return 0; }
+static void t_owner(void)
+{
+    HANDLE h; DWORD id; BOOL ok = FALSE; int i;
+    on(RIDEV_REMOVE, NULL); h = CreateThread(NULL, 0, registrar, &ok, 0, &id);
+    WaitForSingleObject(h, 5000); CloseHandle(h); Sleep(100);
+    check(ok, "registered by another thread, which has ended"); middle();
+    for (i = 0; i < 2; i++) { mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0); mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0); pump(80); }
+    check(!strcmp(g_ev, "L+L-L+L-"), "buttons still come -> L+L-L+L-, got %s", g_ev);
 }
 static void t_buttons(void)
 {
@@ -245,6 +314,7 @@ int main(int c, char **v)
 #define F(p, n) p = (void *)GetProcAddress(k, n); if (!p) { check(0, "%s has no %s", from, n); return 1; }
     F(reg, "RegisterRawInputDevices") F(data, "GetRawInputData") F(buf, "GetRawInputBuffer") F(list, "GetRawInputDeviceList") F(infoa, "GetRawInputDeviceInfoA")
     F(infow, "GetRawInputDeviceInfoW") F(regd, "GetRegisteredRawInputDevices") F(defp, "DefRawInputProc") F(setpos, "SetCursorPos") F(clip, "ClipCursor")
+    F(getpos, "GetCursorPos") F(getclip, "GetClipCursor")
     memset(&wc, 0, sizeof wc); wc.lpfnWndProc = proc; wc.hInstance = GetModuleHandleA(NULL); wc.lpszClassName = "RAWMOUSE"; wc.style = CS_DBLCLKS;
     wc.hCursor = LoadCursorA(NULL, (LPCSTR)IDC_ARROW); wc.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1); RegisterClassA(&wc);
     g_w = CreateWindowA("RAWMOUSE", "RAWMOUSE - do not touch the mouse", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 60, 60, 480, 360, NULL, NULL, wc.hInstance, NULL);
@@ -257,7 +327,7 @@ int main(int c, char **v)
     SystemParametersInfoA(0x0070 /* SPI_GETMOUSESPEED */, 0, &spd, 0); if (spd && spd != 10) say("NOTE: pointer speed is %d, not 10: pixel counts differ\n", spd);
     say("functions from %s\n", from);
     t_registration();
-    if (on(0, g_w)) { t_motion(); t_glfw(); t_buttons(); t_reading(); t_nolegacy(); t_sink(); t_remove(); }
+    if (on(0, g_w)) { t_motion(); t_glfw(0); t_glfw(1); t_pinned(); t_hidden(); t_owner(); t_buttons(); t_reading(); t_nolegacy(); t_sink(); t_remove(); }
     t_device(); t_keyboard();
     SystemParametersInfoA(SPI_SETMOUSE, 0, old, 0);
     say("%d passed, %d failed\n", g_pass, g_fail);
