@@ -909,6 +909,19 @@ LPVOID KEXAPI kex_MapViewOfFileEx_0(HANDLE h, DWORD access, DWORD hi, DWORD lo, 
          * and only if no other handed-out view shares its 64 KB window (Chromium unmaps AlignDown(view, 64 KB)) */
         if (c == 1 && try_expose(r)) return r;
         if ((a = alias_view(r, n)) != NULL) return a;           /* 64 KB-aligned alias of its own */
+        /* build NEXT: the first view of a SEC_RESERVE section whose pages are still reserved cannot be aliased (nothing to
+         * lock), but its address is this view's alone; it only shares its 64 KB window with another view. It is handed out
+         * as it is. Failing it (error 8, probes/rsvview.c: 8 of 12) depended on where Windows 98 happened to place it: Outlook
+         * 2010's MAPI heap is such a section, and now and then "Cannot start Microsoft Outlook" was the answer. */
+        if (c == 1) {
+            MEMORY_BASIC_INFORMATION rm; int k, got = 0;
+            if (VirtualQuery(r, &rm, sizeof(rm)) == sizeof(rm) && rm.State == MEM_RESERVE) {
+                sech_lock();
+                for (k = 0; k < NVIEWS; k++) if (g_views[k].addr == r) { g_views[k].exposed = 1; got = 1; break; }
+                LeaveCriticalSection(&g_sech_cs);
+                if (got) return r;
+            }
+        }
         /* no alias: an address that is not this view's alone would break the program later; fail the map instead,
          * as NT does when it runs out of address space */
         if (kex_view_release(r) == 0 || kex_shm_refcounted()) kex_real_unmap(r);   /* build 37: give the real map back */

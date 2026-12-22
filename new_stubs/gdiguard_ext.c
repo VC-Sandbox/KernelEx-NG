@@ -1549,6 +1549,51 @@ static int size_start(HWND w, WPARAM ht, LPARAM lp)
     if ((st & WS_THICKFRAME) && !(st & WS_MAXIMIZE)) sm(w, WM_SYSCOMMAND, SC_SIZE + (ht - HTLEFT + 1), lp);
     return 1;
 }
+/* build NEXT: a window's region (SetWindowRgn) stays where it is relative to the window on NT, whatever WM_NCCALCSIZE does.
+ * Windows 98 moves it with the client origin (probes/rgnshift.c: client area without its caption, region 4,4-200,150 ->
+ * 4,-19-200,127). Office 2010 draws its own caption: a mail window of Outlook that opens maximized lost its lowest 23 lines,
+ * the desktop showed there and took the clicks. The box of each region a program sets is kept, and after the calls that
+ * change a frame the region is put back if it moved. */
+#define RGNW 32
+static struct { HWND h; RECT b; } g_rgw[RGNW]; static volatile LONG g_rgw_n; static LONG g_rgw_lk;
+static void rgn_note(HWND w, const RECT *b)
+{
+    int i, f = -1; if (!b && !g_rgw_n) return;
+    kex_spin_acquire(&g_rgw_lk);
+    for (i = 0; i < RGNW && g_rgw[i].h != w; i++) if (f < 0 && !g_rgw[i].h) f = i;
+    if (i < RGNW) { if (b) g_rgw[i].b = *b; else { g_rgw[i].h = NULL; g_rgw_n--; } }
+    else if (b && f >= 0) { g_rgw[f].h = w; g_rgw[f].b = *b; g_rgw_n++; }
+    InterlockedExchange(&g_rgw_lk, 0);
+}
+typedef HRGN (WINAPI *T_RCRR)(int, int, int, int); typedef int (WINAPI *T_RBOX)(HRGN, LPRECT); typedef int (WINAPI *T_ROFF)(HRGN, int, int);
+typedef BOOL (WINAPI *T_RDEL)(HGDIOBJ);
+static void rgn_keep(void)
+{
+    typedef int (WINAPI *T_GWR)(HWND, HRGN); typedef int (WINAPI *T_SWR)(HWND, HRGN, BOOL); typedef DWORD (WINAPI *T_GWT)(HWND, LPDWORD); typedef BOOL (WINAPI *T_IWV)(HWND);
+    static T_GWR gwr; static T_SWR swr; static T_GWT gwt; static T_IWV iwv; static T_RCRR crr; static T_RBOX box; static T_ROFF off; static T_RDEL del;
+    int i; DWORD le;
+    if (!g_rgw_n) return;
+    le = GetLastError();
+    if (!del) {
+        gwr = (T_GWR)(void *)kex_sysproc("USER32.DLL", "GetWindowRgn"); swr = (T_SWR)(void *)kex_sysproc("USER32.DLL", "SetWindowRgn");
+        gwt = (T_GWT)(void *)kex_sysproc("USER32.DLL", "GetWindowThreadProcessId"); iwv = (T_IWV)(void *)kex_sysproc("USER32.DLL", "IsWindowVisible");
+        crr = (T_RCRR)(void *)kex_sysproc("GDI32.DLL", "CreateRectRgn"); box = (T_RBOX)(void *)kex_sysproc("GDI32.DLL", "GetRgnBox");
+        off = (T_ROFF)(void *)kex_sysproc("GDI32.DLL", "OffsetRgn"); del = (T_RDEL)(void *)kex_sysproc("GDI32.DLL", "DeleteObject");
+    }
+    if (gwr && swr && gwt && iwv && crr && box && off && del)
+        for (i = 0; i < RGNW; i++) {
+            HWND h = g_rgw[i].h; RECT want = g_rgw[i].b, b; HRGN r; DWORD t; int dx, dy;
+            if (!h) continue;
+            if (!(t = gwt(h, NULL))) { rgn_note(h, NULL); continue; }          /* the window is gone */
+            if (t != GetCurrentThreadId() || !(r = crr(0, 0, 0, 0))) continue;
+            if (gwr(h, r) > NULLREGION && box(r, &b) > NULLREGION) {
+                dx = want.left - b.left; dy = want.top - b.top;
+                if ((dx || dy) && b.right + dx == want.right && b.bottom + dy == want.bottom && off(r, dx, dy) != ERROR && swr(h, r, iwv(h))) r = NULL;
+            }
+            if (r) del(r);
+        }
+    SetLastError(le);
+}
 LRESULT KEXAPI kex_DefWindowProcW(HWND w, UINT m, WPARAM wp, LPARAM lp)
 {
     DWORD a[5] = { D(w), m, wp, lp };
@@ -1557,6 +1602,7 @@ LRESULT KEXAPI kex_DefWindowProcW(HWND w, UINT m, WPARAM wp, LPARAM lp)
     if (m == WM_SETCURSOR && size_cursor(w, wp, lp)) return TRUE;
     if (m == WM_NCLBUTTONDOWN && size_start(w, wp, lp)) return 0;
     LRESULT r = (LRESULT)guarded_in("USER32.DLL", "DefWindowProcW", &c_DefWindowProcW, 4, a);
+    if (m == WM_SYSCOMMAND) rgn_keep();
     return m == WM_SETTEXT ? TRUE : r;
 }
 LRESULT KEXAPI kex_DefWindowProcA(HWND w, UINT m, WPARAM wp, LPARAM lp)
@@ -1567,6 +1613,7 @@ LRESULT KEXAPI kex_DefWindowProcA(HWND w, UINT m, WPARAM wp, LPARAM lp)
     if (m == WM_SETCURSOR && size_cursor(w, wp, lp)) return TRUE;
     if (m == WM_NCLBUTTONDOWN && size_start(w, wp, lp)) return 0;
     LRESULT r = (LRESULT)guarded_in("USER32.DLL", "DefWindowProcA", &c_DefWindowProcA, 4, a);
+    if (m == WM_SYSCOMMAND) rgn_keep();
     return m == WM_SETTEXT ? TRUE : r;
 }
 /* the system's own window classes (buttons, statics, ...) answer WM_SETTEXT through Windows 98's DefWindowProc too:
@@ -1614,7 +1661,7 @@ extern FARPROC kexg_cache[];
 extern const int kexg_count;
 static int g_ix_setcap = -1, g_ix_relcap = -1, g_ix_gmei = -1;
 static int g_ix_bblt = -1, g_ix_sblt = -1;
-static int g_ix_enw = -1, g_ix_gqs = -1, g_ix_gsm = -1, g_ix_emi = -1, g_ix_dfa = -1, g_ix_dfw = -1, g_ix_liw = -1, g_ix_lia = -1, g_ix_gwdc = -1, g_ix_gdc = -1, g_ix_gdcx = -1;
+static int g_ix_enw = -1, g_ix_gqs = -1, g_ix_gsm = -1, g_ix_emi = -1, g_ix_dfa = -1, g_ix_dfw = -1, g_ix_liw = -1, g_ix_lia = -1, g_ix_lbw = -1, g_ix_lba = -1, g_ix_wpos[5], g_ix_gwdc = -1, g_ix_gdc = -1, g_ix_gdcx = -1;
 static int g_ix_anim = -1, g_ix_cwa = -2, g_ix_cww, g_ix_setp, g_ix_fwa, g_ix_fww, g_ix_rcw, g_ix_rcxw, g_ix_rca, g_ix_rcxa, g_ix_eds[4];
 static int g_ix_ef[6] = { -1, -1, -1, -1, -1, -1 };   /* build 162: EnumFontFamiliesA/W, ExA/ExW, EnumFontsA/W */
 static int g_ix_swha = -1, g_ix_swhw = -1, g_ix_uwh = -1;   /* build 191: low-level hooks (below) */
@@ -1713,6 +1760,8 @@ static void ix_init(void)
         else if (!lstrcmpA(n, "GetDCEx")) g_ix_gdcx = i;
         else if (!lstrcmpA(n, "LoadImageW")) g_ix_liw = i;
         else if (!lstrcmpA(n, "LoadImageA")) g_ix_lia = i;
+        else if (!lstrcmpA(n, "LoadBitmapW")) g_ix_lbw = i;
+        else if (!lstrcmpA(n, "LoadBitmapA")) g_ix_lba = i;
         else if (!lstrcmpA(n, "CreateWindowExW")) g_ix_cww = i;
         else if (!lstrcmpA(n, "SetParent")) g_ix_setp = i;
         else if (!lstrcmpA(n, "FindWindowExA")) g_ix_fwa = i;
@@ -1734,6 +1783,11 @@ static void ix_init(void)
         else if (!lstrcmpA(n, "SetCapture")) g_ix_setcap = i;
         else if (!lstrcmpA(n, "ReleaseCapture")) g_ix_relcap = i;
         else if (!lstrcmpA(n, "GetMessageExtraInfo")) g_ix_gmei = i;
+        else if (!lstrcmpA(n, "SetWindowPos")) g_ix_wpos[0] = i;
+        else if (!lstrcmpA(n, "ShowWindow")) g_ix_wpos[1] = i;
+        else if (!lstrcmpA(n, "MoveWindow")) g_ix_wpos[2] = i;
+        else if (!lstrcmpA(n, "SetWindowPlacement")) g_ix_wpos[3] = i;
+        else if (!lstrcmpA(n, "EndDeferWindowPos")) g_ix_wpos[4] = i;
     }
     if (g_ix_cwa == -2) g_ix_cwa = -1;
 }
@@ -1986,6 +2040,12 @@ DWORD kexg_dispatch(int idx, const DWORD *args)
         DWORD out;
         if (kex_res_load_image(args, idx == g_ix_liw, &out)) return out;
     }
+    if ((idx == g_ix_lbw || idx == g_ix_lba) && (args[0] & 3)) {   /* build NEXT: pictures of data-file modules (res_ext.c) */
+        int kex_res_load_image(const DWORD *args, BOOL wide, DWORD *out);
+        DWORD a[6], out;
+        a[0] = args[0]; a[1] = args[1]; a[2] = IMAGE_BITMAP; a[3] = a[4] = a[5] = 0;
+        if (kex_res_load_image(a, idx == g_ix_lbw, &out)) return out;
+    }
     /* build 108: a DC for a window that no longer exists (Chromium's HWNDMessageHandler paints the frame while the
      * window is being destroyed): NT returns NULL; Windows 98's 16-bit USER came back WITHOUT popping its argument
      * (build 91, three times, then the GDI crash). Answer like NT and do not enter the thunk. */
@@ -2144,6 +2204,20 @@ DWORD kexg_dispatch(int idx, const DWORD *args)
         return r;
     }
     r = guarded_at(kexg_dlls[kexg_dll[idx]], n, &kexg_cache[idx], kexg_nargs[idx], args, caller);
+    /* build NEXT: AnimateWindow that cannot fade. Measured: Groove 2010's notification (X pressed) AnimateWindow(w, 400,
+     * AW_BLEND|AW_HIDE) = 0 on Windows 98, the window stayed on top of everything and could not be closed. The program wants the
+     * window gone (or shown); that is done without the animation. */
+    if (idx == g_ix_anim && !r && args) {
+        typedef BOOL (WINAPI *T_IW1)(HWND); typedef BOOL (WINAPI *T_SW1)(HWND, int); HWND w = (HWND)(ULONG_PTR)args[0]; DWORD le = GetLastError();
+        T_IW1 isw = (T_IW1)(void *)kex_sysproc("USER32.DLL", "IsWindow"), vis = (T_IW1)(void *)kex_sysproc("USER32.DLL", "IsWindowVisible");
+        T_SW1 sw = (T_SW1)(void *)kex_sysproc("USER32.DLL", "ShowWindow"); BOOL hide = (args[2] & AW_HIDE) != 0;
+        if (isw && vis && sw && isw(w) && (vis(w) != 0) == hide) {
+            sw(w, hide ? SW_HIDE : (args[2] & AW_ACTIVATE) ? SW_SHOW : SW_SHOWNA);
+            r = TRUE;
+        } else SetLastError(le);
+    }
+    if (g_rgw_n && (idx == g_ix_wpos[0] || idx == g_ix_wpos[1] || idx == g_ix_wpos[2] || idx == g_ix_wpos[3] || idx == g_ix_wpos[4] ||
+                    ((idx == g_ix_dfa || idx == g_ix_dfw) && args[2] == WM_SYSCOMMAND))) rgn_keep();   /* build NEXT */
     /* build 115: what Chrome's window code does with a click (Discord: the button press reaches Chrome's frame but
      * never the page). Mouse capture taken / given up, and what GetMessageExtraInfo answered: Chromium drops a
      * mouse message whose extra info carries the touch/pen signature (0xFF515700 in the top 24 bits). */
@@ -2362,7 +2436,12 @@ int KEXAPI kex_SetWindowRgn(HWND w, HRGN r, BOOL redraw)
     InterlockedIncrement(&kex_st_swr_prog);
     if (!r) { HRGN kex_glass_region(HWND h); HRGN g = kex_glass_region(w); if (g) r = g; }
     a[0] = (DWORD)(ULONG_PTR)w; a[1] = (DWORD)(ULONG_PTR)r; a[2] = (DWORD)redraw;
-    return (int)guarded_in("USER32.DLL", "SetWindowRgn", &c_swrgn, 3, a);
+    {   T_RBOX box = r ? (T_RBOX)(void *)kex_sysproc("GDI32.DLL", "GetRgnBox") : NULL; RECT b; int ok;   /* build NEXT: rgn_keep */
+        if (r && (!box || box(r, &b) <= NULLREGION)) r = NULL;
+        ok = (int)guarded_in("USER32.DLL", "SetWindowRgn", &c_swrgn, 3, a);
+        if (ok) rgn_note(w, r ? &b : NULL);
+        return ok;
+    }
 }
 
 /* ---- build 55: guard OPENGL32.DLL's own USER32/GDI32 calls.

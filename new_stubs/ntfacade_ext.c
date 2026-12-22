@@ -408,6 +408,7 @@ BOOL KEXAPI kex_FreeLibrary(HMODULE h)
     PREV(T_FL, p, "FreeLibrary");
     if (g_fac && h == (HMODULE)g_fac) return TRUE;     /* the facade is never "loaded" */
     if (kex_climg_free(h)) return TRUE;                   /* climg_ext.c: an assembly mapped without its entry point */
+    {   BOOL kex_dataload_free(HMODULE); if (kex_dataload_free(h)) return TRUE; }   /* dataload_ext.c: a data container in private memory */
     if (!p) return FALSE;
     fwd_pin_target(h);
     {   BOOL r = p(h); DWORD e = GetLastError(); void kex_sd_module_freed(void);
