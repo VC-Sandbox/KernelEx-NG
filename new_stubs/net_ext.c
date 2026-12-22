@@ -197,8 +197,8 @@ ULONG KEXAPI kex_GetAdaptersAddresses(ULONG fam, ULONG flags, PVOID res, PVOID a
 /* build NEXT: GetIfTable / GetIfEntry. Windows 98 gives dwOperStatus as MIB-II numbers it (1 up, 2 down; measured: 1 for every
  * adapter), Windows NT as its own list: 0 not operational, 2 disconnected, 4 connected, 5 operational. Outlook 2010 looks for
  * 4 or 5 and said "Network Connection Not Available" in the new-account wizard with the network working (OLMAPI32 408a693b). An adapter
- * that is up counts as operational when it has an address (the dial-up adapter is always "up" on Windows 98). Programs
- * made for Windows NT 6 and later only; others get Windows 98's numbers. */
+ * that is up counts as operational when it has an address (the dial-up adapter is always "up" on Windows 98). For every program kexnt
+ * runs as modern: Windows 2000 and XP have NT's numbers already. A Windows 98 program gets Windows 98's. */
 int kex_peb_active(void);
 static DWORD oper_nt(DWORD idx, DWORD type, DWORD v)
 {

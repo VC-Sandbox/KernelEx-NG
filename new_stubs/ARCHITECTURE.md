@@ -589,20 +589,29 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
   committed page to alias. 8 of 12 maps failed in the probe rsvview.c; Outlook now and then said "Cannot start Microsoft Outlook" (its MAPI heap).
 - comsync_ext.c CoWaitForMultipleHandles: own wait. KernelEx 4.5.2 dispatches every message of the waiting apartment thread; NT only COM's own
   calls, sent messages, painting and DDE. OneNote waits for the ink engine while it places the mini toolbar after a lasso selection; a toolbar
-  timer ran inside the wait and closed the toolbar (access violation, MSO.DLL+51aec5, about every fifth selection). Probe cowait.c.
-- bigheap_ext.c CoTaskMemFree: freed blocks of up to 128 bytes wait for 1024 more frees. IACOM2.DLL runs the destructors of its globals twice
-  when it is unloaded; the second Release changed the back link Windows 98 keeps at +4 of a freed block, and OneNote crashed when it
-  was closed after drawing ink. Found with a gdb trace of every Release during the unload. Probe latefree.c.
-- net_ext.c: GetIfTable / GetIfEntry give dwOperStatus in NT's numbers to programs made for NT 6 ("Network Connection Not Available" in the
-  account wizard); GetBestInterfaceEx through GetBestInterface ("no default gateway" before an Exchange connection).
+  timer ran inside the wait and closed the toolbar (access violation, MSO.DLL+51aec5, about every fifth selection). WM_QUIT is
+  kept aside during the wait and posted again at its end, so COM calls are still served; up to build 215 they were not. Probe cowait.c.
+- bigheap_ext.c CoTaskMemFree: a block of up to 128 bytes that a DLL frees during its own DLL_PROCESS_DETACH is held until the detach is over.
+  IACOM2.DLL runs the destructors of its globals twice when it is unloaded; the second Release changed the back link Windows 98 keeps at +4
+  of a freed block, and OneNote crashed when it was closed after drawing ink. Found with a gdb trace of every Release during the unload.
+  The detach is recognised by KERNEL32's call of the entry point on the stack (detach_frame) and is over when KERNEL32's exception frame of
+  that call is unlinked (asked after FreeLibrary and at the next free). No limit on the number: OneNote held 13801 blocks with a page of
+  ink in view, and still crashed in 2 of 4 closes with a limit of 8192. Not for all frees: a held block still counts as allocated, so a
+  pointer freed twice in a row, which Windows 98 refuses, would give away somebody else's block later. kexnt's own free and realloc
+  functions refuse a held block; IMalloc::Free cannot be asked, so size and contents are compared before it is given back.
+  Probe latefree.c.
+- net_ext.c: GetIfTable / GetIfEntry give dwOperStatus in NT's numbers to every program kexnt runs as modern (Windows 2000 and XP use them too; "Network Connection Not Available" in
+  the account wizard); GetBestInterfaceEx through GetBestInterface ("no default gateway" before an Exchange connection).
 - stubs dnsapi.dll (SRV questions are really asked), ntdsapi.dll (DsMakeSpn), credui.dll (a password dialog), more of mprapi, activeds, rasdlg: Outlook's
   Autodiscover and the Exchange provider import them.
 - sspi_ext.c: the ANSI function table says version 1 like Windows 98's own (RPCRT4 takes no other), and the Unicode calls reach Windows 98's NTLM through its ANSI ones. With version 2
   every authenticated RPC binding failed with 1747.
 - rpc_ext.c: authentication on a local (ncalrpc) binding is set to none, because Windows 98 with NTLM asks the server for its name first and can
   wait without end; Negotiate on a network binding becomes NTLM. rpcasync_ext.c: asynchronous calls (NdrAsyncClientCall, RpcAsync*) with event,
-  APC, completion port, callback or window message. Probes ndrasync.c / .idl, sspiw.c.
-- winhttp.c: repeated headers (several WWW-Authenticate lines) are all kept.
+  APC, completion port, callback or window message. One claim decides between the reply and RpcAsyncCancelCall; the worker never reads the
+  program's RPC_ASYNC_STATE. Probes ndrasync.c / .idl, sspiw.c.
+- winhttp.c: when WinHttpSendRequest is called again on a handle that has had a response (after 401, say), a request header line that is there
+  already is not added a second time. Response headers are not touched.
 - gate_ext.c newer_cpl(): RUNDLL32 follows the NT rules when it opens a .cpl made for NT (Outlook's Mail applet MLCFG32.CPL).
 - Looked at, not fixable here: the lists of the people pane need Windows Search 4 (Search.CollatorDSO.1); Outlook Anywhere needs a newer RPCRT4 (Outlook hides it),
   so Exchange 2013 and later cannot work; OneNote's "Ink to Text" has no handwriting recognizer: Office brings none (InkRecognizers.Count = 0,
