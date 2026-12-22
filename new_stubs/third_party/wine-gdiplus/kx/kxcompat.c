@@ -81,12 +81,13 @@ void kx_dbg(const char *lvl, const char *fn, int line, const char *fmt, ...)
 
 /* PolyDraw: Windows 95/98/Me's GDI32 does not support it, and Wine's gdiplus builds every path and region with it.
  * The real one is tried first; when it fails the figure is drawn with MoveToEx/LineTo/PolyBezierTo/CloseFigure,
- * which 98 supports inside BeginPath/EndPath and outside it. */
+ * which 98 supports inside BeginPath/EndPath and outside it - except CloseFigure, which needs a path: drawn directly, a
+ * rectangle lacked its last side (build NEXT, probes/gdipline.c), so the closing line is drawn with LineTo there. */
 #undef PolyDraw
 BOOL WINAPI kx_PolyDraw(HDC hdc, const POINT *pt, const BYTE *types, int n)
 {
     static LONG noted;
-    int i;
+    int i; POINT start = { 0, 0 };
     if (PolyDraw(hdc, pt, types, n)) return TRUE;
     if (!InterlockedExchange(&noted, 1) && kx_dbg_on())
         kx_dbg("note", "kx_PolyDraw", __LINE__, "system PolyDraw failed (error %lu): using MoveTo/LineTo/PolyBezierTo",
@@ -97,12 +98,13 @@ BOOL WINAPI kx_PolyDraw(HDC hdc, const POINT *pt, const BYTE *types, int n)
                                     (types[i + 2] & ~PT_CLOSEFIGURE) != PT_BEZIERTO) return FALSE; i += 2; }
         else if (t != PT_MOVETO && t != PT_LINETO) return FALSE;
     }
+    GetCurrentPositionEx(hdc, &start);
     for (i = 0; i < n; i++) {
         BYTE t = types[i] & ~PT_CLOSEFIGURE;
-        if (t == PT_MOVETO) MoveToEx(hdc, pt[i].x, pt[i].y, NULL);
+        if (t == PT_MOVETO) { MoveToEx(hdc, pt[i].x, pt[i].y, NULL); start = pt[i]; }
         else if (t == PT_LINETO) LineTo(hdc, pt[i].x, pt[i].y);
         else { PolyBezierTo(hdc, pt + i, 3); i += 2; }
-        if (types[i] & PT_CLOSEFIGURE) CloseFigure(hdc);
+        if ((types[i] & PT_CLOSEFIGURE) && !CloseFigure(hdc)) LineTo(hdc, start.x, start.y);
     }
     return TRUE;
 }

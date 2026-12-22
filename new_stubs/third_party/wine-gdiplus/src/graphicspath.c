@@ -1898,6 +1898,28 @@ static void widen_joint(const GpPointF *p1, const GpPointF *p2, const GpPointF *
 {
     switch (pen->join)
     {
+    case LineJoinRound:
+    {
+        /* KernelEx-NG (build NEXT): an arc around the outer side of the corner, in steps of at most 10 degrees */
+        double dx0 = p2->X - p1->X, dy0 = p2->Y - p1->Y, dx1 = p3->X - p2->X, dy1 = p3->Y - p2->Y;
+        double length_0 = sqrt(dx0*dx0 + dy0*dy0), length_1 = sqrt(dx1*dx1 + dy1*dy1);
+        double cross = dx0*dy1 - dy0*dx1, dot = dx0*dx1 + dy0*dy1, angle, start, radius = pen_width / 2.0;
+        int i, steps;
+
+        if (length_0 == 0.0 || length_1 == 0.0 || cross < 0.0 || (cross == 0.0 && dot >= 0.0))
+        {
+            add_bevel_point(p2, p1, pen_width, 1, last_point);
+            add_bevel_point(p2, p3, pen_width, 0, last_point);
+            break;
+        }
+        angle = atan2(cross, dot);
+        start = atan2(-dx0, dy0);       /* direction of the first bevel point */
+        steps = (int)ceil(angle * 18.0 / M_PI);
+        for (i = 0; i <= steps; i++)
+            *last_point = add_path_list_node(*last_point, p2->X + radius * cos(start + angle * i / steps),
+                p2->Y + radius * sin(start + angle * i / steps), PathPointTypeLine);
+        break;
+    }
     case LineJoinMiter:
     case LineJoinMiterClipped:
         if ((p2->X - p1->X) * (p3->Y - p1->Y) > (p2->Y - p1->Y) * (p3->X - p1->X))
@@ -1918,11 +1940,27 @@ static void widen_joint(const GpPointF *p1, const GpPointF *p2, const GpPointF *
                     p2->Y + dy, PathPointTypeLine);
                 break;
             }
-            else if (pen->join == LineJoinMiter)
+            else if (pen->join == LineJoinMiter && pen->miterlimit >= 1.0)
             {
-                static int once;
-                if (!once++)
-                    FIXME("should add a clipped corner\n");
+                /* KernelEx-NG (build NEXT): the corner is cut off square at the miter limit */
+                double ux = p2->X - p1->X, uy = p2->Y - p1->Y, vx = p3->X - p2->X, vy = p3->Y - p2->Y;
+                double lu = sqrt(ux*ux + uy*uy), lv = sqrt(vx*vx + vy*vy), mx, my, lm, along, t;
+
+                ux /= lu; uy /= lu; vx /= lv; vy /= lv;
+                mx = ux - vx; my = uy - vy;     /* direction of the corner's tip */
+                lm = sqrt(mx*mx + my*my);
+                along = (ux*mx + uy*my) / lm;
+                /* the last piece of a closed curve can be 0.000002 long: its direction is only rounding noise */
+                if (lu > 0.01 && lv > 0.01 && along > 1e-6)
+                {
+                    /* both bevel points are as far along that direction */
+                    t = distance * (pen->miterlimit - (uy*mx - ux*my) / lm) / along;
+                    *last_point = add_path_list_node(*last_point, p2->X + distance*uy + t*ux,
+                        p2->Y - distance*ux + t*uy, PathPointTypeLine);
+                    *last_point = add_path_list_node(*last_point, p2->X + distance*vy - t*vx,
+                        p2->Y - distance*vx - t*vy, PathPointTypeLine);
+                    break;
+                }
             }
             /* else fall-through */
         }
@@ -2212,6 +2250,10 @@ static void add_anchor(const GpPointF *endpoint, const GpPointF *nextpoint,
             TRACE("GpCustomLineCap fill: %d basecap: %d inset: %f join: %d scale: %f pen_width:%f\n",
                 custom->fill, custom->basecap, custom->inset, custom->join, custom->scale, pen_width);
 
+        /* KernelEx-NG (build NEXT): measured on Microsoft's GDI+, only filled caps have a least size */
+        if (!custom->fill)
+            pen_width = max(pen->width, 1.0);
+
         sina = -pen_width * custom->scale * segment_dx / segment_length;
         cosa = pen_width * custom->scale * segment_dy / segment_length;
 
@@ -2411,6 +2453,10 @@ static void widen_dashed_figure(GpPath *path, int start, int end, int closed,
         segment_length = hypotf(segment_dy, segment_dx);
         segment_pos = 0.0;
 
+        /* KernelEx-NG (build NEXT): the loop below never ended for NaN, or when a dash is too short to change segment_pos */
+        if (!(segment_length < 1e5 * dash_pattern_scaling))
+            continue;
+
         while (1)
         {
             if (dash_pos == 0.0)
@@ -2504,9 +2550,6 @@ GpStatus WINGDIPAPI GdipWidenPath(GpPath *path, GpPen *pen, GpMatrix *matrix,
 
         if (pen->dashcap != DashCapFlat)
             FIXME("unimplemented dash cap %d\n", pen->dashcap);
-
-        if (pen->join == LineJoinRound)
-            FIXME("unimplemented line join %d\n", pen->join);
 
         if (pen->align != PenAlignmentCenter)
             FIXME("unimplemented pen alignment %d\n", pen->align);
