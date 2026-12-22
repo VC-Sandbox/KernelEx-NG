@@ -2708,3 +2708,4 @@ SafeArrayCreateVector OLEAUT32,OLEAUT32@411
 # build 216 (pkgname_ext.c): package full-name parsers (Windows 8+ KERNEL32)
 PackageIdFromFullName KERNEL32
 PackageFamilyNameFromFullName KERNEL32
+CoGetStdMarshalEx OLE32
