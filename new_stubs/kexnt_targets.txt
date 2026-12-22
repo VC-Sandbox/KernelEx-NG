@@ -2296,7 +2296,7 @@ listen WS2_32
 closesocket WS2_32,WS2_32@3
 getpeername WS2_32
 getsockname WS2_32
-getsockopt WS2_32
+getsockopt WS2_32,WS2_32@7
 setsockopt WS2_32
 ioctlsocket WS2_32,WS2_32@10
 recv WS2_32

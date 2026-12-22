@@ -6487,6 +6487,12 @@ static DWORD WINAPI bc_send(LPVOID p) { SOCKET (WINAPI *acc)(SOCKET, void *, int
     SOCKET c = acc((SOCKET)p, NULL, NULL); Sleep(300); snd(c, "x", 1, 0); return (DWORD)c; }
 typedef struct { int (WINAPI *con)(SOCKET, const void *, int); SOCKET s; struct sockaddr_in a; int r, e; } BCJ;
 static DWORD WINAPI bc_con(LPVOID p) { BCJ *j = p; j->r = j->con(j->s, &j->a, sizeof j->a); j->e = j->r ? (int)GetLastError() : 0; return 0; }
+static int my_threads(void)
+{
+    HANDLE h = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0); THREADENTRY32 t; int n = 0; t.dwSize = sizeof t;
+    if (Thread32First(h, &t)) do n += t.th32OwnerProcessID == GetCurrentProcessId(); while (Thread32Next(h, &t));
+    CloseHandle(h); return n;
+}
 static void test_blkconnect(void)
 {
     HMODULE kx = GetModuleHandleA("KEXNT.DLL"), w2 = LoadLibraryA("WS2_32.DLL"); BYTE wd[512]; int k, r, e, n; DWORD t, tid; char ch; u_long one = 1, zero = 0; struct sockaddr_in a, b;
@@ -6508,6 +6514,18 @@ static void test_blkconnect(void)
     cls(l); b = a;                                                       /* nobody listens there now */
     s = sk(AF_INET, SOCK_STREAM, 0); r = con(s, &b, sizeof b); e = gle(); CHECK(r && e == WSAECONNREFUSED, "nobody listens: refused (%d, error %d)", r, e); cls(s);
     s = sk(AF_INET, SOCK_STREAM, 0); ioc(s, FIONBIO, &one); r = con(s, &b, sizeof b); e = gle(); CHECK(r && e == WSAEWOULDBLOCK, "non-blocking socket: would block (%d, error %d)", r, e); cls(s);
+    {   /* the thread that watches connects must not outlive them: a program that left with ExitThread stayed 21 s and got its exit code */
+        struct hostent *(WINAPI *ghn)(const char *) = (void *)GetProcAddress(w2, "gethostbyname"); int (WINAPI *gnm)(char *, int) = (void *)GetProcAddress(w2, "gethostname"); char nm[128]; struct hostent *he = gnm(nm, sizeof nm) ? NULL : ghn(nm);
+        if (!he || !he->h_addr_list[0] || *(BYTE *)he->h_addr_list[0] == 127) LOG("    no network address - thread test skipped\n");
+        else {
+            int c0, more = 0, bad = 0;
+            l = sk(AF_INET, SOCK_STREAM, 0); ZeroMemory(&b, sizeof b); b.sin_family = AF_INET; bnd(l, &b, sizeof b); lis(l, 5); n = sizeof b; gsn(l, &b, &n); CopyMemory(&b.sin_addr, he->h_addr_list[0], 4);
+            c0 = my_threads();
+            for (k = 0; k < 20; k++) { s = sk(AF_INET, SOCK_STREAM, 0); if (k & 1) ioc(s, FIONBIO, &one); r = con(s, &b, sizeof b); e = gle(); if (r && !((k & 1) && e == WSAEWOULDBLOCK) && e != WSAECONNREFUSED) bad++; if (my_threads() > c0) more++; cls(s); }
+            CHECK(!more && !bad, "no thread of ours is left when connect returns (%d of 20 with one, %d odd errors)", more, bad);
+            cls(l); b = a;
+        }
+    }
     ev = CreateEventA(NULL, TRUE, FALSE, NULL); s = sk(AF_INET, SOCK_STREAM, 0); evs(s, ev, FD_CONNECT); r = con(s, &b, sizeof b); e = gle(); CHECK(r && e == WSAEWOULDBLOCK, "after WSAEventSelect: would block (%d, error %d)", r, e); cls(s); CloseHandle(ev);
     {   int (WINAPI *sso)(SOCKET, int, int, const void *, int) = (void *)GetProcAddress(w2, "setsockopt"), same = 0, bad = 0, skip = 1; BCJ j; char nm[128]; void *(WINAPI *ghn)(const char *) = (void *)GetProcAddress(w2, "gethostbyname"); int (WINAPI *gnm)(char *, int) = (void *)GetProcAddress(w2, "gethostname"); HKEY hk; BOOL own = FALSE;
         ZeroMemory(&j, sizeof j); j.con = con; j.a.sin_family = AF_INET; j.a.sin_port = 0x0900; ((BYTE *)&j.a.sin_addr)[0] = 192; ((BYTE *)&j.a.sin_addr)[2] = 2; ((BYTE *)&j.a.sin_addr)[3] = 1;
@@ -6532,6 +6550,7 @@ static void test_blkconnect(void)
             if (r && e != WSAETIMEDOUT) LOG("    error %d after %lu ms - skipped\n", e, t);
             else {
                 CHECK(r && (own || (t > 20000 && t < 25000)), "connect without an answer: timed out after 21 s (%d, %lu ms)", r, t);
+                {   int (WINAPI *gso)(SOCKET, int, int, char *, int *) = (void *)GetProcAddress(kx, "getsockopt"); int so = -1; n = sizeof so; if (gso) { gso(s, SOL_SOCKET, SO_ERROR, (char *)&so, &n); CHECK(so == WSAETIMEDOUT || own, "SO_ERROR says the same (%d)", so); } }
                 r = con(s, &b, sizeof b); e = gle(); CHECK(!r, "the same socket can be connected afterwards (%d, error %d)", r, r ? e : 0);
                 if (!r) { h = CreateThread(NULL, 0, bc_send, (LPVOID)l, 0, &tid); r = rcv(s, &ch, 1, 0); e = gle(); CHECK(r == 1, "and carries data (%d, error %d)", r, r < 0 ? e : 0); WaitForSingleObject(h, 3000); GetExitCodeThread(h, &t); CloseHandle(h); cls((SOCKET)t); }
             }

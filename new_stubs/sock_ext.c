@@ -308,6 +308,7 @@ BOOL kex_sock_axresult(LPWSAOVERLAPPED ov, LPDWORD n, BOOL *ok)
 static void evs_nb(SOCKET real, LONG nb);   /* select() after WSAEventSelect, below */
 static void evs_forget(SOCKET real);
 static void cw_closed(SOCKET real);                 /* time limit of a blocking connect, below */
+static void cw_soerror(SOCKET real, char *v);
 /* ---------------------------------------------------------------- the socket calls .NET makes */
 #define FWD(name, T) static T f; if (!f) f = (T)wsf(name); if (!f) { wsset(WSANOTINITIALISED); return SOCKET_ERROR; }
 typedef SOCKET (WSAAPI *T_ACC2)(SOCKET, struct sockaddr *, int *);
@@ -333,7 +334,13 @@ typedef int (WSAAPI *T_PEER)(SOCKET, struct sockaddr *, int *);
 int KEXAPI kex_getpeername(SOCKET s, struct sockaddr *a, int *l) { FWD("getpeername", T_PEER) return f(kex_sock_real(s), a, l); }
 int KEXAPI kex_getsockname(SOCKET s, struct sockaddr *a, int *l) { int KEXAPI kex_ws2_getsockname(SOCKET, struct sockaddr *, int *); return kex_ws2_getsockname(kex_sock_real(s), a, l); }
 typedef int (WSAAPI *T_GSO)(SOCKET, int, int, char *, int *);
-int KEXAPI kex_getsockopt(SOCKET s, int lv, int nm, char *v, int *l) { FWD("getsockopt", T_GSO) return f(kex_sock_real(s), lv, nm, v, l); }
+int KEXAPI kex_getsockopt(SOCKET s, int lv, int nm, char *v, int *l) 
+{
+    FWD("getsockopt", T_GSO)
+    {   SOCKET real = kex_sock_real(s); int r = f(real, lv, nm, v, l);
+        if (!r && lv == SOL_SOCKET && nm == SO_ERROR && v && l && *l >= (int)sizeof(int)) cw_soerror(real, v);
+        return r; }
+}
 typedef int (WSAAPI *T_SSO)(SOCKET, int, int, const char *, int);
 int KEXAPI kex_setsockopt(SOCKET s, int lv, int nm, const char *v, int l)
 {
@@ -559,7 +566,11 @@ int KEXAPI kex_select(int nfds, fd_set *rd, fd_set *wr, fd_set *ex, const struct
 #define NCW 64
 static struct { int used, cut, done; SOCKET s; ULONG ip; USHORT port; DWORD t0; } g_cw[NCW];
 static volatile LONG g_cwlk, g_ncw;
-static int g_cwth;                                       /* the thread runs (under g_cwlk) */
+/* The thread ends together with the last connect, and that connect waits for it: otherwise a program whose main thread leaves with
+ * ExitThread stays until our thread is done and gets the exit code of our thread instead of its own. Both under g_cwlk: */
+static HANDLE g_cwev;                                    /* wakes the running thread, NULL = none runs; the thread closes it */
+static HANDLE g_cwh;                                     /* the thread, also after it ended by itself */
+static SOCKET g_cwto[NCW]; static LONG g_ncwto;          /* sockets whose connect was cut and not tried again: SO_ERROR, below */
 static int own_retries(void)
 {
     static LONG v = -1; HKEY k;
@@ -600,11 +611,11 @@ static void cw_cut(int i, T_GTT gtt, T_STE ste)
 }
 static DWORD WINAPI cw_thread(LPVOID arg)
 {
-    T_GTT gtt = NULL; T_STE ste = NULL; int loaded = 0;
-    (void)arg;
+    T_GTT gtt = NULL; T_STE ste = NULL; int loaded = 0; HANDLE ev = (HANDLE)arg;
     for (;;) {
         DWORD left = CONNECT_MS, now; int i, any = 0, load = 0;
         kex_spin_acquire(&g_cwlk);
+        if (g_cwev != ev) { InterlockedExchange((LONG *)&g_cwlk, 0); CloseHandle(ev); return 0; }   /* the last connect is over */
         now = GetTickCount();
         for (i = 0; i < NCW; i++) {
             DWORD el = now - g_cw[i].t0;
@@ -614,42 +625,71 @@ static DWORD WINAPI cw_thread(LPVOID arg)
             else if (gtt && ste) cw_cut(i, gtt, ste);
             else g_cw[i].done = 1;
         }
-        if (!any) g_cwth = 0;
+        if (!any) g_cwev = NULL;
         InterlockedExchange((LONG *)&g_cwlk, 0);
-        if (!any) return 0;
+        if (!any) { CloseHandle(ev); return 0; }
         if (load) { gtt = (T_GTT)kex_sysproc("IPHLPAPI.DLL", "GetTcpTable"); ste = (T_STE)kex_sysproc("IPHLPAPI.DLL", "SetTcpEntry"); loaded = 1; }
-        else Sleep(left);
+        else WaitForSingleObject(ev, left);
     }
 }
 /* The threads of the program take the lock with a limit: the owner can be a thread that ExitProcess ended */
+static void cw_to(SOCKET real, int add)                  /* under g_cwlk */
+{
+    int i, f = -1;
+    for (i = 0; i < NCW; i++) { if (g_cwto[i] == real) { if (!add) { g_cwto[i] = 0; g_ncwto--; } return; } if (!g_cwto[i]) f = i; }
+    if (add && f >= 0) { g_cwto[f] = real; g_ncwto++; }
+}
+static int is_dgram(SOCKET real)
+{
+    static T_GSO f; int t = 0, l = sizeof(t);
+    if (!f) f = (T_GSO)wsf("getsockopt");
+    return f && !f(real, SOL_SOCKET, SO_TYPE, (char *)&t, &l) && t == SOCK_DGRAM;
+}
 static int cw_begin(SOCKET real, const struct sockaddr *a, int l)      /* -1 = no limit for this one */
 {
-    const struct sockaddr_in *in = (const struct sockaddr_in *)a; int i, start; HANDLE th; DWORD id;
-    if (!a || l < (int)sizeof(*in) || IsBadReadPtr(a, sizeof(*in)) || in->sin_family != AF_INET || *(const BYTE *)&in->sin_addr == 127 || own_retries()) return -1;
+    const struct sockaddr_in *in = (const struct sockaddr_in *)a; int i; HANDLE th, ev = NULL; DWORD id;
+    if (g_ncwto && kex_spin_try(&g_cwlk, 2000)) { cw_to(real, 0); InterlockedExchange((LONG *)&g_cwlk, 0); }
+    if (!a || l < (int)sizeof(*in) || IsBadReadPtr(a, sizeof(*in)) || in->sin_family != AF_INET || *(const BYTE *)&in->sin_addr == 127 || own_retries() || is_dgram(real)) return -1;
     if (!kex_spin_try(&g_cwlk, 2000)) return -1;
     for (i = 0; i < NCW && g_cw[i].used; i++) ;
-    start = i < NCW && !g_cwth;
+    if (i < NCW && !g_cwev) {
+        if ((ev = CreateEventA(NULL, FALSE, FALSE, NULL))) { g_cwev = ev; if (g_cwh) { CloseHandle(g_cwh); g_cwh = NULL; } }
+        else i = NCW;
+    }
     if (i < NCW) {
         g_cw[i].used = 1; g_cw[i].cut = g_cw[i].done = 0; g_cw[i].s = real; g_cw[i].ip = in->sin_addr.s_addr; g_cw[i].port = in->sin_port;
-        g_cw[i].t0 = GetTickCount(); g_cwth = 1; InterlockedIncrement((LONG *)&g_ncw);
+        g_cw[i].t0 = GetTickCount(); InterlockedIncrement((LONG *)&g_ncw);
     }
     InterlockedExchange((LONG *)&g_cwlk, 0);
     if (i == NCW) return -1;
-    if (start) {
-        if ((th = CreateThread(NULL, 0, cw_thread, NULL, 0, &id))) CloseHandle(th);
-        else if (kex_spin_try(&g_cwlk, 2000)) { g_cwth = 0; InterlockedExchange((LONG *)&g_cwlk, 0); }   /* the next connect tries again */
+    if (ev) {
+        th = CreateThread(NULL, 0, cw_thread, ev, 0, &id);
+        if (!kex_spin_try(&g_cwlk, 2000)) { if (th) CloseHandle(th); return i; }
+        /* unlocked meanwhile: another thread can have closed this socket and a third ended the last connect (g_cwev taken away,
+         * a new thread started); then these belong to that one */
+        if (th) { if (g_cwev == ev && !g_cwh) g_cwh = th; else CloseHandle(th); }
+        else { if (g_cwev == ev) g_cwev = NULL; CloseHandle(ev); }   /* the next connect tries again */
+        InterlockedExchange((LONG *)&g_cwlk, 0);
     }
     return i;
 }
 static int cw_end(int i, int r)
 {
-    int e, cut;
+    int e, cut, k; HANDLE th = NULL;
     if (i < 0) return r;
     e = r ? wserr() : 0;
     if (!kex_spin_try(&g_cwlk, 2000)) { if (r) wsset(e); return r; }
-    cut = g_cw[i].cut; g_cw[i].used = 0; InterlockedDecrement((LONG *)&g_ncw);
+    cut = r && g_cw[i].cut && e != WSAENOTSOCK && e != WSAEINTR;
+    g_cw[i].used = 0; InterlockedDecrement((LONG *)&g_ncw);
+    if (cut) cw_to(g_cw[i].s, 1);
+    for (k = 0; k < NCW && !(g_cw[k].used && !g_cw[k].done); k++) ;
+    if (k == NCW) {                                      /* nothing left to watch */
+        if (g_cwev) { SetEvent(g_cwev); g_cwev = NULL; }
+        th = g_cwh; g_cwh = NULL;
+    }
     InterlockedExchange((LONG *)&g_cwlk, 0);
-    if (r && cut && e != WSAENOTSOCK && e != WSAEINTR) {
+    if (th) { WaitForSingleObject(th, 200); CloseHandle(th); }   /* with a limit: inside a DllMain it cannot end */
+    if (cut) {
         kex_trace("sock blocking connect: no answer for 21 s (error Windows gave)", (DWORD)e, 0, 0, 0);
         e = WSAETIMEDOUT;
     }
@@ -659,8 +699,17 @@ static int cw_end(int i, int r)
 static void cw_closed(SOCKET real)                       /* its number may belong to another socket from now on */
 {
     int i;
-    if (!g_ncw || !kex_spin_try(&g_cwlk, 2000)) return;
+    if ((!g_ncw && !g_ncwto) || !kex_spin_try(&g_cwlk, 2000)) return;
     for (i = 0; i < NCW; i++) if (g_cw[i].used && g_cw[i].s == real) g_cw[i].done = 1;
+    cw_to(real, 0);
+    InterlockedExchange((LONG *)&g_cwlk, 0);
+}
+/* SO_ERROR after such a connect: Windows notes how the attempt was ended (WSAECONNABORTED), its own time-out leaves WSAETIMEDOUT */
+static void cw_soerror(SOCKET real, char *v)
+{
+    int i;
+    if (!g_ncwto || *(int *)v != WSAECONNABORTED || !kex_spin_try(&g_cwlk, 2000)) return;
+    for (i = 0; i < NCW; i++) if (g_cwto[i] == real) *(int *)v = WSAETIMEDOUT;
     InterlockedExchange((LONG *)&g_cwlk, 0);
 }
 typedef int (WSAAPI *T_CON)(SOCKET, const struct sockaddr *, int);

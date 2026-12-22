@@ -601,6 +601,10 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
   (DELETE_TCB). connect returns WSAETIMEDOUT and the socket can be connected again, as after Windows' own time-out (probe tcbdel.c). Entries of
   sockets that kexnt sees closed are dropped before the number can be given out again. Not affected: non-blocking connects, 127.x.x.x, more than
   64 connects at a time (the rest keep 45 s), PCs where MSTCP\MaxConnectRetries is set.
+  The last connect to end also ends that thread and waits for it (200 ms at most, for a connect inside DllMain). Left alone it slept out its
+  21 s, and a program whose main thread leaves with ExitThread stayed that long and got exit code 0 (kextest blkconnect checks that no thread is left).
+  getsockopt(SO_ERROR) after such a connect says WSAETIMEDOUT, as after Windows' own time-out (Windows notes 10053). Datagram sockets never
+  start the thread.
   Do not do this with a non-blocking connect + select on the program's socket: the attempt goes on inside Windows (next connect: WSAEINVAL),
   and switching back to blocking can hit another socket that got the number after a closesocket in another thread. Both were seen.
 - WS2_32 connect is routed now; WSOCK32 and WININET get it through GetProcAddress, so WININET's synchronous requests (which ignore

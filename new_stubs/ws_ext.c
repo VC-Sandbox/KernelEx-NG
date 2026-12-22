@@ -73,12 +73,13 @@ VOID KEXAPI kex_freeaddrinfo(struct addrinfo *ai)
 #define SILENT_KEEP 30000
 static struct { char name[256]; DWORD tick, err; } g_silent[16];
 static volatile LONG g_silent_lock;
-static void silent_lock(void) { while (InterlockedExchange((LONG *)&g_silent_lock, 1)) Sleep(1); }
+/* with a limit: the owner can be a thread the program killed; then nothing is remembered */
+static BOOL silent_lock(void) { return kex_spin_try(&g_silent_lock, 2000); }
 static DWORD silent_known(const char *name)              /* the error to give, 0 = look it up */
 {
     DWORD i, e = 0, now = GetTickCount();
     if (!name || !*name) return 0;
-    silent_lock();
+    if (!silent_lock()) return 0;
     for (i = 0; i < 16 && !e; i++)
         if (g_silent[i].name[0] && now - g_silent[i].tick < SILENT_KEEP && !lstrcmpiA(g_silent[i].name, name)) e = g_silent[i].err;
     InterlockedExchange((LONG *)&g_silent_lock, 0);
@@ -89,7 +90,7 @@ static void silent_note(const char *name, DWORD err)
 {
     DWORD i, k = 0, now = GetTickCount();
     if (!name || !*name || !err || lstrlenA(name) >= (int)sizeof(g_silent[0].name)) return;
-    silent_lock();
+    if (!silent_lock()) return;
     for (i = 0; i < 16; i++) {                           /* its old entry, else a free one, else the oldest */
         if (!lstrcmpiA(g_silent[i].name, name)) { k = i; break; }
         if (g_silent[k].name[0] && (!g_silent[i].name[0] || now - g_silent[i].tick > now - g_silent[k].tick)) k = i;
