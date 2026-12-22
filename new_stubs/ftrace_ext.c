@@ -131,7 +131,7 @@ static void end(LN *l)
 {
     DWORD w;
     l->b[l->n++] = '\r'; l->b[l->n++] = '\n';
-    if (InterlockedIncrement(&g_ft_lines) > 60000) return;
+    if (InterlockedIncrement(&g_ft_lines) > 900000) return;
     kex_spin_acquire(&g_ft_lock);
     WriteFile(g_ft_file, l->b, (DWORD)l->n, &w, NULL);
     InterlockedExchange(&g_ft_lock, 0);

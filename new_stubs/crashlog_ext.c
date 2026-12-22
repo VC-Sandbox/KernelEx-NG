@@ -821,10 +821,10 @@ void kex_crashlog_memreport(const char *why)
  * JRE 8u513's installer.exe (C:\Program Files\Java\jre1.8.0_513) failed once; the MSI rollback removed its files but
  * KEXCRASH_installer.LOG / KEXTL / KEXPROF stayed, and the next install refused: "INSTALLDIR ... is not empty. It is not
  * supported by this product" (jusched.log, error 610018). Log files in an application's folder also keep it from being
- * removed on uninstall. dir receives the folder with a trailing backslash; returns its length (0 = failed). */
+ * removed on uninstall. Programs on a CD log there too (build NEXT). dir receives the folder with a trailing backslash; returns its length (0 = failed). */
 int kex_logdir_for(const char *exe_path, char *dir, int cap)
 {
-    char pf[MAX_PATH], pfs[MAX_PATH]; const char *s, *slash = NULL; HKEY k; DWORD t, n = sizeof(pf); int len, i;
+    char pf[MAX_PATH], pfs[MAX_PATH]; const char *s, *slash = NULL; HKEY k; DWORD t, n = sizeof(pf); int len, i; BOOL under = FALSE;
     for (s = exe_path; *s; s++) if (*s == '\\') slash = s;
     if (!slash || (int)(slash - exe_path) + 2 > cap) return 0;
     len = (int)(slash - exe_path) + 1;
@@ -834,19 +834,21 @@ int kex_logdir_for(const char *exe_path, char *dir, int cap)
         RegCloseKey(k);
     }
     if (pf[0]) {
-        int l1 = lstrlenA(pf), l2; char c; BOOL under = FALSE;
+        int l1 = lstrlenA(pf), l2; char c;
         while (l1 && pf[l1 - 1] == '\\') pf[--l1] = 0;
         if (l1 < len && exe_path[l1] == '\\') { c = exe_path[l1]; ((char *)exe_path)[l1] = 0; under = !lstrcmpiA(exe_path, pf); ((char *)exe_path)[l1] = c; }
         if (!under && GetShortPathNameA(pf, pfs, sizeof(pfs)) && (l2 = lstrlenA(pfs)) < len && exe_path[l2] == '\\') {
             c = exe_path[l2]; ((char *)exe_path)[l2] = 0; under = !lstrcmpiA(exe_path, pfs); ((char *)exe_path)[l2] = c;
         }
-        if (under) {
-            int w = (int)GetWindowsDirectoryA(dir, cap - 16);
-            if (w > 0 && w < cap - 16) {
-                if (dir[w - 1] != '\\') dir[w++] = '\\';
-                lstrcpyA(dir + w, "KEXLOGS"); CreateDirectoryA(dir, NULL);
-                if (GetFileAttributesA(dir) != INVALID_FILE_ATTRIBUTES) { lstrcatA(dir, "\\"); return lstrlenA(dir); }
-            }
+    }
+    /* build NEXT: a program started from a CD: its folder cannot be written, so Office 2010's failing setup left no log at all */
+    if (!under && exe_path[0] && exe_path[1] == ':') { char r[4]; r[0] = exe_path[0]; r[1] = ':'; r[2] = '\\'; r[3] = 0; under = GetDriveTypeA(r) == DRIVE_CDROM; }
+    if (under) {
+        int w = (int)GetWindowsDirectoryA(dir, cap - 16);
+        if (w > 0 && w < cap - 16) {
+            if (dir[w - 1] != '\\') dir[w++] = '\\';
+            lstrcpyA(dir + w, "KEXLOGS"); CreateDirectoryA(dir, NULL);
+            if (GetFileAttributesA(dir) != INVALID_FILE_ATTRIBUTES) { lstrcatA(dir, "\\"); return lstrlenA(dir); }
         }
     }
     for (i = 0; i < len; i++) dir[i] = exe_path[i];

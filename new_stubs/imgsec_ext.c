@@ -19,12 +19,14 @@
 void kex_crashnote(const char *what, DWORD a, DWORD b, DWORD c, DWORD d);
 BOOL kex_fpath_get(HANDLE h, char *buf, DWORD cb);       /* fpath_ext.c */
 
-#define NIMG 64
-#define NIMGV 128
-typedef struct { HANDLE sec; char path[MAX_PATH]; DWORD size; } IMGSEC;
-typedef struct { void *view; HANDLE sec; } IMGVIEW;
-static IMGSEC g_img[NIMG];
-static IMGVIEW g_imgv[NIMGV];
+/* build NEXT: lists without a limit. The tables held 64 mappings and 128 views. Windows Installer keeps every .NET assembly of a package
+ * open until the end, each with one image mapping and two views: with .NET 3.5 installed, Office 2010's setup failed at its
+ * 65th assembly - that one got Windows 98's flat view, .NET refused the file, and setup said "Error 1304. Error writing to file:
+ * Microsoft.BusinessData.dll" (which file came 65th differed; then 2350, 1334). Measured with KexNG\\FileTrace. */
+typedef struct IMGSEC { struct IMGSEC *next; HANDLE sec; DWORD size; char path[MAX_PATH]; } IMGSEC;
+typedef struct IMGVIEW { struct IMGVIEW *next; void *view; } IMGVIEW;
+static IMGSEC *g_img;
+static IMGVIEW *g_imgv;
 static volatile LONG g_lock;
 static void lk(void) { while (InterlockedExchange((LONG *)&g_lock, 1)) Sleep(0); }
 static void ulk(void) { InterlockedExchange((LONG *)&g_lock, 0); }
@@ -48,15 +50,15 @@ static BOOL pe_size(HANDLE f, DWORD *size)
 /* called by kex_CreateFileMappingA for a successful mapping: 0 = not ours, 1 = remembered, -1 = refuse (not an image) */
 int kex_imgsec_created(HANDLE sec, HANDLE file, DWORD protect)
 {
-    DWORD size; int i; char path[MAX_PATH];
+    DWORD size; char path[MAX_PATH]; IMGSEC *m;
     if (!(protect & SEC_IMAGE) || !file || file == INVALID_HANDLE_VALUE) return 0;
     if (!pe_size(file, &size)) return -1;
     if (!kex_fpath_get(file, path, MAX_PATH)) return 0;          /* cannot reopen it: leave Windows' flat mapping */
-    lk();
-    for (i = 0; i < NIMG; i++) if (!g_img[i].sec) { g_img[i].sec = sec; lstrcpynA(g_img[i].path, path, MAX_PATH); g_img[i].size = size; break; }
-    ulk();
+    if (!(m = (IMGSEC *)HeapAlloc(GetProcessHeap(), 0, sizeof(*m)))) return 0;
+    m->sec = sec; m->size = size; lstrcpynA(m->path, path, MAX_PATH);
+    lk(); m->next = g_img; g_img = m; ulk();
     {   static LONG n; if (InterlockedIncrement(&n) <= 20) kex_crashnote("SEC_IMAGE mapping: views will get the image layout (mapping, SizeOfImage, -, -)", (DWORD)(ULONG_PTR)sec, size, 0, 0); }
-    return i < NIMG ? 1 : 0;
+    return 1;
 }
 
 /* build 170 (W5): in pieces of at most 1 MB. One ReadFile of chrome.dll's 235 MB .text left a 235 MB reservation in
@@ -93,10 +95,10 @@ static BOOL rd(HANDLE f, DWORD off, void *b, DWORD n)
 /* MapViewOfFile(Ex) of a remembered image mapping: the view, or NULL (not ours / failed - error set) */
 LPVOID kex_imgsec_map(HANDLE sec, DWORD access, DWORD hi, DWORD lo, SIZE_T n, LPVOID base, BOOL *ours)
 {
-    char path[MAX_PATH]; DWORD size = 0, i, old; HANDLE f; BYTE *v; IMAGE_NT_HEADERS32 *nt; IMAGE_SECTION_HEADER *s; BOOL ok = TRUE;
+    char path[MAX_PATH]; DWORD size = 0, i, old; IMGSEC *m; IMGVIEW *w; HANDLE f; BYTE *v; IMAGE_NT_HEADERS32 *nt; IMAGE_SECTION_HEADER *s; BOOL ok = TRUE;
     *ours = FALSE;
     lk();
-    for (i = 0; i < NIMG; i++) if (g_img[i].sec == sec) { lstrcpyA(path, g_img[i].path); size = g_img[i].size; break; }
+    for (m = g_img; m; m = m->next) if (m->sec == sec) { lstrcpyA(path, m->path); size = m->size; break; }
     ulk();
     if (!size) return NULL;
     *ours = TRUE;
@@ -104,8 +106,9 @@ LPVOID kex_imgsec_map(HANDLE sec, DWORD access, DWORD hi, DWORD lo, SIZE_T n, LP
     f = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
     if (f == INVALID_HANDLE_VALUE) f = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
     if (f == INVALID_HANDLE_VALUE) return NULL;
-    v = (BYTE *)VirtualAlloc(base, size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-    if (!v) { DWORD e = GetLastError(); CloseHandle(f); SetLastError(e ? e : ERROR_NOT_ENOUGH_MEMORY); return NULL; }
+    w = (IMGVIEW *)HeapAlloc(GetProcessHeap(), 0, sizeof(*w));
+    v = w ? (BYTE *)VirtualAlloc(base, size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) : NULL;
+    if (!v) { if (w) HeapFree(GetProcessHeap(), 0, w); DWORD e = GetLastError(); CloseHandle(f); SetLastError(e ? e : ERROR_NOT_ENOUGH_MEMORY); return NULL; }
     {   BYTE h[0x1000]; DWORD hs;
         ok = rd(f, 0, h, sizeof(h) < size ? sizeof(h) : size) || rd(f, 0, h, 0x400);
         nt = (IMAGE_NT_HEADERS32 *)(h + ((IMAGE_DOS_HEADER *)h)->e_lfanew);
@@ -122,32 +125,33 @@ LPVOID kex_imgsec_map(HANDLE sec, DWORD access, DWORD hi, DWORD lo, SIZE_T n, LP
         if (raw && s[i].PointerToRawData) ok = rd(f, s[i].PointerToRawData, v + va, raw);
     }
     CloseHandle(f);
-    if (!ok) { VirtualFree(v, 0, MEM_RELEASE); SetLastError(ERROR_BAD_EXE_FORMAT); return NULL; }
+    if (!ok) { VirtualFree(v, 0, MEM_RELEASE); HeapFree(GetProcessHeap(), 0, w); SetLastError(ERROR_BAD_EXE_FORMAT); return NULL; }
     VirtualProtect(v, size, (access & (FILE_MAP_WRITE | FILE_MAP_COPY)) ? PAGE_READWRITE : PAGE_READONLY, &old);
-    lk();
-    for (i = 0; i < NIMGV; i++) if (!g_imgv[i].view) { g_imgv[i].view = v; g_imgv[i].sec = sec; break; }
-    ulk();
+    w->view = v;
+    lk(); w->next = g_imgv; g_imgv = w; ulk();
     (void)n;
     return v;
 }
 
 BOOL kex_imgsec_unmap(LPCVOID a)
 {
-    int i; void *v = NULL;
-    if (!a) return FALSE;
+    IMGVIEW **p, *w = NULL;
+    if (!a || !g_imgv) return FALSE;
     lk();
-    for (i = 0; i < NIMGV; i++) if (g_imgv[i].view == a) { v = g_imgv[i].view; g_imgv[i].view = NULL; break; }
+    for (p = &g_imgv; *p; p = &(*p)->next) if ((*p)->view == a) { w = *p; *p = w->next; break; }
     ulk();
-    if (!v) return FALSE;
-    VirtualFree(v, 0, MEM_RELEASE);
+    if (!w) return FALSE;
+    VirtualFree(w->view, 0, MEM_RELEASE);
+    HeapFree(GetProcessHeap(), 0, w);
     return TRUE;
 }
 
 void kex_imgsec_forget(HANDLE sec)                       /* sec_ext.c kex_CloseHandle */
 {
-    int i;
-    if (!sec) return;
+    IMGSEC **p, *m = NULL; DWORD e;
+    if (!sec || !g_img) return;
     lk();
-    for (i = 0; i < NIMG; i++) if (g_img[i].sec == sec) { g_img[i].sec = NULL; break; }
+    for (p = &g_img; *p; p = &(*p)->next) if ((*p)->sec == sec) { m = *p; *p = m->next; break; }
     ulk();
+    if (m) { e = GetLastError(); HeapFree(GetProcessHeap(), 0, m); SetLastError(e); }
 }

@@ -6342,6 +6342,30 @@ static void test_oddio(void)
     CHECK(!badpos, "file position after them: %lu wrong", badpos);
     CloseHandle(h); DeleteFileA(path); VirtualFree(a, 0, MEM_RELEASE); VirtualFree(b, 0, MEM_RELEASE);
 }
+/* build NEXT: many image mappings at once (imgsec_ext.c): the 65th used to get Windows 98's flat view */
+static void test_imgmany(void)
+{
+    typedef HANDLE (WINAPI *T_CFM)(HANDLE, LPSECURITY_ATTRIBUTES, DWORD, DWORD, DWORD, LPCSTR); typedef LPVOID (WINAPI *T_MVF)(HANDLE, DWORD, DWORD, DWORD, SIZE_T); typedef BOOL (WINAPI *T_UVF)(LPCVOID); typedef BOOL (WINAPI *T_CH)(HANDLE);
+    typedef HANDLE (WINAPI *T_CF)(LPCSTR, DWORD, DWORD, LPSECURITY_ATTRIBUTES, DWORD, DWORD, HANDLE);
+    HMODULE kx = GetModuleHandleA("KEXNT.DLL"); T_CFM cfm = (T_CFM)GetProcAddress(kx, "CreateFileMappingA"); T_MVF mvf = (T_MVF)GetProcAddress(kx, "MapViewOfFile"); T_UVF uvf = (T_UVF)GetProcAddress(kx, "UnmapViewOfFile");
+    T_CH ch = (T_CH)GetProcAddress(kx, "CloseHandle"); T_CF cf = (T_CF)GetProcAddress(kx, "CreateFileA"); static HANDLE f[150], m[150]; static BYTE *v[150][2]; char n[MAX_PATH]; int i, k, made = 0, img = 0, un = 0, cl = 0;
+    LOG("[150 image mappings at once]\n");
+    if (!cfm || !mvf || !uvf || !ch || !cf) { CHECK(0, "file mapping functions exported by kexnt"); return; }
+    GetSystemDirectoryA(n, MAX_PATH - 14); lstrcatA(n, "\\VERSION.DLL");
+    for (i = 0; i < 150; i++) {
+        f[i] = cf(n, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL); m[i] = f[i] != INVALID_HANDLE_VALUE ? cfm(f[i], NULL, PAGE_READONLY | 0x01000000 /* SEC_IMAGE */, 0, 0, NULL) : NULL;
+        if (m[i]) made++;
+        for (k = 0; k < 2; k++) {
+            v[i][k] = m[i] ? (BYTE *)mvf(m[i], FILE_MAP_READ, 0, 0, 0) : NULL;
+            if (v[i][k]) {       /* image layout: the export directory's name sits at its RVA */
+                IMAGE_NT_HEADERS32 *h = (IMAGE_NT_HEADERS32 *)(v[i][k] + ((IMAGE_DOS_HEADER *)v[i][k])->e_lfanew); IMAGE_EXPORT_DIRECTORY *e = (IMAGE_EXPORT_DIRECTORY *)(v[i][k] + h->OptionalHeader.DataDirectory[0].VirtualAddress);
+                if (!IsBadReadPtr(e, sizeof *e) && !IsBadStringPtrA((char *)v[i][k] + e->Name, 16) && !lstrcmpiA((char *)v[i][k] + e->Name, "VERSION.dll")) img++;
+            }
+        }
+    }
+    for (i = 0; i < 150; i++) { for (k = 0; k < 2; k++) if (v[i][k] && uvf(v[i][k])) un++; if (m[i] && ch(m[i])) cl++; if (f[i] != INVALID_HANDLE_VALUE) ch(f[i]); }
+    CHECK(made == 150, "mappings made: %d of 150", made); CHECK(img == 300, "views with the image layout: %d of 300", img); CHECK(un == 300 && cl == 150, "views unmapped %d, mappings closed %d", un, cl);
+}
 /* build 214: message waits (gdiguard_ext.c): one object behind two handles; a timer flag Windows 98 leaves on for good */
 static LRESULT CALLBACK mw_proc(HWND w, UINT m, WPARAM a, LPARAM l) { return DefWindowProcA(w, m, a, l); }
 static void test_queuewait(void)
@@ -6449,7 +6473,7 @@ static const struct { const char *n; void (*f)(void); } g_only[] = {
     { "svcshape", test_svcshape },
     { "ntobj", test_ntobj },
     { "mitig", test_mitig },
-    { "pids", test_pids }, { "aes", test_aes }, { "oddio", test_oddio }, { "queuewait", test_queuewait },
+    { "pids", test_pids }, { "aes", test_aes }, { "oddio", test_oddio }, { "queuewait", test_queuewait }, { "imgmany", test_imgmany },
     { "shm", test_shm },
     { "stubs", test_stubs },
     { "spawn", test_spawn },
@@ -6640,7 +6664,7 @@ int main(int argc, char **argv)
     test_ntreg();
     test_svcshape();
     test_ntobj();
-    test_pids(); test_aes(); test_oddio(); test_queuewait();
+    test_pids(); test_aes(); test_oddio(); test_queuewait(); test_imgmany();
     test_shm();
     test_stubs();
     test_spawn();
