@@ -26,7 +26,7 @@
  *   - each procedure without its Oi2 extension (flag 0x40 cleared, the bytes dropped), type offsets moved, a
  *     top-level [range] parameter turned into the plain base-type parameter.
  * Not translated (passed on unchanged, so they fail as before; the first per process is noted in KEXCRASH): notify
- * routines, asynchronous procedures, pipes, and any type the rewriter does not know (it stops at the first unknown
+ * routines, pipes (asynchronous procedures: rpcasync_ext.c, build NEXT), and any type the rewriter does not know (it stops at the first unknown
  * byte instead of guessing a length). On the server a procedure that cannot be translated goes to the system engine
  * as it is; the other procedures of the interface still work. Stubs of Version <= 0x20000 always go straight to the
  * system engine.
@@ -271,7 +271,7 @@ static unsigned ndr_proc_corr(const u8 *p, unsigned *hdrp, unsigned *extp)
     i += 4;                                       /* procnum, stack size */
     if (p[0] == 0) i += p[i] == 0x32 ? 4 : 6;     /* explicit handle: primitive 4 bytes, generic/context 6 */
     oi2 = p[i + 4]; hdr = i + 6;
-    if (oi2 & (0x08 | 0x20 | 0x80)) return 0;     /* pipes, async uuid, async handle */
+    if (oi2 & (0x08 | 0x20)) return 0;            /* pipes, async uuid; 0x80 async handle: rpcasync_ext.c (build NEXT) */
     if (oi2 & 0x40) {
         ext = p[hdr]; flags2 = p[hdr + 1];
         if (ext < 2 || (flags2 & ~0x07)) return 0;   /* notify routines or unknown flags */
@@ -293,7 +293,7 @@ static unsigned ndr_xlate_proc(const NSTUB *s, const u8 *p, u8 *out)
     }
     if (out) {
         memcpy(out, p, hdr);
-        out[i + 4] = p[i + 4] & ~0x40;
+        out[i + 4] = p[i + 4] & ~0xc0;
         for (k = 0; k < np; k++) {
             const u8 *pa = p + hdr + ext + k * 6; u8 *pn = out + hdr + k * 6;
             unsigned at = pa[0] | (pa[1] << 8), to = pa[4] | (pa[5] << 8);
@@ -449,6 +449,17 @@ static const NDR_CENT *ndr_cent(const void *stub, const void *fmt)   /* NULL: no
     InterlockedExchange(&g_ndr_lock, 0);
     if (o) { ndr_free(c); c = o; }
     return c;
+}
+
+/* for rpcasync_ext.c: what the system engine can read of a procedure (stub description, procedure string); FALSE: not translatable */
+BOOL kex_ndr_client_formats(const void *stub, const void *fmt, const void **nstub, const void **nfmt)
+{
+    const NDR_CENT *c;
+    if (!stub || *(DWORD *)((char *)stub + 0x28) <= NDR_OLD_VERSION) { *nstub = stub; *nfmt = fmt; return stub != NULL; }
+    c = ndr_cent(stub, fmt);
+    if (!c || !c->nfmt || !c->s) { ndr_note("asynchronous client stub", stub); return FALSE; }
+    *nstub = c->s->desc; *nfmt = c->nfmt;
+    return TRUE;
 }
 
 void *__cdecl kex_c_NdrClientCall2(void *stub, void *fmt, void *args)

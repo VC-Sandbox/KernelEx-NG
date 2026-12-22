@@ -26,7 +26,7 @@ FARPROC kex_prev_impl(const char *dll, const char *name);   /* gdiguard_ext.c */
 
 volatile LONG kex_gate_state;                  /* 0 not decided, 1 Windows 9x program, 2 modern program */
 static FARPROC *g_prev;                        /* per gate: the function without kexnt (lazily) */
-static int g_why;                              /* for the KEXCRASH note: 1 subsystem, 2 profile, 3 marker, 4 override, 5 .NET, 6 inherited profile */
+static int g_why;                              /* for the KEXCRASH note: 1 subsystem, 2 profile, 3 marker, 4 override, 5 .NET, 6 inherited profile, 7 RUNDLL32 with a newer Windows' .cpl */
 static int g_clr;                              /* build 132: the EXE is a .NET program */
 int kex_gate_is_clr(void) { return g_clr; }
 
@@ -153,6 +153,39 @@ static BOOL inherited_nt_profile(void)
     return FALSE;
 }
 
+/* build NEXT: a Control Panel item made for newer Windows. Such items run inside Windows 98's RUNDLL32.EXE (shell32.dll,Control_RunDLL
+ * <file.cpl>), a Windows 9x process, so everything the item loads went without kexnt: the Mail item of Office 2010
+ * (MLCFG32.CPL -> OLMAPI32.DLL) said "Your system needs more memory or system resources". RUNDLL32 counts as a modern program when
+ * the .cpl on its command line is built for Windows NT 5 or later and lies outside the Windows folders. */
+static BOOL newer_cpl(const char *exe)
+{
+    const char *c = GetCommandLineA(), *p; char f[MAX_PATH], full[MAX_PATH], *fp; BYTE b[1024]; HANDLE h; DWORD n = 0, o; int i, q; BOOL r = FALSE;
+    static const char fn[] = "CONTROL_RUNDLL";
+    for (p = exe + lstrlenA(exe); p > exe && p[-1] != '\\'; p--) ;
+    if (lstrcmpA(p, "RUNDLL32.EXE") || !c) return FALSE;
+    for (p = c; *p; p++) {
+        for (i = 0; fn[i] && ((p[i] >= 'a' && p[i] <= 'z') ? p[i] - 32 : p[i]) == fn[i]; i++) ;
+        if (!fn[i]) break;
+    }
+    if (!*p) return FALSE;
+    for (p += i; *p && *p != ' ' && *p != '\t'; p++) ;                             /* ..._RunDLLA, _RunDLLAsUser */
+    while (*p == ' ' || *p == '\t') p++;
+    if ((q = *p == '"') != 0) p++;
+    for (i = 0; *p && i < MAX_PATH - 1 && (q ? *p != '"' : *p != ','); ) f[i++] = *p++;
+    while (i && f[i - 1] == ' ') i--;
+    f[i] = 0;
+    if (!f[0] || !SearchPathA(NULL, f, ".cpl", MAX_PATH, full, &fp)) return FALSE;
+    upc(full);
+    if (in_windows_dirs(full)) return FALSE;
+    if ((h = CreateFileA(full, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL)) == INVALID_HANDLE_VALUE) return FALSE;
+    if (ReadFile(h, b, sizeof(b), &n, NULL) && n >= 64 && *(WORD *)b == IMAGE_DOS_SIGNATURE &&
+        (o = (DWORD)((IMAGE_DOS_HEADER *)b)->e_lfanew) <= n - 64 && n - o >= sizeof(IMAGE_NT_HEADERS32) - sizeof(((IMAGE_OPTIONAL_HEADER32 *)0)->DataDirectory) &&
+        *(DWORD *)(b + o) == IMAGE_NT_SIGNATURE)
+        r = ((IMAGE_NT_HEADERS32 *)(b + o))->OptionalHeader.MajorSubsystemVersion >= 5;
+    CloseHandle(h);
+    return r;
+}
+
 static LONG decide(void)
 {
     BYTE *b = (BYTE *)GetModuleHandleA(NULL); char exe[MAX_PATH]; LONG st = 1;
@@ -179,6 +212,7 @@ static LONG decide(void)
         upc(exe);
         if ((r = profile_rule_c(exe, &noinh, g_conf)) == 2) { g_why = 2; st = 2; }
         else if (!r && !in_windows_dirs(exe) && inherited_nt_profile()) { g_why = 6; st = 2; }
+        else if (!r && newer_cpl(exe)) { lstrcpyA(g_conf, "WINXPSP3"); g_why = 7; st = 2; }
     }
     return st;
 }

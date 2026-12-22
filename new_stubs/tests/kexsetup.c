@@ -133,7 +133,10 @@ static BOOL is_83(const char *path)
     n = dot ? (int)(dot - b) : (int)strlen(b);
     e = dot ? (int)strlen(dot + 1) : 0;
     if (n < 1 || n > 8 || e > 3 || (dot && strchr(dot + 1, '.'))) return FALSE;
-    for (; *b; b++) if (*b == ' ' || (*b >= 'a' && *b <= 'z')) return FALSE;
+    /* build NEXT: small letters are no long name (only the way the name is shown). Our stubs are in small letters: one in use
+     * (DNSAPI.DLL, held by Office's licensing service) waited for the logon, after the KernelEx core had read its export table -
+     * programs then called the old addresses in the new file until the next restart (OSPPSVC crashed in DNSAPI.DLL). */
+    for (; *b; b++) if (*b == ' ') return FALSE;
     return TRUE;
 }
 

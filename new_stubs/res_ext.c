@@ -8,7 +8,7 @@
  * Windows 98's own resource code does not handle such a module safely, so for module handles with the low bits
  * set (data-file handles) the resource directory is read here, straight from the PE file:
  *   EnumResourceNamesW/A, FindResourceW/A, FindResourceExW/A, LoadResource, SizeofResource, LockResource,
- *   and LoadImageW/A for IMAGE_ICON / IMAGE_CURSOR (gdiguard_ext.c calls kex_res_load_image).
+ *   and LoadImageW/A for IMAGE_ICON / IMAGE_CURSOR / IMAGE_BITMAP, LoadBitmapW/A (gdiguard_ext.c calls kex_res_load_image).
  * Every other module handle goes to the previous implementation unchanged.
  * The mapping may be the raw file (NT's layout for data files) or laid out like a loaded image; both are tried
  * and the one whose resource directory is consistent is used (noted once per module in KEXCRASH).
@@ -332,6 +332,91 @@ BOOL KEXAPI kex_EnumResourceNamesA(HMODULE h, LPCSTR type, ENA cb, LONG_PTR lp)
     return prev(h, type, cb, lp);
 }
 
+/* build NEXT: LoadImage(IMAGE_BITMAP) and LoadBitmap from a data-file module. Windows 98 answers NULL for every such call.
+ * Measured with Outlook 2010's people pane (SOCIALCONNECTOR.DLL, picture 0xA2 of a resource module it loads as data):
+ * NULL, then its button height was computed from a size that was never set and the button covered the message text.
+ * The picture is built from the DIB in the file: a DIB section with LR_CREATEDIBSECTION, else a screen bitmap (two
+ * colours if the picture is black and white, or with LR_MONOCHROME). */
+typedef HGDIOBJ (WINAPI *T_SELO)(HDC, HGDIOBJ);
+static HBITMAP res_dib(const BYTE *d, DWORD size, int cx, int cy, UINT fl)
+{
+    typedef HDC (WINAPI *T_GDC)(HWND); typedef int (WINAPI *T_RDC)(HWND, HDC); typedef HDC (WINAPI *T_CDC)(HDC); typedef BOOL (WINAPI *T_DDC)(HDC);
+    typedef HBITMAP (WINAPI *T_CDS)(HDC, const BITMAPINFO *, UINT, void **, HANDLE, DWORD);
+    typedef HBITMAP (WINAPI *T_CB)(int, int, UINT, UINT, const void *); typedef HBITMAP (WINAPI *T_CCB)(HDC, int, int);
+    typedef int (WINAPI *T_SDB)(HDC, int, int, int, int, int, int, int, int, const void *, const BITMAPINFO *, UINT, DWORD);
+    typedef BOOL (WINAPI *T_DO)(HGDIOBJ); typedef int (WINAPI *T_SBM)(HDC, int); typedef COLORREF (WINAPI *T_GSC)(int);
+    BYTE hb[124 + 12 + 1024]; BITMAPINFOHEADER *bh = (BITMAPINFOHEADER *)hb; const BYTE *bits; void *sec = NULL;
+    DWORD hs, np, ps, masks = 0, bpp, comp, stride, i; int w, ht, neg = 0; BOOL core, sect = (fl & LR_CREATEDIBSECTION) != 0, mono; HBITMAP b = NULL; HDC s, m;
+    T_GDC gdc = (T_GDC)(void *)kex_sysproc("USER32.DLL", "GetDC"); T_RDC rdc = (T_RDC)(void *)kex_sysproc("USER32.DLL", "ReleaseDC");
+    T_GSC gsc = (T_GSC)(void *)kex_sysproc("USER32.DLL", "GetSysColor");
+    T_CDC cdc = (T_CDC)(void *)kex_sysproc("GDI32.DLL", "CreateCompatibleDC"); T_DDC ddc = (T_DDC)(void *)kex_sysproc("GDI32.DLL", "DeleteDC");
+    T_CDS cds = (T_CDS)(void *)kex_sysproc("GDI32.DLL", "CreateDIBSection"); T_CB cb = (T_CB)(void *)kex_sysproc("GDI32.DLL", "CreateBitmap");
+    T_CCB ccb = (T_CCB)(void *)kex_sysproc("GDI32.DLL", "CreateCompatibleBitmap"); T_SDB sdb = (T_SDB)(void *)kex_sysproc("GDI32.DLL", "StretchDIBits");
+    T_DO del = (T_DO)(void *)kex_sysproc("GDI32.DLL", "DeleteObject"); T_SELO sel = (T_SELO)(void *)kex_sysproc("GDI32.DLL", "SelectObject");
+    T_SBM sbm = (T_SBM)(void *)kex_sysproc("GDI32.DLL", "SetStretchBltMode");
+
+    if (!gdc || !rdc || !gsc || !cdc || !ddc || !cds || !cb || !ccb || !sdb || !del || !sel || !sbm || size < 16) return NULL;
+    hs = *(const DWORD *)d; core = hs == 12;
+    if (core) { w = ((const WORD *)d)[2]; ht = ((const WORD *)d)[3]; bpp = ((const WORD *)d)[5]; comp = BI_RGB; }
+    else {
+        if (hs < 40 || hs > 124 || size < hs) return NULL;
+        w = ((const LONG *)d)[1]; ht = ((const LONG *)d)[2]; bpp = ((const WORD *)d)[7]; comp = ((const DWORD *)d)[4];
+        if (ht < 0) { neg = 1; ht = -ht; }
+    }
+    if (w <= 0 || ht <= 0 || w > 0x7FFF || ht > 0x7FFF || comp > BI_BITFIELDS || (bpp != 1 && bpp != 4 && bpp != 8 && bpp != 16 && bpp != 24 && bpp != 32)) return NULL;
+    np = bpp <= 8 ? 1UL << bpp : 0;
+    if (!core) { DWORD u = ((const DWORD *)d)[8]; if (u && (u < np || !np)) np = u; if (np > 256) return NULL; if (comp == BI_BITFIELDS && hs == 40) masks = 12; }
+    ps = np * (core ? 3 : 4);
+    if (size <= hs + masks + ps) return NULL;
+    bits = d + hs + masks + ps;
+    stride = (((DWORD)w * bpp + 31) & ~31UL) / 8;
+    if (comp != BI_RLE8 && comp != BI_RLE4 && size - (hs + masks + ps) < stride * (DWORD)ht) return NULL;
+    ZeroMemory(hb, sizeof(hb));
+    if (core) {
+        bh->biSize = 40; bh->biWidth = w; bh->biHeight = ht; bh->biPlanes = 1; bh->biBitCount = (WORD)bpp;
+        for (i = 0; i < np; i++) CopyMemory(hb + 40 + 4 * i, d + 12 + 3 * i, 3);
+    } else CopyMemory(hb, d, hs + masks + ps);
+    if (np && bpp <= 8) {                                        /* the colour-changing flags work on the colour table */
+        RGBQUAD *q = (RGBQUAD *)(hb + bh->biSize); COLORREF c;
+        if ((fl & LR_LOADTRANSPARENT) && comp == BI_RGB) {
+            i = bpp == 1 ? bits[0] >> 7 : bpp == 4 ? bits[0] >> 4 : bits[0]; c = gsc(COLOR_WINDOW);
+            if (i < np) { q[i].rgbRed = GetRValue(c); q[i].rgbGreen = GetGValue(c); q[i].rgbBlue = GetBValue(c); }
+        } else if (fl & LR_LOADMAP3DCOLORS)
+            for (i = 0; i < np; i++) {
+                BYTE v = q[i].rgbRed; if (v != q[i].rgbGreen || v != q[i].rgbBlue) continue;
+                if (v == 128) c = gsc(COLOR_3DSHADOW); else if (v == 192) c = gsc(COLOR_3DFACE); else if (v == 223) c = gsc(COLOR_3DLIGHT); else continue;
+                q[i].rgbRed = GetRValue(c); q[i].rgbGreen = GetGValue(c); q[i].rgbBlue = GetBValue(c);
+            }
+    }
+    if (!cx) cx = w;
+    if (!cy) cy = ht;
+    if (cx < 0) cx = -cx;
+    if (cy < 0) cy = -cy;
+    mono = (fl & LR_MONOCHROME) != 0;
+    if (!mono && !sect && bpp == 1 && np == 2) {
+        DWORD a = ((DWORD *)(hb + bh->biSize))[0] & 0xFFFFFF, z = ((DWORD *)(hb + bh->biSize))[1] & 0xFFFFFF;
+        mono = (!a && z == 0xFFFFFF) || (!z && a == 0xFFFFFF);
+    }
+    if (!(s = gdc(NULL))) return NULL;
+    if (sect && !mono) {
+        BYTE ob[sizeof(hb)]; BITMAPINFOHEADER *o = (BITMAPINFOHEADER *)ob; BOOL same = cx == w && cy == ht && comp != BI_RLE8 && comp != BI_RLE4;
+        CopyMemory(ob, hb, sizeof(hb));
+        o->biWidth = cx; o->biHeight = neg ? -cy : cy; o->biSizeImage = 0;
+        if (comp == BI_RLE8 || comp == BI_RLE4) o->biCompression = BI_RGB;
+        b = cds(s, (BITMAPINFO *)ob, DIB_RGB_COLORS, &sec, NULL, 0);
+        if (b && same && sec) { CopyMemory(sec, bits, stride * (DWORD)ht); rdc(NULL, s); return b; }
+    } else b = mono ? cb(cx, cy, 1, 1, NULL) : ccb(s, cx, cy);
+    if (b && (m = cdc(s))) {
+        HGDIOBJ old = sel(m, b);
+        sbm(m, COLORONCOLOR);
+        i = (DWORD)sdb(m, 0, 0, cx, cy, 0, 0, w, ht, bits, (BITMAPINFO *)hb, DIB_RGB_COLORS, SRCCOPY);
+        sel(m, old); ddc(m);
+        if (i == (DWORD)GDI_ERROR) { del(b); b = NULL; }
+    }
+    rdc(NULL, s);
+    return b;
+}
+
 /* LoadImageW/A(datafile module, name, IMAGE_ICON / IMAGE_CURSOR, cx, cy, flags), from gdiguard_ext.c.
  * Returns 1 and *out when it handled the call, 0 when the guard should pass it on. */
 int kex_res_load_image(const DWORD *args, BOOL wide, DWORD *out)
@@ -342,11 +427,16 @@ int kex_res_load_image(const DWORD *args, BOOL wide, DWORD *out)
     HMODULE h = (HMODULE)(ULONG_PTR)args[0]; UINT type = args[2], fl = args[5]; int cx = (int)args[3], cy = (int)args[4];
     RES r; WCHAR nb[128]; LPCWSTR name; IMAGE_RESOURCE_DATA_ENTRY *g, *one; BYTE *gb, *ib; int id; BOOL icon = type == IMAGE_ICON;
     T_LID lid; T_CIR cir;
-    if (!is_datafile(h) || (type != IMAGE_ICON && type != IMAGE_CURSOR)) return 0;
+    if (!is_datafile(h) || (fl & LR_LOADFROMFILE) || (type != IMAGE_ICON && type != IMAGE_CURSOR && type != IMAGE_BITMAP)) return 0;
     *out = 0;
     if (!res_open(h, &r)) { SetLastError(ERROR_RESOURCE_DATA_NOT_FOUND); return 1; }
     name = wide ? (LPCWSTR)(ULONG_PTR)args[1] : a2w((LPCSTR)(ULONG_PTR)args[1], nb, 128);
     if (!name) { SetLastError(ERROR_RESOURCE_NAME_NOT_FOUND); return 1; }
+    if (type == IMAGE_BITMAP) {   /* build NEXT */
+        if (!(g = find_w(&r, (LPCWSTR)RT_BITMAP, name, 0)) || !(gb = entry_data(&r, g))) return 1;
+        *out = (DWORD)(ULONG_PTR)res_dib(gb, g->Size, cx, cy, fl);
+        return 1;
+    }
     lid = (T_LID)(void *)kex_sysproc("USER32.DLL", "LookupIconIdFromDirectoryEx");
     cir = (T_CIR)(void *)kex_sysproc("USER32.DLL", "CreateIconFromResourceEx");
     if (!lid || !cir) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return 1; }
