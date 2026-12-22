@@ -665,8 +665,10 @@ static int cw_begin(SOCKET real, const struct sockaddr *a, int l)      /* -1 = n
     if (ev) {
         th = CreateThread(NULL, 0, cw_thread, ev, 0, &id);
         if (!kex_spin_try(&g_cwlk, 2000)) { if (th) CloseHandle(th); return i; }
-        if (th) g_cwh = th;
-        else { g_cwev = NULL; CloseHandle(ev); }         /* the next connect tries again */
+        /* unlocked meanwhile: another thread can have closed this socket and a third ended the last connect (g_cwev taken away,
+         * a new thread started); then these belong to that one */
+        if (th) { if (g_cwev == ev && !g_cwh) g_cwh = th; else CloseHandle(th); }
+        else { if (g_cwev == ev) g_cwev = NULL; CloseHandle(ev); }   /* the next connect tries again */
         InterlockedExchange((LONG *)&g_cwlk, 0);
     }
     return i;
