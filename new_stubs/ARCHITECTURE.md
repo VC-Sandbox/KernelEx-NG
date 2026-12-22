@@ -585,14 +585,27 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
   pixel of a sizing handle in one session, with both DLLs).
 - gdiplus.dll, all other pens (probes/gdippen.c, 5856 cases against Microsoft's GDI+ 5.2.6001):
   - wider than one pixel: draw_wide_path / fill_pen_outline scan-convert the widened outline (pixel centre inside, left/top edge
-    included) into regions of at most 1000 rectangles, for bitmaps and display DCs alike. Before, bitmaps went through whole-number
+    included), for bitmaps and display DCs alike. Before, bitmaps went through whole-number
     GDI paths, and DCs through GDI pens, which Windows 98 gives round ends and joins and no dashes outside a path.
   - "one pixel" is Microsoft's: up to 1.5 pixels wide, or at most one pixel in the narrower direction of a scaled pen.
   - one pixel lines in a DC: round_open_ends sets the first and last pixel of open lines (ends included; GDI omits the last one).
   - caps lie on the line's grid; round / square / triangle caps show only on wide pens, as with Microsoft's.
-  - GdipWidenPath: a miter join beyond the limit is cut off square at the limit (Wine left the whole corner out), and dashed lines
-    with a NaN coordinate draw nothing, as with Microsoft's (they hung the program in bitmaps and 32-bit DCs).
-  - long slanted wide lines and big ellipses cost as much as with Microsoft's GDI+ (3 to 5 ms each in the VM), more than before.
+  - GdipWidenPath: a miter join beyond the limit is cut off square at the limit (Wine left the whole corner out).
+  - the outline is made at device scale (draw_wide_path: power-of-two scale, then the rest of the transform), so a pen narrower than
+    one world unit (inches, millimetres, ScaleTransform) keeps its width; GdipWidenPath itself has a least width of one unit.
+  - no unbounded loops (probes/gdipbad.c: 35 cases, each in its own process with a time limit). Causes found: equal neighbouring points
+    gave a zero-length segment, 0/0 = NaN, and flatten_bezier divided NaN curves for ever (PowerPoint, freeform with round caps);
+    float coordinates too far apart to ever pass the flatness test; dashes shorter than the float step of the position; and in
+    metafile.c the pen's dash array was not read, so Word got a "custom" dash style with no entries and never left the loop
+    (dashed line with an arrowhead pasted from PowerPoint as an enhanced metafile). Curves: depth limit; equal points: left out;
+    dashes: only those in the visible part, at most 200000 entries, else solid.
+  - filled custom caps wind against the line as Microsoft's do; PowerPoint's arrows had white holes where line and head overlap.
+  - speed: on Windows 98 ExtCreateRegion and PatBlt cost 15 microseconds per rectangle, a line in a PolyPolyline 0.7. Solid pens
+    use PolyPolyline (fill_pen_rects_gdi). 300 ellipses 180 x 150, pen 3: regions 1148 ms, now 231, GDI pens 218, Microsoft's 11.
+  - why DCs keep the outline although GDI pens are simpler: GDI pens give wrong caps, joins, dashes and widths there (that ellipse:
+    553 pixels differ from Microsoft's, with the outline 38), at no gain in speed now. If the outline fails, the GDI pen draws.
+- gdiplus.dll saves BMP, PNG, TIFF and JPEG without WIC (kx/kxencode.c); PowerPoint's slides as JPEG / TIFF had 0 bytes.
+- gdiplus.dll had DllCharacteristics 0x140 (ASLR / NX, the linker's default); built without now, like the others.
 - kx_PolyDraw: CloseFigure works only inside a path; a GDI+ rectangle or polygon drawn straight into a DC lacked its last side.
 - GdiCallTrace also logs CreateRectRgnIndirect's rectangle. %WINDIR%\GDIPDBG.TXT shows each thin path's offset / smoothing mode.
 - Not ours: after maximizing, the slide's bottom border is white until the next full repaint. PowerPoint fills the page to

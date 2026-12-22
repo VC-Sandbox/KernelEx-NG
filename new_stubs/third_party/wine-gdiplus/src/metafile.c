@@ -2495,7 +2495,7 @@ static GpStatus metafile_get_pen_brush_data_offset(EmfPlusPen *data, UINT data_s
         EmfPlusDashedLineData *dashedline = (EmfPlusDashedLineData *)((BYTE *)data + offset);
 
         offset += FIELD_OFFSET(EmfPlusDashedLineData, data);
-        if (data_size <= offset)
+        if (data_size <= offset || dashedline->DashedLineDataSize > data_size / sizeof(float))
             return InvalidParameter;
 
         offset += dashedline->DashedLineDataSize * sizeof(float);
@@ -2637,7 +2637,11 @@ static GpStatus METAFILE_PlaybackObject(GpMetafile *metafile, UINT flags, UINT d
         if (pendata->PenDataFlags & PenDataDashedLine)
         {
             EmfPlusDashedLineData *dashedline = (EmfPlusDashedLineData *)((BYTE *)pendata + offset);
-            FIXME("PenDataDashedLine is not supported.\n");
+            /* KernelEx-NG (build NEXT): it was left out, so the pen was "custom" without a pattern. Its size was checked by
+             * metafile_get_pen_brush_data_offset(). */
+            if (dashedline->DashedLineDataSize &&
+                (status = GdipSetPenDashArray(pen, (REAL *)dashedline->data, dashedline->DashedLineDataSize)) != Ok)
+                goto penfailed;
             offset += FIELD_OFFSET(EmfPlusDashedLineData, data) + dashedline->DashedLineDataSize * sizeof(float);
         }
 

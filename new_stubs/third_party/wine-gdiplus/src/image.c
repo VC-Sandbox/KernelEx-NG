@@ -4892,6 +4892,9 @@ static BOOL has_encoder_param_long(GDIPCONST EncoderParameters *params, GUID par
     return FALSE;
 }
 
+BOOL kx_has_wic(void);     /* kx/kxcompat.c */
+GpStatus kx_encode_fallback(GpImage *image, IStream *stream, int type, const EncoderParameters *params);  /* kx/kxencode.c */
+
 static GpStatus encode_image_wic(GpImage *image, IStream *stream,
     REFGUID container, GDIPCONST EncoderParameters *params)
 {
@@ -4901,6 +4904,12 @@ static GpStatus encode_image_wic(GpImage *image, IStream *stream,
         return GenericError;
 
     status = initialize_encoder_wic(stream, container, image);
+
+    /* KernelEx-NG (build NEXT): Windows 98 without WIC */
+    if (status != Ok && !kx_has_wic())
+        return kx_encode_fallback(image, stream, IsEqualGUID(container, &GUID_ContainerFormatBmp) ? 'B' :
+            IsEqualGUID(container, &GUID_ContainerFormatPng) ? 'P' : IsEqualGUID(container, &GUID_ContainerFormatTiff) ? 'T' :
+            IsEqualGUID(container, &GUID_ContainerFormatJpeg) ? 'J' : 0, params);
 
     if (status == Ok)
         status = encode_frame_wic(image->encoder, image);

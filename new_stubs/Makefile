@@ -345,7 +345,7 @@ $(SB)/winhttp.dll: winhttp/winhttp.c winhttp/winhttp.def schannel/kexschan.h | $
 # no gdiplus.dll is, or over an earlier KernelEx-NG one; Microsoft's GDI+ (the user's own install) is never replaced.
 WG      := third_party/wine-gdiplus
 WGB     := $(B)/wine-gdiplus
-WG_SRCS := $(wildcard $(WG)/src/*.c) $(WG)/kx/kxcompat.c $(WG)/kx/kxdecode.c
+WG_SRCS := $(wildcard $(WG)/src/*.c) $(WG)/kx/kxcompat.c $(WG)/kx/kxdecode.c $(WG)/kx/kxencode.c
 WG_OBJS := $(addprefix $(WGB)/,$(notdir $(WG_SRCS:.c=.o))) $(WGB)/stubs_gen.o
 $(WGB)/%.o: $(WG)/src/%.c $(wildcard $(WG)/include/*.h $(WG)/include/wine/*.h $(WG)/kx/*.h $(WG)/src/*.h) | $(SB)/stub_dlls.txt
 	mkdir -p $(WGB); $(CC) -O2 -march=i686 -mno-sse -std=gnu11 -w -include $(WG)/kx/kxwine.h -I$(WG)/include -c $< -o $@
@@ -357,7 +357,7 @@ $(WGB)/stubs_gen.o: $(WGB)/stubs_gen.c
 	$(CC) -O2 -c $< -o $@
 $(SB)/gdiplus.dll: $(WG_OBJS) $(WGB)/gdiplus.def
 	$(CC) -shared -static-libgcc -Wl,--enable-stdcall-fixup -Wl,--kill-at -Wl,--subsystem,windows:4.0 \
-	  -Wl,--image-base,0x6B400000 -o $@ $(WG_OBJS) $(WGB)/gdiplus.def -luuid -lshlwapi -lole32 -loleaut32 -luser32 -lgdi32
+	  -Wl,--disable-dynamicbase,--disable-nxcompat -Wl,--image-base,0x6B400000 -o $@ $(WG_OBJS) $(WGB)/gdiplus.def -luuid -lshlwapi -lole32 -loleaut32 -luser32 -lgdi32
 
 stubs: $(STUB_DLLS)
 .PHONY: stubs
