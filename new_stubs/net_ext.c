@@ -194,6 +194,57 @@ ULONG KEXAPI kex_GetAdaptersAddresses(ULONG fam, ULONG flags, PVOID res, PVOID a
     return r;
 }
 
+/* build NEXT: GetIfTable / GetIfEntry. Windows 98 gives dwOperStatus as MIB-II numbers it (1 up, 2 down; measured: 1 for every
+ * adapter), Windows NT as its own list: 0 not operational, 2 disconnected, 4 connected, 5 operational. Outlook 2010 looks for
+ * 4 or 5 and said "Network Connection Not Available" in the new-account wizard with the network working (OLMAPI32 408a693b). An adapter
+ * that is up counts as operational when it has an address (the dial-up adapter is always "up" on Windows 98). Programs
+ * made for Windows NT 6 and later only; others get Windows 98's numbers. */
+int kex_peb_active(void);
+static DWORD oper_nt(DWORD idx, DWORD type, DWORD v)
+{
+    typedef DWORD (WINAPI *T_GIAT)(MIB_IPADDRTABLE *, ULONG *, BOOL);
+    T_GIAT f; ULONG n = 0; MIB_IPADDRTABLE *t; DWORD i, r = 2;                        /* MIB_IF_OPER_STATUS_DISCONNECTED */
+    if (v != 1) return v == 2 ? 0 : v;
+    if (type == 24) return 5;                                                         /* loopback */
+    if (!(f = (T_GIAT)(void *)kex_sysproc("IPHLPAPI.DLL", "GetIpAddrTable"))) return 5;
+    if (f(NULL, &n, FALSE) != ERROR_INSUFFICIENT_BUFFER || !(t = (MIB_IPADDRTABLE *)HeapAlloc(GetProcessHeap(), 0, n + 256))) return 5;
+    n += 256;
+    if (f(t, &n, FALSE)) r = 5;
+    else for (i = 0; i < t->dwNumEntries; i++) if (t->table[i].dwIndex == idx && t->table[i].dwAddr) { r = 5; break; }
+    HeapFree(GetProcessHeap(), 0, t);
+    return r;
+}
+DWORD KEXAPI kex_GetIfTable(MIB_IFTABLE *t, ULONG *size, BOOL order)
+{
+    typedef DWORD (WINAPI *T_GIT)(MIB_IFTABLE *, ULONG *, BOOL); static T_GIT f; DWORD r, i;
+    if (!f && !(f = (T_GIT)(void *)kex_sysproc("IPHLPAPI.DLL", "GetIfTable"))) return ERROR_NOT_SUPPORTED;
+    r = f(t, size, order);
+    if (r == ERROR_SUCCESS && t && kex_peb_active())
+        for (i = 0; i < t->dwNumEntries; i++) t->table[i].dwOperStatus = oper_nt(t->table[i].dwIndex, t->table[i].dwType, t->table[i].dwOperStatus);
+    return r;
+}
+DWORD KEXAPI kex_GetIfEntry(MIB_IFROW *e)
+{
+    typedef DWORD (WINAPI *T_GIE)(MIB_IFROW *); static T_GIE f; DWORD r;
+    if (!f && !(f = (T_GIE)(void *)kex_sysproc("IPHLPAPI.DLL", "GetIfEntry"))) return ERROR_NOT_SUPPORTED;
+    r = f(e);
+    if (r == ERROR_SUCCESS && e && kex_peb_active()) e->dwOperStatus = oper_nt(e->dwIndex, e->dwType, e->dwOperStatus);
+    return r;
+}
+
+/* build NEXT: GetBestInterfaceEx (Vista) through Windows 98's GetBestInterface; build 189 answered "not supported". Outlook 2010 asks
+ * for the way to 0.0.0.0 before it connects to an Exchange server, and said "Your network adapter does not have a default
+ * gateway" (OLMAPI32 40887769). IPv6 does not exist on Windows 98. */
+DWORD KEXAPI kex_GetBestInterfaceEx(struct sockaddr *dest, DWORD *index)
+{
+    typedef DWORD (WINAPI *T_GBI)(DWORD, DWORD *); static T_GBI f;
+    if (!dest || !index) return ERROR_INVALID_PARAMETER;
+    *index = 0;
+    if (dest->sa_family != AF_INET) return ERROR_NOT_SUPPORTED;
+    if (!f && !(f = (T_GBI)(void *)kex_sysproc("IPHLPAPI.DLL", "GetBestInterface"))) return ERROR_NOT_SUPPORTED;
+    return f(((struct sockaddr_in *)dest)->sin_addr.s_addr, index);
+}
+
 /* the adapter's name for an index and back (names as GetAdaptersInfo has them) */
 PCHAR KEXAPI kex_if_indextoname(ULONG idx, PCHAR name)
 {

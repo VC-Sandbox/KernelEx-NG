@@ -330,6 +330,8 @@ GdiGradientFill GDI32
 GdiTransparentBlt GDI32
 DnsFree DNSAPI
 GetAdaptersAddresses IPHLPAPI
+GetIfTable IPHLPAPI
+GetIfEntry IPHLPAPI
 FreeMibTable IPHLPAPI
 GetIfTable2 IPHLPAPI
 GetIfTable2Ex IPHLPAPI
@@ -2660,6 +2662,7 @@ RpcBindingSetAuthInfoExA RPCRT4
 RpcBindingSetAuthInfoW RPCRT4
 RpcBindingSetAuthInfoA RPCRT4
 RpcAsyncCancelCall RPCRT4
+RpcAsyncGetCallStatus RPCRT4
 GetCurrentHwProfileA ADVAPI32
 GetCurrentHwProfileW ADVAPI32
 CreateStreamOnHGlobal OLE32

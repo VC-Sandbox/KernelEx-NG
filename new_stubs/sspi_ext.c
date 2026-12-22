@@ -7,7 +7,8 @@
  *     credential/context handle KEXSCHAN made (dwUpper = KS_HANDLE_TAG_VALUE) go to KEXSCHAN.DLL (schannel/kexschan.c,
  *     TLS 1.2/1.3 by mbedTLS), loaded on first use;
  *   - everything else goes to Windows 98's SECUR32 (ANSI calls; EncryptMessage/DecryptMessage = its SealMessage/
- *     UnsealMessage), or fails as before for the Unicode calls Windows 98 never had (no NTLM/Kerberos in Unicode).
+ *     UnsealMessage). Build NEXT: the Unicode calls too, with the strings converted: Windows 98 has NTLM, only not in
+ *     Unicode. Before, EnumerateSecurityPackagesW named TLS only (Outlook 2010's list "Logon network security" was empty).
  * Windows 98 programs never reach this file (gate state not MODERN -> Windows 98's SECUR32), so Internet Explorer and
  * Outlook Express keep Windows 98's own SChannel. Buffers made here or in KEXSCHAN carry the KS_BUF_MAGIC tag, so
  * FreeContextBuffer can tell them from SECUR32's. */
@@ -88,12 +89,64 @@ typedef LONG (WINAPI *T_HPP)(PSecHandle, PVOID *);
 #define CALL_KS(type, name, ...)  do { type f_ = (type)(void *)ks(name); return f_ ? f_(__VA_ARGS__) : K_SEC_BADH; } while (0)
 #define CALL_98(type, name, ...)  do { type f_ = (type)(void *)w98(name); return f_ ? f_(__VA_ARGS__) : K_SEC_UNSUP; } while (0)
 
+/* ---------------------------------------------------------------------------------------------- Unicode -> Windows 98 (build NEXT) */
+typedef struct { char *User; ULONG UserLength; char *Domain; ULONG DomainLength; char *Password; ULONG PasswordLength; ULONG Flags;
+                 char u[256], d[256], p[256]; } IDA;        /* SEC_WINNT_AUTH_IDENTITY_A + room for its strings */
+static BOOL to_a(const WCHAR *w, int n, char *a, int cb)      /* n -1: up to the terminator; FALSE: does not fit */
+{
+    int r;
+    if (n < 0) n = lstrlenW(w);
+    if (!n) { *a = 0; return TRUE; }
+    r = WideCharToMultiByte(CP_ACP, 0, w, n, a, cb - 1, NULL, NULL);
+    if (r <= 0) return FALSE;
+    a[r] = 0;
+    return TRUE;
+}
+static BOOL identity_a(const void *auth, IDA *o)
+{
+    const DWORD *x = (const DWORD *)auth; char *dst[3]; int i;
+    if (x[0] == 0x200) x += 2;                                /* SEC_WINNT_AUTH_IDENTITY_EX: version and length come first */
+    dst[0] = o->u; dst[1] = o->d; dst[2] = o->p;
+    for (i = 0; i < 3; i++) {
+        const void *s = (const void *)x[i * 2]; ULONG n = x[i * 2 + 1];
+        if (!s) continue;                                     /* NULL: the logged-on user's */
+        if (x[6] & 2) { if (!to_a((const WCHAR *)s, (int)n, dst[i], 256)) return FALSE; }
+        else { if (n > 255) return FALSE; memcpy(dst[i], s, n); dst[i][n] = 0; }
+        ((DWORD *)o)[i * 2] = (DWORD)(ULONG_PTR)dst[i]; ((DWORD *)o)[i * 2 + 1] = lstrlenA(dst[i]);
+    }
+    o->Flags = 1;                                             /* SEC_WINNT_AUTH_IDENTITY_ANSI */
+    return TRUE;
+}
+static void *tagged_alloc(DWORD n)                            /* kex_FreeContextBuffer frees it */
+{
+    DWORD *b = (DWORD *)LocalAlloc(LPTR, n + 8);
+    if (!b) return NULL;
+    b[0] = KS_BUF_MAGIC;
+    return b + 2;
+}
+static LONG name_to_w(char **a, WCHAR **w)                    /* a string from SECUR32 -> a tagged one */
+{
+    int n = MultiByteToWideChar(CP_ACP, 0, *a, -1, NULL, 0); WCHAR *b = (WCHAR *)tagged_alloc(n * 2 + 2); T_P f = (T_P)(void *)w98("FreeContextBuffer");
+    if (b) MultiByteToWideChar(CP_ACP, 0, *a, -1, b, n);
+    if (f) f(*a);
+    *w = b;
+    return b ? 0 : (LONG)0x80090300L;                         /* SEC_E_INSUFFICIENT_MEMORY */
+}
+
 /* ---------------------------------------------------------------------------------------------- credentials */
 LONG KEXAPI kex_AcquireCredentialsHandleW(LPWSTR p, LPWSTR pkg, ULONG use, PVOID luid, PVOID auth, PVOID fn, PVOID arg,
                                           PCredHandle cred, PTimeStamp exp)
 {
     if (tls_w(pkg)) { T_ACH f = (T_ACH)(void *)ks("AcquireCredentialsHandleW"); return f ? f(p, pkg, use, luid, auth, fn, arg, cred, exp) : K_SEC_NOPKG; }
-    return K_SEC_NOPKG;                       /* no Unicode NTLM/Kerberos on Windows 98 */
+    {   /* build NEXT: Windows 98's own packages (NTLM) through its ANSI call */
+        T_ACH f = (T_ACH)(void *)w98("AcquireCredentialsHandleA"); char pn[64], princ[256]; LONG r; IDA id; void *ida = NULL;
+        if (!f || !pkg || !to_a(pkg, -1, pn, sizeof(pn)) || (p && !to_a(p, -1, princ, sizeof(princ)))) return K_SEC_NOPKG;
+        memset(&id, 0, sizeof(id));
+        if (auth && !lstrcmpiA(pn, "NTLM")) { if (!identity_a(auth, &id)) return (LONG)0x8009030E; ida = &id; }   /* SEC_E_NO_CREDENTIALS */
+        r = f(p ? princ : NULL, pn, use, luid, ida, fn, arg, cred, exp);
+        memset(&id, 0, sizeof(id));
+        return r;
+    }
 }
 LONG KEXAPI kex_AcquireCredentialsHandleA(LPSTR p, LPSTR pkg, ULONG use, PVOID luid, PVOID auth, PVOID fn, PVOID arg,
                                           PCredHandle cred, PTimeStamp exp)
@@ -109,7 +162,11 @@ LONG KEXAPI kex_FreeCredentialsHandle(PCredHandle h)
 LONG KEXAPI kex_QueryCredentialsAttributesW(PCredHandle h, ULONG a, PVOID b)
 {
     if (ours(h)) CALL_KS(T_HAB, "QueryCredentialsAttributesW", h, a, b);
-    return K_SEC_BADH;
+    if (a == 1) {                                             /* SECPKG_CRED_ATTR_NAMES */
+        T_HAB f = (T_HAB)(void *)w98("QueryCredentialsAttributesA"); char *n = NULL; LONG r = f ? f(h, a, &n) : K_SEC_UNSUP;
+        return r ? r : n ? name_to_w(&n, (WCHAR **)b) : K_SEC_BADH;
+    }
+    return K_SEC_UNSUP;
 }
 LONG KEXAPI kex_QueryCredentialsAttributesA(PCredHandle h, ULONG a, PVOID b)
 {
@@ -127,7 +184,9 @@ LONG KEXAPI kex_InitializeSecurityContextW(PCredHandle cred, PCtxtHandle ctx, LP
                                            PSecBufferDesc in, ULONG r2, PCtxtHandle newctx, PSecBufferDesc out, PULONG attr, PTimeStamp exp)
 {
     if (isc_ours(cred, ctx)) CALL_KS(T_ISC, "InitializeSecurityContextW", cred, ctx, target, req, r1, rep, in, r2, newctx, out, attr, exp);
-    return K_SEC_BADH;
+    {   char t[512]; t[0] = 0;
+        if (target && !to_a(target, -1, t, sizeof(t))) t[0] = 0;
+        CALL_98(T_ISC, "InitializeSecurityContextA", cred, ctx, target ? t : NULL, req, r1, rep, in, r2, newctx, out, attr, exp); }
 }
 LONG KEXAPI kex_InitializeSecurityContextA(PCredHandle cred, PCtxtHandle ctx, LPSTR target, ULONG req, ULONG r1, ULONG rep,
                                            PSecBufferDesc in, ULONG r2, PCtxtHandle newctx, PSecBufferDesc out, PULONG attr, PTimeStamp exp)
@@ -159,7 +218,12 @@ LONG KEXAPI kex_CompleteAuthToken(PCtxtHandle h, PSecBufferDesc in)
 LONG KEXAPI kex_QueryContextAttributesW(PCtxtHandle h, ULONG a, PVOID b)
 {
     if (ours(h)) CALL_KS(T_HAB, "QueryContextAttributesW", h, a, b);
-    return K_SEC_BADH;
+    if (a == 1) {                                             /* SECPKG_ATTR_NAMES */
+        T_HAB f = (T_HAB)(void *)w98("QueryContextAttributesA"); char *n = NULL; LONG r = f ? f(h, a, &n) : K_SEC_UNSUP;
+        return r ? r : n ? name_to_w(&n, (WCHAR **)b) : K_SEC_BADH;
+    }
+    if (a == 0 || a == 2 || a == 4) CALL_98(T_HAB, "QueryContextAttributesA", h, a, b);   /* sizes, lifespan, stream sizes: no strings */
+    return K_SEC_UNSUP;
 }
 LONG KEXAPI kex_QueryContextAttributesA(PCtxtHandle h, ULONG a, PVOID b)
 {
@@ -225,19 +289,52 @@ LONG KEXAPI kex_FreeContextBuffer(PVOID b)
     if (!IsBadReadPtr(p, 8) && p[0] == KS_BUF_MAGIC) { p[0] = 0; LocalFree(p); return 0; }
     CALL_98(T_P, "FreeContextBuffer", b);
 }
+/* a package description list in Unicode: KEXSCHAN's (kw, nk) and Windows 98's (ka, na) in one tagged block */
+static SecPkgInfoW *pkg_list(const SecPkgInfoW *kw, ULONG nk, const SecPkgInfoA *ka, ULONG na)
+{
+    DWORD i, cch = 0; SecPkgInfoW *o; WCHAR *s; int k;
+    for (i = 0; i < nk; i++) cch += lstrlenW(kw[i].Name) + lstrlenW(kw[i].Comment) + 2;
+    for (i = 0; i < na; i++) cch += lstrlenA(ka[i].Name) + lstrlenA(ka[i].Comment) + 2;
+    if (!(o = (SecPkgInfoW *)tagged_alloc((nk + na) * sizeof(*o) + cch * 2))) return NULL;
+    s = (WCHAR *)(o + nk + na);
+    for (i = 0; i < na + nk; i++) {                           /* Windows 98's first */
+        memcpy(&o[i], i < na ? (const void *)&ka[i] : (const void *)&kw[i - na], sizeof(*o));
+        for (k = 0; k < 2; k++) {                             /* name, comment */
+            if (i < na) MultiByteToWideChar(CP_ACP, 0, k ? ka[i].Comment : ka[i].Name, -1, s, (int)cch);
+            else { const WCHAR *w = k ? kw[i - na].Comment : kw[i - na].Name; memcpy(s, w, (lstrlenW(w) + 1) * 2); }
+            if (k) o[i].Comment = s; else o[i].Name = s;
+            cch -= lstrlenW(s) + 1; s += lstrlenW(s) + 1;
+        }
+    }
+    return o;
+}
+LONG KEXAPI kex_FreeContextBuffer(PVOID b);
 LONG KEXAPI kex_EnumerateSecurityPackagesW(PULONG n, PVOID *info)
 {
-    T_ENUM f = (T_ENUM)(void *)ks("EnumerateSecurityPackagesW");
-    if (f) return f(n, info);
-    if (n) *n = 0;
-    if (info) *info = NULL;
-    return K_SEC_NOPKG;
+    T_ENUM f = (T_ENUM)(void *)ks("EnumerateSecurityPackagesW"), g = (T_ENUM)(void *)w98("EnumerateSecurityPackagesA");
+    SecPkgInfoW *kw = NULL, *o; SecPkgInfoA *ka = NULL; ULONG nk = 0, na = 0; T_P fr;
+    if (!n || !info) return K_SEC_BADH;
+    *n = 0; *info = NULL;
+    if (f && f(&nk, (PVOID *)&kw)) { nk = 0; kw = NULL; }
+    if (g && g(&na, (PVOID *)&ka)) { na = 0; ka = NULL; }
+    if (!nk && !na) return K_SEC_NOPKG;
+    o = pkg_list(kw, nk, ka, na);
+    if (kw) kex_FreeContextBuffer(kw);
+    if (ka && (fr = (T_P)(void *)w98("FreeContextBuffer"))) fr(ka);
+    if (!o) return (LONG)0x80090300L;
+    *n = nk + na; *info = o;
+    return 0;
 }
 LONG KEXAPI kex_QuerySecurityPackageInfoW(LPWSTR pkg, PVOID *info)
 {
     if (tls_w(pkg)) { T_QPI f = (T_QPI)(void *)ks("QuerySecurityPackageInfoW"); if (f) return f(pkg, info); }
     if (info) *info = NULL;
-    return K_SEC_NOPKG;
+    {   T_QPI f = (T_QPI)(void *)w98("QuerySecurityPackageInfoA"); T_P fr = (T_P)(void *)w98("FreeContextBuffer"); char n[64]; SecPkgInfoA *a = NULL; LONG r;
+        if (!f || !pkg || !info || !to_a(pkg, -1, n, sizeof(n))) return K_SEC_NOPKG;
+        if ((r = f(n, (PVOID *)&a)) != 0 || !a) return r ? r : K_SEC_NOPKG;
+        *info = pkg_list(NULL, 0, a, 1);
+        if (fr) fr(a);
+        return *info ? 0 : (LONG)0x80090300L; }
 }
 LONG KEXAPI kex_QuerySecurityPackageInfoA(LPSTR pkg, PVOID *info)
 {
@@ -247,7 +344,7 @@ LONG KEXAPI kex_QuerySecurityPackageInfoA(LPSTR pkg, PVOID *info)
 
 /* ---------------------------------------------------------------------------------------------- dispatch tables */
 /* The table a modern program gets from InitSecurityInterfaceW/A points at the routers above (curl, Mozilla and
- * others call SSPI only through it). Unicode calls Windows 98 never had stay NULL or fail for non-TLS packages. */
+ * others call SSPI only through it). Unicode calls Windows 98 never had go to its ANSI ones with the strings converted, or stay NULL. */
 static SecurityFunctionTableW g_tw;
 static SecurityFunctionTableA g_ta;
 PVOID KEXAPI kex_InitSecurityInterfaceW(void)
@@ -300,7 +397,9 @@ PVOID KEXAPI kex_InitSecurityInterfaceA(void)
         g_ta.EncryptMessage = (ENCRYPT_MESSAGE_FN)(void *)kex_EncryptMessage;
         g_ta.DecryptMessage = (DECRYPT_MESSAGE_FN)(void *)kex_DecryptMessage;
         g_ta.SetContextAttributesA = (SET_CONTEXT_ATTRIBUTES_FN_A)(void *)kex_SetContextAttributesA;
-        InterlockedExchange((LONG *)&g_ta.dwVersion, SECURITY_SUPPORT_PROVIDER_INTERFACE_VERSION_2);
+        /* build NEXT: version 1, as Windows 98's own table has. Windows 98's RPCRT4 (its only user of this table) refuses any other
+         * version: every authenticated RPC binding of a modern program failed with RPC_S_UNKNOWN_AUTHN_SERVICE (1747), NTLM too. */
+        InterlockedExchange((LONG *)&g_ta.dwVersion, SECURITY_SUPPORT_PROVIDER_INTERFACE_VERSION);
     }
     return &g_ta;
 }

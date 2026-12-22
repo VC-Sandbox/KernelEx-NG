@@ -986,7 +986,7 @@ DWORD KEXAPI kex_NetShareEnum(LPWSTR server, DWORD level, LPBYTE *buf, DWORD pre
 DWORD KEXAPI kex_NetShareDel(LPWSTR server, LPWSTR share, DWORD reserved) { (void)server; (void)share; (void)reserved; return ERROR_NOT_SUPPORTED; }
 /* build 189: functions Outlook 2007's OLMAPI32.DLL delay-loads (a missing one ends the program with c06d007f when first
  * used). Windows 98 has none of these services; each answers as NT does when the feature is absent. */
-DWORD KEXAPI kex_GetBestInterfaceEx(PVOID dest, PDWORD index) { (void)dest; if (index) *index = 0; return ERROR_NOT_SUPPORTED; }
+/* GetBestInterfaceEx: net_ext.c (build NEXT) */
 int KEXAPI kex_WSANSPIoctl(HANDLE lookup, DWORD code, PVOID in, DWORD nin, PVOID out, DWORD nout, LPDWORD ret, PVOID compl)
 { (void)lookup; (void)code; (void)in; (void)nin; (void)out; (void)nout; (void)compl; if (ret) *ret = 0; SetLastError(10045 /* WSAEOPNOTSUPP */); return -1; }
 DWORD KEXAPI kex_RasGetEntryPropertiesW(LPCWSTR book, LPCWSTR entry, PVOID ras, LPDWORD size, LPBYTE dev, LPDWORD devsize)

@@ -1,0 +1,121 @@
+/* ndrasync.c - NDRASYNC [out file] [tcp]: asynchronous RPC (NdrAsyncClientCall, RpcAsync...) against a server in the same process.
+ * Windows 98 has no asynchronous RPC; kexnt supplies it (rpcasync_ext.c). Build (widl of the MinGW-w64 tools):
+ *   widl --win32 -Oicf -DASYNC --prefix-client=c_ -h -H ndrasync_c.h -c -C ndrasync_c.c ndrasync.idl
+ *   widl --win32 -Oicf --prefix-server=s_ -h -H ndrasync_s.h -s -S ndrasync_s.c ndrasync.idl
+ *   gcc -O2 -o NDRASYNC.EXE ndrasync.c ndrasync_s.c -lrpcrt4 -Wl,--major-subsystem-version,5
+ * The client part (ndrasync_c.c) is included below: its format strings are needed. Every line must end in "ok". */
+#include <windows.h>
+#include <stdio.h>
+#include <setjmp.h>
+#include "ndrasync_c.c"
+#include <rpcasync.h>
+
+static FILE *out; static int bad;
+#define CHECK(name, cond, ...) do { int ok_ = (cond); if (!ok_) bad++; fprintf(out, "%-34s ", name); fprintf(out, __VA_ARGS__); \
+    fprintf(out, "  %s\n", ok_ ? "ok" : "WRONG"); fflush(out); } while (0)
+void *__RPC_USER MIDL_user_allocate(size_t n) { return HeapAlloc(GetProcessHeap(), 0, n); }
+void __RPC_USER MIDL_user_free(void *p) { HeapFree(GetProcessHeap(), 0, p); }
+
+/* the server */
+extern RPC_IF_HANDLE s_KexNdrA_v1_0_s_ifspec;
+LONG s_Ping(handle_t h, LONG ms, LONG x) { if (ms) Sleep(ms); return x + 1; }
+LONG s_Text(handle_t h, const WCHAR *s, short *v, KA_PLAIN *p) { p->a = lstrlenW(s); p->b = s[0]; *v = (short)(*v * 2); return 77; }
+LONG s_Sum(handle_t h, LONG n, const LONG *a, hyper *s) { LONG i; *s = 0; for (i = 0; i < n; i++) *s += a[i]; *s <<= 33; return n; }
+LONG s_Open(handle_t h, LONG start, CTX *c) { LONG *p = MIDL_user_allocate(8); p[0] = start; *c = p; return 0; }
+LONG s_Add(CTX c, LONG v, KA_BOGUS *b) { LONG i; *(LONG *)c += v; for (i = 0; i < b->n; i++) *(LONG *)c += b->a[i]; *(LONG *)c += lstrlenW(b->name); return *(LONG *)c; }
+LONG s_Fill(CTX c, LONG *n, unsigned char *buf, WCHAR **s)
+{ LONG i; for (i = 0; i < *n - 1; i++) buf[i] = (unsigned char)(i * 3); (*n)--; *s = MIDL_user_allocate(40); lstrcpyW(*s, L"filled"); return *(LONG *)c; }
+LONG s_Close(CTX *c) { LONG v = *(LONG *)*c; MIDL_user_free(*c); *c = NULL; return v; }
+void __RPC_USER CTX_rundown(CTX c) { MIDL_user_free(c); }
+
+/* a procedure format string without the first parameter, marked asynchronous (see ndrasync.idl) */
+static unsigned char *mk_async(int k)
+{
+    const unsigned char *p = &__MIDL_ProcFormatString.Format[0]; unsigned char *d; unsigned i, np, ext; 
+    for (;; k--) {
+        i = 2 + ((p[1] & 8) ? 4 : 0) + 4; if (!p[0]) i += p[i] == 0x32 ? 4 : 6;
+        np = p[i + 5]; ext = (p[i + 4] & 0x40) ? p[i + 6] : 0;
+        if (!k) break;
+        p += i + 6 + ext + np * 6;
+    }
+    d = calloc(1, 400); memcpy(d, p, i + 6 + ext);
+    d[i + 4] |= 0x80; d[i + 5] = (unsigned char)(np - 1);
+    memcpy(d + i + 6 + ext, p + i + 6 + ext + 6, (np - 1) * 6);
+    return d;
+}
+static unsigned char *F[7];
+
+static __thread jmp_buf jb; static __thread DWORD excode;
+static EXCEPTION_DISPOSITION __cdecl handler(EXCEPTION_RECORD *r, void *f, CONTEXT *c, void *d)
+{ if (r->ExceptionCode >= 14 && r->ExceptionCode < 2000 && !(r->ExceptionFlags & 6)) { excode = r->ExceptionCode; longjmp(jb, 1); } return ExceptionContinueSearch; }
+/* one asynchronous call; returns the exception code, 0 = started */
+static DWORD start(int k, void *args)
+{
+    struct { void *next, *h; } reg; void *old; DWORD r = 0;
+    __asm__ volatile ("movl %%fs:0, %0" : "=r"(old)); reg.next = old; reg.h = (void *)handler;
+    __asm__ volatile ("movl %0, %%fs:0" : : "r"(&reg) : "memory");
+    if (!setjmp(jb)) NdrAsyncClientCall((PMIDL_STUB_DESC)&KexNdrA_StubDesc, F[k], args); else r = excode;
+    __asm__ volatile ("movl %0, %%fs:0" : : "r"(old) : "memory");
+    return r;
+}
+static RPC_ASYNC_STATE st; static HANDLE ev;
+static void init_ev(void) { RpcAsyncInitializeHandle(&st, sizeof(st)); st.NotificationType = RpcNotificationTypeEvent; st.u.hEvent = ev; ResetEvent(ev); }
+static LONG finish(DWORD *rc) { LONG v = -1; DWORD w = WaitForSingleObject(ev, 10000); *rc = w ? 0xdead : (DWORD)RpcAsyncCompleteCall(&st, &v); return v; }
+
+static volatile LONG cb_n; static DWORD cb_tid;
+static void RPC_ENTRY cb(PRPC_ASYNC_STATE a, void *ctx, RPC_ASYNC_EVENT e) { cb_tid = GetCurrentThreadId(); if (a == &st && e == RpcCallComplete) InterlockedIncrement(&cb_n); }
+
+int main(int argc, char **argv)
+{
+    int tcp = argc > 2 && !lstrcmpiA(argv[2], "tcp"), i; RPC_STATUS r; unsigned char *sb; handle_t h, dead; DWORD rc, e, t; LONG v;
+    const char *prot = tcp ? "ncacn_ip_tcp" : "ncalrpc", *ep = tcp ? "4711" : "kexndra";
+    out = argc > 1 ? fopen(argv[1], "w") : stdout; if (!out) return 9;
+    ev = CreateEventA(NULL, TRUE, FALSE, NULL); for (i = 0; i < 7; i++) F[i] = mk_async(i);
+    r = RpcServerUseProtseqEpA((unsigned char *)prot, 10, (unsigned char *)ep, NULL); fprintf(out, "server: protocol %ld", r);
+    r = RpcServerRegisterIf(s_KexNdrA_v1_0_s_ifspec, NULL, NULL); fprintf(out, " interface %ld", r);
+    r = RpcServerListen(1, 10, TRUE); fprintf(out, " listen %ld\n", r); fflush(out);
+    RpcStringBindingComposeA(NULL, (unsigned char *)prot, tcp ? (unsigned char *)"127.0.0.1" : NULL, (unsigned char *)ep, NULL, &sb);
+    r = RpcBindingFromStringBindingA(sb, &h); fprintf(out, "binding %s %ld\n", sb, r); fflush(out);
+
+    init_ev(); t = GetTickCount();
+    { struct { void *a; handle_t h; LONG ms, x; LONG ret; } a = { &st, h, 700, 41, 0 };
+      e = start(0, &a); rc = RpcAsyncCompleteCall(&st, &v); CHECK("Ping returns before the server", !e && GetTickCount() - t < 500 && rc == RPC_S_ASYNC_CALL_PENDING && RpcAsyncGetCallStatus(&st) == RPC_S_ASYNC_CALL_PENDING, "exception %lu, %lu ms, complete %lu", e, GetTickCount() - t, rc);
+      v = finish(&rc); CHECK("Ping result (event)", !rc && v == 42 && GetTickCount() - t >= 600, "%lu %ld", rc, v);
+      rc = RpcAsyncCompleteCall(&st, &v); CHECK("completed twice", rc == RPC_S_INVALID_ASYNC_HANDLE, "%lu", rc); }
+    init_ev();
+    { WCHAR s[] = L"asynchronous"; short w = -1200; KA_PLAIN p = { 5, 6 }; struct { void *a; handle_t h; const WCHAR *s; short *v; KA_PLAIN *p; LONG ret; } a = { &st, h, s, &w, &p, 0 };
+      e = start(1, &a); memset(s, 0x55, sizeof(s) - 2); v = finish(&rc);
+      CHECK("Text (in string freed at once)", !e && !rc && v == 77 && w == -2400 && p.a == 12 && p.b == 'a', "%lu %lu ret %ld v %d p %ld %lc", e, rc, v, w, p.a, (int)p.b); }
+    init_ev();
+    { LONG n[100]; hyper s = 1; struct { void *a; handle_t h; LONG n; const LONG *p; hyper *s; LONG ret; } a = { &st, h, 100, n, &s, 0 };
+      for (i = 0; i < 100; i++) n[i] = i; 
+      e = start(2, &a); v = finish(&rc); CHECK("Sum (size_is, hyper)", !e && !rc && v == 100 && s == (hyper)4950 << 33, "%lu %lu ret %ld sum %ld", e, rc, v, (LONG)(s >> 33)); }
+    { CTX c = (CTX)0x1234; struct { void *a; handle_t h; LONG s; CTX *c; LONG ret; } o = { &st, h, 1000, &c, 0 };
+      init_ev(); e = start(3, &o); v = finish(&rc); CHECK("Open (context handle out)", !e && !rc && !v && c && c != (CTX)0x1234, "%lu %lu ret %ld ctx %d", e, rc, v, c != NULL);
+      if (!e && !rc) {
+        LONG q[3] = { 1, 2, 3 }; KA_BOGUS b = { 3, q, L"four" }; struct { void *a; CTX c; LONG v; KA_BOGUS *b; LONG ret; } a = { &st, c, 100, &b, 0 };
+        unsigned char buf[64]; LONG n = 10; WCHAR *s = (WCHAR *)0x5678; struct { void *a; CTX c; LONG *n; unsigned char *b; WCHAR **s; LONG ret; } f = { &st, c, &n, buf, &s, 0 };
+        struct { void *a; CTX *c; LONG ret; } z = { &st, &c, 0 };
+        init_ev(); e = start(4, &a); v = finish(&rc); CHECK("Add (context in, struct)", !e && !rc && v == 1110, "%lu %lu ret %ld", e, rc, v);
+        memset(buf, 0xee, 64);
+        init_ev(); e = start(5, &f); v = finish(&rc); CHECK("Fill (varying array, string out)", !e && !rc && v == 1110 && n == 9 && buf[8] == 24 && buf[9] == 0xee && s && s != (WCHAR *)0x5678 && !lstrcmpW(s, L"filled"), "%lu %lu ret %ld n %ld buf %d %d", e, rc, v, n, buf[8], buf[9]);
+        init_ev(); e = start(6, &z); v = finish(&rc); CHECK("Close (context in/out)", !e && !rc && v == 1110 && !c, "%lu %lu ret %ld ctx %p", e, rc, v, c);
+      } }
+    { struct { void *a; handle_t h; LONG ms, x; LONG ret; } a = { &st, h, 100, 1, 0 };
+      RpcAsyncInitializeHandle(&st, sizeof(st)); st.NotificationType = RpcNotificationTypeCallback; st.u.NotificationRoutine = cb;
+      e = start(0, &a); for (i = 0; i < 100 && !cb_n; i++) Sleep(50); v = -1; rc = RpcAsyncCompleteCall(&st, &v); CHECK("callback", !e && !rc && v == 2 && cb_n == 1, "%lu %lu ret %ld calls %ld", e, rc, v, cb_n);
+      RpcAsyncInitializeHandle(&st, sizeof(st)); st.NotificationType = RpcNotificationTypeApc; st.u.APC.NotificationRoutine = cb; st.u.APC.hThread = NULL; cb_n = 0; cb_tid = 0;
+      e = start(0, &a); for (i = 0; i < 100 && !cb_n; i++) SleepEx(50, TRUE); v = -1; rc = RpcAsyncCompleteCall(&st, &v); CHECK("APC on this thread", !e && !rc && v == 2 && cb_n == 1 && cb_tid == GetCurrentThreadId(), "%lu %lu ret %ld calls %ld", e, rc, v, cb_n);
+      init_ev(); a.ms = 1500; t = GetTickCount(); e = start(0, &a); Sleep(200); r = RpcAsyncCancelCall(&st, TRUE); v = finish(&rc); CHECK("cancel with abort", !e && !r && rc == RPC_S_CALL_CANCELLED && GetTickCount() - t < 1200, "%lu cancel %ld complete %lu after %lu ms", e, r, rc, GetTickCount() - t); }
+    Sleep(1700);
+    { static RPC_ASYNC_STATE m[8]; HANDLE me[8]; int good = 0; t = GetTickCount();
+      for (i = 0; i < 8; i++) { struct { void *a; handle_t h; LONG ms, x; LONG ret; } a = { &m[i], h, 400, i, 0 }; me[i] = CreateEventA(NULL, TRUE, FALSE, NULL);
+          RpcAsyncInitializeHandle(&m[i], sizeof(m[i])); m[i].NotificationType = RpcNotificationTypeEvent; m[i].u.hEvent = me[i]; start(0, &a); }
+      for (i = 0; i < 8; i++) { v = -1; if (!WaitForSingleObject(me[i], 20000) && !RpcAsyncCompleteCall(&m[i], &v) && v == i + 1) good++; }
+      CHECK("8 calls at once on one binding", good == 8 && GetTickCount() - t < 3000, "%d good, %lu ms", good, GetTickCount() - t); }
+    { struct { void *a; handle_t h; LONG ms, x; LONG ret; } a = { &st, NULL, 0, 1, 0 };
+      RpcStringBindingComposeA(NULL, (unsigned char *)prot, tcp ? (unsigned char *)"127.0.0.1" : NULL, (unsigned char *)(tcp ? "4712" : "nosuchport"), NULL, &sb); RpcBindingFromStringBindingA(sb, &dead); a.h = dead;
+      init_ev(); t = GetTickCount(); e = start(0, &a); if (!e) finish(&rc); else rc = e; CHECK("no server", rc == RPC_S_SERVER_UNAVAILABLE && GetTickCount() - t < (tcp ? 60000 : 2500), "exception %lu status %lu, %lu ms", e, rc, GetTickCount() - t); }
+    fprintf(out, "%d wrong\n", bad); fclose(out);
+    ExitProcess(bad != 0);
+}

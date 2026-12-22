@@ -833,6 +833,16 @@ static void hdr_remove(sbuf *b, const char *name)
     }
 }
 
+/* build NEXT: WinHttpSendRequest again on the same handle (after 401) with the same headers: a line that is there already is not added
+ * a second time. Outlook 2010 asks an Autodiscover server five times and had "Content-Type: text/xml" five times in the last request. */
+#define K_ADDREQ_ONCE 1u
+static int hdr_has(const char *b, const char *name, const char *v, size_t vn)
+{
+    char *o; int i, r = 0;
+    for (i = 0; !r && (o = hdr_find(b, 0, name, i)); i++) { r = strlen(o) == vn && !memcmp(o, v, vn); free(o); }
+    return r;
+}
+
 /* WinHttpAddRequestHeaders semantics on one "Name: value" line */
 static BOOL add_header_line(obj *r, const char *line, size_t n, DWORD mod)
 {
@@ -843,6 +853,7 @@ static BOOL add_header_line(obj *r, const char *line, size_t n, DWORD mod)
     memcpy(name, line, nn); name[nn] = 0;
     v = colon + 1; while (v < line + n && (*v == ' ' || *v == '\t')) v++;
     vn = line + n - v;
+    if ((mod & K_ADDREQ_ONCE) && hdr_has(r->rqh.p, name, v, vn)) return TRUE;
     old = hdr_find(r->rqh.p, 0, name, 0);
     if ((mod & WINHTTP_ADDREQ_FLAG_ADD_IF_NEW) && old) { free(old); SetLastError(ERROR_WINHTTP_HEADER_ALREADY_EXISTS); return FALSE; }
     if (mod & WINHTTP_ADDREQ_FLAG_REPLACE) {
@@ -1340,7 +1351,7 @@ BOOL WINAPI WinHttpSendRequest(HINTERNET h, LPCWSTR headers, DWORD hlen, LPVOID 
     obj *r = h_get(h, T_REQUEST); BOOL ok = TRUE;
     if (!r) RET_FALSE(h_any(h) ? ERROR_WINHTTP_INCORRECT_HANDLE_TYPE : ERROR_INVALID_HANDLE);
     r->context = ctx;
-    if (headers && hlen && !add_headers(r, headers, hlen, WINHTTP_ADDREQ_FLAG_ADD)) { obj_release(r); return FALSE; }
+    if (headers && hlen && !add_headers(r, headers, hlen, WINHTTP_ADDREQ_FLAG_ADD | (r->have_resp ? K_ADDREQ_ONCE : 0))) { obj_release(r); return FALSE; }
     free(r->opt); r->opt = NULL; r->optlen = 0;
     if (opt && optlen) { if (!(r->opt = malloc(optlen))) { obj_release(r); RET_FALSE(ERROR_NOT_ENOUGH_MEMORY); } memcpy(r->opt, opt, optlen); r->optlen = optlen; }
     r->total = total > optlen ? total : optlen;

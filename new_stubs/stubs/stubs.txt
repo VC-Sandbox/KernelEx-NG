@@ -160,8 +160,8 @@ ndfapi.dll NdfCloseIncident hr:80004001
 tbs.dll Tbsi_GetDeviceInfo val:0x8028400F
 tbs.dll Tbsip_Submit_Command val:0x8028400F
 credui.dll CredUIPromptForWindowsCredentialsW val:50
-# build 189: Outlook 2007 imports these two statically. Prompt: the user cancelled (ERROR_CANCELLED); confirm: NO_ERROR
-credui.dll CredUIPromptForCredentialsW val:1223
+# build 189: Outlook 2007 imports these two statically. Prompt: a dialog of ours (stubs/credui.c, build NEXT); confirm: NO_ERROR
+credui.dll CredUIPromptForCredentialsW custom
 credui.dll CredUIConfirmCredentialsW val:0
 bthprops.cpl BluetoothFindFirstRadio ptr:259:2
 bthprops.cpl BluetoothFindRadioClose val:1
@@ -177,11 +177,12 @@ bthprops.cpl BluetoothSdpGetContainerElementData val:50
 # DNS client API (Windows 2000+). Mozilla (Mypal 29 / UXP) loads Dnsapi.dll at network start-up and aborts the whole
 # browser when it is missing ("MOZ_CRASH(ssManager->Init() failed)", 2026-11-01). Only used for record TTLs:
 # every query answers DNS_INFO_NO_RECORDS (9501) with no result list; addresses still come from Winsock.
-dnsapi.dll DnsQuery_A val:9501:5
-dnsapi.dll DnsQuery_W val:9501:5
-dnsapi.dll DnsQuery_UTF8 val:9501:5
-dnsapi.dll DnsFree void
-dnsapi.dll DnsRecordListFree void
+# build NEXT: SRV questions are really asked (stubs/dnsapi.c); Outlook 2010 looks for its Autodiscover server that way.
+dnsapi.dll DnsQuery_A custom
+dnsapi.dll DnsQuery_W custom
+dnsapi.dll DnsQuery_UTF8 custom
+dnsapi.dll DnsFree custom
+dnsapi.dll DnsRecordListFree custom
 # bcp47mrm.dll: language-list distance (DirectWrite font fallback, delay-loaded). Not in the MinGW libraries.
 bcp47mrm.dll GetDistanceOfClosestLanguageInList@16 custom
 # xinput9_1_0.dll (build 124): the Windows Vista XInput, imported by games (Geometry Dash's libcocos2d.dll).
@@ -358,3 +359,21 @@ msctf.dll TF_CreateCategoryMgr hr:80004005:1
 msctf.dll TF_CreateLangBarMgr hr:80004005:1
 msctf.dll TF_CreateLangBarItemMgr hr:80004005:1
 msctf.dll TF_CreateDisplayAttributeMgr hr:80004005:1
+# build NEXT: Outlook 2010's OLMAPI32.DLL delay-loads these; without the file the call ends the program. MPRAPI: "is Routing and Remote
+# Access running on this machine" - no (asked by the new-account wizard before anything else). NTDSAPI: names for Kerberos, plain
+# text work (stubs/ntdsapi.c). ACTIVEDS: directory lookups - there is no domain. RASDLG: Windows XP's dial-up dialogs.
+mprapi.dll MprAdminIsServiceRunning val:0
+ntdsapi.dll DsMakeSpnW custom
+ntdsapi.dll DsMakeSpnA custom
+activeds.dll ADsGetObject%3 hr:8007054B:3
+activeds.dll ADsBuildEnumerator%4 hr:80004001:2
+activeds.dll ADsFreeEnumerator%5 hr:80004001
+activeds.dll ADsEnumerateNext%6 hr:80004001:4
+activeds.dll ADsBuildVarArrayStr%7 hr:80004001
+activeds.dll ADsBuildVarArrayInt%8 hr:80004001
+activeds.dll ADsOpenObject%9 hr:8007054B:6
+activeds.dll FreeADsMem%15 val:1
+rasdlg.dll RasDialDlgA bool:120
+rasdlg.dll RasDialDlgW bool:120
+rasdlg.dll RasEntryDlgA bool:120
+rasdlg.dll RasEntryDlgW bool:120

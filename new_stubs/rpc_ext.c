@@ -9,24 +9,11 @@
  *
  *   I_RpcExceptionFilter      as documented for RpcExceptionFilter: EXCEPTION_CONTINUE_SEARCH for the fatal exceptions
  *                             (access violation, stack overflow, breakpoint, ...), else EXCEPTION_EXECUTE_HANDLER
- *   RpcAsyncInitializeHandle  fills Size/Signature/Lock/Flags/StubInfo/RuntimeInfo as NT does
- *   NdrAsyncClientCall        no server can be reached: raises RPC_S_SERVER_UNAVAILABLE, what a client gets on NT when
- *                             the service is not running (callers guard RPC calls with RpcTryExcept)
- *   RpcAsyncCompleteCall      no call was started: RPC_S_INVALID_ASYNC_HANDLE
- *   RpcAsyncCancelCall        (build 205) the same
+ *   NdrAsyncClientCall, RpcAsync...  asynchronous calls: rpcasync_ext.c (build NEXT; before that every call failed)
  */
 #include "kexnt_common.h"
 
 #define K_RPC_S_OK                    0
-#define K_RPC_S_INVALID_BOUND         1734
-#define K_RPC_S_SERVER_UNAVAILABLE    1722
-#define K_RPC_S_INVALID_ASYNC_HANDLE  1898
-#define K_ASYNC_SIGNATURE             0x43595341UL   /* "ASYC" */
-
-typedef struct {
-    unsigned int Size; unsigned long Signature; long Lock; unsigned long Flags;
-    void *StubInfo, *UserInfo, *RuntimeInfo;
-} K_RPC_ASYNC_HEAD;   /* the start of RPC_ASYNC_STATE (the rest belongs to the caller) */
 
 int KEXAPI kex_I_RpcExceptionFilter(unsigned long code)
 {
@@ -49,35 +36,7 @@ int KEXAPI kex_I_RpcExceptionFilter(unsigned long code)
     return 1;            /* EXCEPTION_EXECUTE_HANDLER */
 }
 
-long KEXAPI kex_RpcAsyncInitializeHandle(void *async, unsigned int size)
-{
-    K_RPC_ASYNC_HEAD *a = (K_RPC_ASYNC_HEAD *)async;
-    if (!a || size < sizeof(K_RPC_ASYNC_HEAD)) return K_RPC_S_INVALID_BOUND;
-    a->Size = size; a->Signature = K_ASYNC_SIGNATURE; a->Lock = 0; a->Flags = 0;
-    a->StubInfo = NULL; a->RuntimeInfo = NULL;
-    return K_RPC_S_OK;
-}
-
-long KEXAPI kex_RpcAsyncCompleteCall(void *async, void *reply)
-{
-    (void)async; (void)reply;
-    return K_RPC_S_INVALID_ASYNC_HANDLE;
-}
-/* build 205: Office 2010's licensing plugin OSPPOBJS.DLL imports it (would not load: error 31). As above, no
- * asynchronous call is ever started on Windows 98. */
-long KEXAPI kex_RpcAsyncCancelCall(void *async, int abort)
-{
-    (void)async; (void)abort;
-    return K_RPC_S_INVALID_ASYNC_HANDLE;
-}
-
-void *__cdecl kex_c_NdrAsyncClientCall(void *stub, void *format, ...)
-{
-    ULONG_PTR arg = K_RPC_S_SERVER_UNAVAILABLE;
-    (void)stub; (void)format;
-    RaiseException(K_RPC_S_SERVER_UNAVAILABLE, EXCEPTION_NONCONTINUABLE, 0, &arg);
-    return NULL;
-}
+/* RpcAsync..., NdrAsyncClientCall: rpcasync_ext.c (build NEXT) */
 
 /* RpcImpersonateClient / RpcRevertToSelf: Windows 98's RPCRT4 answers RPC_S_CANNOT_SUPPORT (1764) for both, also
  * inside a server call (probes/ndr5.c Imp). Windows 98 runs everything in one security context, so impersonating the
@@ -303,38 +262,54 @@ static void lrpc_note(unsigned long svc, unsigned long lvl)
     static volatile LONG n;
     if (InterlockedIncrement(&n) <= 3) kex_crashnote("RPC: local binding without the requested authentication (service, level, -, -)", svc, lvl, 0, 0);
 }
-#define AUTH_RETRY(r, b, svc, lvl, call_none) \
-    if ((r) == 1747 /* RPC_S_UNKNOWN_AUTHN_SERVICE */ && (svc) != 0 && is_lrpc_binding(b)) { lrpc_note(svc, lvl); r = (call_none); }
+/* build NEXT: decided before the call, no longer after error 1747: that error came from the wrong version number in kexnt's SSPI table
+ * (kex_InitSecurityInterfaceA). With NTLM found, Windows 98 asks the local server for its principal name first and waits
+ * without end when there is none ("Cannot start Microsoft Outlook"). */
+#define LRPC_NOAUTH(b, svc, lvl, call_none) \
+    if ((svc) != 0 && is_lrpc_binding(b)) { lrpc_note(svc, lvl); return (call_none); }
+/* build NEXT: RPC_C_AUTHN_GSS_NEGOTIATE (9) on a network binding. Negotiate picks Kerberos in a domain and NTLM otherwise; Windows 98 has
+ * NTLM for RPC but not Negotiate (1747), so Outlook 2010 never sent a byte to an Exchange server ("The connection to Microsoft
+ * Exchange is unavailable"; it asks for Negotiate with packet privacy). After exactly that error NTLM is taken - an Exchange server accepts
+ * both. NTLM does not use the principal name, but without one Windows 98 asks the server for it first and fails with
+ * RPC_S_BINDING_INCOMPLETE (1819) on a binding whose end point is not known yet: the program's name is passed on, or "server". */
+#define SPN_OR(t, spn, def) ((spn) && *(const t *)(spn) ? (spn) : (void *)(def))
+#define NEGO_RETRY(r, b, svc, lvl, call_ntlm) \
+    if ((r) == 1747 && (svc) == 9) { static volatile LONG kn; r = (call_ntlm); \
+        if (InterlockedIncrement(&kn) <= 3) kex_crashnote("RPC: Negotiate asked for, NTLM used (level, result, -, -)", lvl, (DWORD)(r), 0, 0); }
 long KEXAPI kex_RpcBindingSetAuthInfoExW(void *b, void *spn, unsigned long lvl, unsigned long svc, void *id, unsigned long az, void *qos)
 {
     typedef long (WINAPI *T)(void *, void *, unsigned long, unsigned long, void *, unsigned long, void *); static T p; long r;
     if (!p && !(p = (T)(void *)kex_prev_impl("RPCRT4.DLL", "RpcBindingSetAuthInfoExW"))) return 1764;
+    LRPC_NOAUTH(b, svc, lvl, p(b, NULL, 1 /* RPC_C_AUTHN_LEVEL_NONE */, 0 /* RPC_C_AUTHN_NONE */, NULL, 0, NULL))
     r = p(b, spn, lvl, svc, id, az, qos);
-    AUTH_RETRY(r, b, svc, lvl, p(b, NULL, 1 /* RPC_C_AUTHN_LEVEL_NONE */, 0 /* RPC_C_AUTHN_NONE */, NULL, 0, NULL))
+    NEGO_RETRY(r, b, svc, lvl, p(b, SPN_OR(WORD, spn, L"server"), lvl, 10, id, az, qos))
     return r;
 }
 long KEXAPI kex_RpcBindingSetAuthInfoExA(void *b, void *spn, unsigned long lvl, unsigned long svc, void *id, unsigned long az, void *qos)
 {
     typedef long (WINAPI *T)(void *, void *, unsigned long, unsigned long, void *, unsigned long, void *); static T p; long r;
     if (!p && !(p = (T)(void *)kex_prev_impl("RPCRT4.DLL", "RpcBindingSetAuthInfoExA"))) return 1764;
+    LRPC_NOAUTH(b, svc, lvl, p(b, NULL, 1, 0, NULL, 0, NULL))
     r = p(b, spn, lvl, svc, id, az, qos);
-    AUTH_RETRY(r, b, svc, lvl, p(b, NULL, 1, 0, NULL, 0, NULL))
+    NEGO_RETRY(r, b, svc, lvl, p(b, SPN_OR(char, spn, "server"), lvl, 10, id, az, qos))
     return r;
 }
 long KEXAPI kex_RpcBindingSetAuthInfoW(void *b, void *spn, unsigned long lvl, unsigned long svc, void *id, unsigned long az)
 {
     typedef long (WINAPI *T)(void *, void *, unsigned long, unsigned long, void *, unsigned long); static T p; long r;
     if (!p && !(p = (T)(void *)kex_prev_impl("RPCRT4.DLL", "RpcBindingSetAuthInfoW"))) return 1764;
+    LRPC_NOAUTH(b, svc, lvl, p(b, NULL, 1, 0, NULL, 0))
     r = p(b, spn, lvl, svc, id, az);
-    AUTH_RETRY(r, b, svc, lvl, p(b, NULL, 1, 0, NULL, 0))
+    NEGO_RETRY(r, b, svc, lvl, p(b, SPN_OR(WORD, spn, L"server"), lvl, 10, id, az))
     return r;
 }
 long KEXAPI kex_RpcBindingSetAuthInfoA(void *b, void *spn, unsigned long lvl, unsigned long svc, void *id, unsigned long az)
 {
     typedef long (WINAPI *T)(void *, void *, unsigned long, unsigned long, void *, unsigned long); static T p; long r;
     if (!p && !(p = (T)(void *)kex_prev_impl("RPCRT4.DLL", "RpcBindingSetAuthInfoA"))) return 1764;
+    LRPC_NOAUTH(b, svc, lvl, p(b, NULL, 1, 0, NULL, 0))
     r = p(b, spn, lvl, svc, id, az);
-    AUTH_RETRY(r, b, svc, lvl, p(b, NULL, 1, 0, NULL, 0))
+    NEGO_RETRY(r, b, svc, lvl, p(b, SPN_OR(char, spn, "server"), lvl, 10, id, az))
     return r;
 }
 
