@@ -87,6 +87,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
         if (g_init != 2) break;
         { void kex_hang_thread_detach(void); kex_hang_thread_detach(); }   /* hang_ext.c */
         { void kex_tok_thread_exit(void); kex_tok_thread_exit(); }   /* token_ext.c (M5 S1): its impersonation */
+        { void kex_raw_thread_detach(void); kex_raw_thread_detach(); }   /* rawinput_ext.c */
         kex_tls_thread_detach();
         kex_fls_thread_detach();      /* FLS callbacks may still use locks -> before sync */
         kex_sync_thread_detach();

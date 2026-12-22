@@ -1266,7 +1266,10 @@ HDC KEXAPI kex_CreateCompatibleDC(HDC dc) { DWORD a[1]; a[0] = (DWORD)(ULONG_PTR
  * QS_TOUCH 0x800, QS_POINTER 0x1000) - Chromium's COM thread-pool threads wait with
  * MsgWaitForMultipleObjectsEx(1, &wake_event, ..., QS_ALLINPUT, 0); the Save As thread never woke up for its task.
  * The extra bits are dropped (they can never be set on 98 anyway); PM_QS_* in PeekMessage's high word likewise. */
-#define QS98(x) ((x) & 0x00FFu)
+/* raw input (rawinput_ext.c): WM_INPUT is a posted message on 98, so a wait for QS_RAWINPUT is one for QS_POSTMESSAGE */
+extern volatile LONG kex_raw_on;
+int kex_raw_move_begin(void); void kex_raw_move_end(BOOL ok, const POINT *want);
+#define QS98(x) (((x) & 0x00FFu) | (kex_raw_on && ((x) & 0x0400u) ? QS_POSTMESSAGE : 0u))
 #define PM98(x) ((x) & 0x00FFFFFFu)
 /* build 214: a stale QS_TIMER. Windows 98 can go on reporting "a timer message is in the queue" (GetQueueStatus = 00100000: in the
  * queue, nothing new) while PeekMessage for every message finds none; MsgWaitForMultipleObjectsEx with MWMO_INPUTAVAILABLE
@@ -1614,7 +1617,7 @@ extern FARPROC kexg_cache[];
 extern const int kexg_count;
 static int g_ix_setcap = -1, g_ix_relcap = -1, g_ix_gmei = -1;
 static int g_ix_bblt = -1, g_ix_sblt = -1;
-static int g_ix_enw = -1, g_ix_gqs = -1, g_ix_gsm = -1, g_ix_emi = -1, g_ix_dfa = -1, g_ix_dfw = -1, g_ix_liw = -1, g_ix_lia = -1, g_ix_gwdc = -1, g_ix_gdc = -1, g_ix_gdcx = -1;
+static int g_ix_scp = -1, g_ix_clip = -1, g_ix_enw = -1, g_ix_gqs = -1, g_ix_gsm = -1, g_ix_emi = -1, g_ix_dfa = -1, g_ix_dfw = -1, g_ix_liw = -1, g_ix_lia = -1, g_ix_gwdc = -1, g_ix_gdc = -1, g_ix_gdcx = -1;
 static int g_ix_anim = -1, g_ix_cwa = -2, g_ix_cww, g_ix_setp, g_ix_fwa, g_ix_fww, g_ix_rcw, g_ix_rcxw, g_ix_rca, g_ix_rcxa, g_ix_eds[4];
 static int g_ix_ef[6] = { -1, -1, -1, -1, -1, -1 };   /* build 162: EnumFontFamiliesA/W, ExA/ExW, EnumFontsA/W */
 static int g_ix_swha = -1, g_ix_swhw = -1, g_ix_uwh = -1;   /* build 191: low-level hooks (below) */
@@ -1702,6 +1705,8 @@ static void ix_init(void)
         else if (!lstrcmpA(n, "SendDlgItemMessageW")) g_ix_sdmw = i;
         else if (!lstrcmpA(n, "EnableWindow")) g_ix_enw = i;
         else if (!lstrcmpA(n, "GetQueueStatus")) g_ix_gqs = i;
+        else if (!lstrcmpA(n, "SetCursorPos")) g_ix_scp = i;
+        else if (!lstrcmpA(n, "ClipCursor")) g_ix_clip = i;
         else if (!lstrcmpA(n, "GetSystemMenu")) g_ix_gsm = i;
         else if (!lstrcmpA(n, "EnableMenuItem")) g_ix_emi = i;
         else if (!lstrcmpA(n, "DefFrameProcA")) g_ix_dfa = i;
@@ -1965,6 +1970,12 @@ DWORD kexg_dispatch(int idx, const DWORD *args)
         if (kex_job_ui() && kex_ui_dispatch(idx, (DWORD *)args, &ur, ui_call)) return ur;
     }
     if (g_ix_cwa == -2) ix_init();
+    if (kex_raw_on && args && (idx == g_ix_scp || idx == g_ix_clip) && kex_raw_move_begin()) {   /* a cursor jump is no mouse motion (rawinput_ext.c) */
+        POINT want; want.x = (LONG)args[0]; want.y = idx == g_ix_scp ? (LONG)args[1] : 0;
+        r = guarded_at(kexg_dlls[kexg_dll[idx]], n, &kexg_cache[idx], kexg_nargs[idx], args, caller);
+        kex_raw_move_end((BOOL)r, idx == g_ix_scp ? &want : NULL);
+        return r;
+    }
     if (g_ix_cfw == -2) { int i; g_ix_cfw = g_ix_cfiw = -1;
         for (i = 0; i < kexg_count; i++) { if (!strcmp(kexg_names[i], "CreateFontW")) g_ix_cfw = i; else if (!strcmp(kexg_names[i], "CreateFontIndirectW")) g_ix_cfiw = i; } }
     if (args && (idx == g_ix_cfw || idx == g_ix_cfiw) && !font_fallback_off()) {   /* build 206: see face_missing */

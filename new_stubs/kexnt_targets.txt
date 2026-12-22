@@ -2698,3 +2698,12 @@ VariantChangeType OLEAUT32,OLEAUT32@12
 VariantChangeTypeEx OLEAUT32,OLEAUT32@147
 SafeArrayCreate OLEAUT32,OLEAUT32@15
 SafeArrayCreateVector OLEAUT32,OLEAUT32@411
+# raw mouse input (rawinput_ext.c)
+RegisterRawInputDevices USER32
+GetRegisteredRawInputDevices USER32
+GetRawInputData USER32
+GetRawInputBuffer USER32
+GetRawInputDeviceList USER32
+GetRawInputDeviceInfoA USER32
+GetRawInputDeviceInfoW USER32
+DefRawInputProc USER32

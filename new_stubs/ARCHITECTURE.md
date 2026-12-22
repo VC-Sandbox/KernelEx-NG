@@ -574,6 +574,23 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
 - prof_ext.c: Gecko child processes ("-contentproc ... <type>") write KEXPROF_<exe>_<type>_<pid>.LOG; before, every
   Firefox/Mypal/Basilisk child overwrote KEXPROF_<exe>.LOG.
 
+## Build NEXT - raw mouse input (GLFW 3.3 / LWJGL 3: Minecraft 1.13+ could not look around)
+
+- Cause: RegisterRawInputDevices was a KernelEx stand-in (kexbases User32/input.c) that failed with error 120. GLFW 3.3 treats raw motion as
+  always available, logs "Failed to register raw input device" and still ignores WM_MOUSEMOVE while the cursor is captured.
+- rawinput_ext.c serves RegisterRawInputDevices, GetRawInputData, GetRawInputBuffer, GetRegisteredRawInputDevices,
+  GetRawInputDeviceList, GetRawInputDeviceInfoA/W and DefRawInputProc for programs that pass the gate; Windows 9x programs keep the kexbases
+  stand-ins. Only the mouse (page 1, usage 2) can be registered; a call that also names the keyboard or a HID fails as a whole (120).
+- Motion = change of GetCursorPos minus the program's own SetCursorPos / ClipCursor, which kexg_dispatch brackets with
+  kex_raw_move_begin / _end while a registration exists. Looked at by a WH_GETMESSAGE hook on the window's thread at each mouse message
+  and by a 10 ms thread. The point in a mouse message is never used (it can be older than a SetCursorPos). Unread motion is
+  added up in one WM_INPUT for up to 100 ms; it is frozen by the first read.
+- Buttons and wheel: the same hook; background buttons (RIDEV_INPUTSINK): GetAsyncKeyState. RIDEV_NOLEGACY: the hook turns the
+  legacy message into WM_NULL. A wait for QS_RAWINPUT also waits for QS_POSTMESSAGE while the mouse is registered.
+- Limits: pixels after pointer acceleration, not mickeys; motion ends at the screen / clip edge until the program recentres; another
+  program's SetCursorPos counts as motion; no wheel in the background; RIDEV_CAPTUREMOUSE is accepted without effect.
+- Probe: probes/rawmouse.c (57 checks). Run so far under Wine only, with the functions taken from kexnt.dll: 57/0. Not yet run on Windows 98.
+
 ## Build 215 - Office 2010 with .NET 3.5, InfoPath, title bars, table limits
 
 - Setup errors 1304 / 2350 / 1334 (reported by a user with .NET 3.5 and 4.0; reproduced with 3.5 alone). Windows Installer opens every
