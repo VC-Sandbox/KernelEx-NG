@@ -249,8 +249,19 @@ done:
 }
 
 /* ======================================================================== procedures */
-typedef struct {                  /* a translated stub: copy of MIDL_STUB_DESC + type string + map */
-    const void *orig; u8 *desc; const u8 *otypes; u8 *types; unsigned short *map; unsigned maplen;
+/* build NEXT: the tables of this file are lists without a limit. They held 32 stubs, 128 client procedures, 32 server interfaces,
+ * 256 COM interfaces and 32 proxy file lists (of 64 files each; the rest of a longer list was lost); whatever came after that went
+ * to Windows 98's engine as it was, which cannot read it (error 1829, or a crash with a wrong stack). A refused client procedure
+ * was also never found again and took a new entry at every call, so a few such calls filled that table for everybody.
+ * Rules: an entry is complete before it is linked, and is never moved, freed or (but for NdrTrace's allocator) changed afterwards (calls in progress and other
+ * entries point to it); g_ndr_lock covers only the search and the linking, translating is done without it, and a thread that
+ * finds its work already linked by another one frees its own copy. The keys are addresses inside the program's DLLs, and another
+ * DLL can be loaded where one was unloaded: each entry keeps a copy of what it was made from (SIG_SIZE bytes of the stub
+ * description ...) and is not used when that differs; the new DLL then gets an entry of its own. */
+#define SIG_SIZE 0x3c             /* the part of MIDL_STUB_DESC that every version has */
+typedef struct NSTUB {            /* a translated stub: copy of MIDL_STUB_DESC + type string + map; desc NULL = refused */
+    struct NSTUB *next;
+    const void *orig; u8 *desc; const u8 *otypes; u8 *types; unsigned short *map; unsigned maplen; u8 sig[SIG_SIZE];
 } NSTUB;
 
 static unsigned ndr_proc_corr(const u8 *p, unsigned *hdrp, unsigned *extp)
@@ -298,8 +309,7 @@ static unsigned ndr_xlate_proc(const NSTUB *s, const u8 *p, u8 *out)
 }
 
 static volatile LONG g_ndr_lock;
-static NSTUB g_stubs[32];
-static int g_nstubs;
+static NSTUB *g_stubs;
 
 /* NdrTrace only: the client stub's allocator (MIDL_STUB_DESC.pfnAllocate, +4) is called through ndr_ualloc, which
  * counts the allocations of the current call per thread - an [out] pointer filled without one points into the RPC
@@ -316,25 +326,35 @@ static void *WINAPI ndr_ualloc(SIZE_T n)
 }
 static int ndr_trace_on(void);
 
-static const NSTUB *ndr_stub(const void *stub, unsigned corr)   /* under g_ndr_lock */
+static NSTUB *ndr_stub_find(const void *stub)   /* under g_ndr_lock */
 {
-    int i; NSTUB *s; const u8 *types;
-    for (i = 0; i < g_nstubs; i++) if (g_stubs[i].orig == stub) return g_stubs[i].desc ? &g_stubs[i] : NULL;
-    if (g_nstubs >= 32) return NULL;
-    s = &g_stubs[g_nstubs++];
-    s->orig = stub;
-    types = *(const u8 **)((const char *)stub + 0x20);
-    if (!types) return NULL;
-    if (!(s->types = nx_rewrite(types, corr, &s->map, &s->maplen))) return NULL;
-    s->otypes = types;
-    if (!(s->desc = (u8 *)ndr_alloc(STUBDESC_SIZE))) return NULL;
-    memcpy(s->desc, stub, STUBDESC_SIZE);
-    *(DWORD *)(s->desc + 0x28) = NDR_OLD_VERSION;
-    *(u8 **)(s->desc + 0x20) = s->types;
-    *(DWORD *)(s->desc + 0x24) = 0;   /* fCheckBounds: see the header (98's string bound check counts MaxCount) */
-
-    memset(s->desc + 0x3c, 0, STUBDESC_SIZE - 0x3c);
+    NSTUB *s;
+    for (s = g_stubs; s; s = s->next) if (s->orig == stub && !memcmp(s->sig, stub, SIG_SIZE)) break;
     return s;
+}
+static const NSTUB *ndr_stub(const void *stub, unsigned corr)   /* without g_ndr_lock */
+{
+    NSTUB *s, *o;
+    kex_spin_acquire(&g_ndr_lock);
+    s = ndr_stub_find(stub);
+    InterlockedExchange(&g_ndr_lock, 0);
+    if (s) return s->desc ? s : NULL;
+    if (!(s = (NSTUB *)ndr_alloc(sizeof(*s)))) return NULL;
+    s->orig = stub; memcpy(s->sig, stub, SIG_SIZE);
+    s->otypes = *(const u8 **)((const char *)stub + 0x20);
+    if (s->otypes && (s->types = nx_rewrite(s->otypes, corr, &s->map, &s->maplen)) && (s->desc = (u8 *)ndr_alloc(STUBDESC_SIZE))) {
+        memcpy(s->desc, stub, STUBDESC_SIZE);
+        *(DWORD *)(s->desc + 0x28) = NDR_OLD_VERSION;
+        *(u8 **)(s->desc + 0x20) = s->types;
+        *(DWORD *)(s->desc + 0x24) = 0;   /* fCheckBounds: see the header (98's string bound check counts MaxCount) */
+
+        memset(s->desc + 0x3c, 0, STUBDESC_SIZE - 0x3c);
+    }
+    kex_spin_acquire(&g_ndr_lock);
+    if (!(o = ndr_stub_find(stub))) { s->next = g_stubs; g_stubs = s; }
+    InterlockedExchange(&g_ndr_lock, 0);
+    if (o) { ndr_free(s->types); ndr_free(s->map); ndr_free(s->desc); ndr_free(s); s = o; }   /* another thread was first */
+    return s->desc ? s : NULL;
 }
 
 static void ndr_note(const char *what, const void *p)
@@ -399,30 +419,49 @@ static void ndr_trace(const char *what, const void *stub, const u8 *fmt, DWORD r
 }
 
 /* ---- client: NdrClientCall2(stubdesc, procformat, &firstarg) ---- */
-typedef struct { const void *fmt; const NSTUB *s; void *nfmt; } NDR_CENT;
-static NDR_CENT g_ndr_c[128];
-static int g_ndr_nc;
+#define FSIG_SIZE 12   /* the shortest procedure header: flags, number, stack size, buffer sizes, Oi2 flags, parameter count */
+typedef struct NDR_CENT {   /* nfmt NULL = refused; the new procedure string follows the entry */
+    struct NDR_CENT *next; const void *fmt, *stub; const NSTUB *s; void *nfmt; u8 sig[SIG_SIZE], fsig[FSIG_SIZE];
+} NDR_CENT;
+static NDR_CENT *g_ndr_c[256];   /* by procedure string address: searched at every call */
+#define NDR_CHASH(f) ((((DWORD)(f) >> 1) ^ ((DWORD)(f) >> 9)) & 255)
+
+static NDR_CENT *ndr_cent_find(const void *stub, const void *fmt)   /* under g_ndr_lock */
+{
+    NDR_CENT *c;
+    for (c = g_ndr_c[NDR_CHASH(fmt)]; c; c = c->next)
+        if (c->fmt == fmt && c->stub == stub && !memcmp(c->sig, stub, SIG_SIZE) && !memcmp(c->fsig, fmt, FSIG_SIZE)) break;
+    return c;
+}
+static const NDR_CENT *ndr_cent(const void *stub, const void *fmt)   /* NULL: no memory */
+{
+    NDR_CENT *c, *o; const NSTUB *s = NULL; unsigned hdr, ext, corr, n = 0;
+    kex_spin_acquire(&g_ndr_lock);
+    c = ndr_cent_find(stub, fmt);
+    InterlockedExchange(&g_ndr_lock, 0);
+    if (c) return c;
+    if ((corr = ndr_proc_corr((const u8 *)fmt, &hdr, &ext)) && (s = ndr_stub(stub, corr))) n = ndr_xlate_proc(s, (const u8 *)fmt, NULL);
+    if (!(c = (NDR_CENT *)ndr_alloc(sizeof(*c) + n))) return NULL;
+    c->fmt = fmt; c->stub = stub; memcpy(c->sig, stub, SIG_SIZE); memcpy(c->fsig, fmt, FSIG_SIZE);
+    if (n) { c->s = s; c->nfmt = c + 1; ndr_xlate_proc(s, (const u8 *)fmt, (u8 *)c->nfmt); }
+    kex_spin_acquire(&g_ndr_lock);
+    if (!(o = ndr_cent_find(stub, fmt))) { c->next = g_ndr_c[NDR_CHASH(fmt)]; g_ndr_c[NDR_CHASH(fmt)] = c; }
+    InterlockedExchange(&g_ndr_lock, 0);
+    if (o) { ndr_free(c); c = o; }
+    return c;
+}
 
 void *__cdecl kex_c_NdrClientCall2(void *stub, void *fmt, void *args)
 {
     typedef void *(__cdecl *T)(void *, void *, void *);
     static T prev;
-    void *nfmt = NULL; const NSTUB *s = NULL; int i;
+    void *nfmt; const NSTUB *s; const NDR_CENT *c;
     if (!prev && !(prev = (T)(void *)kex_prev_impl("RPCRT4.DLL", "NdrClientCall2"))) {
         ULONG_PTR a = 1722; RaiseException(1722, EXCEPTION_NONCONTINUABLE, 1, &a); return NULL;
     }
     if (!stub || *(DWORD *)((char *)stub + 0x28) <= NDR_OLD_VERSION) return prev(stub, fmt, args);
-    kex_spin_acquire(&g_ndr_lock);
-    for (i = 0; i < g_ndr_nc; i++)
-        if (g_ndr_c[i].fmt == fmt && g_ndr_c[i].s && g_ndr_c[i].s->orig == stub) { nfmt = g_ndr_c[i].nfmt; s = g_ndr_c[i].s; break; }
-    if (i == g_ndr_nc && g_ndr_nc < 128) {
-        unsigned hdr, ext, corr = ndr_proc_corr((const u8 *)fmt, &hdr, &ext), n = 0;
-        if (corr && (s = ndr_stub(stub, corr)) && (n = ndr_xlate_proc(s, (const u8 *)fmt, NULL)) && (nfmt = ndr_alloc(n)))
-            ndr_xlate_proc(s, (const u8 *)fmt, (u8 *)nfmt);
-        if (!nfmt) s = NULL;
-        g_ndr_c[g_ndr_nc].fmt = fmt; g_ndr_c[g_ndr_nc].s = s; g_ndr_c[g_ndr_nc].nfmt = nfmt; g_ndr_nc++;
-    }
-    InterlockedExchange(&g_ndr_lock, 0);
+    c = ndr_cent(stub, fmt);
+    nfmt = c ? c->nfmt : NULL; s = c ? c->s : NULL;
     if (!nfmt) { ndr_note("client stub", stub); return prev(stub, fmt, args); }
     if (ndr_trace_on() && *(void **)((char *)stub + 4)) {   /* client stubs only (a server's allocations stay as they are) */
         kex_spin_acquire(&g_ndr_lock);
@@ -458,9 +497,7 @@ static int mes_xlate(const DWORD *pick, const void *stub, const u8 *fmt, const v
     const NSTUB *s; unsigned at;
     *ns = stub; *nf = fmt;
     if (!stub || !fmt || *(DWORD *)((char *)stub + 0x28) <= NDR_OLD_VERSION) return 1;
-    kex_spin_acquire(&g_ndr_lock);
     s = ndr_stub(stub, pick && (pick[1] & 2) ? 6 : 4);
-    InterlockedExchange(&g_ndr_lock, 0);
     if (!s || fmt < s->otypes || (at = (unsigned)(fmt - s->otypes)) >= s->maplen || s->map[at] == 0xffff) { ndr_note("pickled type", stub); return 0; }
     *ns = s->desc; *nf = s->types + s->map[at];
     return 1;
@@ -519,9 +556,8 @@ void KEXAPI kex_NdrMesTypeFree2(void *h, const DWORD *pick, const void *stub, co
 /* ---- server: NdrServerCall2(PRPC_MESSAGE). The interface's MIDL_SERVER_INFO is reached through
  *      RPC_MESSAGE.RpcInterfaceInformation (+0x18); the system engine gets a translated interface copy:
  *      RPC_SERVER_INTERFACE | MIDL_SERVER_INFO | count | new offsets | refused flags | procedures ---- */
-typedef struct { const void *iface; void *niface; } NDR_SENT;
-static NDR_SENT g_ndr_s[32];
-static int g_ndr_ns;
+typedef struct NDR_SENT { struct NDR_SENT *next; const void *iface, *info; void *niface; u8 sig[0x30]; } NDR_SENT;   /* niface NULL = refused */
+static NDR_SENT *g_ndr_s;
 
 static void *ndr_xlate_iface(const u8 *iface)
 {
@@ -558,22 +594,40 @@ static void *ndr_xlate_iface(const u8 *iface)
     return ni;
 }
 
+static NDR_SENT *ndr_sent_find(const u8 *iface)   /* under g_ndr_lock; sig: length, both syntaxes, dispatch table */
+{
+    NDR_SENT *e;
+    for (e = g_ndr_s; e; e = e->next)
+        if (e->iface == iface && e->info == *(void *const *)(iface + 0x3c) && !memcmp(e->sig, iface, sizeof(e->sig))) break;
+    return e;
+}
+static void *ndr_server_iface(const u8 *iface)   /* the translated interface, NULL = refused */
+{
+    NDR_SENT *e, *o;
+    kex_spin_acquire(&g_ndr_lock);
+    e = ndr_sent_find(iface);
+    InterlockedExchange(&g_ndr_lock, 0);
+    if (e) return e->niface;
+    if (!(e = (NDR_SENT *)ndr_alloc(sizeof(*e)))) return NULL;
+    e->iface = iface; e->info = *(void *const *)(iface + 0x3c); memcpy(e->sig, iface, sizeof(e->sig));
+    e->niface = ndr_xlate_iface(iface);
+    kex_spin_acquire(&g_ndr_lock);
+    if (!(o = ndr_sent_find(iface))) { e->next = g_ndr_s; g_ndr_s = e; }
+    InterlockedExchange(&g_ndr_lock, 0);
+    if (o) { ndr_free(e->niface); ndr_free(e); e = o; }
+    return e->niface;
+}
+
 void KEXAPI kex_NdrServerCall2(void *msg)
 {
     typedef void (WINAPI *T)(void *);
     static T prev;
-    void **pif = (void **)((char *)msg + 0x18), *orig = *pif, *ni = NULL; int i;
+    void **pif = (void **)((char *)msg + 0x18), *orig = *pif, *ni;
     const u8 *si;
     if (!prev && !(prev = (T)(void *)kex_prev_impl("RPCRT4.DLL", "NdrServerCall2"))) return;
     si = orig ? *(const u8 **)((char *)orig + 0x3c) : NULL;
     if (!si || !*(void **)si || *(DWORD *)(*(char **)si + 0x28) <= NDR_OLD_VERSION) { prev(msg); return; }
-    kex_spin_acquire(&g_ndr_lock);
-    for (i = 0; i < g_ndr_ns; i++) if (g_ndr_s[i].iface == orig) { ni = g_ndr_s[i].niface; break; }
-    if (i == g_ndr_ns && g_ndr_ns < 32) {
-        ni = ndr_xlate_iface((const u8 *)orig);
-        g_ndr_s[g_ndr_ns].iface = orig; g_ndr_s[g_ndr_ns].niface = ni; g_ndr_ns++;
-    }
-    InterlockedExchange(&g_ndr_lock, 0);
+    ni = ndr_server_iface((const u8 *)orig);
     if (ni) {   /* a procedure that could not be translated goes to the system engine as it is (it refuses it cleanly) */
         u8 *x = (u8 *)ni + SRVIFACE_SIZE + SRVINFO_SIZE;
         DWORD pn = *(DWORD *)((char *)msg + 0x10), cnt = *(DWORD *)x;
@@ -607,52 +661,71 @@ void KEXAPI kex_NdrServerCall2(void *msg)
  * not touched. Layouts (x86): ProxyFileInfo 0x28 (+0 proxy list, +4 stub list, +0x14 TableSize); CInterfaceProxyVtbl
  * = {MIDL_STUBLESS_PROXY_INFO *, IID *} + methods; CInterfaceStubVtbl = {IID *, MIDL_SERVER_INFO *, method count,
  * dispatch table} + 10 IRpcStubBuffer methods. */
-typedef struct { const void *stub, *procs, *offs; unsigned n; const NSTUB *s; u8 *nprocs; unsigned short *noffs; } NDR_OI;
-static NDR_OI g_ndr_oi[256];
-static int g_ndr_noi;
+typedef struct NDR_OI {   /* nprocs NULL = refused; own: a stub copy of this entry alone */
+    struct NDR_OI *next; const void *stub, *procs, *offs; unsigned n; const NSTUB *s; NSTUB *own; u8 *nprocs; unsigned short *noffs; u8 sig[SIG_SIZE];
+} NDR_OI;
+static NDR_OI *g_ndr_oi;
 
-static const NDR_OI *ndr_xlate_oif(const void *stub, const u8 *procs, const unsigned short *offs, unsigned n)   /* under g_ndr_lock */
+static void ndr_xlate_oi(NDR_OI *o, const void *stub, const u8 *procs, const unsigned short *offs, unsigned n)   /* fill a new entry */
 {
-    NDR_OI *o; unsigned k, corr = 0, hdr, ext, total = 0, pos = 0;
-    int i;
-    for (i = 0; i < g_ndr_noi; i++)
-        if (g_ndr_oi[i].stub == stub && g_ndr_oi[i].procs == procs && g_ndr_oi[i].offs == offs && g_ndr_oi[i].n == n)
-            return g_ndr_oi[i].nprocs ? &g_ndr_oi[i] : NULL;
-    if (g_ndr_noi >= 256) return NULL;
-    o = &g_ndr_oi[g_ndr_noi++];
-    o->stub = stub; o->procs = procs; o->offs = offs; o->n = n;
-    if (!procs || !offs || n < 3 || n > 1024) return NULL;
+    unsigned k, corr = 0, hdr, ext, total = 0, pos = 0;
+    if (!procs || !offs || n < 3 || n > 1024) return;
     for (k = 3; k < n && !corr; k++) if (offs[k] != 0xffff) corr = ndr_proc_corr(procs + offs[k], &hdr, &ext);
     /* build 214: an interface with no procedure of its own (every method forwarded to its base interface's proxy: offset FFFF,
      * TPCPS.DLL of the ink engine) has nothing to translate but the stub's version: a copy of its own, not the cached one, whose
      * type string depends on the correlation size of the interfaces that do have procedures */
     if (!corr) {
         NSTUB *p = (NSTUB *)ndr_alloc(sizeof(NSTUB) + STUBDESC_SIZE);
-        if (!p) return NULL;
+        if (!p) return;
         p->orig = stub; p->desc = (u8 *)(p + 1); memcpy(p->desc, stub, STUBDESC_SIZE);
         *(DWORD *)(p->desc + 0x28) = NDR_OLD_VERSION; memset(p->desc + 0x3c, 0, STUBDESC_SIZE - 0x3c);
-        o->s = p;
+        o->s = o->own = p;
     }
-    else if (!(o->s = ndr_stub(stub, corr))) return NULL;
+    else if (!(o->s = ndr_stub(stub, corr))) return;
     for (k = 3; k < n; k++) {
         unsigned m;
         if (offs[k] == 0xffff) continue;
-        if (ndr_proc_corr(procs + offs[k], &hdr, &ext) != corr || !(m = ndr_xlate_proc(o->s, procs + offs[k], NULL))) return NULL;
+        if (ndr_proc_corr(procs + offs[k], &hdr, &ext) != corr || !(m = ndr_xlate_proc(o->s, procs + offs[k], NULL))) return;
         total += m;
     }
-    if (!(o->noffs = (unsigned short *)ndr_alloc(n * 2 + total + 4))) return NULL;
+    if (!(o->noffs = (unsigned short *)ndr_alloc(n * 2 + total + 4))) return;
     o->nprocs = (u8 *)(o->noffs + n);
     for (k = 0; k < n; k++) {
         if (k < 3 || offs[k] == 0xffff) { o->noffs[k] = k < 3 ? 0 : 0xffff; continue; }
         o->noffs[k] = (unsigned short)pos;
         pos += ndr_xlate_proc(o->s, procs + offs[k], o->nprocs + pos);
     }
+}
+static NDR_OI *ndr_oi_find(const void *stub, const u8 *procs, const unsigned short *offs, unsigned n)   /* under g_ndr_lock */
+{
+    NDR_OI *o;
+    for (o = g_ndr_oi; o; o = o->next)
+        if (o->stub == stub && o->procs == procs && o->offs == offs && o->n == n && !memcmp(o->sig, stub, SIG_SIZE)) break;
     return o;
 }
+static const NDR_OI *ndr_xlate_oif(const void *stub, const u8 *procs, const unsigned short *offs, unsigned n)   /* NULL = refused */
+{
+    NDR_OI *o, *w;
+    kex_spin_acquire(&g_ndr_lock);
+    o = ndr_oi_find(stub, procs, offs, n);
+    InterlockedExchange(&g_ndr_lock, 0);
+    if (o) return o->nprocs ? o : NULL;
+    if (!(o = (NDR_OI *)ndr_alloc(sizeof(*o)))) return NULL;
+    o->stub = stub; o->procs = procs; o->offs = offs; o->n = n; memcpy(o->sig, stub, SIG_SIZE);
+    ndr_xlate_oi(o, stub, procs, offs, n);
+    kex_spin_acquire(&g_ndr_lock);
+    if (!(w = ndr_oi_find(stub, procs, offs, n))) { o->next = g_ndr_oi; g_ndr_oi = o; }
+    InterlockedExchange(&g_ndr_lock, 0);
+    if (w) { ndr_free(o->noffs); ndr_free(o->own); ndr_free(o); o = w; }
+    return o->nprocs ? o : NULL;
+}
 
-typedef struct { const void *orig; void *copy; } NDR_PF;
-static NDR_PF g_ndr_pf[32];
-static int g_ndr_npf;
+/* one proxy file list: copy NULL = nothing to change; src: for each of the n files its address and first 0x18 bytes
+ * (all that the oldest table version has: reading more could run off the end of its section) */
+#define PFI_SIZE 0x18
+typedef struct { const void *pfi; u8 sig[PFI_SIZE]; } NDR_PFSRC;
+typedef struct NDR_PF { struct NDR_PF *next; const void *orig; const void **copy; unsigned n; NDR_PFSRC src[1]; } NDR_PF;
+static NDR_PF *g_ndr_pf;
 
 static void *ndr_xlate_pfi(const u8 *pfi)   /* one ProxyFileInfo; NULL = nothing to change */
 {
@@ -695,23 +768,48 @@ static void *ndr_xlate_pfi(const u8 *pfi)   /* one ProxyFileInfo; NULL = nothing
     return npfi;
 }
 
+static void ndr_free_pfi(u8 *npfi, const u8 *pfi)   /* a copy made by ndr_xlate_pfi that nobody has seen yet */
+{
+    const u8 *const *npl = *(const u8 *const *const *)npfi, *const *pl = *(const u8 *const *const *)pfi;
+    unsigned n = *(const unsigned short *)(npfi + 0x14), i;
+    for (i = 0; i < n; i++) if (npl[i] != pl[i]) ndr_free((void *)npl[i]);   /* the stub vtable is in the same block */
+    ndr_free(npfi);
+}
+
+static NDR_PF *ndr_pf_find(const void *const *list)   /* under g_ndr_lock */
+{
+    NDR_PF *f; unsigned k;
+    for (f = g_ndr_pf; f; f = f->next) {
+        if (f->orig != list) continue;
+        for (k = 0; k < f->n && list[k] == f->src[k].pfi && !memcmp(f->src[k].sig, list[k], PFI_SIZE); k++) ;
+        if (k == f->n && !list[k]) break;
+    }
+    return f;
+}
+
 static const void *const *ndr_xlate_pflist(const void *const *list)
 {
-    int i, k, n; const void **nl;
+    NDR_PF *f, *o; unsigned k, n, changed = 0;
     if (!list) return list;
     kex_spin_acquire(&g_ndr_lock);
-    for (i = 0; i < g_ndr_npf; i++) if (g_ndr_pf[i].orig == list) break;
-    if (i == g_ndr_npf && g_ndr_npf < 32) {
-        int changed = 0;
-        for (n = 0; list[n] && n < 64; n++) ;
-        nl = (const void **)ndr_alloc((n + 1) * sizeof(void *));
-        if (nl) for (k = 0; k < n; k++) { void *c = ndr_xlate_pfi((const u8 *)list[k]); nl[k] = c ? c : list[k]; if (c) changed++; }
-        if (nl && !changed) { ndr_free(nl); nl = NULL; }
-        g_ndr_pf[g_ndr_npf].orig = list; g_ndr_pf[g_ndr_npf].copy = nl; g_ndr_npf++;
-    }
-    nl = i < g_ndr_npf ? (const void **)g_ndr_pf[i].copy : NULL;
+    f = ndr_pf_find(list);
     InterlockedExchange(&g_ndr_lock, 0);
-    return nl ? nl : list;
+    if (f) return f->copy ? f->copy : list;
+    for (n = 0; list[n]; n++) ;
+    if (!(f = (NDR_PF *)ndr_alloc(sizeof(*f) + n * sizeof(NDR_PFSRC)))) return list;
+    f->orig = list; f->n = n;
+    for (k = 0; k < n; k++) { f->src[k].pfi = list[k]; memcpy(f->src[k].sig, list[k], PFI_SIZE); }
+    if ((f->copy = (const void **)ndr_alloc((n + 1) * sizeof(void *))) != NULL)
+        for (k = 0; k < n; k++) { void *c = ndr_xlate_pfi((const u8 *)list[k]); f->copy[k] = c ? c : list[k]; if (c) changed++; }
+    if (f->copy && !changed) { ndr_free(f->copy); f->copy = NULL; }
+    kex_spin_acquire(&g_ndr_lock);
+    if (!(o = ndr_pf_find(list))) { f->next = g_ndr_pf; g_ndr_pf = f; }
+    InterlockedExchange(&g_ndr_lock, 0);
+    if (o) {
+        if (f->copy) for (k = 0; k < n; k++) if (f->copy[k] != list[k]) ndr_free_pfi((u8 *)f->copy[k], (const u8 *)list[k]);
+        ndr_free(f->copy); ndr_free(f); f = o;
+    }
+    return f->copy ? f->copy : list;
 }
 
 /* build 214: KernelEx 4.5.2's NdrDllGetClassObject patches the format strings of stubs newer than 0x20000 in place and takes
@@ -720,7 +818,7 @@ static const void *const *ndr_xlate_pflist(const void *const *list)
 static int ndr_forwarding_left(const void *const *list)
 {
     int k; unsigned i, j, n;
-    for (k = 0; list && k < 64 && list[k]; k++) {
+    for (k = 0; list && list[k]; k++) {
         const u8 *pfi = (const u8 *)list[k]; const u8 *const *sl = *(const u8 *const *const *)(pfi + 4);
         if (*(const unsigned short *)(pfi + 0x16) < 2 || !sl) continue;
         for (i = 0, n = *(const unsigned short *)(pfi + 0x14); i < n && i < 512; i++) {

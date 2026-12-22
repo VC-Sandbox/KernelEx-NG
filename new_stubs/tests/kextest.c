@@ -6342,6 +6342,42 @@ static void test_oddio(void)
     CHECK(!badpos, "file position after them: %lu wrong", badpos);
     CloseHandle(h); DeleteFileA(path); VirtualFree(a, 0, MEM_RELEASE); VirtualFree(b, 0, MEM_RELEASE);
 }
+/* build NEXT: tables that had a fixed size: more objects at once than they held (sharedel, dirhandle, authsha2, tpwork) */
+static volatile LONG g_tpw;
+static VOID CALLBACK many_cb(PVOID inst, PVOID ctx, PVOID wait, DWORD res) { (void)inst; (void)ctx; (void)wait; (void)res; InterlockedIncrement(&g_tpw); }
+static void test_manyobj(void)
+{
+    typedef HANDLE (WINAPI *T_CFW)(LPCWSTR, DWORD, DWORD, LPSECURITY_ATTRIBUTES, DWORD, DWORD, HANDLE); typedef BOOL (WINAPI *T_CH)(HANDLE); typedef BOOL (WINAPI *T_MV)(LPCWSTR, LPCWSTR); typedef BOOL (WINAPI *T_DEL)(LPCWSTR);
+    typedef BOOL (WINAPI *T_ACQ)(ULONG_PTR *, LPCSTR, LPCSTR, DWORD, DWORD); typedef BOOL (WINAPI *T_CCH)(ULONG_PTR, UINT, ULONG_PTR, DWORD, ULONG_PTR *); typedef BOOL (WINAPI *T_HD)(ULONG_PTR, const BYTE *, DWORD, DWORD); typedef BOOL (WINAPI *T_GHP)(ULONG_PTR, DWORD, BYTE *, DWORD *, DWORD); typedef BOOL (WINAPI *T_DH)(ULONG_PTR);
+    typedef PVOID (WINAPI *T_CTW)(PVOID, PVOID, PVOID); typedef VOID (WINAPI *T_STW)(PVOID, HANDLE, FILETIME *); typedef VOID (WINAPI *T_XTW)(PVOID);
+    HMODULE kx = GetModuleHandleA("KEXNT.DLL"); T_CFW cf = (T_CFW)GetProcAddress(kx, "CreateFileW"); T_CH ch = (T_CH)GetProcAddress(kx, "CloseHandle"); T_MV mv = (T_MV)GetProcAddress(kx, "MoveFileW"); T_DEL del = (T_DEL)GetProcAddress(kx, "DeleteFileW");
+    static HANDLE h[200]; static ULONG_PTR hh[100]; static PVOID tw[150]; char dir[MAX_PATH], a[MAX_PATH]; WCHAR w[MAX_PATH], w2[MAX_PATH]; int i, open = 0, moved = 0, same = 0; DWORD n; ULONG_PTR p = 0;
+    LOG("[many objects at once]\n");
+    if (!cf || !ch || !mv || !del) { CHECK(0, "file functions exported by kexnt"); return; }
+    GetTempPathA(MAX_PATH - 20, dir); lstrcatA(dir, "KXMANY"); CreateDirectoryA(dir, NULL);
+    for (i = 0; i < 200; i++) { wsprintfA(a, "%s\\A%d.TMP", dir, i); MultiByteToWideChar(CP_ACP, 0, a, -1, w, MAX_PATH); h[i] = cf(w, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL); if (h[i] != INVALID_HANDLE_VALUE) { open++; WriteFile(h[i], &i, 4, &n, NULL); } }
+    for (i = 0; i < 200; i++) { wsprintfA(a, "%s\\A%d.TMP", dir, i); MultiByteToWideChar(CP_ACP, 0, a, -1, w, MAX_PATH); wsprintfA(a, "%s\\B%d.TMP", dir, i); MultiByteToWideChar(CP_ACP, 0, a, -1, w2, MAX_PATH); if (mv(w, w2)) moved++; }
+    for (i = 0; i < 200; i++) if (h[i] != INVALID_HANDLE_VALUE) ch(h[i]);
+    for (i = 0; i < 200; i++) { HANDLE f; int v = -1; wsprintfA(a, "%s\\B%d.TMP", dir, i); f = CreateFileA(a, GENERIC_READ, 0, NULL, OPEN_EXISTING, 0, NULL); if (f != INVALID_HANDLE_VALUE) { ReadFile(f, &v, 4, &n, NULL); CloseHandle(f); } if (v == i) same++; DeleteFileA(a); wsprintfA(a, "%s\\A%d.TMP", dir, i); DeleteFileA(a); }
+    CHECK(open == 200 && moved == 200 && same == 200, "200 open files with FILE_SHARE_DELETE: %d open, %d renamed, %d with their contents", open, moved, same);
+    MultiByteToWideChar(CP_ACP, 0, dir, -1, w, MAX_PATH);
+    for (i = open = 0; i < 200; i++) { h[i] = cf(w, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL); if (h[i] != INVALID_HANDLE_VALUE) open++; }
+    for (i = 0; i < 200; i++) if (h[i] != INVALID_HANDLE_VALUE) ch(h[i]);
+    CHECK(open == 200, "200 folder handles at once: %d", open); RemoveDirectoryA(dir);
+    {   T_ACQ acq = (T_ACQ)GetProcAddress(kx, "CryptAcquireContextA"); T_CCH cc = (T_CCH)GetProcAddress(kx, "CryptCreateHash"); T_HD hd = (T_HD)GetProcAddress(kx, "CryptHashData"); T_GHP gp = (T_GHP)GetProcAddress(kx, "CryptGetHashParam"); T_DH dh = (T_DH)GetProcAddress(kx, "CryptDestroyHash"); int made = 0, right = 0; BYTE out[32];
+        if (acq && cc && hd && gp && dh && acq(&p, NULL, NULL, 24, 0xF0000000)) {
+            for (i = 0; i < 100; i++) { hh[i] = 0; if (cc(p, 0x800C /* CALG_SHA_256 */, 0, 0, &hh[i])) made++; }
+            for (i = 0; i < 100; i++) if (hh[i]) { n = 32; if (hd(hh[i], (const BYTE *)"abc", 3, 0) && gp(hh[i], 2, out, &n, 0) && n == 32 && out[0] == 0xBA && out[1] == 0x78 && out[31] == 0xAD) right++; dh(hh[i]); }
+        }
+        CHECK(made == 100 && right == 100, "100 SHA-256 hashes at once: %d made, %d right", made, right); }
+    {   T_CTW c = (T_CTW)GetProcAddress(kx, "CreateThreadpoolWait"); T_STW s = (T_STW)GetProcAddress(kx, "SetThreadpoolWait"); T_XTW x = (T_XTW)GetProcAddress(kx, "CloseThreadpoolWait"); int made = 0; DWORD t;
+        if (c && s && x) { g_tpw = 0;
+            for (i = 0; i < 150; i++) { h[i] = CreateEventA(NULL, FALSE, FALSE, NULL); if ((tw[i] = c((PVOID)many_cb, NULL, NULL)) != NULL) { made++; s(tw[i], h[i], NULL); } }
+            Sleep(100); for (i = 0; i < 150; i++) SetEvent(h[i]);
+            for (t = GetTickCount(); g_tpw < 150 && GetTickCount() - t < 5000; ) Sleep(20);
+            CHECK(made == 150 && g_tpw == 150, "150 thread pool waits armed at once: %d made, %ld called back", made, g_tpw);
+            for (i = 0; i < 150; i++) { if (tw[i]) { s(tw[i], NULL, NULL); x(tw[i]); } CloseHandle(h[i]); } } }
+}
 /* build NEXT: many image mappings at once (imgsec_ext.c): the 65th used to get Windows 98's flat view */
 static void test_imgmany(void)
 {
@@ -6473,7 +6509,7 @@ static const struct { const char *n; void (*f)(void); } g_only[] = {
     { "svcshape", test_svcshape },
     { "ntobj", test_ntobj },
     { "mitig", test_mitig },
-    { "pids", test_pids }, { "aes", test_aes }, { "oddio", test_oddio }, { "queuewait", test_queuewait }, { "imgmany", test_imgmany },
+    { "pids", test_pids }, { "aes", test_aes }, { "oddio", test_oddio }, { "queuewait", test_queuewait }, { "imgmany", test_imgmany }, { "manyobj", test_manyobj },
     { "shm", test_shm },
     { "stubs", test_stubs },
     { "spawn", test_spawn },
@@ -6664,7 +6700,7 @@ int main(int argc, char **argv)
     test_ntreg();
     test_svcshape();
     test_ntobj();
-    test_pids(); test_aes(); test_oddio(); test_queuewait(); test_imgmany();
+    test_pids(); test_aes(); test_oddio(); test_queuewait(); test_imgmany(); test_manyobj();
     test_shm();
     test_stubs();
     test_spawn();

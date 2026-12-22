@@ -499,9 +499,10 @@ static void vt_init(void)
  * A small queue of move / copy / rename / delete operations carried out with the plain file functions. */
 static const GUID CLSID_FileOperation_ = {0x3AD05575,0x8857,0x4850,{0x92,0x77,0x11,0xB8,0x5B,0xDB,0x8E,0x09}};
 static const GUID IID_IFileOperation_  = {0x947AAB5F,0x0A5C,0x4C13,{0xB4,0xD6,0x4B,0xF7,0x83,0x6F,0xC9,0xF8}};
-#define FOP_MAX 16
+/* build NEXT: the queue grows. It held 16 operations and the 17th MoveItem / CopyItem / DeleteItem returned E_OUTOFMEMORY, so a
+ * program that queues a whole selection of files before PerformOperations failed. */
 typedef struct { int kind; WCHAR *src, *dst; } FOpItem;            /* kind 1 move/rename, 2 copy, 3 delete */
-typedef struct FOp { void **vt; LONG ref; DWORD flags; int n; FOpItem it[FOP_MAX]; BOOL aborted; } FOp;
+typedef struct FOp { void **vt; LONG ref; DWORD flags; int n, cap; FOpItem *it; BOOL aborted; } FOp;
 static void *g_fop_vt[23];
 static HRESULT WINAPI fop_qi(FOp *t, const GUID *iid, void **out)
 {
@@ -514,7 +515,7 @@ static void fop_clear(FOp *t) { int i; for (i = 0; i < t->n; i++) { wfree(t->it[
 static ULONG WINAPI fop_release(FOp *t)
 {
     LONG r = InterlockedDecrement(&t->ref);
-    if (!r) { fop_clear(t); HeapFree(GetProcessHeap(), 0, t); }
+    if (!r) { fop_clear(t); if (t->it) HeapFree(GetProcessHeap(), 0, t->it); HeapFree(GetProcessHeap(), 0, t); }
     return (ULONG)r;
 }
 static HRESULT WINAPI fop_advise(FOp *t, void *sink, DWORD *cookie) { if (cookie) *cookie = 1; return S_OK; }
@@ -535,7 +536,13 @@ static WCHAR *wjoin(const WCHAR *dir, const WCHAR *name)
 static const WCHAR *wbase(const WCHAR *p) { const WCHAR *b = p; for (; *p; p++) if (*p == '\\' || *p == '/') b = p + 1; return b; }
 static HRESULT fop_add(FOp *t, int kind, WCHAR *src, WCHAR *dst)
 {
-    if (!src || (kind != 3 && !dst) || t->n >= FOP_MAX) { wfree(src); wfree(dst); return src ? E_OUTOFMEMORY_ : E_INVALIDARG_; }
+    if (!src || (kind != 3 && !dst)) { wfree(src); wfree(dst); return src ? E_OUTOFMEMORY_ : E_INVALIDARG_; }
+    if (t->n >= t->cap) {
+        int c = t->cap ? t->cap * 2 : 16;
+        FOpItem *p = (FOpItem *)(t->it ? HeapReAlloc(GetProcessHeap(), 0, t->it, c * sizeof(*p)) : HeapAlloc(GetProcessHeap(), 0, c * sizeof(*p)));
+        if (!p) { wfree(src); wfree(dst); return E_OUTOFMEMORY_; }
+        t->it = p; t->cap = c;
+    }
     t->it[t->n].kind = kind; t->it[t->n].src = src; t->it[t->n].dst = dst; t->n++;
     return S_OK;
 }

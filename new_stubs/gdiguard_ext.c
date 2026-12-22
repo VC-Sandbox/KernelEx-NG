@@ -662,11 +662,20 @@ static int rel_state_call(const char *n)
     return 0;
 }
 static void rel_forget(DWORD dc) { int i; for (i = 0; i < 16; i++) if (g_rel[i][0] == dc) { g_rel[i][0] = 0; g_rel[i][1] = 0; } }
+static void wx_gone(DWORD dc); static volatile LONG g_wx_any;
+static int own_dc(DWORD w)                                    /* a window that keeps its DC and the DC's state */
+{
+    typedef DWORD (WINAPI *T_GCL)(HWND, int); static T_GCL gcl;
+    if (!gcl) gcl = (T_GCL)(void *)kex_sysproc("USER32.DLL", "GetClassLongA");
+    return gcl && (gcl((HWND)(ULONG_PTR)w, GCL_STYLE) & (CS_OWNDC | CS_CLASSDC));
+}
 static void rel_after(const char *name, int nargs, const DWORD *args, DWORD r)
 {
     if (!args) return;
     if (r && ((nargs == 1 && !lstrcmpA(name, "GetDC")) || (nargs == 1 && !lstrcmpA(name, "GetWindowDC")) ||
-              (nargs == 3 && !lstrcmpA(name, "GetDCEx")) || (nargs == 2 && !lstrcmpA(name, "BeginPaint")))) { rel_forget(r); return; }
+              (nargs == 3 && !lstrcmpA(name, "GetDCEx")) || (nargs == 2 && !lstrcmpA(name, "BeginPaint")))) {
+        if (g_wx_any && args[0] && !own_dc(args[0])) wx_gone(r);   /* build NEXT: the handle's last user may have left a transform */
+        rel_forget(r); return; }
     if (r && nargs == 2 && args[1] && !lstrcmpA(name, "ReleaseDC")) {
         typedef DWORD (WINAPI *T_GCL)(HWND, int); static T_GCL gcl; LONG j;
         if (!gcl) gcl = (T_GCL)(void *)kex_sysproc("USER32.DLL", "GetClassLongA");
@@ -731,19 +740,54 @@ static double x87_sqrt(double v) { double r; __asm__("fsqrt" : "=t"(r) : "0"(v))
  * + SetWorldTransform, ExtTextOutW at logical coordinates, RestoreDC) is drawn at the matrix-mapped device position
  * with an escapement copy of the selected font, sized by the matrix's scales. Forgotten at RestoreDC / DeleteDC / the
  * next unrotated SetWorldTransform on that DC. */
-typedef struct { volatile DWORD dc; float m[6]; } WXREC;
-static WXREC g_wx[16]; static volatile LONG g_wx_n, g_wx_any;
+typedef struct { volatile DWORD dc; float m[6]; int vx, vy, wx, wy; } WXREC;   /* vx..wy: the viewport / window origins that belong to the matrix itself */
+static WXREC g_wx[16]; static volatile LONG g_wx_n;
 /* build 208: dc 0 never matches - free slots hold 0, and wx_forget(0) (RestoreDC / DeleteDC of NULL) looped forever
  * clearing a free slot and finding it again (PowerPoint 2010 hung once ModifyWorldTransform records were in use) */
 static WXREC *wx_find(DWORD dc) { int i; if (!g_wx_any || !dc) return NULL; for (i = 0; i < 16; i++) if (g_wx[i].dc == dc) return &g_wx[i]; return NULL; }
 static void wx_forget(DWORD dc) { WXREC *w; while ((w = wx_find(dc)) != NULL) w->dc = 0; }
+static void wx_origins(DWORD dc, int *vx, int *vy, int *wx, int *wy)
+{
+    typedef BOOL (WINAPI *T_O)(HDC, POINT *); static T_O gv, gw; POINT v = { 0, 0 }, w = { 0, 0 };
+    if (!gv) gv = (T_O)(void *)kex_sysproc("GDI32.DLL", "GetViewportOrgEx");
+    if (!gw) gw = (T_O)(void *)kex_sysproc("GDI32.DLL", "GetWindowOrgEx");
+    if (gv) gv((HDC)(ULONG_PTR)dc, &v);
+    if (gw) gw((HDC)(ULONG_PTR)dc, &w);
+    *vx = v.x; *vy = v.y; *wx = w.x; *wy = w.y;
+}
 static void wx_remember(DWORD dc, const XFORM *x)
 {
     WXREC *w = wx_find(dc);
     if (!w) { w = &g_wx[InterlockedIncrement(&g_wx_n) & 15]; w->dc = 0; }
     w->m[0] = x->eM11; w->m[1] = x->eM12; w->m[2] = x->eM21; w->m[3] = x->eM22; w->m[4] = x->eDx; w->m[5] = x->eDy;
+    if (w->dc != dc) wx_origins(dc, &w->vx, &w->vy, &w->wx, &w->wy);       /* ModifyWorldTransform: the DC's origins as they are now */
     w->dc = dc; g_wx_any = 1;
 }
+/* build NEXT: the record follows SaveDC / RestoreDC. It used to end at any RestoreDC, also one back to a level where the transform is
+ * still in force (transform, then SaveDC - clip - text - RestoreDC for each block: only the first block was scaled). */
+typedef struct { volatile DWORD dc; int level; WXREC r; } WXSAVE;
+#define NWXS 64
+static WXSAVE g_wxs[NWXS]; static volatile LONG g_wxs_n;
+static void wx_saved(DWORD dc, int level)                     /* SaveDC returned level */
+{
+    WXREC *w = wx_find(dc); int i;
+    for (i = 0; i < NWXS; i++) if (g_wxs[i].dc == dc && g_wxs[i].level >= level) g_wxs[i].dc = 0;
+    for (i = 0; i < NWXS && g_wxs[i].dc; i++) ;
+    if (i == NWXS) i = InterlockedIncrement(&g_wxs_n) & (NWXS - 1);
+    g_wxs[i].dc = 0; g_wxs[i].level = level;
+    if (w) g_wxs[i].r = *w; else memset(&g_wxs[i].r, 0, sizeof(WXREC));
+    g_wxs[i].dc = dc;
+}
+static void wx_restored(DWORD dc, int n)                      /* RestoreDC(dc, n) worked */
+{
+    int i, top = 0, to; WXREC r;
+    for (i = 0; i < NWXS; i++) if (g_wxs[i].dc == dc && g_wxs[i].level > top) top = g_wxs[i].level;
+    to = n < 0 ? top + 1 + n : n; memset(&r, 0, sizeof(r));
+    for (i = 0; i < NWXS; i++) if (g_wxs[i].dc == dc && to > 0 && g_wxs[i].level >= to) { if (g_wxs[i].level == to) r = g_wxs[i].r; g_wxs[i].dc = 0; }
+    wx_forget(dc);
+    if (r.dc) { WXREC *w = &g_wx[InterlockedIncrement(&g_wx_n) & 15]; w->dc = 0; r.dc = 0; *w = r; w->dc = dc; }
+}
+static void wx_gone(DWORD dc) { int i; wx_forget(dc); for (i = 0; i < NWXS; i++) if (g_wxs[i].dc == dc) g_wxs[i].dc = 0; }
 static double x87_atan2(double y, double x) { double r; __asm__("fpatan" : "=t"(r) : "0"(x), "u"(y) : "st(1)"); return r; }
 static double x87_sqrt(double v);
 static int wx_round(double v) { return (int)(v < 0 ? v - 0.5 : v + 0.5); }
@@ -756,7 +800,7 @@ static int wx_text(const WXREC *w, const DWORD *a, DWORD *r)   /* ExtTextOutW(dc
     static LONG nn;
     HDC dc = (HDC)(ULONG_PTR)a[0]; UINT opt = (UINT)a[3], n = (UINT)a[6]; const INT *dx = (const INT *)(ULONG_PTR)a[7];
     double x = (double)(int)a[1], y = (double)(int)a[2], sx, sy, ang, X, Y; LOGFONTA lf; HFONT f, of; INT *ndx = NULL, sdx[64]; UINT i;
-    RECT wrc; const RECT *prc = NULL;
+    RECT wrc; const RECT *prc = NULL; int ox = 0, oy = 0;
     if (!gco) { smm = (T_SMM)(void *)kex_sysproc("GDI32.DLL", "SetMapMode"); gco = (T_GCO)(void *)kex_sysproc("GDI32.DLL", "GetCurrentObject"); goa = (T_GOA)(void *)kex_sysproc("GDI32.DLL", "GetObjectA");
                 cfi = (T_CFI)(void *)kex_sysproc("GDI32.DLL", "CreateFontIndirectA"); so = (T_SO)(void *)kex_sysproc("GDI32.DLL", "SelectObject");
                 dlo = (T_DO)(void *)kex_sysproc("GDI32.DLL", "DeleteObject"); sdc = (T_SDC)(void *)kex_sysproc("GDI32.DLL", "SaveDC");
@@ -764,21 +808,32 @@ static int wx_text(const WXREC *w, const DWORD *a, DWORD *r)   /* ExtTextOutW(dc
                 worg = (T_ORG)(void *)kex_sysproc("GDI32.DLL", "SetWindowOrgEx"); eto = (T_ETO)(void *)kex_sysproc("GDI32.DLL", "ExtTextOutW"); }
     if (!gco || !goa || !cfi || !so || !dlo || !sdc || !rdc || !vorg || !worg || !eto || !smm) return 0;
     if (n == 0 || n > 4096) return 0;
+    {   typedef UINT (WINAPI *T_GTA)(HDC); static T_GTA gta; int vx, vy, wx, wy;         /* build NEXT */
+        if (!gta) gta = (T_GTA)(void *)kex_sysproc("GDI32.DLL", "GetTextAlign");
+        if (gta && (gta(dc) & TA_UPDATECP)) return 0;                     /* drawn at the current position: Windows' way */
+        wx_origins(a[0], &vx, &vy, &wx, &wy); ox = (vx - w->vx) - (wx - w->wx); oy = (vy - w->vy) - (wy - w->wy);   /* a scrolled page moves its text, too */
+    }
     if (opt & (ETO_OPAQUE | ETO_CLIPPED)) {            /* build 208: a rect only matters with these; map it when unrotated */
         const RECT *rc = (const RECT *)(ULONG_PTR)a[4];
         if (!rc || IsBadReadPtr(rc, sizeof(RECT)) || w->m[1] > 1e-4f || w->m[1] < -1e-4f || w->m[2] > 1e-4f || w->m[2] < -1e-4f) return 0;
-        wrc.left = wx_round(rc->left * w->m[0] + w->m[4]); wrc.right = wx_round(rc->right * w->m[0] + w->m[4]);
-        wrc.top = wx_round(rc->top * w->m[3] + w->m[5]); wrc.bottom = wx_round(rc->bottom * w->m[3] + w->m[5]);
+        wrc.left = wx_round(rc->left * w->m[0] + w->m[4]) + ox; wrc.right = wx_round(rc->right * w->m[0] + w->m[4]) + ox;
+        wrc.top = wx_round(rc->top * w->m[3] + w->m[5]) + oy; wrc.bottom = wx_round(rc->bottom * w->m[3] + w->m[5]) + oy;
         prc = &wrc;
     }
     if ((f = (HFONT)gco(dc, OBJ_FONT)) == NULL || goa(f, sizeof(lf), &lf) != sizeof(lf)) return 0;
     sx = x87_sqrt((double)w->m[0] * w->m[0] + (double)w->m[1] * w->m[1]); sy = x87_sqrt((double)w->m[2] * w->m[2] + (double)w->m[3] * w->m[3]);
     if (sx < 1e-6 || sy < 1e-6) return 0;
     ang = x87_atan2(-(double)w->m[1], (double)w->m[0]) * 1800.0 / 3.14159265358979323846;   /* x axis, counter-clockwise on screen */
-    { int e = wx_round(ang); while (e < 0) e += 3600; while (e >= 3600) e -= 3600; lf.lfEscapement = lf.lfOrientation = e; }
-    lf.lfHeight = wx_round(lf.lfHeight * sy); if (!lf.lfHeight) lf.lfHeight = -1;
-    lf.lfWidth = wx_round(lf.lfWidth * sx);
-    X = x * w->m[0] + y * w->m[2] + w->m[4]; Y = x * w->m[1] + y * w->m[3] + w->m[5];
+    { int e = lf.lfEscapement + wx_round(ang); while (e < 0) e += 3600; while (e >= 3600) e -= 3600; lf.lfEscapement = lf.lfOrientation = e; }   /* build NEXT: + the font's own angle */
+    if (!lf.lfHeight || (!lf.lfWidth && (sx > sy * 1.01 || sx < sy * 0.99))) {      /* build NEXT: default height; unequal scales need a width */
+        typedef BOOL (WINAPI *T_GTM)(HDC, TEXTMETRICA *); static T_GTM gtm; TEXTMETRICA tm; int ok;
+        if (!gtm) gtm = (T_GTM)(void *)kex_sysproc("GDI32.DLL", "GetTextMetricsA");
+        sdc(dc); smm(dc, MM_TEXT); memset(&tm, 0, sizeof(tm)); ok = gtm && gtm(dc, &tm); rdc(dc, -1);
+        if (ok) { if (!lf.lfHeight) lf.lfHeight = tm.tmHeight; if (!lf.lfWidth && (sx > sy * 1.01 || sx < sy * 0.99)) lf.lfWidth = tm.tmAveCharWidth; }
+    }
+    if (lf.lfHeight) { lf.lfHeight = wx_round(lf.lfHeight * sy); if (!lf.lfHeight) lf.lfHeight = -1; }
+    if (lf.lfWidth) { lf.lfWidth = wx_round(lf.lfWidth * sx); if (!lf.lfWidth) lf.lfWidth = 1; }
+    X = x * w->m[0] + y * w->m[2] + w->m[4] + ox; Y = x * w->m[1] + y * w->m[3] + w->m[5] + oy;
     if (dx) {
         int stride = (opt & 0x2000) ? 2 : 1;                                     /* ETO_PDY pairs: x part is the advance */
         if (IsBadReadPtr(dx, n * stride * sizeof(INT))) return 0;
@@ -852,14 +907,19 @@ static DWORD swt_call(const DWORD *args)
         y.eM22 = (FLOAT)(x->eM22 < 0 && x->eM22 * x->eM22 >= x->eM21 * x->eM21 ? -b : b);
         y.eM12 = y.eM21 = 0; y.eDx = x->eDx; y.eDy = x->eDy;
         wx_remember(args[0], x);                                                /* build 167: text drawn rotated */
-        return nt((HDC)(ULONG_PTR)args[0], &y);
+        {   DWORD rr = nt((HDC)(ULONG_PTR)args[0], &y); WXREC *w = wx_find(args[0]);
+            if (w) { w->vx = (int)y.eDx; w->vy = (int)y.eDy; w->wx = w->wy = 0; }
+            return rr; }
     }
     wx_forget(args[0]);
     /* build NEXT: a scale KernelEx's emulation cannot hold. It keeps whole numbers and 1/n only: 0.64 became 1 (probe wxscale.c), so
      * OneNote 2010 drew a zoomed page's text at full size, cut off at the scaled edges. The exact matrix is remembered and
      * ExtTextOutW draws with it in device space (wx_text), as for ModifyWorldTransform; everything else stays as it was. */
     if (nt((HDC)(ULONG_PTR)args[0], x)) {
-        if (x && x->eM11 > 0.01f && x->eM22 > 0.01f && (!scale_kept(x->eM11) || !scale_kept(x->eM22))) wx_remember(args[0], x);
+        if (x && x->eM11 > 0.01f && x->eM22 > 0.01f && (!scale_kept(x->eM11) || !scale_kept(x->eM22))) {
+            WXREC *w; wx_remember(args[0], x);
+            if ((w = wx_find(args[0])) != NULL) { w->vx = (int)x->eDx; w->vy = (int)x->eDy; w->wx = w->wy = 0; }   /* what SetWorldTransform_NT put into the DC */
+        }
         return TRUE;
     }
     return FALSE;
@@ -960,8 +1020,7 @@ static DWORD guarded_at(const char *dll, const char *name, FARPROC *cache, int n
             return TRUE;
         }
     }
-    if (g_wx_any && args && ((nargs == 2 && !lstrcmpA(name, "RestoreDC")) || (nargs == 1 && !lstrcmpA(name, "DeleteDC"))))
-        wx_forget(args[0]);                                                     /* build 167 */
+    if (g_wx_any && args && nargs == 1 && !lstrcmpA(name, "DeleteDC")) wx_gone(args[0]);   /* build 167 */
     if (g_wx_any && args && nargs == 8 && name[0] == 'E' && !lstrcmpA(name, "ExtTextOutW")) {
         WXREC *w = wx_find(args[0]); DWORD le = GetLastError();
         if (w && wx_text(w, args, &r)) return r;
@@ -1115,6 +1174,10 @@ static DWORD guarded_at(const char *dll, const char *name, FARPROC *cache, int n
         r = guard_call((void *)fn, nargs, args, &s);
         kex_prof_call(name, __rdtsc() - t0);
     } else r = guard_call((void *)fn, nargs, args, &s);
+    if (g_wx_any && args && r) {                              /* build NEXT */
+        if (name[0] == 'S' && nargs == 1 && !lstrcmpA(name, "SaveDC")) wx_saved(args[0], (int)r);
+        else if (name[0] == 'R' && nargs == 2 && !lstrcmpA(name, "RestoreDC")) wx_restored(args[0], (int)args[1]);
+    }
     if (args && (name[0] == 'R' || name[0] == 'G' || name[0] == 'B')) rel_after(name, nargs, args, r);   /* build 165 */
     if (g_wx_any && args && nargs == 7 && r != GDI_ERROR && (args[2] & 0x7F) == GGO_METRICS && args[3] && name[0] == 'G' &&
         (!lstrcmpA(name, "GetGlyphOutlineW") || !lstrcmpA(name, "GetGlyphOutlineA"))) {   /* build 167 */
@@ -1465,12 +1528,25 @@ static int size_cursor(HWND w, WPARAM wp, LPARAM lp)
     sc(c);
     return 1;
 }
+/* the same update runs when the button goes down on the border (16-bit USER 3:3f7c). The command it ends in is sent directly */
+static int size_start(HWND w, WPARAM ht, LPARAM lp)
+{
+    typedef LONG (WINAPI *T_G)(HWND, int); typedef LRESULT (WINAPI *T_SM)(HWND, UINT, WPARAM, LPARAM); static T_G g; static T_SM sm; LONG st;
+    if (ht < HTLEFT || ht > HTBOTTOMRIGHT || !owns_caption(w)) return 0;
+    if (!g) g = (T_G)(void *)kex_sysproc("USER32.DLL", "GetWindowLongA");
+    if (!sm) sm = (T_SM)(void *)kex_sysproc("USER32.DLL", "SendMessageA");
+    if (!g || !sm) return 0;
+    st = g(w, GWL_STYLE);
+    if ((st & WS_THICKFRAME) && !(st & WS_MAXIMIZE)) sm(w, WM_SYSCOMMAND, SC_SIZE + (ht - HTLEFT + 1), lp);
+    return 1;
+}
 LRESULT KEXAPI kex_DefWindowProcW(HWND w, UINT m, WPARAM wp, LPARAM lp)
 {
     DWORD a[5] = { D(w), m, wp, lp };
     UI_HWND_OR(w, 0);
     if (m == WM_NCACTIVATE && lp == -1) return nc_quiet("DefWindowProcW", &c_DefWindowProcW, a);
     if (m == WM_SETCURSOR && size_cursor(w, wp, lp)) return TRUE;
+    if (m == WM_NCLBUTTONDOWN && size_start(w, wp, lp)) return 0;
     LRESULT r = (LRESULT)guarded_in("USER32.DLL", "DefWindowProcW", &c_DefWindowProcW, 4, a);
     return m == WM_SETTEXT ? TRUE : r;
 }
@@ -1480,6 +1556,7 @@ LRESULT KEXAPI kex_DefWindowProcA(HWND w, UINT m, WPARAM wp, LPARAM lp)
     UI_HWND_OR(w, 0);
     if (m == WM_NCACTIVATE && lp == -1) return nc_quiet("DefWindowProcA", &c_DefWindowProcA, a);
     if (m == WM_SETCURSOR && size_cursor(w, wp, lp)) return TRUE;
+    if (m == WM_NCLBUTTONDOWN && size_start(w, wp, lp)) return 0;
     LRESULT r = (LRESULT)guarded_in("USER32.DLL", "DefWindowProcA", &c_DefWindowProcA, 4, a);
     return m == WM_SETTEXT ? TRUE : r;
 }
@@ -1528,7 +1605,7 @@ extern FARPROC kexg_cache[];
 extern const int kexg_count;
 static int g_ix_setcap = -1, g_ix_relcap = -1, g_ix_gmei = -1;
 static int g_ix_bblt = -1, g_ix_sblt = -1;
-static int g_ix_enw = -1, g_ix_gqs = -1, g_ix_gsm = -1, g_ix_emi = -1, g_ix_liw = -1, g_ix_lia = -1, g_ix_gwdc = -1, g_ix_gdc = -1, g_ix_gdcx = -1;
+static int g_ix_enw = -1, g_ix_gqs = -1, g_ix_gsm = -1, g_ix_emi = -1, g_ix_dfa = -1, g_ix_dfw = -1, g_ix_liw = -1, g_ix_lia = -1, g_ix_gwdc = -1, g_ix_gdc = -1, g_ix_gdcx = -1;
 static int g_ix_cwa = -2, g_ix_cww, g_ix_setp, g_ix_fwa, g_ix_fww, g_ix_rcw, g_ix_rcxw, g_ix_rca, g_ix_rcxa, g_ix_eds[4];
 static int g_ix_ef[6] = { -1, -1, -1, -1, -1, -1 };   /* build 162: EnumFontFamiliesA/W, ExA/ExW, EnumFontsA/W */
 static int g_ix_swha = -1, g_ix_swhw = -1, g_ix_uwh = -1;   /* build 191: low-level hooks (below) */
@@ -1617,6 +1694,8 @@ static void ix_init(void)
         else if (!lstrcmpA(n, "GetQueueStatus")) g_ix_gqs = i;
         else if (!lstrcmpA(n, "GetSystemMenu")) g_ix_gsm = i;
         else if (!lstrcmpA(n, "EnableMenuItem")) g_ix_emi = i;
+        else if (!lstrcmpA(n, "DefFrameProcA")) g_ix_dfa = i;
+        else if (!lstrcmpA(n, "DefFrameProcW")) g_ix_dfw = i;
         else if (!lstrcmpA(n, "BitBlt")) g_ix_bblt = i;
         else if (!lstrcmpA(n, "StretchBlt")) g_ix_sblt = i;
         else if (!lstrcmpA(n, "GetWindowDC")) g_ix_gwdc = i;
@@ -1960,6 +2039,11 @@ DWORD kexg_dispatch(int idx, const DWORD *args)
             if (del) { DWORD le = GetLastError(); del(ni.mask); del(ni.color); SetLastError(le); }   /* the cursor has copies */
             return r;
         }
+    }
+    if ((idx == g_ix_dfa || idx == g_ix_dfw) && args) {   /* build NEXT: DefFrameProc(frame, client, message, wParam, lParam) of an MDI program (PowerPoint) */
+        if (args[2] == WM_NCACTIVATE && args[4] == 0xFFFFFFFFu) return quiet_call((HWND)(ULONG_PTR)args[0], n, &kexg_cache[idx], kexg_nargs[idx], args);
+        if (args[2] == WM_SETCURSOR && size_cursor((HWND)(ULONG_PTR)args[0], args[3], (LPARAM)args[4])) return TRUE;
+        if (args[2] == WM_NCLBUTTONDOWN && size_start((HWND)(ULONG_PTR)args[0], args[3], (LPARAM)args[4])) return 0;
     }
     if ((idx == g_ix_gsm || idx == g_ix_emi) && args) return sysmenu_call(n, &kexg_cache[idx], kexg_nargs[idx], args);   /* build NEXT */
     if (idx == g_ix_gqs && args) {                               /* build 63: 98 wake bits only; build 214: qs_stale */

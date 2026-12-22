@@ -650,7 +650,8 @@ static const char *const g_lost[3][11] = {
       "*\\OFFICE14\\ONENOTE.EXE", "*\\OFFICE14\\OUTLOOK.EXE", "*\\OFFICE14\\INFOPATH.EXE", "*\\OFFICE14\\GROOVE.EXE", "*\\OFFICE14\\USP10.DLL", NULL },
     { "*\\GOOGLE\\CHROME\\APPLICATION\\CHROME_PROXY.EXE", "*\\GOOGLE\\CHROME\\APPLICATION\\*\\INSTALLER\\SETUP.EXE",
       "*\\GOOGLE\\GOOGLEUPDATER\\*\\UPDATER.EXE", NULL } };
-static const char *const g_lost_with[3][3] = { { "*\\OFFICE12\\MSPUB.EXE", "*\\OFFICE12\\MSACCESS.EXE", NULL }, { "*\\OFFICE14\\MSO.DLL", NULL }, { NULL } };
+static const char *const g_lost_with[3][3] = { { "*\\OFFICE12\\MSPUB.EXE", "*\\OFFICE12\\MSACCESS.EXE", NULL }, { "*\\OFFICE14\\MSO.DLL", NULL },
+    { "*\\GOOGLE\\CHROME\\APPLICATION\\CHROME.EXE", NULL } };
 static BOOL rec_has(const char *rec, const char *name)          /* whole ';'-separated entries: names contain each other */
 {
     int n = lstrlenA(name);

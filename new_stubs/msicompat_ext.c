@@ -521,11 +521,39 @@ static int ink_conditions(const char *path)
 /* Office 2010's OGL.DLL (its own GDI+ 1.1; component OGL_Dll, "VersionNT < 600") stays uninstalled on purpose: with it OneNote's page is
  * not cleared any more and what was on the screen shows through (tried 2026-12-21: this one file added to a good installation). MSO
  * uses the system's gdiplus.dll instead. */
+/* ---- the source of a product that was installed through a converted copy (build NEXT) ----
+ * Windows Installer registers the package under the copy's name (<name>_kx98.msi). When the folder has been refreshed since (Office's setup
+ * rebuilds its MSOCache), only <name>.msi is there, and a patch or repair that needs the source asked "The feature you are trying to use
+ * is on a network resource that is unavailable ... 'RosebudMUI_kx98.msi'". The copy is made again before such a call. */
+static BOOL convert(const char *src, char *tmp_out, int exact);
+static void source_back(LPCWSTR prod)
+{
+    typedef UINT (WINAPI *T_GPI)(LPCSTR, LPCSTR, LPSTR, DWORD *); static T_GPI gpi; static volatile LONG inside;
+    char p[64], pk[MAX_PATH], src[MAX_PATH], t[MAX_PATH], tmp[MAX_PATH], *b; DWORD n = MAX_PATH; int l;
+    static const char *const from[2] = { "LastUsedSource", "InstallSource" }; int i;
+    if (!prod || IsBadStringPtrW(prod, 63) || !WideCharToMultiByte(CP_ACP, 0, prod, -1, p, sizeof(p), NULL, NULL)) return;
+    if (!gpi) gpi = (T_GPI)(void *)kex_sysproc("MSI.DLL", "MsiGetProductInfoA");
+    if (!gpi || gpi(p, "PackageName", pk, &n) || (l = lstrlenA(pk)) < 11 || lstrcmpiA(pk + l - 9, "_kx98.msi")) return;
+    if (InterlockedExchange((LONG *)&inside, 1)) return;
+    for (i = 0; i < 2; i++) {
+        n = MAX_PATH; if (gpi(p, from[i], src, &n) || !src[0]) continue;
+        b = src; if (src[1] == ';') b += 2;                                   /* "n;1;C:\\folder\\" */
+        if (b != src) { while (*b >= '0' && *b <= '9') b++; if (*b == ';') b++; }
+        if (!b[0] || lstrlenA(b) + 1 + l >= MAX_PATH) continue;
+        lstrcpyA(t, b); if (t[lstrlenA(t) - 1] != '\\') lstrcatA(t, "\\");
+        n = lstrlenA(t); lstrcatA(t, pk);
+        if (GetFileAttributesA(t) != INVALID_FILE_ATTRIBUTES) break;
+        lstrcpyA(t + n + l - 9, ".msi");
+        if (GetFileAttributesA(t) != INVALID_FILE_ATTRIBUTES && convert(t, tmp, 0)) { msilog("source package made again", tmp, 0); break; }
+    }
+    InterlockedExchange((LONG *)&inside, 0);
+}
 /* Office is already installed: its conditions are in the package Windows Installer keeps (LocalPackage). Repair and service
  * packs come through MsiConfigureProductEx with REINSTALL= or PATCH=; then the kept package gets the same change first. */
 static void ink_cached(LPCWSTR prod, LPCWSTR cmd)
 {
     typedef UINT (WINAPI *T_GPI)(LPCSTR, LPCSTR, LPSTR, DWORD *); static T_GPI gpi; char p[64], f[MAX_PATH]; DWORD n = MAX_PATH, at; const WCHAR *c; int hit = 0;
+    source_back(prod);
     if (!prod || !cmd || IsBadStringPtrW(prod, 63) || IsBadStringPtrW(cmd, 32767)) return;
     for (c = cmd; *c && !hit; c++)
         hit = (c == cmd || c[-1] == L' ') && (((c[0] | 32) == 'r' && (c[1] | 32) == 'e' && (c[2] | 32) == 'i' && (c[3] | 32) == 'n' && (c[4] | 32) == 's' && (c[5] | 32) == 't') ||

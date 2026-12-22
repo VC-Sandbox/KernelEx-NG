@@ -30,5 +30,19 @@ int main(void)
         sprintf(n, "%d %s%s%s", k, k ? "0.64" : "1.00", k == 2 || k == 7 ? " font first" : "", k == 3 ? " dx" : k == 4 || k == 8 ? " glyphs dx" : k == 5 || k == 9 ? " glyphs dx clipped" : ""); 
         box(d, n); printf("      mode %d, extent %ld x %ld, height %ld, transform m11 %d/1000 dx %d\n", adv, z.cx, z.cy, tm.tmHeight, (int)(q.eM11 * 1000), (int)q.eDx); SelectObject(d, old);
     }
+    /* what must follow the scale: nested SaveDC, a scrolled page, a vertical font, unequal scales, the default height, a reused screen DC */
+    for (k = 0; k < 7; k++) {
+        XFORM o = { 0.64f, 0, 0, 0.64f, 20, 10 }; HFONT f2 = f; int sv; static const char *const what[7] = { "second block after SaveDC/RestoreDC", "window origin 0,10 (10 higher)", "viewport moved by 5,5 afterwards", "font angle 90", "0.64 x 1.0", "font height 0", "after RestoreDC to no transform" };
+        PatBlt(d, 0, 0, 300, 100, WHITENESS); sv = SaveDC(d); SetGraphicsMode(d, GM_ADVANCED);
+        if (k == 3) { f2 = CreateFontA(-30, 0, 900, 900, 400, 0, 0, 0, 0, 0, 0, 0, 0, "Arial"); o.eDx = 40; o.eDy = 80; }
+        if (k == 4) o.eM22 = 1;
+        if (k == 5) f2 = CreateFontA(0, 0, 0, 0, 400, 0, 0, 0, 0, 0, 0, 0, 0, "Arial");
+        SetWorldTransform(d, &o); SelectObject(d, f2); SetBkMode(d, TRANSPARENT);
+        if (k == 0) { int s2 = SaveDC(d); ExtTextOutW(d, 200, 0, 0, NULL, t, 1, NULL); RestoreDC(d, s2); PatBlt(d, 0, 0, 300, 100, WHITENESS); }
+        if (k == 1) SetWindowOrgEx(d, 0, 10, NULL);
+        if (k == 2) OffsetViewportOrgEx(d, 5, 5, NULL);
+        if (k == 6) { RestoreDC(d, sv); sv = SaveDC(d); SelectObject(d, f2); SetBkMode(d, TRANSPARENT); }
+        ExtTextOutW(d, 0, 0, 0, NULL, t, 4, dx); RestoreDC(d, sv); box(d, what[k]);
+    }
     return 0;
 }

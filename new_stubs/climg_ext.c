@@ -17,8 +17,11 @@
 int kex_gate_is_clr(void);                                    /* gate_ext.c */
 void kex_crashnote(const char *what, DWORD a, DWORD b, DWORD c, DWORD d);
 
-#define NIMG 64
-static struct { BYTE *base; DWORD refs; char path[MAX_PATH]; } g_img[NIMG];
+/* build NEXT: a list without a limit. The table held 64 images; the 65th assembly a .NET program loaded this way was treated as
+ * "not ours" and went to Windows 98's loader, which calls the entry point and fails with 1114 - the fault this file exists
+ * to avoid. Same fault as imgsec_ext.c's 64 mappings (Office 2010's setup). */
+typedef struct CLIMG { struct CLIMG *next; BYTE *base; DWORD refs; char path[MAX_PATH]; } CLIMG;
+static CLIMG *g_img;
 static volatile LONG g_lock;
 
 static BOOL rd(HANDLE f, DWORD off, void *b, DWORD n)
@@ -36,16 +39,17 @@ static BOOL find_path(const char *name, char *out)
     return GetFullPathNameA(name, MAX_PATH, out, &fp) && GetFileAttributesA(out) != INVALID_FILE_ATTRIBUTES;
 }
 
-/* NULL = not ours (caller loads normally); else the image (error set to 0) */
+/* NULL = not ours (caller loads normally); else the image (error set to 0).
+ * build NEXT: NULL with ERROR_NOT_ENOUGH_MEMORY = ours, but there is no memory for it */
 HMODULE kex_climg_load(const char *name, DWORD flags)
 {
     char path[MAX_PATH]; HANDLE f; BYTE h[0x1000]; IMAGE_NT_HEADERS32 *nt; IMAGE_SECTION_HEADER *s;
-    DWORD size, hs, i, fsz; BYTE *v; BOOL ok = TRUE; HMODULE m; int k;
+    DWORD size, hs, i, fsz; BYTE *v; BOOL ok = TRUE; HMODULE m; CLIMG *c;
     if (!(flags & DONT_RESOLVE_DLL_REFERENCES) || (flags & (LOAD_LIBRARY_AS_DATAFILE | 0x40 | 0x20)) || !name || !kex_gate_is_clr()) return NULL;
     if (!find_path(name, path)) return NULL;
     if ((m = GetModuleHandleA(path))) return NULL;            /* loaded for real already: Windows 98's own answer */
     kex_spin_acquire(&g_lock);
-    for (k = 0; k < NIMG; k++) if (g_img[k].base && !lstrcmpiA(g_img[k].path, path)) { g_img[k].refs++; v = g_img[k].base; InterlockedExchange(&g_lock, 0); SetLastError(0); return (HMODULE)v; }
+    for (c = g_img; c; c = c->next) if (!lstrcmpiA(c->path, path)) { c->refs++; v = c->base; InterlockedExchange(&g_lock, 0); SetLastError(0); return (HMODULE)v; }
     InterlockedExchange(&g_lock, 0);
     f = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
     if (f == INVALID_HANDLE_VALUE) return NULL;
@@ -58,7 +62,9 @@ HMODULE kex_climg_load(const char *name, DWORD flags)
         !nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_COM_DESCRIPTOR].VirtualAddress) { CloseHandle(f); return NULL; }   /* not an assembly */
     size = nt->OptionalHeader.SizeOfImage; hs = nt->OptionalHeader.SizeOfHeaders;
     if (!size || size > 0x10000000UL || hs > size || hs > fsz) { CloseHandle(f); return NULL; }
-    if (!(v = (BYTE *)VirtualAlloc(NULL, size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE))) { CloseHandle(f); return NULL; }
+    c = (CLIMG *)HeapAlloc(GetProcessHeap(), 0, sizeof(*c));
+    v = c ? (BYTE *)VirtualAlloc(NULL, size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) : NULL;
+    if (!v) { if (c) HeapFree(GetProcessHeap(), 0, c); CloseHandle(f); SetLastError(ERROR_NOT_ENOUGH_MEMORY); return NULL; }
     ok = rd(f, 0, v, hs);
     nt = (IMAGE_NT_HEADERS32 *)(v + ((IMAGE_DOS_HEADER *)v)->e_lfanew);
     s = IMAGE_FIRST_SECTION(nt);
@@ -70,43 +76,43 @@ HMODULE kex_climg_load(const char *name, DWORD flags)
         if (raw && s[i].PointerToRawData) ok = rd(f, s[i].PointerToRawData, v + va, raw);
     }
     CloseHandle(f);
-    if (!ok) { VirtualFree(v, 0, MEM_RELEASE); return NULL; }
-    kex_spin_acquire(&g_lock);
-    for (k = 0; k < NIMG; k++) if (!g_img[k].base) { g_img[k].base = v; g_img[k].refs = 1; lstrcpynA(g_img[k].path, path, MAX_PATH); break; }
-    InterlockedExchange(&g_lock, 0);
-    if (k == NIMG) { VirtualFree(v, 0, MEM_RELEASE); return NULL; }
+    if (!ok) { DWORD e = GetLastError(); VirtualFree(v, 0, MEM_RELEASE); HeapFree(GetProcessHeap(), 0, c); SetLastError(e); return NULL; }
+    c->base = v; c->refs = 1; lstrcpynA(c->path, path, MAX_PATH);
+    kex_spin_acquire(&g_lock); c->next = g_img; g_img = c; InterlockedExchange(&g_lock, 0);
     {   static LONG n; if (InterlockedIncrement(&n) <= 20) kex_crashnote("CLR: assembly mapped as an image without its entry point (DONT_RESOLVE_DLL_REFERENCES, as NT) (base, SizeOfImage, flags, -)", (DWORD)(ULONG_PTR)v, size, flags, 0); }
     SetLastError(0);
     return (HMODULE)v;
 }
 
-static int find(HMODULE h)
+/* lock held: the link that points to h's entry (for unlinking), or NULL */
+static CLIMG **find(HMODULE h)
 {
-    int k;
-    if (!h) return -1;
-    for (k = 0; k < NIMG; k++) if (g_img[k].base && (HMODULE)g_img[k].base == h) return k;
-    return -1;
+    CLIMG **p;
+    for (p = &g_img; *p; p = &(*p)->next) if ((HMODULE)(*p)->base == h) return p;
+    return NULL;
 }
 
 /* FreeLibrary: TRUE and *done if h is one of ours */
 BOOL kex_climg_free(HMODULE h)
 {
-    int k; BYTE *v = NULL;
+    CLIMG **p, *c = NULL;
+    if (!h || !g_img) return FALSE;                       /* the usual case: no such image in this process */
     kex_spin_acquire(&g_lock);
-    if ((k = find(h)) >= 0 && !--g_img[k].refs) { v = g_img[k].base; g_img[k].base = NULL; }
+    if ((p = find(h)) != NULL && !--(*p)->refs) { c = *p; *p = c->next; }
     InterlockedExchange(&g_lock, 0);
-    if (v) VirtualFree(v, 0, MEM_RELEASE);
-    return k >= 0;
+    if (c) { VirtualFree(c->base, 0, MEM_RELEASE); HeapFree(GetProcessHeap(), 0, c); }
+    return p != NULL;
 }
 
 /* GetModuleFileName: length copied (like Windows), or (DWORD)-1 if h is not ours */
 DWORD kex_climg_name(HMODULE h, char *buf, DWORD len)
 {
-    int k; char p[MAX_PATH]; DWORD n;
+    CLIMG **c; char p[MAX_PATH]; DWORD n;
+    if (!h || !g_img) return (DWORD)-1;
     kex_spin_acquire(&g_lock);
-    if ((k = find(h)) >= 0) lstrcpyA(p, g_img[k].path);
+    if ((c = find(h)) != NULL) lstrcpyA(p, (*c)->path);
     InterlockedExchange(&g_lock, 0);
-    if (k < 0) return (DWORD)-1;
+    if (!c) return (DWORD)-1;
     if (!buf || !len) return 0;
     n = (DWORD)lstrlenA(p);
     if (n >= len) { memcpy(buf, p, len - 1); buf[len - 1] = 0; SetLastError(ERROR_INSUFFICIENT_BUFFER); return len; }

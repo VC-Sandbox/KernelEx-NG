@@ -23,7 +23,9 @@ BOOL kex_fpath_get(HANDLE h, char *buf, DWORD cb);       /* fpath_ext.c */
  * open until the end, each with one image mapping and two views: with .NET 3.5 installed, Office 2010's setup failed at its
  * 65th assembly - that one got Windows 98's flat view, .NET refused the file, and setup said "Error 1304. Error writing to file:
  * Microsoft.BusinessData.dll" (which file came 65th differed; then 2350, 1334). Measured with KexNG\\FileTrace. */
-typedef struct IMGSEC { struct IMGSEC *next; HANDLE sec; DWORD size; char path[MAX_PATH]; } IMGSEC;
+typedef struct IMGSEC { struct IMGSEC *next; HANDLE sec; void *obj; DWORD size; char path[MAX_PATH]; } IMGSEC;   /* obj: the mapping itself - handle values are reused */
+void *kex_handle_obj(HANDLE h);                          /* procspawn_ext.c */
+void kex_imgsec_forget(HANDLE sec);
 typedef struct IMGVIEW { struct IMGVIEW *next; void *view; } IMGVIEW;
 static IMGSEC *g_img;
 static IMGVIEW *g_imgv;
@@ -51,11 +53,12 @@ static BOOL pe_size(HANDLE f, DWORD *size)
 int kex_imgsec_created(HANDLE sec, HANDLE file, DWORD protect)
 {
     DWORD size; char path[MAX_PATH]; IMGSEC *m;
+    kex_imgsec_forget(sec);                                      /* an older mapping with this handle value, closed behind kexnt's back */
     if (!(protect & SEC_IMAGE) || !file || file == INVALID_HANDLE_VALUE) return 0;
     if (!pe_size(file, &size)) return -1;
     if (!kex_fpath_get(file, path, MAX_PATH)) return 0;          /* cannot reopen it: leave Windows' flat mapping */
     if (!(m = (IMGSEC *)HeapAlloc(GetProcessHeap(), 0, sizeof(*m)))) return 0;
-    m->sec = sec; m->size = size; lstrcpynA(m->path, path, MAX_PATH);
+    m->sec = sec; m->obj = kex_handle_obj(sec); m->size = size; lstrcpynA(m->path, path, MAX_PATH);
     lk(); m->next = g_img; g_img = m; ulk();
     {   static LONG n; if (InterlockedIncrement(&n) <= 20) kex_crashnote("SEC_IMAGE mapping: views will get the image layout (mapping, SizeOfImage, -, -)", (DWORD)(ULONG_PTR)sec, size, 0, 0); }
     return 1;
@@ -96,9 +99,12 @@ static BOOL rd(HANDLE f, DWORD off, void *b, DWORD n)
 LPVOID kex_imgsec_map(HANDLE sec, DWORD access, DWORD hi, DWORD lo, SIZE_T n, LPVOID base, BOOL *ours)
 {
     char path[MAX_PATH]; DWORD size = 0, i, old; IMGSEC *m; IMGVIEW *w; HANDLE f; BYTE *v; IMAGE_NT_HEADERS32 *nt; IMAGE_SECTION_HEADER *s; BOOL ok = TRUE;
+    void *obj;
     *ours = FALSE;
+    if (!g_img) return NULL;
+    obj = kex_handle_obj(sec);
     lk();
-    for (m = g_img; m; m = m->next) if (m->sec == sec) { lstrcpyA(path, m->path); size = m->size; break; }
+    for (m = g_img; m; m = m->next) if (m->sec == sec && m->obj == obj) { lstrcpyA(path, m->path); size = m->size; break; }
     ulk();
     if (!size) return NULL;
     *ours = TRUE;

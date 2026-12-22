@@ -35,9 +35,15 @@ void kex_crashnote(const char *what, DWORD a, DWORD b, DWORD c, DWORD d);
 void kex_fpos_lock(HANDLE h);     /* pipe_ext.c */
 void kex_fpos_unlock(HANDLE h);
 
-#define NSD 64
-typedef struct { HANDLE h; char path[MAX_PATH]; BYTE del; } SDH;
-static SDH g_sd[NSD];
+/* build NEXT: no limits. The three tables of this file were fixed: 64 open FILE_SHARE_DELETE handles, the last 32 files created
+ * for writing, 16 loaded DLL files waiting for their delete. What came beyond was silently not recorded (or pushed out the oldest
+ * created file), and then renaming / deleting that open or loaded file failed with Windows 98's error 5/32 - the same kind of
+ * fault as imgsec_ext.c's 65th mapping. Now heap entries: the handles hashed by handle (CloseHandle looks here every time), the
+ * created files hashed by name, the few loaded DLLs a plain list. */
+#define NSDH 256
+#define SDHASH(h) (((DWORD)(ULONG_PTR)(h) >> 2 ^ (DWORD)(ULONG_PTR)(h) >> 10) & (NSDH - 1))
+typedef struct SDH { struct SDH *next; HANDLE h; BYTE del; char path[]; } SDH;
+static SDH *g_sd[NSDH];
 static volatile LONG g_sdlock;
 static void lk(void) { while (InterlockedExchange((LONG *)&g_sdlock, 1)) Sleep(0); }
 static void ulk(void) { InterlockedExchange((LONG *)&g_sdlock, 0); }
@@ -52,100 +58,140 @@ static BOOL full(const char *in, char *out)
 /* CreateFile succeeded (pipe_ext.c) */
 void kex_sd_opened(HANDLE h, const char *path, DWORD share, DWORD flags)
 {
-    char f[MAX_PATH]; int i;
+    char f[MAX_PATH]; SDH *e, **b = &g_sd[SDHASH(h)];
     if (!(share & FILE_SHARE_DELETE) || (flags & FILE_FLAG_BACKUP_SEMANTICS) || !path || !full(path, f)) return;
-    lk();
-    for (i = 0; i < NSD; i++) if (!g_sd[i].h) { g_sd[i].h = h; lstrcpyA(g_sd[i].path, f); g_sd[i].del = 0; break; }
-    ulk();
+    if (!(e = (SDH *)HeapAlloc(GetProcessHeap(), 0, sizeof(*e) + lstrlenA(f) + 1))) return;
+    e->h = h; e->del = 0; lstrcpyA(e->path, f);
+    lk(); e->next = *b; *b = e; ulk();
 }
 
 /* CloseHandle succeeded (sec_ext.c, after the real close): the last handle of a file with a pending delete deletes it */
 void kex_sd_closed(HANDLE h)
 {
-    char p[MAX_PATH]; int i, k, del = 0, others = 0;
-    if (!h) return;
+    SDH **p, **hit = NULL, *e = NULL, *k; int i, others = 0; DWORD le;
+    if (!h || !g_sd[SDHASH(h)]) return;                  /* the usual case: no lock */
     lk();
-    for (i = 0; i < NSD; i++) if (g_sd[i].h == h) break;
-    if (i == NSD) { ulk(); return; }
-    lstrcpyA(p, g_sd[i].path); del = g_sd[i].del; g_sd[i].h = 0;
-    for (k = 0; k < NSD; k++) if (g_sd[k].h && !lstrcmpiA(g_sd[k].path, p)) { others = 1; if (del) g_sd[k].del = 1; }
+    /* the oldest entry of this value: another thread may have been given the same handle value again already */
+    for (p = &g_sd[SDHASH(h)]; *p; p = &(*p)->next) if ((*p)->h == h) hit = p;
+    if (hit) { e = *hit; *hit = e->next; }
+    if (e && e->del)
+        for (i = 0; i < NSDH; i++) for (k = g_sd[i]; k; k = k->next) if (!lstrcmpiA(k->path, e->path)) { others = 1; k->del = 1; }
     ulk();
-    if (del && !others) {
-        if (!DeleteFileA(p)) kex_crashnote("FILE_SHARE_DELETE: pending delete at last close FAILED (error, -, -, -)", GetLastError(), 0, 0, 0);
+    if (!e) return;
+    le = GetLastError();
+    if (e->del && !others) {
+        if (!DeleteFileA(e->path)) kex_crashnote("FILE_SHARE_DELETE: pending delete at last close FAILED (error, -, -, -)", GetLastError(), 0, 0, 0);
     }
+    HeapFree(GetProcessHeap(), 0, e);
+    SetLastError(le);
 }
 
 /* an open FILE_SHARE_DELETE handle of this path, or NULL */
 static HANDLE find(const char *f)
 {
-    int i; HANDLE h = NULL;
+    int i; HANDLE h = NULL; SDH *e;
     lk();
-    for (i = 0; i < NSD; i++) if (g_sd[i].h && !lstrcmpiA(g_sd[i].path, f)) { h = g_sd[i].h; break; }
+    for (i = 0; i < NSDH && !h; i++) for (e = g_sd[i]; e; e = e->next) if (!lstrcmpiA(e->path, f)) { h = e->h; break; }
     ulk();
     return h;
 }
 static void mark_delete(const char *f)
 {
-    int i;
+    int i; SDH *e;
     lk();
-    for (i = 0; i < NSD; i++) if (g_sd[i].h && !lstrcmpiA(g_sd[i].path, f)) g_sd[i].del = 1;
+    for (i = 0; i < NSDH; i++) for (e = g_sd[i]; e; e = e->next) if (!lstrcmpiA(e->path, f)) e->del = 1;
     ulk();
 }
 
 /* build 152: files this process created for writing (CreateFileW CREATE_NEW / CREATE_ALWAYS with write access) */
-#define NCR 32
-static char g_cr[NCR][MAX_PATH];
-static LONG g_crn;
+#define NCRH 256
+typedef struct CRF { struct CRF *next; DWORD hash; char path[]; } CRF;
+static CRF *g_cr[NCRH];
+/* names equal for lstrcmpiA must hash alike: ASCII letters folded; a byte >= 0x80 (accented letter or DBCS lead byte) and the
+ * one after it only count as "something there" */
+static DWORD namehash(const char *f)
+{
+    DWORD h = 5381; BYTE c;
+    while ((c = (BYTE)*f++) != 0) {
+        if (c >= 0x80) { c = 0x80; if (*f) f++; }
+        else if (c >= 'a' && c <= 'z') c -= 'a' - 'A';
+        h = h * 33 + c;
+    }
+    return h;
+}
+static CRF *cr_find(const char *f, DWORD hash)           /* lock held */
+{
+    CRF *e;
+    for (e = g_cr[hash & (NCRH - 1)]; e; e = e->next) if (e->hash == hash && !lstrcmpiA(e->path, f)) break;
+    return e;
+}
 void kex_sd_created(const char *path, DWORD access, DWORD disp)
 {
-    char f[MAX_PATH]; LONG i;
+    char f[MAX_PATH]; CRF *e; DWORD hash;
     if (!(access & (GENERIC_WRITE | GENERIC_ALL)) || (disp != CREATE_NEW && disp != CREATE_ALWAYS) || !path || !full(path, f)) return;
+    if (!(e = (CRF *)HeapAlloc(GetProcessHeap(), 0, sizeof(*e) + lstrlenA(f) + 1))) return;
+    e->hash = hash = namehash(f); lstrcpyA(e->path, f);
     lk();
-    for (i = 0; i < NCR; i++) if (g_cr[i][0] && !lstrcmpiA(g_cr[i], f)) break;
-    if (i == NCR) { i = g_crn++ % NCR; lstrcpyA(g_cr[i], f); }
+    if (!cr_find(f, hash)) { e->next = g_cr[hash & (NCRH - 1)]; g_cr[hash & (NCRH - 1)] = e; e = NULL; }
     ulk();
+    if (e) HeapFree(GetProcessHeap(), 0, e);             /* known already */
 }
 static BOOL created_here(const char *f)
 {
-    int i; BOOL r = FALSE;
-    lk();
-    for (i = 0; i < NCR && !r; i++) r = g_cr[i][0] && !lstrcmpiA(g_cr[i], f);
-    ulk();
+    BOOL r; DWORD hash = namehash(f);
+    lk(); r = cr_find(f, hash) != NULL; ulk();
     return r;
 }
 
 /* build 152: files of modules this process has loaded, to be deleted once the module is gone */
-#define NMD 16
-static char g_md[NMD][MAX_PATH];
+typedef struct MDF { struct MDF *next; DWORD id; char path[]; } MDF;
+static MDF *g_md;                                        /* newest first: ids fall along the list */
+static DWORD g_mdid;
 static BOOL module_loaded(const char *f)
 {
     char m[MAX_PATH]; HMODULE h = GetModuleHandleA(f);
     return h && GetModuleFileNameA(h, m, MAX_PATH) && full(m, m) && !lstrcmpiA(m, f);
 }
+static MDF *md_find(const char *f)                       /* lock held */
+{
+    MDF *e;
+    for (e = g_md; e; e = e->next) if (!lstrcmpiA(e->path, f)) break;
+    return e;
+}
 static void md_add(const char *f)
 {
-    int i, fr = -1;
+    MDF *e = (MDF *)HeapAlloc(GetProcessHeap(), 0, sizeof(*e) + lstrlenA(f) + 1);
+    if (!e) return;
+    lstrcpyA(e->path, f);
     lk();
-    for (i = 0; i < NMD; i++) { if (g_md[i][0] && !lstrcmpiA(g_md[i], f)) { fr = -2; break; } if (!g_md[i][0] && fr == -1) fr = i; }
-    if (fr >= 0) lstrcpyA(g_md[fr], f);
+    if (!md_find(f)) { e->id = ++g_mdid; e->next = g_md; g_md = e; e = NULL; }
     ulk();
+    if (e) HeapFree(GetProcessHeap(), 0, e);
 }
 static BOOL md_pending(const char *f)
 {
-    int i; BOOL r = FALSE;
-    lk();
-    for (i = 0; i < NMD && !r; i++) r = g_md[i][0] && !lstrcmpiA(g_md[i], f);
-    ulk();
+    BOOL r;
+    lk(); r = md_find(f) != NULL; ulk();
     return r;
 }
-/* FreeLibrary succeeded (ntfacade_ext.c): delete the files of modules that are gone now */
+/* FreeLibrary succeeded (ntfacade_ext.c): delete the files of modules that are gone now. The lock is not held while the module is
+ * looked up, so the walk goes by id, never by a pointer another thread could have freed; who unlinks an entry owns it. */
 void kex_sd_module_freed(void)
 {
-    char p[MAX_PATH]; int i;
-    for (i = 0; i < NMD; i++) {
-        lk(); lstrcpyA(p, g_md[i]); ulk();
-        if (!p[0] || module_loaded(p)) continue;
-        lk(); g_md[i][0] = 0; ulk();
+    char p[MAX_PATH]; MDF *e, **pp; DWORD id = 0xFFFFFFFF;
+    while (g_md) {
+        lk();
+        for (e = g_md; e && e->id >= id; e = e->next) ;
+        if (e) { id = e->id; lstrcpyA(p, e->path); }
+        ulk();
+        if (!e) break;
+        if (module_loaded(p)) continue;
+        lk();
+        for (pp = &g_md; *pp && (*pp)->id != id; pp = &(*pp)->next) ;
+        if ((e = *pp) != NULL) *pp = e->next;
+        ulk();
+        if (!e) continue;
+        HeapFree(GetProcessHeap(), 0, e);
         if (!DeleteFileA(p) && GetLastError() != ERROR_FILE_NOT_FOUND)
             kex_crashnote("loaded DLL renamed/deleted: delete after FreeLibrary FAILED (error, -, -, -)", GetLastError(), 0, 0, 0);
     }
@@ -167,9 +213,18 @@ BOOL kex_sd_delete(const char *path)
 }
 
 /* MoveFile(Ex)W failed with 5/32: copy through the open handle, delete the old name at last close */
+static BOOL sd_move(const char *from, const char *to, DWORD flags, BYTE *buf);
+/* build NEXT: a buffer per call - one shared by the whole process could mix the contents of two files moved at the same time */
 BOOL kex_sd_move(const char *from, const char *to, DWORD flags)
 {
-    char f[MAX_PATH], t[MAX_PATH]; HANDLE h, d; static BYTE buf[65536]; DWORD got, put, olo; LONG ohi = 0, zhi = 0;
+    BYTE *b = (BYTE *)VirtualAlloc(NULL, 65536, MEM_COMMIT, PAGE_READWRITE); BOOL r; DWORD e;
+    if (!b) return FALSE;
+    r = sd_move(from, to, flags, b); e = GetLastError(); VirtualFree(b, 0, MEM_RELEASE); SetLastError(e);
+    return r;
+}
+static BOOL sd_move(const char *from, const char *to, DWORD flags, BYTE *buf)
+{
+    char f[MAX_PATH], t[MAX_PATH]; HANDLE h, d; DWORD got, put, olo; LONG ohi = 0, zhi = 0;
     BOOL ok = TRUE;
     if (!from || !to || !full(from, f) || !full(to, t)) return FALSE;
     if (!(h = find(f))) {
@@ -183,7 +238,7 @@ BOOL kex_sd_move(const char *from, const char *to, DWORD flags)
         d = CreateFileA(t, GENERIC_WRITE, 0, NULL, (flags & MOVEFILE_REPLACE_EXISTING) ? CREATE_ALWAYS : CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
         if (d == INVALID_HANDLE_VALUE) { DWORD e = GetLastError(); CloseHandle(src); SetLastError(e); return FALSE; }
         while (ok) {
-            if (!ReadFile(src, buf, sizeof(buf), &got, NULL)) { ok = FALSE; break; }
+            if (!ReadFile(src, buf, 65536, &got, NULL)) { ok = FALSE; break; }
             if (!got) break;
             if (!WriteFile(d, buf, got, &put, NULL) || put != got) { ok = FALSE; break; }
         }
@@ -210,7 +265,7 @@ BOOL kex_sd_move(const char *from, const char *to, DWORD flags)
         DWORD e = 0, step = 0;
         if (src != INVALID_HANDLE_VALUE) {
             while (ok) {
-                if (!ReadFile(src, buf, sizeof(buf), &got, NULL)) { e = GetLastError(); step = 1; ok = FALSE; break; }
+                if (!ReadFile(src, buf, 65536, &got, NULL)) { e = GetLastError(); step = 1; ok = FALSE; break; }
                 if (!got) break;
                 if (!WriteFile(d, buf, got, &put, NULL) || put != got) { e = GetLastError(); step = 2; ok = FALSE; break; }
             }

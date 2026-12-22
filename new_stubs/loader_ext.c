@@ -302,7 +302,11 @@ static HMODULE load_ex_a_from(LPCSTR name, HANDLE file, DWORD flags, void *ra)
     if (!(flags & 0x62)) name = opengl_pick(name, og, ra);        /* build 208 (not for data/image-resource loads) */
     kex_trace(name ? name : "LoadLibraryExA(null)", flags, 0, 0, 0);
     if (kex_mitig_sig_load(name, flags, &pre)) return NULL;
-    if ((h = kex_climg_load(name, flags))) return h;          /* .NET assembly, DONT_RESOLVE_DLL_REFERENCES: no entry point */
+    {   DWORD e0 = GetLastError();
+        SetLastError(0);
+        if ((h = kex_climg_load(name, flags))) return h;      /* .NET assembly, DONT_RESOLVE_DLL_REFERENCES: no entry point */
+        if (GetLastError() == ERROR_NOT_ENOUGH_MEMORY) return NULL;   /* build NEXT: ours, but no memory */
+        SetLastError(e0); }
     note_runtime_load(name, flags);
     kex_tls_before_load();
     if (!(flags & 0x62)) kex_bigsec_prepare(name);

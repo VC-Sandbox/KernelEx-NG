@@ -464,7 +464,7 @@ BOOL KEXAPI kex_DuplicateHandle(HANDLE sp, HANDLE h, HANDLE tp, LPHANDLE out, DW
         {   static LONG k; if (InterlockedIncrement(&k) <= 20)   /* build 175 (W2) */
                 kex_crashnote("DuplicateHandle of a section refused: wider access than the handle has, as on NT (handle, granted, wanted, options)",
                               (DWORD)(ULONG_PTR)h, granted, want, opts); }
-        if (opts & DUPLICATE_CLOSE_SOURCE) { kex_section_forget(h); CloseHandle(h); }   /* NT closes it anyway */
+        if (opts & DUPLICATE_CLOSE_SOURCE) { void kex_imgsec_forget(HANDLE s); kex_section_forget(h); kex_imgsec_forget(h); CloseHandle(h); }   /* NT closes it anyway */
         SetLastError(ERROR_ACCESS_DENIED);
         return FALSE;
     }

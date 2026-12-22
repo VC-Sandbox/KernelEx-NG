@@ -738,60 +738,63 @@ static void free_chain(void *v)
  * policies, and for the Microsoft-root policy only when the chain ends at a Microsoft root. Everything else goes to
  * Windows. */
 typedef struct { DWORD cb; FILETIME asof; DWORD ncert; void *certs; DWORD type; void *signer; DWORD err; DWORD ncs; void *cs; void *chain; DWORD verr; } SGNR_K;
-typedef struct { HANDLE state; DWORD tid; int ms; void *prov; void *chain; SGNR_K sg; } APPROVED;
-#define NAPP 32
-static APPROVED g_app[NAPP];
+/* build NEXT: a list without a limit. The table held 32 states: with all of them open, the next verified file took over a random one and
+ * freed its certificate chain while the program could still be reading it, and that state lost its signer (the NULL chain CRYPT32
+ * crashes on, above). An entry lives until its state is closed or verified again by the same thread; the program holds
+ * pointers to its sg. Newest first; allocated and freed outside the lock. */
+typedef struct APPROVED { struct APPROVED *next; HANDLE state; DWORD tid; int ms; void *prov; void *chain; SGNR_K sg; } APPROVED;
+static APPROVED *g_app;
 static volatile LONG g_applk;
 static struct { DWORD cb; BYTE rest[0x80]; } g_fake_prov = { 0x34, { 0 } };
 void kex_ac_approve(HANDLE state, int ms, void *chain)
 {
-    int i; void *old = NULL;
+    APPROVED *a = (APPROVED *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*a)), *o, **p; DWORD tid = GetCurrentThreadId();
+    if (a) { a->state = state; a->tid = tid; a->ms = ms; a->chain = chain; a->sg.cb = sizeof(SGNR_K); a->sg.chain = chain; }
     kex_spin_acquire(&g_applk);
-    for (i = 0; i < NAPP; i++) if (g_app[i].tid && g_app[i].state == state && g_app[i].tid == GetCurrentThreadId()) break;
-    if (i == NAPP) for (i = 0; i < NAPP && g_app[i].tid; i++) ;
-    if (i == NAPP) i = (int)(GetTickCount() % NAPP);
-    old = g_app[i].chain;
-    memset(&g_app[i], 0, sizeof g_app[i]);
-    g_app[i].state = state; g_app[i].tid = GetCurrentThreadId(); g_app[i].ms = ms; g_app[i].chain = chain;
-    g_app[i].sg.cb = sizeof(SGNR_K); g_app[i].sg.chain = chain;
+    for (p = &g_app; *p && ((*p)->state != state || (*p)->tid != tid); p = &(*p)->next) ;
+    if ((o = *p)) *p = o->next;                           /* what it said about an earlier file is over, also without memory */
+    if (a) { a->next = g_app; g_app = a; }
     InterlockedExchange((LONG *)&g_applk, 0);
-    free_chain(old);
+    if (!a) free_chain(chain);
+    if (o) { free_chain(o->chain); HeapFree(GetProcessHeap(), 0, o); }
 }
 void kex_ac_forget(HANDLE state)
 {
-    int i; void *fr[NAPP]; int n = 0;
+    APPROVED *fr = NULL, *a, **p;
+    if (!g_app) return;
     kex_spin_acquire(&g_applk);
-    for (i = 0; i < NAPP; i++) if (g_app[i].tid && g_app[i].state == state) { fr[n++] = g_app[i].chain; memset(&g_app[i], 0, sizeof g_app[i]); }
+    for (p = &g_app; (a = *p) != NULL; ) if (a->state == state) { *p = a->next; a->next = fr; fr = a; } else p = &a->next;
     InterlockedExchange((LONG *)&g_applk, 0);
-    while (n) free_chain(fr[--n]);
+    while ((a = fr) != NULL) { fr = a->next; free_chain(a->chain); HeapFree(GetProcessHeap(), 0, a); }
 }
-static int find_state(HANDLE st) { int i; for (i = 0; i < NAPP; i++) if (g_app[i].tid && (g_app[i].state == st || (!st && g_app[i].tid == GetCurrentThreadId()))) return i; return -1; }
-static int find_prov(void *p) { int i; for (i = 0; i < NAPP; i++) if (g_app[i].tid && g_app[i].prov == p) return i; return -1; }
-static int find_chain(const void *c) { int i; for (i = 0; i < NAPP; i++) if (g_app[i].tid && c && g_app[i].chain == c) return i; return -1; }
+/* these three under g_applk */
+static APPROVED *find_state(HANDLE st) { APPROVED *a; for (a = g_app; a; a = a->next) if (a->state == st || (!st && a->tid == GetCurrentThreadId())) break; return a; }
+static APPROVED *find_prov(void *p) { APPROVED *a; for (a = g_app; a; a = a->next) if (a->prov == p) break; return a; }
+static APPROVED *find_chain(const void *c) { APPROVED *a; for (a = c ? g_app : NULL; a; a = a->next) if (a->chain == c) break; return a; }
 typedef void *(WINAPI *T_PDS)(HANDLE);
 void *KEXAPI kex_WTHelperProvDataFromStateData(HANDLE st)
 {
-    T_PDS f = (T_PDS)(void *)kex_sysproc("WINTRUST.DLL", "WTHelperProvDataFromStateData"); void *r = f ? f(st) : NULL; int i;
+    T_PDS f = (T_PDS)(void *)kex_sysproc("WINTRUST.DLL", "WTHelperProvDataFromStateData"); void *r = f ? f(st) : NULL; APPROVED *a;
     kex_spin_acquire(&g_applk);
-    if ((i = find_state(st)) >= 0) { if (!r) r = &g_fake_prov; g_app[i].prov = r; }
+    if ((a = find_state(st))) { if (!r) r = &g_fake_prov; a->prov = r; }
     InterlockedExchange((LONG *)&g_applk, 0);
     return r;
 }
 typedef void *(WINAPI *T_GPS)(void *, DWORD, BOOL, DWORD);
 void *KEXAPI kex_WTHelperGetProvSignerFromChain(void *prov, DWORD idx, BOOL counter, DWORD cidx)
 {
-    T_GPS f = (T_GPS)(void *)kex_sysproc("WINTRUST.DLL", "WTHelperGetProvSignerFromChain"); void *r = NULL; int i;
+    T_GPS f = (T_GPS)(void *)kex_sysproc("WINTRUST.DLL", "WTHelperGetProvSignerFromChain"); void *r = NULL; APPROVED *a;
     if (prov != &g_fake_prov && f) r = f(prov, idx, counter, cidx);
-    kex_spin_acquire(&g_applk); i = find_prov(prov);
-    if (i >= 0 && !counter && idx == 0 && g_app[i].chain && (!r || IsBadReadPtr(r, 0x2c) || !((SGNR_K *)r)->chain)) r = &g_app[i].sg;
+    kex_spin_acquire(&g_applk); a = find_prov(prov);
+    if (a && !counter && idx == 0 && a->chain && (!r || IsBadReadPtr(r, 0x2c) || !((SGNR_K *)r)->chain)) r = &a->sg;
     InterlockedExchange((LONG *)&g_applk, 0);
     return r;
 }
 typedef BOOL (WINAPI *T_CVP)(LPCSTR, const void *, void *, DWORD *);
 BOOL KEXAPI kex_CertVerifyCertificateChainPolicy(LPCSTR oid, const void *chain, void *para, DWORD *status)
 {
-    T_CVP f; int i, ms = -1;
-    kex_spin_acquire(&g_applk); if ((i = find_chain(chain)) >= 0) ms = g_app[i].ms; InterlockedExchange((LONG *)&g_applk, 0);
+    T_CVP f; APPROVED *a; int ms = -1;
+    kex_spin_acquire(&g_applk); if ((a = find_chain(chain))) ms = a->ms; InterlockedExchange((LONG *)&g_applk, 0);
     if (ms >= 0) {
         DWORD p = (DWORD)(ULONG_PTR)oid;
         if (!status || IsBadWritePtr(status, 16)) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
@@ -862,30 +865,53 @@ BOOL KEXAPI kex_CryptQueryObject(DWORD type, const void *obj, DWORD want, DWORD 
  * / CryptSetHashParam (HP_HASHVAL) / CryptDuplicateHash / CryptDestroyHash answer for such objects as the NT providers
  * do; signing or verifying with one fails with NTE_BAD_ALGID (the provider cannot do RSA with SHA-256 here). Every
  * other handle goes to Windows' functions unchanged. */
-#define SWH_N 32
 /* build 214: also HMAC (CALG_HMAC, HMAC_INFO SHA-1 or SHA-256) keyed with one of kexnt's AES keys (aes_ext.c) - the provider
  * cannot take such a key handle. h = 1 SHA-1, 2 SHA-256, 0 = HMAC whose HP_HMAC_INFO has not been set yet. */
-typedef struct { volatile LONG used; int done, hmac, h, kl; HC c; BYTE dig[32], key[32]; } SWH;
+/* build NEXT: each object is a heap block, without a limit. The table held 32: the 33rd live one could not be made and CryptCreateHash
+ * failed with NTE_BAD_ALGID, as if SHA-256 were unknown (.NET keeps hash objects alive until its finalizers run). As with
+ * the AES keys (aes_ext.c, there also why a handle cannot be mistaken for the provider's): the handle is the object's address,
+ * ours only when found in one of 64 lists of live objects; refs = 1 for the list + 1 per running call, the last one wipes
+ * and frees. sw_get's result must be given back with sw_put; nothing is allocated or freed under the lock. */
+typedef struct SWH { struct SWH *next; volatile LONG refs; int done, hmac, h, kl; HC c; BYTE dig[32], key[32]; } SWH;
 int kex_aes_key(ULONG_PTR h, const BYTE **key, DWORD *len);
-static SWH g_swh[SWH_N];
-static SWH *sw_of(ULONG_PTR h)
+int kex_aes_key_copy(ULONG_PTR h, BYTE *key, DWORD *len);
+#define SWB(h) ((((h) >> 4) ^ ((h) >> 10)) & 63)
+static SWH *g_swh[64];
+static volatile LONG g_swlk;
+static SWH **sw_at(ULONG_PTR h) { SWH **p = &g_swh[SWB(h)]; while (*p && (ULONG_PTR)*p != h) p = &(*p)->next; return p; }   /* under g_swlk */
+static SWH *sw_get(ULONG_PTR h)
 {
-    ULONG_PTR b = (ULONG_PTR)&g_swh[0];
-    if (h < b || h >= (ULONG_PTR)&g_swh[SWH_N] || (h - b) % sizeof(SWH)) return NULL;
-    return ((SWH *)h)->used ? (SWH *)h : NULL;
+    SWH *s; if (!h || !g_swh[SWB(h)]) return NULL;       /* the usual case: no object of ours there, no lock */
+    kex_spin_acquire(&g_swlk); if ((s = *sw_at(h))) InterlockedIncrement((LONG *)&s->refs); InterlockedExchange((LONG *)&g_swlk, 0);
+    return s;
 }
-int kex_swhash_is(ULONG_PTR h) { return sw_of(h) != NULL; }
-static SWH *sw_new(void) { int i; for (i = 0; i < SWH_N; i++) if (!InterlockedExchange(&g_swh[i].used, 1)) return &g_swh[i]; return NULL; }
+static void sw_put(SWH *s)
+{
+    DWORD e;
+    if (InterlockedDecrement((LONG *)&s->refs)) return;
+    e = GetLastError(); memset(s, 0, sizeof(*s)); HeapFree(GetProcessHeap(), 0, s); SetLastError(e);
+}
+int kex_swhash_is(ULONG_PTR h)
+{
+    int r; if (!h || !g_swh[SWB(h)]) return 0;
+    kex_spin_acquire(&g_swlk); r = *sw_at(h) != NULL; InterlockedExchange((LONG *)&g_swlk, 0); return r;
+}
+static SWH *sw_new(void) { SWH *s = (SWH *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*s)); if (s) s->refs = 1; return s; }   /* sw_add when complete */
+static ULONG_PTR sw_add(SWH *s)
+{
+    ULONG_PTR h = (ULONG_PTR)s;
+    kex_spin_acquire(&g_swlk); s->next = g_swh[SWB(h)]; g_swh[SWB(h)] = s; InterlockedExchange((LONG *)&g_swlk, 0); return h;
+}
 int kex_swhash_create(UINT alg, ULONG_PTR key, ULONG_PTR *out)       /* 1 = made one */
 {
-    SWH *s; static LONG nn;
-    const BYTE *kb; DWORD kl;
-    if (key && out && alg == 0x8009 /* CALG_HMAC */ && kex_aes_key(key, &kb, &kl)) {
+    SWH *s; static LONG nn; DWORD kl;
+    if (key && out && alg == 0x8009 /* CALG_HMAC */ && kex_aes_key(key, NULL, NULL)) {
         if (!(s = sw_new())) return 0;
-        s->done = s->h = 0; s->hmac = 1; s->kl = (int)kl; memcpy(s->key, kb, kl); *out = (ULONG_PTR)s; return 1;
+        if (!kex_aes_key_copy(key, s->key, &kl)) { sw_put(s); return 0; }   /* destroyed meanwhile */
+        s->hmac = 1; s->kl = (int)kl; *out = sw_add(s); return 1;
     }
     if (alg != 0x800C /* CALG_SHA_256 */ || key || !out || !(s = sw_new())) return 0;
-    s->done = s->hmac = 0; s->h = 2; hinit(&s->c, 2); *out = (ULONG_PTR)s;
+    s->h = 2; hinit(&s->c, 2); *out = sw_add(s);
     if (InterlockedIncrement(&nn) <= 4) kex_trace("crypt CryptCreateHash CALG_SHA_256 served by kexnt (handle)", (DWORD)*out, 0, 0, 0);
     return 1;
 }
@@ -896,11 +922,13 @@ int kex_swhash_create(UINT alg, ULONG_PTR key, ULONG_PTR *out)       /* 1 = made
 typedef BOOL (WINAPI *T_CHD)(ULONG_PTR, const BYTE *, DWORD, DWORD);
 BOOL KEXAPI kex_CryptHashData(ULONG_PTR h, const BYTE *data, DWORD len, DWORD flags)
 {
-    static T_CHD f; SWH *s = sw_of(h);
+    static T_CHD f; SWH *s = sw_get(h);
     if (s) {
-        if (s->done || !s->h) { SetLastError(NTE_BAD_HASH_STATE_); return FALSE; }
-        if (len && (!data || IsBadReadPtr(data, len))) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
-        hupd(&s->c, data, len); return TRUE;
+        BOOL r = FALSE;
+        if (s->done || !s->h) SetLastError(NTE_BAD_HASH_STATE_);
+        else if (len && (!data || IsBadReadPtr(data, len))) SetLastError(ERROR_INVALID_PARAMETER);
+        else { hupd(&s->c, data, len); r = TRUE; }
+        sw_put(s); return r;
     }
     if (!f) f = (T_CHD)(void *)kex_sysproc("ADVAPI32.DLL", "CryptHashData");
     if (!f) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
@@ -913,43 +941,47 @@ static void hmac_pad(SWH *s, BYTE x, BYTE *inner, DWORD il)   /* start the inner
     if (inner) { hupd(&s->c, inner, il); hfin(&s->c, inner); }
 }
 typedef BOOL (WINAPI *T_CGHP)(ULONG_PTR, DWORD, BYTE *, DWORD *, DWORD);
+static BOOL sw_getparam(SWH *s, DWORD param, BYTE *data, DWORD *len)
+{
+    DWORD v, need; const BYTE *src;
+    if (!len) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    if (param == 1 /* HP_ALGID */) { v = s->hmac ? 0x8009 : 0x800C; src = (const BYTE *)&v; need = 4; }
+    else if (param == 4 /* HP_HASHSIZE */) { v = s->h == 1 ? 20 : 32; src = (const BYTE *)&v; need = 4; }
+    else if (param == 2 /* HP_HASHVAL */) {
+        need = s->h == 1 ? 20 : 32; src = s->dig;
+        if (!s->h) { SetLastError(NTE_BAD_HASH_STATE_); return FALSE; }
+        if (data && !s->done && *len >= need) { hfin(&s->c, s->dig); if (s->hmac) hmac_pad(s, 0x5C, s->dig, need); s->done = 1; } }
+    else { SetLastError(NTE_BAD_TYPE_); return FALSE; }
+    if (!data) { *len = need; return TRUE; }
+    if (*len < need) { *len = need; SetLastError(ERROR_MORE_DATA); return FALSE; }
+    memcpy(data, src, need); *len = need; return TRUE;
+}
 BOOL KEXAPI kex_CryptGetHashParam(ULONG_PTR h, DWORD param, BYTE *data, DWORD *len, DWORD flags)
 {
-    static T_CGHP f; SWH *s = sw_of(h);
-    if (s) {
-        DWORD v, need; const BYTE *src;
-        if (!len) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
-        if (param == 1 /* HP_ALGID */) { v = s->hmac ? 0x8009 : 0x800C; src = (const BYTE *)&v; need = 4; }
-        else if (param == 4 /* HP_HASHSIZE */) { v = s->h == 1 ? 20 : 32; src = (const BYTE *)&v; need = 4; }
-        else if (param == 2 /* HP_HASHVAL */) {
-            need = s->h == 1 ? 20 : 32; src = s->dig;
-            if (!s->h) { SetLastError(NTE_BAD_HASH_STATE_); return FALSE; }
-            if (data && !s->done && *len >= need) { hfin(&s->c, s->dig); if (s->hmac) hmac_pad(s, 0x5C, s->dig, need); s->done = 1; } }
-        else { SetLastError(NTE_BAD_TYPE_); return FALSE; }
-        if (!data) { *len = need; return TRUE; }
-        if (*len < need) { *len = need; SetLastError(ERROR_MORE_DATA); return FALSE; }
-        memcpy(data, src, need); *len = need; return TRUE;
-    }
+    static T_CGHP f; SWH *s = sw_get(h);
+    if (s) { BOOL r = sw_getparam(s, param, data, len); sw_put(s); return r; }
     if (!f) f = (T_CGHP)(void *)kex_sysproc("ADVAPI32.DLL", "CryptGetHashParam");
     if (!f) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
     return f(h, param, data, len, flags);
 }
 typedef BOOL (WINAPI *T_CSHP)(ULONG_PTR, DWORD, const BYTE *, DWORD);
-BOOL KEXAPI kex_CryptSetHashParam(ULONG_PTR h, DWORD param, const BYTE *data, DWORD flags)
+static BOOL sw_setparam(SWH *s, DWORD param, const BYTE *data)
 {
-    static T_CSHP f; SWH *s = sw_of(h);
-    if (s && s->hmac && param == 5 /* HP_HMAC_INFO: hash id, inner pad, length, outer pad, length */) {
+    if (s->hmac && param == 5 /* HP_HMAC_INFO: hash id, inner pad, length, outer pad, length */) {
         const DWORD *hi = (const DWORD *)data;
         if (!data || IsBadReadPtr(data, 20)) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
         if ((hi[0] != 0x8004 && hi[0] != 0x800C) || hi[2] || hi[4]) { SetLastError(NTE_BAD_ALGID_); return FALSE; }   /* own pads: not offered */
         if (s->done) { SetLastError(NTE_BAD_HASH_STATE_); return FALSE; }
         s->h = hi[0] == 0x8004 ? 1 : 2; hmac_pad(s, 0x36, NULL, 0); return TRUE;
     }
-    if (s) {
-        if (s->hmac) { SetLastError(NTE_BAD_TYPE_); return FALSE; }
-        if (param != 2 /* HP_HASHVAL */ || !data || IsBadReadPtr(data, 32)) { SetLastError(param != 2 ? NTE_BAD_TYPE_ : ERROR_INVALID_PARAMETER); return FALSE; }
-        memcpy(s->dig, data, 32); s->done = 1; return TRUE;
-    }
+    if (s->hmac) { SetLastError(NTE_BAD_TYPE_); return FALSE; }
+    if (param != 2 /* HP_HASHVAL */ || !data || IsBadReadPtr(data, 32)) { SetLastError(param != 2 ? NTE_BAD_TYPE_ : ERROR_INVALID_PARAMETER); return FALSE; }
+    memcpy(s->dig, data, 32); s->done = 1; return TRUE;
+}
+BOOL KEXAPI kex_CryptSetHashParam(ULONG_PTR h, DWORD param, const BYTE *data, DWORD flags)
+{
+    static T_CSHP f; SWH *s = sw_get(h);
+    if (s) { BOOL r = sw_setparam(s, param, data); sw_put(s); return r; }
     if (!f) f = (T_CSHP)(void *)kex_sysproc("ADVAPI32.DLL", "CryptSetHashParam");
     if (!f) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
     return f(h, param, data, flags);
@@ -957,8 +989,9 @@ BOOL KEXAPI kex_CryptSetHashParam(ULONG_PTR h, DWORD param, const BYTE *data, DW
 typedef BOOL (WINAPI *T_CDH)(ULONG_PTR);
 BOOL KEXAPI kex_CryptDestroyHash(ULONG_PTR h)
 {
-    static T_CDH f; SWH *s = sw_of(h);
-    if (s) { memset(s->key, 0, sizeof s->key); InterlockedExchange(&s->used, 0); return TRUE; }
+    static T_CDH f; SWH *s = NULL, **p;
+    if (h && g_swh[SWB(h)]) { kex_spin_acquire(&g_swlk); p = sw_at(h); if ((s = *p)) *p = s->next; InterlockedExchange((LONG *)&g_swlk, 0); }
+    if (s) { sw_put(s); return TRUE; }                    /* the list's reference */
     if (!f) f = (T_CDH)(void *)kex_sysproc("ADVAPI32.DLL", "CryptDestroyHash");
     if (!f) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
     return f(h);
@@ -966,11 +999,12 @@ BOOL KEXAPI kex_CryptDestroyHash(ULONG_PTR h)
 typedef BOOL (WINAPI *T_CDUP)(ULONG_PTR, DWORD *, DWORD, ULONG_PTR *);
 BOOL KEXAPI kex_CryptDuplicateHash(ULONG_PTR h, DWORD *reserved, DWORD flags, ULONG_PTR *out)
 {
-    static T_CDUP f; SWH *s = sw_of(h), *d;
+    static T_CDUP f; SWH *s = sw_get(h), *d = NULL;
     if (s) {
-        if (!out) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
-        if (!(d = sw_new())) { SetLastError(ERROR_NOT_ENOUGH_MEMORY); return FALSE; }
-        d->done = s->done; d->hmac = s->hmac; d->h = s->h; d->kl = s->kl; memcpy(d->key, s->key, 32); d->c = s->c; memcpy(d->dig, s->dig, 32); *out = (ULONG_PTR)d; return TRUE;
+        if (!out) SetLastError(ERROR_INVALID_PARAMETER);
+        else if (!(d = sw_new())) SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        else { d->done = s->done; d->hmac = s->hmac; d->h = s->h; d->kl = s->kl; memcpy(d->key, s->key, 32); d->c = s->c; memcpy(d->dig, s->dig, 32); *out = sw_add(d); }
+        sw_put(s); return d != NULL;
     }
     if (!f) f = (T_CDUP)(void *)kex_sysproc("ADVAPI32.DLL", "CryptDuplicateHash");
     if (!f) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
@@ -980,7 +1014,7 @@ typedef BOOL (WINAPI *T_CSHA)(ULONG_PTR, DWORD, LPCSTR, DWORD, BYTE *, DWORD *);
 BOOL KEXAPI kex_CryptSignHashA(ULONG_PTR h, DWORD key, LPCSTR desc, DWORD flags, BYTE *sig, DWORD *len)
 {
     static T_CSHA f;
-    if (sw_of(h)) { SetLastError(NTE_BAD_ALGID_); return FALSE; }
+    if (kex_swhash_is(h)) { SetLastError(NTE_BAD_ALGID_); return FALSE; }
     if (!f) f = (T_CSHA)(void *)kex_sysproc("ADVAPI32.DLL", "CryptSignHashA");
     if (!f) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
     {   void kex_ft_crypt(const char *, DWORD, DWORD, void *, int, DWORD, DWORD, DWORD, DWORD);
@@ -992,7 +1026,7 @@ typedef BOOL (WINAPI *T_CVSA2)(ULONG_PTR, const BYTE *, DWORD, ULONG_PTR, LPCSTR
 BOOL KEXAPI kex_CryptVerifySignatureA(ULONG_PTR h, const BYTE *sig, DWORD len, ULONG_PTR key, LPCSTR desc, DWORD flags)
 {
     static T_CVSA2 f;
-    if (sw_of(h)) { SetLastError(NTE_BAD_ALGID_); return FALSE; }
+    if (kex_swhash_is(h)) { SetLastError(NTE_BAD_ALGID_); return FALSE; }
     if (!f) f = (T_CVSA2)(void *)kex_sysproc("ADVAPI32.DLL", "CryptVerifySignatureA");
     if (!f) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
     {   void kex_ft_crypt(const char *, DWORD, DWORD, void *, int, DWORD, DWORD, DWORD, DWORD);

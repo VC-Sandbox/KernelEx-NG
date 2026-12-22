@@ -8,8 +8,8 @@
  * kexnt had only the timer objects (w10_ext.c).
  *
  * Work: each SubmitThreadpoolWork queues one callback; worker threads (started on demand, at most 4) run them.
- * Wait: one waiter thread watches every armed wait object's handle (WaitForMultipleObjects, 63 at a time) with its
- * timeout; when the handle is signalled or the timeout passes the callback is queued once (WAIT_OBJECT_0 /
+ * Wait: waiter threads, one per 63 wait objects, watch the armed objects' handles (WaitForMultipleObjects) with their
+ * timeouts; when the handle is signalled or the timeout passes the callback is queued once (WAIT_OBJECT_0 /
  * WAIT_TIMEOUT), as on NT (a wait object fires once per SetThreadpoolWait).
  * Instances: FreeLibraryWhenCallbackReturns / SetEventWhenCallbackReturns / ReleaseMutexWhenCallbackReturns /
  * ReleaseSemaphoreWhenCallbackReturns / LeaveCriticalSectionWhenCallbackReturns are carried out after the callback;
@@ -23,15 +23,20 @@ typedef VOID (CALLBACK *T_SIMPLECB)(PVOID inst, PVOID ctx);
 
 typedef struct KINST { HMODULE freelib; HANDLE setev, relmutex, relsem; LONG semcount; LPCRITICAL_SECTION leavecs; } KINST;
 enum { K_WORK = 1, K_WAIT = 2, K_SIMPLE = 3 };
-typedef struct KOBJ { int kind; PVOID fn, ctx; LONG queued, running, closed; HANDLE h; ULONGLONG due; LONG armed; } KOBJ;
+typedef struct KOBJ { int kind; PVOID fn, ctx; LONG queued, running, closed; HANDLE h; ULONGLONG due; LONG armed;
+                      struct KGRP *g; struct KOBJ *gnext; } KOBJ;   /* K_WAIT: its waiter, the waiter's next object */
+/* build NEXT: one waiter thread served all wait objects, but WaitForMultipleObjects takes 64 handles: with 256 objects allowed,
+ * the armed ones after the first 63 were not watched - their callbacks came neither for the signal nor for the timeout - and
+ * the 257th CreateThreadpoolWait failed. Now every wait object belongs to a waiter with room for 63; a new waiter thread is
+ * started when all are full, so there is no limit. Waiters stay (their places are used again), g_cs guards the lists. */
+#define WAITS_PER_THREAD 63                            /* MAXIMUM_WAIT_OBJECTS less the wake event */
+typedef struct KGRP { struct KGRP *next; HANDLE wake; KOBJ *objs; int n; } KGRP;
 typedef struct KITEM { struct KITEM *next; KOBJ *o; DWORD result; } KITEM;
 
 static CRITICAL_SECTION g_cs; static volatile LONG g_state;
-static HANDLE g_qsem, g_wwake; static KITEM *g_head, *g_tail;
-static LONG g_workers, g_idle; static DWORD g_waiter_tid;
+static HANDLE g_qsem; static KITEM *g_head, *g_tail;
+static LONG g_workers, g_idle; static KGRP *g_grps;
 #define MAX_WORKERS 4
-#define MAX_WAITS 256
-static KOBJ *g_waits[MAX_WAITS];
 
 static ULONGLONG ms64(void)
 {
@@ -44,7 +49,11 @@ static void kfree(void *p) { HeapFree(GetProcessHeap(), 0, p); }
 static void obj_release_if_done(KOBJ *o)              /* g_cs held */
 {
     if (o->closed && !o->queued && !o->running) {
-        int i; for (i = 0; i < MAX_WAITS; i++) if (g_waits[i] == o) g_waits[i] = NULL;
+        if (o->g) {
+            KOBJ **pp = &o->g->objs;
+            while (*pp && *pp != o) pp = &(*pp)->gnext;
+            if (*pp) { *pp = o->gnext; o->g->n--; }
+        }
         kfree(o);
     }
 }
@@ -95,11 +104,10 @@ static BOOL pool_init(void)
         if (InterlockedCompareExchange(&g_state, 1, 0) == 0) {
             InitializeCriticalSection(&g_cs);
             g_qsem = CreateSemaphoreA(NULL, 0, 0x7FFFFFFF, NULL);
-            g_wwake = CreateEventA(NULL, FALSE, FALSE, NULL);
             g_state = 2;
         } else Sleep(0);
     }
-    return g_qsem && g_wwake;
+    return g_qsem != NULL;
 }
 static void enqueue(KOBJ *o, DWORD result)             /* g_cs held */
 {
@@ -137,12 +145,13 @@ static void wait_callbacks(KOBJ *o, BOOL cancel)
 }
 static VOID close_obj(KOBJ *o)
 {
+    KGRP *g;
     if (!o) return;
     EnterCriticalSection(&g_cs);
-    o->closed = 1; if (o->kind == K_WAIT) o->armed = 0;
+    g = o->g; o->closed = 1; if (o->kind == K_WAIT) o->armed = 0;
     obj_release_if_done(o);
     LeaveCriticalSection(&g_cs);
-    SetEvent(g_wwake);
+    if (g) SetEvent(g->wake);                          /* o may be freed by now; waiters are never freed */
 }
 static KOBJ *new_obj(int kind, PVOID fn, PVOID ctx)
 {
@@ -175,15 +184,14 @@ BOOL KEXAPI kex_TrySubmitThreadpoolCallback(T_SIMPLECB fn, PVOID ctx, PVOID env)
 /* ---- wait ---- */
 static DWORD WINAPI waiter(LPVOID p)
 {
-    (void)p;
+    KGRP *g = (KGRP *)p;
     for (;;) {
-        HANDLE hs[64]; KOBJ *os[64]; int n = 0, i; DWORD tmo = INFINITE, r; ULONGLONG now;
-        hs[n++] = g_wwake;
+        HANDLE hs[WAITS_PER_THREAD + 1]; KOBJ *os[WAITS_PER_THREAD + 1], *o; int n = 0; DWORD tmo = INFINITE, r; ULONGLONG now;
+        hs[n++] = g->wake;
         EnterCriticalSection(&g_cs);
         now = ms64();
-        for (i = 0; i < MAX_WAITS && n < 64; i++) {
-            KOBJ *o = g_waits[i];
-            if (!o || !o->armed || o->closed) continue;
+        for (o = g->objs; o; o = o->gnext) {           /* at most WAITS_PER_THREAD: kex_CreateThreadpoolWait */
+            if (!o->armed || o->closed) continue;
             if (o->due && o->due <= now) { o->armed = 0; enqueue(o, WAIT_TIMEOUT); continue; }
             if (o->due && o->due - now < tmo) tmo = (DWORD)(o->due - now);
             if (o->h) { hs[n] = o->h; os[n] = o; n++; }
@@ -191,30 +199,43 @@ static DWORD WINAPI waiter(LPVOID p)
         LeaveCriticalSection(&g_cs);
         r = WaitForMultipleObjects(n, hs, FALSE, tmo);
         if (r > WAIT_OBJECT_0 && r < WAIT_OBJECT_0 + (DWORD)n) {
-            KOBJ *o = os[r - WAIT_OBJECT_0];
+            int k = (int)(r - WAIT_OBJECT_0);
             EnterCriticalSection(&g_cs);
-            if (o->armed && !o->closed) { o->armed = 0; enqueue(o, WAIT_OBJECT_0); }
+            /* build NEXT: the object may have been closed and freed, or set to another handle, during the wait: os[k] is only
+             * compared, and used once it is found in the list, still armed for the handle that was signalled */
+            for (o = g->objs; o && o != os[k]; o = o->gnext) ;
+            if (o && o->armed && !o->closed && o->h == hs[k]) { o->armed = 0; enqueue(o, WAIT_OBJECT_0); }
             LeaveCriticalSection(&g_cs);
         } else if (r == WAIT_FAILED) Sleep(10);         /* a handle was closed under us: rebuild the list */
     }
 }
+static KGRP *group_with_room(void)                     /* g_cs held; NULL: no memory / no thread */
+{
+    KGRP *g; HANDLE h; DWORD tid;
+    for (g = g_grps; g; g = g->next) if (g->n < WAITS_PER_THREAD) return g;
+    if (!(g = (KGRP *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*g)))) return NULL;
+    if (!(g->wake = CreateEventA(NULL, FALSE, FALSE, NULL))) { kfree(g); return NULL; }
+    if (!(h = CreateThread(NULL, 0x10000, waiter, g, 0, &tid))) { CloseHandle(g->wake); kfree(g); return NULL; }
+    CloseHandle(h);
+    g->next = g_grps; g_grps = g;
+    return g;
+}
 PVOID KEXAPI kex_CreateThreadpoolWait(T_WAITCB fn, PVOID ctx, PVOID env)
 {
-    KOBJ *o = new_obj(K_WAIT, (PVOID)fn, ctx); int i;
+    KOBJ *o = new_obj(K_WAIT, (PVOID)fn, ctx); KGRP *g;
     (void)env;
     if (!o) return NULL;
     EnterCriticalSection(&g_cs);
-    for (i = 0; i < MAX_WAITS && g_waits[i]; i++) ;
-    if (i == MAX_WAITS) { LeaveCriticalSection(&g_cs); kfree(o); SetLastError(ERROR_NOT_ENOUGH_MEMORY); return NULL; }
-    g_waits[i] = o;
-    if (!g_waiter_tid) { HANDLE h = CreateThread(NULL, 0x10000, waiter, NULL, 0, &g_waiter_tid); if (h) CloseHandle(h); }
+    if ((g = group_with_room()) != NULL) { o->g = g; o->gnext = g->objs; g->objs = o; g->n++; }
     LeaveCriticalSection(&g_cs);
+    if (!g) { kfree(o); SetLastError(ERROR_NOT_ENOUGH_MEMORY); return NULL; }
     return o;
 }
 VOID KEXAPI kex_SetThreadpoolWait(PVOID w, HANDLE h, const FILETIME *timeout)
 {
-    KOBJ *o = (KOBJ *)w; ULONGLONG due = 0;
+    KOBJ *o = (KOBJ *)w; ULONGLONG due = 0; KGRP *g;
     if (!o) return;
+    EnterCriticalSection(&g_cs);                       /* build NEXT: from here, ms64() keeps its state under it */
     if (h && timeout) {
         LONGLONG v = (LONGLONG)(((ULONGLONG)timeout->dwHighDateTime << 32) | timeout->dwLowDateTime);
         if (v < 0) due = ms64() + (ULONGLONG)(-v) / 10000;
@@ -225,10 +246,9 @@ VOID KEXAPI kex_SetThreadpoolWait(PVOID w, HANDLE h, const FILETIME *timeout)
             if (!due) due = 1;
         }
     }
-    EnterCriticalSection(&g_cs);
-    o->h = h; o->due = due; o->armed = h != NULL;
+    o->h = h; o->due = due; o->armed = h != NULL; g = o->g;
     LeaveCriticalSection(&g_cs);
-    SetEvent(g_wwake);
+    if (g) SetEvent(g->wake);
 }
 VOID KEXAPI kex_WaitForThreadpoolWaitCallbacks(PVOID w, BOOL cancel) { wait_callbacks((KOBJ *)w, cancel); }
 VOID KEXAPI kex_CloseThreadpoolWait(PVOID w) { close_obj((KOBJ *)w); }

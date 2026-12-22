@@ -100,47 +100,80 @@ static void block(const SCHED *c, const BYTE *in, BYTE *out, int dec)
 }
 
 /* ---------------------------------------------------------------- provider handles opened as type 24 */
-#define PN 256
-static struct { ULONG_PTR h; LONG refs; } g_p[PN];
+/* build NEXT: a list without a limit (it held 256 handles: the 257th open one was not remembered and AES keys on it were
+ * refused with NTE_BAD_ALGID). 64 short lists by address; an empty one is answered without the lock (a program can only ask
+ * about a handle that was entered before it got it). Nothing is allocated or freed under the lock. */
+typedef struct PROV { struct PROV *next; ULONG_PTR h; LONG refs; } PROV;
+#define BN 64
+#define BK(h) ((((h) >> 4) ^ ((h) >> 10)) & (BN - 1))
+static PROV *g_p[BN];
 static volatile LONG g_lk;
 static void lock(void) { kex_spin_acquire(&g_lk); }
 static void unlock(void) { InterlockedExchange((LONG *)&g_lk, 0); }
+static PROV **prov_at(ULONG_PTR h) { PROV **p = &g_p[BK(h)]; while (*p && (*p)->h != h) p = &(*p)->next; return p; }   /* under the lock */
+static void prov_free(PROV *o) { DWORD e = GetLastError(); if (o) HeapFree(GetProcessHeap(), 0, o); SetLastError(e); }
 void kex_aes_prov(ULONG_PTR h, int on)          /* a new handle: is it a type 24 one? */
 {
-    int i, fr = -1;
+    PROV *n = NULL, *o, **p;
+    if (!h || (!on && !g_p[BK(h)])) return;
+    if (on && !(n = (PROV *)HeapAlloc(GetProcessHeap(), 0, sizeof(*n)))) kex_trace("AES: no memory to remember a type 24 provider, no AES keys on this one", (DWORD)h, 0, 0, 0);
     lock();
-    for (i = 0; i < PN; i++) { if (g_p[i].h == h) { g_p[i].h = 0; } if (!g_p[i].h && fr < 0) fr = i; }
-    if (on && h && fr >= 0) { g_p[fr].h = h; g_p[fr].refs = 1; }
+    p = prov_at(h); if ((o = *p)) *p = o->next;  /* a leftover of an earlier handle with this value */
+    if (n) { n->h = h; n->refs = 1; n->next = g_p[BK(h)]; g_p[BK(h)] = n; }
     unlock();
-    if (on && fr < 0) kex_trace("AES: more than 256 type 24 providers open, no AES keys on this one", (DWORD)h, 0, 0, 0);
+    prov_free(o);
 }
 void kex_aes_prov_ref(ULONG_PTR h, int d)
 {
-    int i; if (!h) return;
-    lock(); for (i = 0; i < PN; i++) if (g_p[i].h == h) { if ((g_p[i].refs += d) <= 0) g_p[i].h = 0; break; } unlock();
+    PROV *o, **p; if (!h || !g_p[BK(h)]) return;
+    lock(); p = prov_at(h); if ((o = *p)) { if ((o->refs += d) <= 0) *p = o->next; else o = NULL; } unlock();
+    prov_free(o);
 }
-static int is_aes_prov(ULONG_PTR h) { int i, r = 0; if (!h) return 0; lock(); for (i = 0; i < PN; i++) if (g_p[i].h == h) { r = 1; break; } unlock(); return r; }
+static int is_aes_prov(ULONG_PTR h) { int r; if (!h || !g_p[BK(h)]) return 0; lock(); r = *prov_at(h) != NULL; unlock(); return r; }
 
 /* ---------------------------------------------------------------- key objects */
-typedef struct { volatile LONG used; UINT alg; DWORD kl, mode, exportable; BYTE key[32], iv[16], fb[16]; SCHED s; } AKEY;
-#define KN 256
-static AKEY g_k[KN];
-static AKEY *key_of(ULONG_PTR h)
+/* build NEXT: each key is a heap block (the table held 256: the next CryptGenKey / CryptImportKey / CryptDuplicateKey failed with
+ * ERROR_NOT_ENOUGH_MEMORY). The handle is still the object's address. Windows 98's own key and hash handles are addresses of
+ * live blocks of the process heap too (FileTrace: 0040BB68, 00411180), so a live object of ours never has the value of a live
+ * handle of the provider; a handle is ours only when it is found in the lists below, and is not dereferenced before that.
+ * refs: one for the list, one for each call working with the key, so CryptDestroyKey in another thread cannot free it under
+ * a running CryptEncrypt; the last one wipes and frees it. key_get's result must be given back with key_put. */
+typedef struct AKEY { struct AKEY *next; volatile LONG refs; UINT alg; DWORD kl, mode, exportable; BYTE key[32], iv[16], fb[16]; SCHED s; } AKEY;
+static AKEY *g_k[BN];
+static AKEY **key_at(ULONG_PTR h) { AKEY **p = &g_k[BK(h)]; while (*p && (ULONG_PTR)*p != h) p = &(*p)->next; return p; }   /* under the lock */
+static AKEY *key_get(ULONG_PTR h)
 {
-    ULONG_PTR b = (ULONG_PTR)&g_k[0];
-    if (h < b || h >= (ULONG_PTR)&g_k[KN] || (h - b) % sizeof(AKEY)) return NULL;
-    return ((AKEY *)h)->used ? (AKEY *)h : NULL;
-}
-static AKEY *key_new(UINT alg, const BYTE *key, DWORD flags)
-{
-    int i; AKEY *k;
-    for (i = 0; i < KN; i++) if (!InterlockedExchange((LONG *)&g_k[i].used, 1)) break;
-    if (i == KN) { SetLastError(ERROR_NOT_ENOUGH_MEMORY); return NULL; }
-    k = &g_k[i]; k->alg = alg; k->kl = 16 + 8 * (alg - ALG128); k->mode = 1; k->exportable = flags & 1;
-    memcpy(k->key, key, k->kl); memset(k->iv, 0, 16); memset(k->fb, 0, 16); sched(&k->s, k->key, k->kl);
+    AKEY *k; if (!h || !g_k[BK(h)]) return NULL;
+    lock(); if ((k = *key_at(h))) InterlockedIncrement((LONG *)&k->refs); unlock();
     return k;
 }
-int kex_aes_key(ULONG_PTR h, const BYTE **key, DWORD *len) { AKEY *k = key_of(h); if (!k) return 0; if (key) { *key = k->key; *len = k->kl; } return 1; }
+static void key_put(AKEY *k)
+{
+    DWORD e;
+    if (InterlockedDecrement((LONG *)&k->refs)) return;
+    e = GetLastError(); memset(k, 0, sizeof(*k)); HeapFree(GetProcessHeap(), 0, k); SetLastError(e);
+}
+static AKEY *key_new(UINT alg, const BYTE *key, DWORD flags)    /* not in the list yet: key_add when it is complete */
+{
+    AKEY *k = (AKEY *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*k));
+    if (!k) { SetLastError(ERROR_NOT_ENOUGH_MEMORY); return NULL; }
+    k->refs = 1; k->alg = alg; k->kl = 16 + 8 * (alg - ALG128); k->mode = 1; k->exportable = flags & 1;
+    memcpy(k->key, key, k->kl); sched(&k->s, k->key, k->kl);
+    return k;
+}
+static ULONG_PTR key_add(AKEY *k) { ULONG_PTR h = (ULONG_PTR)k; lock(); k->next = g_k[BK(h)]; g_k[BK(h)] = k; unlock(); return h; }
+/* is it one of our keys? build NEXT: only that - the key bytes are copied out by kex_aes_key_copy, because a pointer to them could
+ * outlive the key (key and len must be NULL) */
+int kex_aes_key(ULONG_PTR h, const BYTE **key, DWORD *len)
+{
+    int r; if (key || len || !h || !g_k[BK(h)]) return 0;
+    lock(); r = *key_at(h) != NULL; unlock(); return r;
+}
+int kex_aes_key_copy(ULONG_PTR h, BYTE *key /* 32 bytes */, DWORD *len)
+{
+    AKEY *k = key_get(h); if (!k) return 0;
+    memcpy(key, k->key, k->kl); *len = k->kl; key_put(k); return 1;
+}
 
 /* after the provider refused with NTE_BAD_ALGID; 1 = made, 0 = not ours (the provider's error stands), -1 = our error set */
 int kex_aes_genkey(ULONG_PTR prov, UINT alg, DWORD flags, ULONG_PTR *key)
@@ -151,7 +184,7 @@ int kex_aes_genkey(ULONG_PTR prov, UINT alg, DWORD flags, ULONG_PTR *key)
     if (!kex_KexGenRandom(r, sizeof r)) return -1;
     k = key_new(alg, r, flags); memset(r, 0, sizeof r);
     if (!k) return -1;
-    *key = (ULONG_PTR)k; return 1;
+    *key = key_add(k); return 1;
 }
 int kex_aes_import(ULONG_PTR prov, const BYTE *d, DWORD len, DWORD flags, ULONG_PTR *key)
 {
@@ -162,14 +195,15 @@ int kex_aes_import(ULONG_PTR prov, const BYTE *d, DWORD len, DWORD flags, ULONG_
     if (d[1] != 2) { SetLastError(E_BAD_VER); return -1; }
     if (kl != 16 + 8 * (alg - ALG128) || len - 12 < kl) { SetLastError(E_BAD_DATA); return -1; }
     if (!(k = key_new(alg, d + 12, flags))) return -1;
-    *key = (ULONG_PTR)k; return 1;
+    *key = key_add(k); return 1;
 }
 
 typedef BOOL (WINAPI *T_CDK)(ULONG_PTR);
 BOOL KEXAPI kex_CryptDestroyKey(ULONG_PTR h)
 {
-    static T_CDK f; AKEY *k = key_of(h);
-    if (k) { memset((BYTE *)k + sizeof(k->used), 0, sizeof(*k) - sizeof(k->used)); InterlockedExchange((LONG *)&k->used, 0); return TRUE; }
+    static T_CDK f; AKEY *k = NULL, **p;
+    if (h && g_k[BK(h)]) { lock(); p = key_at(h); if ((k = *p)) *p = k->next; unlock(); }
+    if (k) { key_put(k); return TRUE; }         /* the list's reference */
     if (!f) f = (T_CDK)(void *)kex_sysproc("ADVAPI32.DLL", "CryptDestroyKey");
     if (!f) F(ERROR_CALL_NOT_IMPLEMENTED);
     return f(h);
@@ -177,56 +211,60 @@ BOOL KEXAPI kex_CryptDestroyKey(ULONG_PTR h)
 typedef BOOL (WINAPI *T_CDUK)(ULONG_PTR, DWORD *, DWORD, ULONG_PTR *);
 BOOL KEXAPI kex_CryptDuplicateKey(ULONG_PTR h, DWORD *res, DWORD flags, ULONG_PTR *out)
 {
-    static T_CDUK f; AKEY *k = key_of(h), *n;
+    static T_CDUK f; AKEY *k = key_get(h), *n = NULL;
     if (k) {
-        if (!out || res) F(ERROR_INVALID_PARAMETER);
-        if (flags) F(E_BAD_FLAGS);
-        if (!(n = key_new(k->alg, k->key, k->exportable))) return FALSE;
-        n->mode = k->mode; memcpy(n->iv, k->iv, 16); memcpy(n->fb, k->fb, 16); *out = (ULONG_PTR)n; return TRUE;
+        if (!out || res) SetLastError(ERROR_INVALID_PARAMETER);
+        else if (flags) SetLastError(E_BAD_FLAGS);
+        else if ((n = key_new(k->alg, k->key, k->exportable))) { n->mode = k->mode; memcpy(n->iv, k->iv, 16); memcpy(n->fb, k->fb, 16); *out = key_add(n); }
+        key_put(k); return n != NULL;
     }
     if (!f) f = (T_CDUK)(void *)kex_sysproc("ADVAPI32.DLL", "CryptDuplicateKey");
     if (!f) F(ERROR_CALL_NOT_IMPLEMENTED);
     return f(h, res, flags, out);
 }
 typedef BOOL (WINAPI *T_CSKP)(ULONG_PTR, DWORD, const BYTE *, DWORD);
+static BOOL set_param(AKEY *k, DWORD param, const BYTE *data)
+{
+    if (!data || IsBadReadPtr(data, param == 1 ? 16 : 4)) F(ERROR_INVALID_PARAMETER);
+    switch (param) {
+    case 1: /* KP_IV */ memcpy(k->iv, data, 16); memcpy(k->fb, data, 16); return TRUE;
+    case 3: /* KP_PADDING */ if (*(const DWORD *)data != 1 /* PKCS5 */) F(E_BAD_DATA); return TRUE;
+    case 4: /* KP_MODE */ if (*(const DWORD *)data != 1 && *(const DWORD *)data != 2) F(E_BAD_DATA);
+        k->mode = *(const DWORD *)data; memcpy(k->fb, k->iv, 16); return TRUE;
+    }
+    F(E_BAD_TYPE);
+}
 BOOL KEXAPI kex_CryptSetKeyParam(ULONG_PTR h, DWORD param, const BYTE *data, DWORD flags)
 {
-    static T_CSKP f; AKEY *k = key_of(h);
-    if (k) {
-        if (!data || IsBadReadPtr(data, param == 1 ? 16 : 4)) F(ERROR_INVALID_PARAMETER);
-        switch (param) {
-        case 1: /* KP_IV */ memcpy(k->iv, data, 16); memcpy(k->fb, data, 16); return TRUE;
-        case 3: /* KP_PADDING */ if (*(const DWORD *)data != 1 /* PKCS5 */) F(E_BAD_DATA); return TRUE;
-        case 4: /* KP_MODE */ if (*(const DWORD *)data != 1 && *(const DWORD *)data != 2) F(E_BAD_DATA);
-            k->mode = *(const DWORD *)data; memcpy(k->fb, k->iv, 16); return TRUE;
-        }
-        F(E_BAD_TYPE);
-    }
+    static T_CSKP f; AKEY *k = key_get(h);
+    if (k) { BOOL r = set_param(k, param, data); key_put(k); return r; }
     if (!f) f = (T_CSKP)(void *)kex_sysproc("ADVAPI32.DLL", "CryptSetKeyParam");
     if (!f) F(ERROR_CALL_NOT_IMPLEMENTED);
     return f(h, param, data, flags);
 }
 typedef BOOL (WINAPI *T_CGKP)(ULONG_PTR, DWORD, BYTE *, DWORD *, DWORD);
+static BOOL get_param(AKEY *k, DWORD param, BYTE *data, DWORD *len)
+{
+    DWORD v = 0, need = 4; const BYTE *src = (const BYTE *)&v;
+    if (!len) F(ERROR_INVALID_PARAMETER);
+    switch (param) {
+    case 1: src = k->iv; need = 16; break;
+    case 3: v = 1; break;
+    case 4: v = k->mode; break;
+    case 6: /* KP_PERMISSIONS */ v = k->exportable ? 0x3F : 0x3B; break;
+    case 7: v = k->alg; break;
+    case 8: v = 128; break;
+    case 9: v = k->kl * 8; break;
+    default: F(E_BAD_TYPE);
+    }
+    if (data && *len < need) { *len = need; F(ERROR_MORE_DATA); }
+    if (data) memcpy(data, src, need);
+    *len = need; return TRUE;
+}
 BOOL KEXAPI kex_CryptGetKeyParam(ULONG_PTR h, DWORD param, BYTE *data, DWORD *len, DWORD flags)
 {
-    static T_CGKP f; AKEY *k = key_of(h);
-    if (k) {
-        DWORD v = 0, need = 4; const BYTE *src = (const BYTE *)&v;
-        if (!len) F(ERROR_INVALID_PARAMETER);
-        switch (param) {
-        case 1: src = k->iv; need = 16; break;
-        case 3: v = 1; break;
-        case 4: v = k->mode; break;
-        case 6: /* KP_PERMISSIONS */ v = k->exportable ? 0x3F : 0x3B; break;
-        case 7: v = k->alg; break;
-        case 8: v = 128; break;
-        case 9: v = k->kl * 8; break;
-        default: F(E_BAD_TYPE);
-        }
-        if (data && *len < need) { *len = need; F(ERROR_MORE_DATA); }
-        if (data) memcpy(data, src, need);
-        *len = need; return TRUE;
-    }
+    static T_CGKP f; AKEY *k = key_get(h);
+    if (k) { BOOL r = get_param(k, param, data, len); key_put(k); return r; }
     if (!f) f = (T_CGKP)(void *)kex_sysproc("ADVAPI32.DLL", "CryptGetKeyParam");
     if (!f) F(ERROR_CALL_NOT_IMPLEMENTED);
     return f(h, param, data, len, flags);
@@ -260,16 +298,15 @@ BOOL KEXAPI kex_CryptDeriveKey(ULONG_PTR prov, UINT alg, ULONG_PTR hash, DWORD f
         if (hl < kl) F(E_BAD_LEN);
         k = key_new(alg, v, flags); memset(v, 0, sizeof v);
         if (!k) return FALSE;
-        *key = (ULONG_PTR)k; return TRUE;
+        *key = key_add(k); return TRUE;
     }
     return f(prov, alg, hash, flags, key);
 }
 
-/* 1 = one of our keys (result in *ok), 0 = the provider's key */
-int kex_aes_encrypt(ULONG_PTR h, ULONG_PTR hash, BOOL fin, DWORD flags, BYTE *d, DWORD *len, DWORD cap, BOOL *ok)
+/* 1 = one of our keys (result in *ok), 0 = the provider's key (the exported functions after them hold the key's reference) */
+static int do_encrypt(AKEY *k, ULONG_PTR hash, BOOL fin, DWORD flags, BYTE *d, DWORD *len, DWORD cap, BOOL *ok)
 {
-    AKEY *k = key_of(h); DWORD n, tot, i, j;
-    if (!k) return 0;
+    DWORD n, tot, i, j;
     *ok = FALSE;
     if (!len) { SetLastError(ERROR_INVALID_PARAMETER); return 1; }
     if (flags) { SetLastError(E_BAD_FLAGS); return 1; }
@@ -287,10 +324,11 @@ int kex_aes_encrypt(ULONG_PTR h, ULONG_PTR hash, BOOL fin, DWORD flags, BYTE *d,
     if (fin) memcpy(k->fb, k->iv, 16);
     *len = tot; *ok = TRUE; return 1;
 }
-int kex_aes_decrypt(ULONG_PTR h, ULONG_PTR hash, BOOL fin, DWORD flags, BYTE *d, DWORD *len, BOOL *ok)
+int kex_aes_encrypt(ULONG_PTR h, ULONG_PTR hash, BOOL fin, DWORD flags, BYTE *d, DWORD *len, DWORD cap, BOOL *ok)
+{ AKEY *k = key_get(h); if (!k) return 0; do_encrypt(k, hash, fin, flags, d, len, cap, ok); key_put(k); return 1; }
+static int do_decrypt(AKEY *k, ULONG_PTR hash, BOOL fin, DWORD flags, BYTE *d, DWORD *len, BOOL *ok)
 {
-    AKEY *k = key_of(h); DWORD n, i, j; BYTE c[16];
-    if (!k) return 0;
+    DWORD n, i, j; BYTE c[16];
     *ok = FALSE;
     if (!len || !d) { SetLastError(ERROR_INVALID_PARAMETER); return 1; }
     if (flags) { SetLastError(E_BAD_FLAGS); return 1; }
@@ -310,12 +348,13 @@ int kex_aes_decrypt(ULONG_PTR h, ULONG_PTR hash, BOOL fin, DWORD flags, BYTE *d,
     if (hash && !kex_CryptHashData(hash, d, n, 0)) return 1;
     *len = n; *ok = TRUE; return 1;
 }
+int kex_aes_decrypt(ULONG_PTR h, ULONG_PTR hash, BOOL fin, DWORD flags, BYTE *d, DWORD *len, BOOL *ok)
+{ AKEY *k = key_get(h); if (!k) return 0; do_decrypt(k, hash, fin, flags, d, len, ok); key_put(k); return 1; }
 
 typedef BOOL (WINAPI *T_CEXK2)(ULONG_PTR, ULONG_PTR, DWORD, DWORD, BYTE *, DWORD *);
-int kex_aes_export(ULONG_PTR h, ULONG_PTR exp, DWORD type, DWORD flags, BYTE *d, DWORD *len, BOOL *ok)
+static int do_export(AKEY *k, ULONG_PTR exp, DWORD type, DWORD flags, BYTE *d, DWORD *len, BOOL *ok)
 {
-    static T_CEXK2 f; AKEY *k = key_of(h); DWORD need, pl, ml, i, e; BYTE *pub, *em, eb[4]; const BYTE *m;
-    if (!k) return 0;
+    static T_CEXK2 f; DWORD need, pl, ml, i, e; BYTE *pub, *em, eb[4]; const BYTE *m;
     *ok = FALSE;
     if (!len) { SetLastError(ERROR_INVALID_PARAMETER); return 1; }
     if (flags) { SetLastError(E_BAD_FLAGS); return 1; }
@@ -330,7 +369,7 @@ int kex_aes_export(ULONG_PTR h, ULONG_PTR exp, DWORD type, DWORD flags, BYTE *d,
     }
     if (!f) f = (T_CEXK2)(void *)kex_sysproc("ADVAPI32.DLL", "CryptExportKey");
     if (!f) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return 1; }
-    if (!exp || key_of(exp)) { SetLastError(E_BAD_KEY); return 1; }
+    if (!exp || kex_aes_key(exp, NULL, NULL)) { SetLastError(E_BAD_KEY); return 1; }
     pl = 0; if (!f(exp, 0, 6 /* PUBLICKEYBLOB */, 0, NULL, &pl)) return 1;
     if (!(pub = (BYTE *)HeapAlloc(GetProcessHeap(), 0, pl + 16))) { SetLastError(ERROR_NOT_ENOUGH_MEMORY); return 1; }
     em = NULL;
@@ -358,3 +397,5 @@ out:
     SetLastError(e);
     return 1;
 }
+int kex_aes_export(ULONG_PTR h, ULONG_PTR exp, DWORD type, DWORD flags, BYTE *d, DWORD *len, BOOL *ok)
+{ AKEY *k = key_get(h); if (!k) return 0; do_export(k, exp, type, flags, d, len, ok); key_put(k); return 1; }

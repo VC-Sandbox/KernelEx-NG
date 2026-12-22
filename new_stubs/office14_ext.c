@@ -185,13 +185,24 @@ HRESULT KEXAPI kex_SHCreateFileExtractIconW(LPCWSTR file, DWORD attr, const GUID
 }
 
 /* ---- folders ---- */
+/* cut trailing backslashes of a path longer than its root; a double-byte character may end in the same byte. Returns the length */
+static int trim_path(char *p)
+{
+    int i, last = 0, n;
+    for (;;) {
+        for (i = 0, last = 0; p[i]; i++) { last = p[i] == '\\'; if (IsDBCSLeadByte((BYTE)p[i]) && p[i + 1]) { i++; last = 0; } }
+        n = i;
+        if (!last || n <= 3) return n;
+        p[n - 1] = 0;
+    }
+}
 /* make every missing level of a full path ("C:\a\b", "\\server\share\a"); 0 or a Windows error */
 static DWORD make_path(const char *path)
 {
     char p[MAX_PATH]; int i, n = lstrlenA(path), s = 0; DWORD a;
     if (n < 3 || n >= MAX_PATH) return n >= MAX_PATH ? ERROR_FILENAME_EXCED_RANGE : ERROR_PATH_NOT_FOUND;
     lstrcpyA(p, path);
-    while (n > 3 && p[n - 1] == '\\') p[--n] = 0;
+    n = trim_path(p);
     if (p[0] == '\\' && p[1] == '\\') { for (i = 2, a = 0; p[i] && a < 2; i++) if (p[i] == '\\') a++; s = i; }
     else if (p[1] == ':' && p[2] == '\\') s = 3;
     else return ERROR_BAD_PATHNAME;
@@ -217,10 +228,11 @@ HRESULT KEXAPI kex_SHGetFolderPathAndSubDirA(HWND w, int csidl, HANDLE tok, DWOR
     if (hr != HR_OK) return hr;
     if (sub && *sub) {
         while (*sub == '\\') sub++;
-        n = lstrlenA(p); if (n && p[n - 1] == '\\') p[--n] = 0;
+        n = trim_path(p);
         if (n + 1 + lstrlenA(sub) >= MAX_PATH) return HR32(ERROR_FILENAME_EXCED_RANGE);
+        if (n == 3 && p[2] == '\\') n = 2;                                /* "C:\\" */
         p[n] = '\\'; lstrcpyA(p + n + 1, sub);
-        n = lstrlenA(p); while (n > 3 && p[n - 1] == '\\') p[--n] = 0;
+        trim_path(p);
     }
     a = GetFileAttributesA(p);
     if (a == INVALID_FILE_ATTRIBUTES || !(a & FILE_ATTRIBUTE_DIRECTORY)) {
