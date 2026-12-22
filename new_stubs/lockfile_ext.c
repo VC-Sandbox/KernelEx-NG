@@ -62,6 +62,16 @@ static ULONGLONG clamp_len(ULONGLONG off, ULONGLONG len)
     return len;
 }
 
+/* build NEXT: a lock at 4 GB or higher. NT takes any 64-bit offset, whatever the size of the file; programs lock such a byte as a
+ * signal between handles (Office 2010's CSI.DLL: byte FFFFFFFC of a high offset; Groove did not start without it). Windows 98's
+ * LockFile refuses them (87; probe lockhigh.c), and no file here is that large: they go to the last 256 MB below 4 GB. */
+static ULONGLONG fold(ULONGLONG off)
+{
+    if (!(off >> 32)) return off;
+    off = 0xF0000000UL | ((DWORD)off & 0x0FFFFFFFUL);
+    return off == 0xFFFFFFFFUL ? 0xEFFFFFFFUL : off;
+}
+
 static BOOL try_lock(HANDLE h, BOOL excl, ULONGLONG off, ULONGLONG len, ULONGLONG *byte)
 {
     int i;
@@ -267,7 +277,7 @@ BOOL KEXAPI kex_LockFileEx_0(HANDLE h, DWORD flags, DWORD reserved, DWORD lenLo,
     BOOL excl = (flags & LOCKFILE_EXCLUSIVE_LOCK_) != 0, ok;
     if (reserved || !ov) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
     if (!len) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
-    off = ((ULONGLONG)ov->OffsetHigh << 32) | ov->Offset;
+    off = fold(((ULONGLONG)ov->OffsetHigh << 32) | ov->Offset);
     init();
     for (;;) {
         if (!excl && len == 1) {                                       /* build 132: real shared 1-byte locks */
@@ -313,7 +323,7 @@ BOOL KEXAPI kex_UnlockFileEx_0(HANDLE h, DWORD reserved, DWORD lenLo, DWORD lenH
     ULONGLONG off, len = ((ULONGLONG)lenHi << 32) | lenLo;
     int i; BOOL ok;
     if (reserved || !ov) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
-    off = ((ULONGLONG)ov->OffsetHigh << 32) | ov->Offset;
+    off = fold(((ULONGLONG)ov->OffsetHigh << 32) | ov->Offset);
     init();
     if (len == 1 && lt_unlock(h, off)) {                               /* build 132: a shared 1-byte entry */
         if (g_lock_dbg) note_dbg("lock: shared 1-byte unlock (handle, offset, -, -)", h, off, 0, 0);
@@ -348,7 +358,7 @@ BOOL KEXAPI kex_UnlockFileEx_0(HANDLE h, DWORD reserved, DWORD lenLo, DWORD lenH
  * the handle has none there, its shared entry (NT: "two unlock operations are necessary"). */
 BOOL KEXAPI kex_LockFile(HANDLE h, DWORD offLo, DWORD offHi, DWORD lenLo, DWORD lenHi)
 {
-    ULONGLONG off = ((ULONGLONG)offHi << 32) | offLo, len = ((ULONGLONG)lenHi << 32) | lenLo; BOOL ok, mx;
+    ULONGLONG off = fold(((ULONGLONG)offHi << 32) | offLo), len = ((ULONGLONG)lenHi << 32) | lenLo; BOOL ok, mx;
     init();
     mx = g_lt || lt_open();
     if (mx) WaitForSingleObject(g_lt_mx, INFINITE);
@@ -358,7 +368,8 @@ BOOL KEXAPI kex_LockFile(HANDLE h, DWORD offLo, DWORD offHi, DWORD lenLo, DWORD 
         return FALSE;
     }
     EnterCriticalSection(&g_lock_cs);
-    ok = LockFile(h, offLo, offHi, lenLo, lenHi);
+    if (offHi) len = clamp_len(off, len);
+    ok = LockFile(h, (DWORD)off, (DWORD)(off >> 32), (DWORD)len, (DWORD)(len >> 32));
     if (ok) rl_add(h, off, len);
     {   DWORD le = GetLastError(); LeaveCriticalSection(&g_lock_cs); if (mx) ReleaseMutex(g_lt_mx); SetLastError(le); }
     if (g_lock_dbg) note_dbg(ok ? "lock: LockFile ok (handle, offset, length, -)" : "lock: LockFile failed (handle, offset, length, error)", h, off, len, ok ? 0 : GetLastError());
@@ -366,10 +377,11 @@ BOOL KEXAPI kex_LockFile(HANDLE h, DWORD offLo, DWORD offHi, DWORD lenLo, DWORD 
 }
 BOOL KEXAPI kex_UnlockFile(HANDLE h, DWORD offLo, DWORD offHi, DWORD lenLo, DWORD lenHi)
 {
-    ULONGLONG off = ((ULONGLONG)offHi << 32) | offLo, len = ((ULONGLONG)lenHi << 32) | lenLo; BOOL ok; DWORD le;
+    ULONGLONG off = fold(((ULONGLONG)offHi << 32) | offLo), len = ((ULONGLONG)lenHi << 32) | lenLo; BOOL ok; DWORD le;
     init();
     EnterCriticalSection(&g_lock_cs);
-    ok = UnlockFile(h, offLo, offHi, lenLo, lenHi);
+    if (offHi) len = clamp_len(off, len);
+    ok = UnlockFile(h, (DWORD)off, (DWORD)(off >> 32), (DWORD)len, (DWORD)(len >> 32));
     le = GetLastError();
     if (ok) rl_del(h, off, len);
     LeaveCriticalSection(&g_lock_cs);

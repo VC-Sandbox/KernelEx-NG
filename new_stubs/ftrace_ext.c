@@ -214,14 +214,14 @@ BOOL KEXAPI kex_LockFileEx(HANDLE h, DWORD flags, DWORD res, DWORD lo, DWORD hi,
 {
     BOOL r; PRE return kex_LockFileEx_0(h, flags, res, lo, hi, ov);
     r = kex_LockFileEx_0(h, flags, res, lo, hi, ov); POST;
-    begin(&l, "LockFileEx", r, le, RA); px(&l, (DWORD)(ULONG_PTR)h); px(&l, flags); ps(&l, " at"); px(&l, ov ? ov->Offset : 0); ps(&l, " len"); px(&l, lo); end(&l);
+    begin(&l, "LockFileEx", r, le, RA); px(&l, (DWORD)(ULONG_PTR)h); px(&l, flags); ps(&l, " at"); px(&l, ov ? ov->OffsetHigh : 0); px(&l, ov ? ov->Offset : 0); ps(&l, " len"); px(&l, lo); end(&l);
     SetLastError(le); return r;
 }
 BOOL KEXAPI kex_UnlockFileEx(HANDLE h, DWORD res, DWORD lo, DWORD hi, LPOVERLAPPED ov)
 {
     BOOL r; PRE return kex_UnlockFileEx_0(h, res, lo, hi, ov);
     r = kex_UnlockFileEx_0(h, res, lo, hi, ov); POST;
-    begin(&l, "UnlockFileEx", r, le, RA); px(&l, (DWORD)(ULONG_PTR)h); ps(&l, " at"); px(&l, ov ? ov->Offset : 0); ps(&l, " len"); px(&l, lo); end(&l);
+    begin(&l, "UnlockFileEx", r, le, RA); px(&l, (DWORD)(ULONG_PTR)h); ps(&l, " at"); px(&l, ov ? ov->OffsetHigh : 0); px(&l, ov ? ov->Offset : 0); ps(&l, " len"); px(&l, lo); end(&l);
     SetLastError(le); return r;
 }
 HANDLE KEXAPI kex_CreateFileMappingW(HANDLE f, LPSECURITY_ATTRIBUTES sa, DWORD prot, DWORD hi, DWORD lo, LPCWSTR name)

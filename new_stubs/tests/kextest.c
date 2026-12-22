@@ -2041,7 +2041,33 @@ static void test_lockfile(void)
     CHECK(p_LockFileEx(b, 3, 0, 510, 0, &o), "exclusive lock on B once the readers are gone");
     CHECK(!p_LockFileEx(a, 1, 0, 510, 0, &o), "shared lock on A fails while B writes");
     CHECK(p_UnlockFileEx(b, 0, 510, 0, &o), "exclusive lock released");
+    memset(&o, 0, sizeof(o)); o.Offset = 0xFFFFFFFCUL; o.OffsetHigh = 0x7FFFFFFFUL;    /* build NEXT: a signal byte above 4 GB (Groove 2010) */
+    CHECK(p_LockFileEx(a, 3, 0, 1, 0, &o), "exclusive lock at 7FFFFFFF:FFFFFFFC");
+    CHECK(!p_LockFileEx(b, 3, 0, 1, 0, &o), "the same byte refused on handle B");
+    CHECK(p_UnlockFileEx(a, 0, 1, 0, &o) && p_LockFileEx(b, 3, 0, 1, 0, &o) && p_UnlockFileEx(b, 0, 1, 0, &o), "free again after the unlock");
     CloseHandle(a); CloseHandle(b); DeleteFileA(fn);
+}
+
+/* ---------------- 64-bit integers in VARIANTs, typed vectors (variant_ext.c; Groove 2010) ---------------- */
+static void test_variant64(void)
+{
+    typedef struct { WORD vt, r[3]; ULONGLONG u; } V;
+    typedef HRESULT (WINAPI *T1)(V *); typedef HRESULT (WINAPI *T2)(V *, const V *); typedef HRESULT (WINAPI *TC)(V *, const V *, USHORT, WORD);
+    typedef void *(WINAPI *TV)(WORD, LONG, ULONG); typedef HRESULT (WINAPI *TG)(void *, WORD *); typedef HRESULT (WINAPI *TD)(void *);
+    GP(T1, p_VariantClear); GP(T2, p_VariantCopy); GP(TC, p_VariantChangeType); GP(TV, p_SafeArrayCreateVector);
+    HMODULE o = LoadLibraryA("OLEAUT32.DLL"); TG gv = o ? (TG)(void *)GetProcAddress(o, "SafeArrayGetVartype") : NULL; TD sd = o ? (TD)(void *)GetProcAddress(o, "SafeArrayDestroy") : NULL;
+    V a, b; void *s; WORD t = 0;
+    LOG("[64-bit VARIANTs]\n");
+    CHECK(p_VariantClear && p_VariantCopy && p_VariantChangeType && p_SafeArrayCreateVector, "exported");
+    if (!p_VariantClear || !p_VariantCopy || !p_VariantChangeType || !p_SafeArrayCreateVector) return;
+    memset(&a, 0, sizeof(a)); memset(&b, 0, sizeof(b)); a.vt = 20; a.u = 0x123456789ABULL;
+    CHECK(p_VariantCopy(&b, &a) == S_OK && b.vt == 20 && b.u == a.u, "VT_I8 copied");
+    CHECK(p_VariantChangeType(&b, &a, 0, 5) == S_OK && b.vt == 5, "VT_I8 to VT_R8");
+    CHECK(p_VariantChangeType(&b, &b, 0, 21) == S_OK && b.vt == 21 && b.u == a.u, "and back to VT_UI8, in place");
+    CHECK(p_VariantClear(&a) == S_OK && a.vt == 0, "VT_I8 cleared");
+    s = p_SafeArrayCreateVector(17, 0, 5);
+    CHECK(s && gv && gv(s, &t) == S_OK && t == 17, "a vector knows its element type");
+    if (s && sd) sd(s);
 }
 
 /* ---------------- directory handles (dirhandle_ext.c; Mozilla OS.File.stat on a folder) ---------------- */
@@ -6509,7 +6535,7 @@ static const struct { const char *n; void (*f)(void); } g_only[] = {
     { "svcshape", test_svcshape },
     { "ntobj", test_ntobj },
     { "mitig", test_mitig },
-    { "pids", test_pids }, { "aes", test_aes }, { "oddio", test_oddio }, { "queuewait", test_queuewait }, { "imgmany", test_imgmany }, { "manyobj", test_manyobj },
+    { "pids", test_pids }, { "aes", test_aes }, { "oddio", test_oddio }, { "queuewait", test_queuewait }, { "imgmany", test_imgmany }, { "manyobj", test_manyobj }, { "variant64", test_variant64 },
     { "shm", test_shm },
     { "stubs", test_stubs },
     { "spawn", test_spawn },
@@ -6700,7 +6726,7 @@ int main(int argc, char **argv)
     test_ntreg();
     test_svcshape();
     test_ntobj();
-    test_pids(); test_aes(); test_oddio(); test_queuewait(); test_imgmany(); test_manyobj();
+    test_pids(); test_aes(); test_oddio(); test_queuewait(); test_imgmany(); test_manyobj(); test_variant64();
     test_shm();
     test_stubs();
     test_spawn();
