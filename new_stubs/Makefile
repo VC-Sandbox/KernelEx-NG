@@ -76,6 +76,7 @@ $(B)/kexnt_apitable.o: $(B)/kexnt_apitable.c
 $(B)/kexnt.dll: $(KEXNT_OBJS) $(B)/kexnt_apitable.o $(B)/kexnt.def
 	$(CC) $(LDFLAGS) -nostdlib -Wl,-e,_DllMain@12 -Wl,--image-base,0x6A000000 -o $@ $(KEXNT_OBJS) $(B)/kexnt_apitable.o \
 	  $(B)/kexnt.def $(LIBS) $(LIBGCC) -Wl,--out-implib,$(B)/libkexnt.a
+	@python3 reloc_pad.py $@ || { rm -f $@; exit 1; }
 	@$(CROSS)nm $@ > $(B)/kexnt.nm && python3 check_pic.py $@ $(B)/kexnt.nm || { rm -f $@; exit 1; }
 	@if $(OBJDUMP) -p $@ | grep "DLL Name:" | grep -viE "KERNEL32|ADVAPI32"; then \
 	  echo "kexnt.dll must import only KERNEL32/ADVAPI32 (see kexnt_crt.c)"; rm -f $@; exit 1; fi
