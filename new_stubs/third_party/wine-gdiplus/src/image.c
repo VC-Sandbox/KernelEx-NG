@@ -4737,7 +4737,12 @@ GpStatus terminate_encoder_wic(GpImage *image)
     }
 }
 
-static GpStatus encode_frame_wic(IWICBitmapEncoder *encoder, GpImage *image)
+BOOL kx_has_wic(void);     /* kx/kxcompat.c */
+GpStatus kx_encode_fallback(GpImage *image, IStream *stream, int type, const EncoderParameters *params);  /* kx/kxencode.c */
+int kx_jpeg_quality(const EncoderParameters *params, int none);  /* kx/kxencode.c */
+
+/* "quality" (0 to 100) is for JPEG, -1: the encoder's own */
+static GpStatus encode_frame_wic(IWICBitmapEncoder *encoder, GpImage *image, int quality)
 {
     GpStatus stat;
     GpBitmap *bitmap;
@@ -4779,7 +4784,17 @@ static GpStatus encode_frame_wic(IWICBitmapEncoder *encoder, GpImage *image)
             VariantInit(&filter_value);
             V_VT(&filter_value) = VT_UI1;
             V_UI1(&filter_value) = WICPngFilterNone;
-            hr = IPropertyBag2_Write(encoderoptions, 1, &filter_option, &filter_value);
+            /* KernelEx-NG (build NEXT): the WIC that .NET 3.0 installs on Windows 98 does not know this option; no reason to fail */
+            IPropertyBag2_Write(encoderoptions, 1, &filter_option, &filter_value);
+        }
+        else if (SUCCEEDED(hr) && IsEqualGUID(&container_format, &GUID_ContainerFormatJpeg) && quality >= 0)
+        {
+            PROPBAG2 quality_option = { .pstrName = (LPOLESTR) L"ImageQuality" };     /* KernelEx-NG (build NEXT) */
+            VARIANT quality_value;
+            VariantInit(&quality_value);
+            V_VT(&quality_value) = VT_R4;
+            V_R4(&quality_value) = quality / 100.0f;
+            IPropertyBag2_Write(encoderoptions, 1, &quality_option, &quality_value);
         }
 
         if (SUCCEEDED(hr))
@@ -4902,8 +4917,14 @@ static GpStatus encode_image_wic(GpImage *image, IStream *stream,
 
     status = initialize_encoder_wic(stream, container, image);
 
+    /* KernelEx-NG (build NEXT): Windows 98 without WIC */
+    if (status != Ok && !kx_has_wic())
+        return kx_encode_fallback(image, stream, IsEqualGUID(container, &GUID_ContainerFormatBmp) ? 'B' :
+            IsEqualGUID(container, &GUID_ContainerFormatPng) ? 'P' : IsEqualGUID(container, &GUID_ContainerFormatTiff) ? 'T' :
+            IsEqualGUID(container, &GUID_ContainerFormatJpeg) ? 'J' : 0, params);
+
     if (status == Ok)
-        status = encode_frame_wic(image->encoder, image);
+        status = encode_frame_wic(image->encoder, image, kx_jpeg_quality(params, -1));
 
     if (!has_encoder_param_long(params, EncoderSaveFlag, EncoderValueMultiFrame))
     {
@@ -5011,7 +5032,7 @@ GpStatus WINGDIPAPI GdipSaveAddImage(GpImage *image, GpImage *additional_image,
     if (has_encoder_param_long(params, EncoderSaveFlag, EncoderValueFlush))
         return terminate_encoder_wic(image);
     else if (has_encoder_param_long(params, EncoderSaveFlag, EncoderValueFrameDimensionPage))
-        return encode_frame_wic(image->encoder, additional_image);
+        return encode_frame_wic(image->encoder, additional_image, kx_jpeg_quality(params, -1));
     else
         return InvalidParameter;
 }

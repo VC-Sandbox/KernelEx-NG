@@ -32,6 +32,7 @@ HRESULT WINAPI WICCreateImagingFactory_Proxy(UINT v, IWICImagingFactory **f)
     if (f) *f = NULL;
     return p ? p(v, f) : REGDB_E_CLASSNOTREG;
 }
+BOOL kx_has_wic(void) { return wic("WICCreateImagingFactory_Proxy") != NULL; }
 HRESULT WINAPI WICConvertBitmapSource(REFWICPixelFormatGUID fmt, IWICBitmapSource *src, IWICBitmapSource **dst)
 {
     typedef HRESULT (WINAPI *T)(REFWICPixelFormatGUID, IWICBitmapSource *, IWICBitmapSource **); T p = (T)(void *)wic("WICConvertBitmapSource");
