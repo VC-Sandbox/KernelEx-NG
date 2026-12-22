@@ -580,6 +580,15 @@ static void gct_note(const char *name, const DWORD *a, int nargs, DWORD r, DWORD
         const RECT *pr = (const RECT *)(ULONG_PTR)a[1];
         if (pr && !IsBadReadPtr(pr, sizeof(RECT))) gct_line("gct   FillRect rect l t r b", (DWORD)pr->left, (DWORD)pr->top, (DWORD)pr->right, (DWORD)pr->bottom);
     }
+    if (a && ((nargs == 3 && !lstrcmpA(name, "InvalidateRect")) || (nargs == 2 && !lstrcmpA(name, "BeginPaint")))) {   /* build NEXT */
+        const RECT *pr = (const RECT *)(ULONG_PTR)a[1]; if (pr && nargs == 2) pr = (const RECT *)((const BYTE *)pr + 8);        /* PAINTSTRUCT.rcPaint */
+        if (pr && !IsBadReadPtr(pr, sizeof(RECT))) gct_line(nargs == 3 ? "gct   InvalidateRect rect l t r b" : "gct   BeginPaint rcPaint l t r b", (DWORD)pr->left, (DWORD)pr->top, (DWORD)pr->right, (DWORD)pr->bottom);
+    }
+    if (a && nargs == 3 && !lstrcmpA(name, "InvalidateRgn") && a[1]) { RECT q; if (grb((HRGN)(ULONG_PTR)a[1], &q)) gct_line("gct   InvalidateRgn box l t r b", (DWORD)q.left, (DWORD)q.top, (DWORD)q.right, (DWORD)q.bottom); }
+    if (a && nargs == 3 && !lstrcmpA(name, "Polyline")) {
+        const POINT *q = (const POINT *)(ULONG_PTR)a[1]; int n = (int)a[2];
+        if (n > 1 && n < 64 && !IsBadReadPtr(q, n * sizeof(POINT))) gct_line("gct   Polyline first x y, last x y", (DWORD)q[0].x, (DWORD)q[0].y, (DWORD)q[n - 1].x, (DWORD)q[n - 1].y);
+    }
     if (a && nargs == 3 && !lstrcmpA(name, "ExtCreateRegion")) {
         const RGNDATA *d = (const RGNDATA *)(ULONG_PTR)a[2]; DWORD k;
         if (d && !IsBadReadPtr(d, sizeof(RGNDATAHEADER)) && d->rdh.nCount < 64 && !IsBadReadPtr(d, sizeof(RGNDATAHEADER) + d->rdh.nCount * sizeof(RECT)))

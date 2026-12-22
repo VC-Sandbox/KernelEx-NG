@@ -216,7 +216,34 @@ static BOOL file_has_marker(const char *path, const char *mark)
     for (i = 0; i + n <= got; i++) { DWORD k; for (k = 0; k < n && buf[i + k] == mark[k]; k++) ; if (k == n) return TRUE; }
     return FALSE;
 }
-static LPCSTR gdiplus_pick(LPCSTR name, char *out)
+/* build NEXT: the module at ra delay-loads functions of GDI+ 1.1 (Vista; Office 2010's MSO.DLL brings its own OGL.DLL for it on XP). The
+ * .NET 2.0 folder has GDI+ 1.0: with .NET 3.5 installed, Excel ("Not enough memory to run Microsoft Excel"), PowerPoint, OneNote and
+ * Publisher 2010 did not start. */
+static int wants_gdiplus11(const void *ra)
+{
+    MEMORY_BASIC_INFORMATION m; const BYTE *b; const IMAGE_NT_HEADERS32 *nt; const DWORD *d; DWORD rva, size; int i, k;
+    if (!ra || !VirtualQuery(ra, &m, sizeof(m)) || !(b = (const BYTE *)m.AllocationBase) || IsBadReadPtr(b, 0x400) || *(const WORD *)b != IMAGE_DOS_SIGNATURE) return 0;
+    nt = (const IMAGE_NT_HEADERS32 *)(b + ((const IMAGE_DOS_HEADER *)b)->e_lfanew);
+    if (IsBadReadPtr(nt, sizeof(*nt)) || nt->Signature != IMAGE_NT_SIGNATURE) return 0;
+    size = nt->OptionalHeader.SizeOfImage;
+    rva = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT].VirtualAddress;
+    if (!rva || rva >= size) return 0;
+    for (i = 0, d = (const DWORD *)(b + rva); i < 64 && !IsBadReadPtr(d, 32) && d[1]; i++, d += 8) {
+        DWORD fix = (d[0] & 1) ? 0 : (DWORD)(ULONG_PTR)b, names = d[4] - fix; const DWORD *t;   /* old descriptors hold (relocated) addresses */
+        if (names >= size) continue;
+        for (k = 0, t = (const DWORD *)(b + names); k < 2000 && !IsBadReadPtr(t, 4) && *t; k++, t++) {
+            const char *n;
+            if (*t & 0x80000000UL) break;
+            if (*t - fix >= size) break;
+            n = (const char *)b + (*t - fix) + 2;
+            if (IsBadReadPtr(n, 17)) break;
+            if (n[0] != 'G' || n[1] != 'd' || n[2] != 'i') break;           /* another DLL's list */
+            if (!lstrcmpA(n, "GdipCreateEffect")) return 1;
+        }
+    }
+    return 0;
+}
+static LPCSTR gdiplus_pick(LPCSTR name, char *out, const void *ra)
 {
     char sys[MAX_PATH], stub[MAX_PATH], dir[MAX_PATH]; const char *b = name, *p; int n;
     if (!name) return name;
@@ -231,6 +258,7 @@ static LPCSTR gdiplus_pick(LPCSTR name, char *out)
     if (n <= 0 || n >= MAX_PATH - 48) return name;
     lstrcpyA(out, dir); lstrcatA(out, "\\Microsoft.NET\\Framework\\v2.0.50727\\gdiplus.dll");
     if (GetFileAttributesA(out) == INVALID_FILE_ATTRIBUTES || file_has_marker(out, ".buildid")) return name;
+    if (wants_gdiplus11(ra)) return name;
     {   static LONG once; void kex_crashnote(const char *what, DWORD a, DWORD b, DWORD c, DWORD d);
         if (!InterlockedExchange(&once, 1)) kex_crashnote("gdiplus.dll: Microsoft's GDI+ from the .NET 2.0 folder instead of KernelEx-NG's own (-, -, -, -)", 0, 0, 0, 0); }
     return out;
@@ -298,7 +326,7 @@ static HMODULE load_ex_a_from(LPCSTR name, HANDLE file, DWORD flags, void *ra)
 {
     HMODULE h, pre; char lk[MAX_PATH], gp[MAX_PATH], og[MAX_PATH];
     {   LPCSTR kex_link_path_if_dir(LPCSTR in, char *buf); name = kex_link_path_if_dir(name, lk); }   /* build 149: link_ext.c */
-    name = gdiplus_pick(name, gp);                                /* build 153 */
+    name = gdiplus_pick(name, gp, ra);                                /* build 153 */
     if (!(flags & 0x62)) name = opengl_pick(name, og, ra);        /* build 208 (not for data/image-resource loads) */
     kex_trace(name ? name : "LoadLibraryExA(null)", flags, 0, 0, 0);
     if (kex_mitig_sig_load(name, flags, &pre)) return NULL;
@@ -325,7 +353,7 @@ HMODULE KEXAPI kex_LoadLibraryExA(LPCSTR name, HANDLE file, DWORD flags)
 HMODULE KEXAPI kex_LoadLibraryA(LPCSTR name)
 {
     HMODULE h, pre; char gp[MAX_PATH], og[MAX_PATH];
-    name = gdiplus_pick(name, gp);                                /* build 153 */
+    name = gdiplus_pick(name, gp, __builtin_return_address(0));                                /* build 153 */
     name = opengl_pick(name, og, __builtin_return_address(0));    /* build 208 */
     kex_trace(name ? name : "LoadLibraryA(null)", 0, 0, 0, 0);
     if (kex_mitig_sig_load(name, 0, &pre)) return NULL;
