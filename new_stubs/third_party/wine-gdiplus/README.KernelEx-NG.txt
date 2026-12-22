@@ -33,8 +33,18 @@ KernelEx-NG changes and additions
   kx/kxdecode.c         KernelEx-NG's own PNG (zlib inflate from RFC 1950/1951) and BMP decoders from the old stub
                         (GPL 2.0): images still load when Windows has no WIC
   src/image.c           GdipLoadImageFromStream: when Wine's WIC decoder fails, kx_decode_fallback (two marked lines)
-  src/graphics.c        pen lines cover the pixels Microsoft's GDI+ covers, with PixelOffsetModeHalf / HighQuality too
-                        (pixel_offset, round_line, round_pen_points; measured with probes/gdipline.c)
+  src/graphics.c        Pens in bitmaps and display DCs follow the rule measured on Microsoft's GDI+, with and without
+                        PixelOffsetModeHalf / HighQuality (probes/gdipline.c, probes/gdippen.c):
+                        - wider than a pixel: draw_wide_path widens the path and fills the pixels whose centre lies in the
+                          outline. Straight pieces are pixel-exact but for single pixels, curves differ in a few pixels.
+                        - one pixel: round_line, round_pen_points, round_open_ends. Horizontal and vertical lines are exact;
+                          slanted lines and curves through a DC are drawn by GDI and can be one pixel to the side.
+                        Not covered: printers and metafiles (still GDI pens; only the offset is applied, not compared with
+                        Microsoft's), fills (whole-pixel rounding, no offset), antialiasing (none: full pixels where
+                        Microsoft's GDI+ shades the edges), the dash phase of one pixel pens, and dashes of one pixel pens
+                        in a DC on Windows 98 (GDI draws them solid).
+  src/graphicspath.c    GdipWidenPath: round line joins; miter joins beyond the limit are clipped, not left out; dashes on
+                        NaN or extremely long lines no longer loop forever; unfilled custom caps have no least size
   gen_def.py            gdiplus.spec -> MinGW .def with Wine's ordinals; Wine's 13 "stub" entries answer
                         NotImplemented with the documented argument sizes (GdipPlayTSClientRecord is not exported)
 

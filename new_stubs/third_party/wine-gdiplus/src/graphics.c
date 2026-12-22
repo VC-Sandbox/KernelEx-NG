@@ -251,11 +251,12 @@ static HBRUSH create_gdi_brush(const GpBrush *brush, INT origin_x, INT origin_y)
     return gdibrush;
 }
 
-/* KernelEx-NG (build NEXT): which pixel a pen line lands on. Wine rounds every coordinate, whatever the pixel offset
- * mode. Measured on Microsoft's GDI+ (probes/gdipline.c): the pixels whose centre lies in the pen's area; centres are at
- * whole numbers, with PixelOffsetModeHalf / HighQuality at .5, and a centre on the left/top edge is not in it. So a one
- * pixel line at 5.6 is pixel 6, with the half offset pixel 5. PowerPoint 2010 draws its selection frames with the half
- * offset and invalidates exactly those pixels: ours were one further right/below, and stayed on the slide. */
+/* KernelEx-NG (build NEXT): which pixels a pen covers. Wine rounds every coordinate, whatever the pixel offset mode.
+ * Measured on Microsoft's GDI+ (probes/gdipline.c, probes/gdippen.c): the pixels whose centre lies in the pen's area.
+ * Centres are at whole numbers, with PixelOffsetModeHalf / HighQuality at .5; a centre on the left/top edge is in the
+ * area, one on the right/bottom edge is not. So a one pixel line at 5.6 is pixel 6, with the half offset pixel 5, and at
+ * 5.0 with the half offset (4.5 to 5.5) it is pixel 4. PowerPoint 2010 draws its selection frames with the half offset
+ * and invalidates exactly those pixels: ours were one further right/below, and stayed on the slide. */
 static REAL pixel_offset(const GpGraphics *graphics)
 {
     return (graphics->pixeloffset == PixelOffsetModeHalf || graphics->pixeloffset == PixelOffsetModeHighQuality) ? 0.5 : 0.0;
@@ -305,6 +306,9 @@ static REAL device_pen_width(GpGraphics *graphics, GpPen *pen)
     return width;
 }
 
+static BOOL is_pixel_target(const GpGraphics *graphics);
+static GpStatus is_thin_pen(GpGraphics *graphics, const GpPen *pen, BOOL *thin);
+
 static INT prepare_dc(GpGraphics *graphics, GpPen *pen)
 {
     LOGBRUSH lb;
@@ -312,12 +316,15 @@ static INT prepare_dc(GpGraphics *graphics, GpPen *pen)
     REAL width;
     INT save_state, i, numdashes;
     DWORD dash_array[MAX_DASHLEN];
+    BOOL thin;
 
     save_state = SaveDC(graphics->hdc);
 
     EndPath(graphics->hdc);
 
     width = device_pen_width(graphics, pen);
+    if (is_pixel_target(graphics) && is_thin_pen(graphics, pen, &thin) == Ok && thin)
+        width = 1.0;    /* KernelEx-NG (build NEXT) */
 
     if(pen->dash == DashStyleCustom){
         numdashes = min(pen->numdashes, MAX_DASHLEN);
@@ -446,6 +453,9 @@ static void round_pen_points(GpGraphics *graphics, GpPen *pen, POINT *pti, const
 {
     REAL off = pixel_offset(graphics);
     INT i, width = gdip_round(device_pen_width(graphics, pen));
+    BOOL thin;
+
+    if (is_pixel_target(graphics) && is_thin_pen(graphics, pen, &thin) == Ok && thin) width = 1;
 
     if (width > 1 && !(width & 1))
     {
@@ -457,6 +467,107 @@ static void round_pen_points(GpGraphics *graphics, GpPen *pen, POINT *pti, const
         pti[i].x = isnan(ptf[i].X) ? 0 : round_line(graphics, ptf[i].X - off);
         pti[i].y = isnan(ptf[i].Y) ? 0 : round_line(graphics, ptf[i].Y - off);
     }
+}
+
+/* KernelEx-NG (build NEXT): TRUE when lines may be turned into pixels here: bitmaps and display DCs. Printers and
+ * metafiles keep getting GDI pens. */
+static BOOL is_pixel_target(const GpGraphics *graphics)
+{
+    DWORD type;
+
+    if (!graphics->hdc || graphics->alpha_hdc) return TRUE;
+    type = GetObjectType(graphics->hdc);
+    return (type == OBJ_DC || type == OBJ_MEMDC) && GetDeviceCaps(graphics->hdc, TECHNOLOGY) == DT_RASDISPLAY;
+}
+
+/* KernelEx-NG (build NEXT): TRUE when the pen is drawn as a one pixel line. Measured on Microsoft's GDI+: up to 1.5 pixels,
+ * and when a scaled pen is not wider than one pixel in one direction. */
+static GpStatus is_thin_pen(GpGraphics *graphics, const GpPen *pen, BOOL *thin)
+{
+    GpPointF pt[3] = {{0,0}, {1,0}, {0,1}};
+    double a, b, c, d, sum, det, widest;
+    GpStatus stat;
+
+    if (pen->unit == UnitPixel)
+    {
+        *thin = pen->width < 1.501;
+        return Ok;
+    }
+
+    pt[1].X = pen->width;
+    pt[2].Y = pen->width;
+
+    stat = gdip_transform_points(graphics, WineCoordinateSpaceGdiDevice, CoordinateSpaceWorld, pt, 3);
+    if (stat != Ok) return stat;
+
+    /* a circle of this diameter becomes an ellipse: its longest and shortest diameter */
+    a = pt[1].X - pt[0].X; b = pt[1].Y - pt[0].Y;
+    c = pt[2].X - pt[0].X; d = pt[2].Y - pt[0].Y;
+    sum = a * a + b * b + c * c + d * d;
+    det = fabs(a * d - b * c);
+    widest = sqrt((sum + sqrt(fmax(sum * sum - 4.0 * det * det, 0.0))) / 2.0);
+
+    *thin = widest < 1.501 || det <= widest * 1.001;
+    return Ok;
+}
+
+/* KernelEx-NG (build NEXT): the end pixel of an open one pixel line at p, coming from or going to "other". Along the line
+ * Microsoft's GDI+ sets the pixels whose centre lies between the two ends, both included; across it the rule is
+ * round_line(). "past" is the next pixel after the end: GDI leaves out the last pixel of a line. */
+static void round_line_end(const GpGraphics *graphics, const GpPointF *p, const GpPointF *other, POINT *pt, POINT *past)
+{
+    REAL off = pixel_offset(graphics), dx = p->X - other->X, dy = p->Y - other->Y;
+    BOOL up = fabsf(dy) > fabsf(dx), rising = (up ? dy : dx) > 0.0;
+    REAL major = (up ? p->Y : p->X) - off, minor = (up ? p->X : p->Y) - off;
+    INT m, n;
+
+    *past = *pt;
+    if (!(fabsf(major) < 1e6 && fabsf(minor) < 1e6) || (dx == 0.0 && dy == 0.0)) return;
+
+    m = rising ? (INT)floorf(major) : ceilr(major);
+    n = round_line(graphics, minor + (m - major) * (up ? dx / dy : dy / dx));
+    pt->x = past->x = up ? n : m;
+    pt->y = past->y = up ? m : n;
+    if (up) past->y += rising ? 1 : -1;
+    else past->x += rising ? 1 : -1;
+}
+
+/* Corrects both ends of each open figure and, when "extend" is set, adds a point after it, so that GDI also draws its last
+ * pixel. The arrays have room for twice "count" points. Returns the new count. */
+static INT round_open_ends(const GpGraphics *graphics, BOOL extend, POINT *pti, BYTE *tp, const GpPointF *ptf, const BYTE *types, INT count)
+{
+    INT i, start = 0, out = 2 * count;
+
+    /* from the end, moving the points up: their new place is never below the old one */
+    for (i = count - 1; i >= 0; i = start - 1)
+    {
+        POINT past, first;
+        INT len;
+
+        for (start = i; start > 0 && (types[start] & PathPointTypePathTypeMask) != PathPointTypeStart; start--);
+        len = i - start + 1;
+
+        if (len > 1 && !(types[i] & PathPointTypeCloseSubpath))
+        {
+            round_line_end(graphics, &ptf[start], &ptf[start + 1], &pti[start], &first);
+            round_line_end(graphics, &ptf[i], &ptf[i - 1], &pti[i], &past);
+            /* a short line without a pixel centre between its ends */
+            if (len == 2 && ((double)(pti[i].x - pti[start].x) * (ptf[i].X - ptf[start].X) < 0.0 ||
+                             (double)(pti[i].y - pti[start].y) * (ptf[i].Y - ptf[start].Y) < 0.0))
+                past = pti[i] = pti[start];
+            if (extend)
+            {
+                pti[--out] = past;
+                tp[out] = PT_LINETO;
+            }
+        }
+        out -= len;
+        memmove(&pti[out], &pti[start], len * sizeof(*pti));
+        memmove(&tp[out], &tp[start], len);
+    }
+    memmove(pti, &pti[out], (2 * count - out) * sizeof(*pti));
+    memmove(tp, &tp[out], 2 * count - out);
+    return 2 * count - out;
 }
 
 /* Draw ARGB data to the given graphics object */
@@ -1664,6 +1775,20 @@ static GpStatus brush_fill_pixels(GpGraphics *graphics, GpBrush *brush,
     }
 }
 
+/* KernelEx-NG (build NEXT): a cap lies on the same pixel grid as its line, see pixel_offset(). */
+static void round_cap_points(const GpGraphics *graphics, POINT *pti, GpPointF *ptf, INT count)
+{
+    REAL off = pixel_offset(graphics);
+    INT i;
+
+    for (i = 0; off != 0.0 && i < count; i++)
+    {
+        ptf[i].X -= off;
+        ptf[i].Y -= off;
+    }
+    round_points(pti, ptf, count);
+}
+
 /* Draws the linecap the specified color and size on the hdc.  The linecap is in
  * direction of the line from x1, y1 to x2, y2 and is anchored on x2, y2. Probably
  * should not be called on an hdc that has a path you care about. */
@@ -1730,7 +1855,7 @@ static void draw_cap(GpGraphics *graphics, COLORREF color, GpLineCap cap, REAL s
 
             gdip_transform_points(graphics, WineCoordinateSpaceGdiDevice, CoordinateSpaceWorld, ptf, 4);
 
-            round_points(pt, ptf, 4);
+            round_cap_points(graphics, pt, ptf, 4);
 
             Polygon(graphics->hdc, pt, 4);
 
@@ -1755,7 +1880,7 @@ static void draw_cap(GpGraphics *graphics, COLORREF color, GpLineCap cap, REAL s
 
             gdip_transform_points(graphics, WineCoordinateSpaceGdiDevice, CoordinateSpaceWorld, ptf, 3);
 
-            round_points(pt, ptf, 3);
+            round_cap_points(graphics, pt, ptf, 3);
 
             Polygon(graphics->hdc, pt, 3);
 
@@ -1770,7 +1895,7 @@ static void draw_cap(GpGraphics *graphics, COLORREF color, GpLineCap cap, REAL s
 
             gdip_transform_points(graphics, WineCoordinateSpaceGdiDevice, CoordinateSpaceWorld, ptf, 2);
 
-            round_points(pt, ptf, 2);
+            round_cap_points(graphics, pt, ptf, 2);
 
             Ellipse(graphics->hdc, pt[0].x, pt[0].y, pt[1].x, pt[1].y);
 
@@ -1793,7 +1918,7 @@ static void draw_cap(GpGraphics *graphics, COLORREF color, GpLineCap cap, REAL s
 
             gdip_transform_points(graphics, WineCoordinateSpaceGdiDevice, CoordinateSpaceWorld, ptf, 3);
 
-            round_points(pt, ptf, 3);
+            round_cap_points(graphics, pt, ptf, 3);
 
             Polygon(graphics->hdc, pt, 3);
 
@@ -1816,7 +1941,7 @@ static void draw_cap(GpGraphics *graphics, COLORREF color, GpLineCap cap, REAL s
 
             gdip_transform_points(graphics, WineCoordinateSpaceGdiDevice, CoordinateSpaceWorld, ptf, 4);
 
-            round_points(pt, ptf, 4);
+            round_cap_points(graphics, pt, ptf, 4);
 
             Pie(graphics->hdc, pt[0].x, pt[0].y, pt[1].x, pt[1].y, pt[2].x,
                 pt[2].y, pt[3].x, pt[3].y);
@@ -1852,7 +1977,7 @@ static void draw_cap(GpGraphics *graphics, COLORREF color, GpLineCap cap, REAL s
 
             gdip_transform_points(graphics, WineCoordinateSpaceGdiDevice, CoordinateSpaceWorld, custptf, count);
 
-            round_points(custpt, custptf, count);
+            round_cap_points(graphics, custpt, custptf, count);
 
             for(i = 0; i < count; i++)
                 tp[i] = convert_path_point_type(custom->pathdata.Types[i]);
@@ -1971,8 +2096,9 @@ static void shorten_bezier_amt(GpPointF * pt, REAL amt, BOOL rev)
 static GpStatus draw_poly(GpGraphics *graphics, GpPen *pen, GDIPCONST GpPointF * pt,
     GDIPCONST BYTE * types, INT count, BOOL caps)
 {
-    POINT *pti = malloc(count * sizeof(POINT));
-    BYTE *tp = malloc(count);
+    POINT *pti = malloc(2 * count * sizeof(POINT));
+    BYTE *tp = malloc(2 * count);
+    BOOL thin;
     GpPointF *ptcopy = malloc(count * sizeof(GpPointF));
     INT i, j;
     GpStatus status = GenericError;
@@ -2085,6 +2211,10 @@ static GpStatus draw_poly(GpGraphics *graphics, GpPen *pen, GDIPCONST GpPointF *
     for(i = 0; i < count; i++){
         tp[i] = convert_path_point_type(types[i]);
     }
+
+    /* KernelEx-NG (build NEXT): not with antialiasing, where Microsoft's GDI+ shades the pixels at both ends */
+    if (pen && !is_antialiased(graphics) && is_pixel_target(graphics) && is_thin_pen(graphics, pen, &thin) == Ok && thin)
+        count = round_open_ends(graphics, pen->dash == DashStyleSolid, pti, tp, ptcopy, types, count);
 
     PolyDraw(graphics->hdc, pti, tp, count);
 
@@ -3664,8 +3794,10 @@ static GpStatus GDI32_GdipDrawPath(GpGraphics *graphics, GpPen *pen, GpPath *pat
 
     gdi_transform_acquire(graphics);
 
+    /* KernelEx-NG (build NEXT): on a one pixel line Microsoft's GDI+ shows no round, square or triangle cap; the other caps
+     * and wider pens are drawn by draw_wide_path() */
     retval = draw_poly(graphics, pen, path->pathdata.Points,
-                       path->pathdata.Types, path->pathdata.Count, TRUE);
+                       path->pathdata.Types, path->pathdata.Count, !is_pixel_target(graphics));
 
     gdi_transform_release(graphics);
 
@@ -3675,6 +3807,212 @@ end:
 
     return retval;
 }
+
+struct pen_edge
+{
+    double x, dxdy;     /* crossing with the centre line of row "first", and its change per row */
+    INT first, last;    /* rows; last is not included */
+    INT dir;
+};
+
+static int __cdecl compare_pen_edges(const void *a, const void *b)
+{
+    const struct pen_edge *e1 = a, *e2 = b;
+    return (e1->first > e2->first) - (e1->first < e2->first);
+}
+
+/* Fills up to MAX_PEN_RECTS pixel rectangles (sorted as in a region, none overlapping) with the pen's brush. Windows 9x
+ * limits the size of one region, so large outlines come in several calls. */
+#define MAX_PEN_RECTS 1000
+
+static GpStatus fill_pen_rects(GpGraphics *graphics, GpBrush *brush, RGNDATA *data)
+{
+    const RECT *rects = (const RECT *)data->Buffer;
+    GpStatus stat = Ok;
+    GpRect area;
+    HRGN hrgn;
+    DWORD i;
+
+    if (!data->rdh.nCount) return Ok;
+
+    data->rdh.dwSize = sizeof(data->rdh);
+    data->rdh.iType = RDH_RECTANGLES;
+    data->rdh.nRgnSize = data->rdh.nCount * sizeof(RECT);
+    data->rdh.rcBound = rects[0];
+    for (i = 1; i < data->rdh.nCount; i++)
+    {
+        data->rdh.rcBound.left = min(data->rdh.rcBound.left, rects[i].left);
+        data->rdh.rcBound.right = max(data->rdh.rcBound.right, rects[i].right);
+        data->rdh.rcBound.bottom = max(data->rdh.rcBound.bottom, rects[i].bottom);
+    }
+    area.X = data->rdh.rcBound.left;
+    area.Y = data->rdh.rcBound.top;
+    area.Width = data->rdh.rcBound.right - area.X;
+    area.Height = data->rdh.rcBound.bottom - area.Y;
+
+    hrgn = ExtCreateRegion(NULL, sizeof(data->rdh) + data->rdh.nRgnSize, data);
+    if (!hrgn) return OutOfMemory;
+
+    if (graphics->hdc && !graphics->alpha_hdc && brush_can_fill_path(brush, FALSE))
+    {
+        HRGN clip = NULL;
+
+        stat = get_clip_hrgn(graphics, &clip);
+        if (stat == Ok)
+        {
+            INT save = SaveDC(graphics->hdc);
+            HBRUSH gdibrush = create_gdi_brush(brush, graphics->origin_x, graphics->origin_y);
+
+            ExtSelectClipRgn(graphics->hdc, clip, RGN_COPY);
+            if (!gdibrush || !FillRgn(graphics->hdc, hrgn, gdibrush)) stat = GenericError;
+            RestoreDC(graphics->hdc, save);
+            DeleteObject(gdibrush);
+            DeleteObject(clip);
+        }
+    }
+    else
+    {
+        DWORD *bits = calloc(area.Width * area.Height, sizeof(*bits));
+
+        stat = bits ? brush_fill_pixels(graphics, brush, bits, &area, area.Width) : OutOfMemory;
+        if (stat == Ok)
+            stat = alpha_blend_pixels_hrgn(graphics, area.X, area.Y, (BYTE *)bits, area.Width, area.Height,
+                area.Width * 4, hrgn, PixelFormat32bppARGB);
+        free(bits);
+    }
+    DeleteObject(hrgn);
+    return stat;
+}
+
+/* Fills the pixels whose centre lies in the outline of a widened pen (device coordinates), see pixel_offset(). */
+static GpStatus fill_pen_outline(GpGraphics *graphics, GpBrush *brush, GpPath *outline)
+{
+    const GpPointF *pts = outline->pathdata.Points;
+    const BYTE *types = outline->pathdata.Types;
+    INT count = outline->pathdata.Count, edges = 0, next = 0, active = 0, i, j, start = 0, y, left, top, right, bottom;
+    double off = pixel_offset(graphics);
+    struct pen_edge *edge = NULL, **act = NULL, *e;
+    RGNDATA *data = NULL;
+    RECT *rects = NULL;
+    INT row_rects = 0, prev_rects = 0;  /* rectangles of this row, and of the row above (at the end of the list) */
+    GpStatus stat = Ok;
+
+    if (graphics->hdc && !graphics->image)
+    {
+        RECT box;   /* a window's DC may cover more than its client area */
+
+        if (GetClipBox(graphics->hdc, &box) == ERROR) return GenericError;
+        left = box.left; top = box.top; right = box.right; bottom = box.bottom;
+    }
+    else
+    {
+        GpRectF bounds;
+
+        stat = get_graphics_device_bounds(graphics, &bounds);
+        if (stat != Ok) return stat;
+        left = floorf(bounds.X); top = floorf(bounds.Y);
+        right = ceilf(bounds.X + bounds.Width); bottom = ceilf(bounds.Y + bounds.Height);
+    }
+    if (left >= right || top >= bottom || !count) return Ok;
+
+    edge = malloc(count * sizeof(*edge));
+    act = malloc(count * sizeof(*act));
+    data = malloc(sizeof(data->rdh) + (MAX_PEN_RECTS + 1) * sizeof(RECT));
+    if (!edge || !act || !data) { stat = OutOfMemory; goto done; }
+    data->rdh.nCount = 0;
+    rects = (RECT *)data->Buffer;
+
+    for (i = 0; i < count; i++)
+    {
+        double x0, y0, x1, y1, first, last;
+
+        if ((types[i] & PathPointTypePathTypeMask) == PathPointTypeStart) start = i;
+        j = (i + 1 < count && (types[i + 1] & PathPointTypePathTypeMask) != PathPointTypeStart) ? i + 1 : start;
+        x0 = pts[i].X - off; y0 = pts[i].Y - off; x1 = pts[j].X - off; y1 = pts[j].Y - off;
+        if (!(fabs(x0) < 1e9 && fabs(y0) < 1e9 && fabs(x1) < 1e9 && fabs(y1) < 1e9)) continue;     /* also NaN */
+        e = &edge[edges];
+        e->dir = 1;
+        if (y0 > y1)
+        {
+            double t = x0; x0 = x1; x1 = t;
+            t = y0; y0 = y1; y1 = t;
+            e->dir = -1;
+        }
+        first = max(ceil(y0), top); last = min(ceil(y1), bottom);
+        if (first >= last) continue;
+        e->first = first; e->last = last;
+        e->dxdy = (x1 - x0) / (y1 - y0);
+        e->x = x0 + (first - y0) * e->dxdy;
+        edges++;
+    }
+    qsort(edge, edges, sizeof(*edge), compare_pen_edges);
+
+    for (y = edges ? edge[0].first : bottom; stat == Ok && y < bottom && (active || next < edges); y++)
+    {
+        INT winding = 0, from = 0, base;
+
+        for (i = j = 0; i < active; i++)
+            if (act[i]->last > y) { act[i]->x += act[i]->dxdy; act[j++] = act[i]; }
+        active = j;
+        while (next < edges && edge[next].first <= y) act[active++] = &edge[next++];
+        for (i = 1; i < active; i++)
+        {
+            e = act[i];
+            for (j = i; j > 0 && act[j - 1]->x > e->x; j--) act[j] = act[j - 1];
+            act[j] = e;
+        }
+
+        row_rects = 0;
+        for (i = 0; stat == Ok && i < active; i++)
+        {
+            double cross = ceil(act[i]->x);
+            INT x = cross < left ? left : cross > right ? right : (INT)cross, was = winding;
+
+            winding += act[i]->dir;
+            if (!was) { from = x; continue; }
+            if (winding || x <= from) continue;
+            base = data->rdh.nCount;
+            if (row_rects && rects[base - 1].right >= from) { rects[base - 1].right = x; continue; }
+            if (base == MAX_PEN_RECTS)
+            {
+                /* pass on the complete rows, keep this one */
+                data->rdh.nCount = base - row_rects;
+                if (!data->rdh.nCount) data->rdh.nCount = base;
+                stat = fill_pen_rects(graphics, brush, data);
+                if (data->rdh.nCount == base) row_rects = 0;
+                memmove(rects, rects + base - row_rects, row_rects * sizeof(RECT));
+                base = data->rdh.nCount = row_rects;
+                prev_rects = 0;
+            }
+            SetRect(&rects[base], from, y, x, y + 1);
+            data->rdh.nCount++;
+            row_rects++;
+        }
+        /* same as the row above: one row of higher rectangles */
+        base = data->rdh.nCount - row_rects;
+        if (row_rects && row_rects == prev_rects && rects[base - 1].bottom == y)
+        {
+            for (i = 0; i < row_rects; i++)
+                if (rects[base + i].left != rects[base - prev_rects + i].left ||
+                    rects[base + i].right != rects[base - prev_rects + i].right) break;
+            if (i == row_rects)
+            {
+                for (i = 0; i < row_rects; i++) rects[base - prev_rects + i].bottom = y + 1;
+                data->rdh.nCount = base;
+            }
+        }
+        prev_rects = row_rects;
+    }
+    if (stat == Ok) stat = fill_pen_rects(graphics, brush, data);
+
+done:
+    free(edge);
+    free(act);
+    free(data);
+    return stat;
+}
+
+#define PEN_FLATNESS 0.25    /* KernelEx-NG (build NEXT): Wine used 1.0, and curves were visibly angular */
 
 static GpStatus SOFTWARE_GdipDrawThinPath(GpGraphics *graphics, GpPen *pen, GpPath *path)
 {
@@ -3705,7 +4043,7 @@ static GpStatus SOFTWARE_GdipDrawThinPath(GpGraphics *graphics, GpPen *pen, GpPa
                 CoordinateSpaceWorld, transform);
 
         if (stat == Ok)
-            stat = GdipFlattenPath(flat_path, transform, 1.0);
+            stat = GdipFlattenPath(flat_path, transform, PEN_FLATNESS);
 
         GdipDeleteMatrix(transform);
     }
@@ -3992,37 +4330,74 @@ static GpStatus SOFTWARE_GdipDrawThinPath(GpGraphics *graphics, GpPen *pen, GpPa
     return stat;
 }
 
+static BOOL has_anchor(const GpPen *pen)
+{
+    return ((pen->startcap | pen->endcap) & LineCapAnchorMask) != 0;
+}
+
+/* KernelEx-NG (build NEXT): draws the pen's area pixel by pixel. */
+static GpStatus draw_wide_path(GpGraphics *graphics, GpPen *pen, GpPath *path)
+{
+    GpStatus stat;
+    GpPath *outline;
+    GpMatrix transform;
+    REAL flatness = PEN_FLATNESS;
+
+    if (!brush_can_fill_pixels(pen->brush))
+        return NotImplemented;
+
+    stat = get_graphics_transform(graphics, WineCoordinateSpaceGdiDevice, CoordinateSpaceWorld, &transform);
+
+    if (stat == Ok)
+        stat = GdipClonePath(path, &outline);
+
+    if (stat != Ok)
+        return stat;
+
+    /* flatness is a distance in device pixels */
+    if (pen->unit != UnitPixel)
+        flatness /= sqrt(fmax(
+            transform.matrix[0] * transform.matrix[0] + transform.matrix[1] * transform.matrix[1],
+            transform.matrix[2] * transform.matrix[2] + transform.matrix[3] * transform.matrix[3]));
+
+    stat = GdipWidenPath(outline, pen, &transform, flatness);
+
+    if (stat == Ok)
+        stat = GdipFlattenPath(outline, NULL, PEN_FLATNESS);    /* round caps */
+
+    if (stat == Ok)
+    {
+        gdi_transform_acquire(graphics);
+        stat = fill_pen_outline(graphics, pen->brush, outline);
+        gdi_transform_release(graphics);
+    }
+
+    GdipDeletePath(outline);
+
+    return stat;
+}
+
 static GpStatus SOFTWARE_GdipDrawPath(GpGraphics *graphics, GpPen *pen, GpPath *path)
 {
     GpStatus stat;
     GpPath *wide_path;
     GpMatrix *transform=NULL;
     REAL flatness=1.0;
+    BOOL thin;
 
-    /* Check if the final pen thickness in pixels is too thin. */
-    if (pen->unit == UnitPixel)
+    stat = is_thin_pen(graphics, pen, &thin);
+
+    if (stat != Ok)
+        return stat;
+
+    if (thin && !(has_anchor(pen) && is_pixel_target(graphics)))
+        return SOFTWARE_GdipDrawThinPath(graphics, pen, path);
+
+    if (is_pixel_target(graphics))
     {
-        if (pen->width < 1.415)
-            return SOFTWARE_GdipDrawThinPath(graphics, pen, path);
-    }
-    else
-    {
-        GpPointF points[3] = {{0,0}, {1,0}, {0,1}};
-
-        points[1].X = pen->width;
-        points[2].Y = pen->width;
-
-        stat = gdip_transform_points(graphics, WineCoordinateSpaceGdiDevice,
-            CoordinateSpaceWorld, points, 3);
-
-        if (stat != Ok)
+        stat = draw_wide_path(graphics, pen, path);
+        if (stat != NotImplemented)
             return stat;
-
-        if (((points[1].X-points[0].X)*(points[1].X-points[0].X) +
-             (points[1].Y-points[0].Y)*(points[1].Y-points[0].Y) < 2.0001) &&
-            ((points[2].X-points[0].X)*(points[2].X-points[0].X) +
-             (points[2].Y-points[0].Y)*(points[2].Y-points[0].Y) < 2.0001))
-            return SOFTWARE_GdipDrawThinPath(graphics, pen, path);
     }
 
     stat = GdipClonePath(path, &wide_path);
@@ -4099,7 +4474,16 @@ GpStatus WINGDIPAPI GdipDrawPath(GpGraphics *graphics, GpPen *pen, GpPath *path)
     else if (!graphics->hdc || graphics->alpha_hdc || !brush_can_fill_path(pen->brush, FALSE))
         retval = SOFTWARE_GdipDrawPath(graphics, pen, path);
     else
-        retval = GDI32_GdipDrawPath(graphics, pen, path);
+    {
+        /* KernelEx-NG (build NEXT): Windows 98 gives wide pens round ends and joins outside a path, whatever the pen says */
+        BOOL thin = TRUE;
+
+        retval = NotImplemented;
+        if (is_pixel_target(graphics) && is_thin_pen(graphics, pen, &thin) == Ok && (!thin || has_anchor(pen)))
+            retval = draw_wide_path(graphics, pen, path);
+        if (retval != Ok)
+            retval = GDI32_GdipDrawPath(graphics, pen, path);
+    }
 
     return retval;
 }

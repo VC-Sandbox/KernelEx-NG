@@ -580,9 +580,19 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
   PowerPoint sets PixelOffsetModeHalf and draws the frames as one pixel GDI+ pens; it invalidates the pixels Microsoft's GDI+
   covers. Wine stores the mode and ignores it for lines, so the right / bottom lines came out one pixel outside the invalidated
   rectangle (drawn at x 287, invalidated [41,287)). third_party/wine-gdiplus/src/graphics.c pixel_offset, round_line (one pixel
-  lines), round_pen_points (lines through GDI, also 2 and 3 pixel pens). Rule measured on Microsoft's GDI+ 1.1 with
+  lines), round_pen_points (lines through GDI). Rule measured on Microsoft's GDI+ 1.1 with
   probes/gdipline.c; run it with both DLLs and compare. Battery of 64 states: 47 with leftovers before, 0 after (one stray
   pixel of a sizing handle in one session, with both DLLs).
+- gdiplus.dll, all other pens (probes/gdippen.c, 5856 cases against Microsoft's GDI+ 5.2.6001):
+  - wider than one pixel: draw_wide_path / fill_pen_outline scan-convert the widened outline (pixel centre inside, left/top edge
+    included) into regions of at most 1000 rectangles, for bitmaps and display DCs alike. Before, bitmaps went through whole-number
+    GDI paths, and DCs through GDI pens, which Windows 98 gives round ends and joins and no dashes outside a path.
+  - "one pixel" is Microsoft's: up to 1.5 pixels wide, or at most one pixel in the narrower direction of a scaled pen.
+  - one pixel lines in a DC: round_open_ends sets the first and last pixel of open lines (ends included; GDI omits the last one).
+  - caps lie on the line's grid; round / square / triangle caps show only on wide pens, as with Microsoft's.
+  - GdipWidenPath: a miter join beyond the limit is cut off square at the limit (Wine left the whole corner out), and dashed lines
+    with a NaN coordinate draw nothing, as with Microsoft's (they hung the program in bitmaps and 32-bit DCs).
+  - long slanted wide lines and big ellipses cost as much as with Microsoft's GDI+ (3 to 5 ms each in the VM), more than before.
 - kx_PolyDraw: CloseFigure works only inside a path; a GDI+ rectangle or polygon drawn straight into a DC lacked its last side.
 - GdiCallTrace also logs CreateRectRgnIndirect's rectangle. %WINDIR%\GDIPDBG.TXT shows each thin path's offset / smoothing mode.
 - Not ours: after maximizing, the slide's bottom border is white until the next full repaint. PowerPoint fills the page to
