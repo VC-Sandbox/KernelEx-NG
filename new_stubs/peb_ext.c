@@ -166,6 +166,19 @@ static DWORD g_stat_modules, g_stat_sites, g_stat_unhandled;
 static DWORD g_ver_major = 10, g_ver_minor = 0, g_ver_build = 19044;   /* until a profile says otherwise */
 static BOOL g_ver_set;                                                     /* a profile reported an NT version */
 
+static int peb_xp_on(void)
+{
+    static LONG on = -1;
+    if (on < 0) {
+        HKEY hk; DWORD v = 1, n = sizeof(v);
+        if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\KexNG", 0, KEY_QUERY_VALUE, &hk) == ERROR_SUCCESS) {
+            if (RegQueryValueExA(hk, "PebPatchXP", NULL, NULL, (BYTE *)&v, &n) != ERROR_SUCCESS) v = 1;
+            RegCloseKey(hk);
+        }
+        on = v != 0;
+    }
+    return (int)on;
+}
 static BOOL eligible(BYTE *base, const char *name)
 {
     IMAGE_DOS_HEADER *dos = (IMAGE_DOS_HEADER *)base;
@@ -180,7 +193,13 @@ static BOOL eligible(BYTE *base, const char *name)
     if (IsBadReadPtr(dos, sizeof(*dos)) || dos->e_magic != IMAGE_DOS_SIGNATURE) return FALSE;
     nt = (IMAGE_NT_HEADERS *)(base + dos->e_lfanew);
     if (IsBadReadPtr(nt, sizeof(*nt)) || nt->Signature != IMAGE_NT_SIGNATURE) return FALSE;
-    return nt->OptionalHeader.MajorOperatingSystemVersion >= 6 || nt->OptionalHeader.MajorSubsystemVersion >= 6;
+    if (nt->OptionalHeader.MajorOperatingSystemVersion >= 6 || nt->OptionalHeader.MajorSubsystemVersion >= 6) return TRUE;
+    /* build 216: modules built for Windows 2000 / XP (subsystem 5.x) read the PEB the same way. Measured: Microsoft Edge's
+     * MicrosoftEdgeUpdate.exe (subsystem 5.1) "mov eax, fs:[30h]; mov eax, [eax+10h]; cmp [eax+8], esi" faulted with
+     * EAX=103h (PDB+10h = TerminationStatus), so Edge could not be installed; Google Updater's qualification_app.exe
+     * (5.1) faulted the same way ([PEB+10h]+8, EAX=103h). Only in processes kexnt runs as modern (as before); Windows 98
+     * programs are never touched. KexNG\PebPatchXP=0: Vista+ modules only, as before. */
+    return nt->OptionalHeader.MajorSubsystemVersion >= 5 && peb_xp_on();
 }
 
 /* Write a few bytes of code. Only the page(s) under the bytes are made writable, and only for the write:

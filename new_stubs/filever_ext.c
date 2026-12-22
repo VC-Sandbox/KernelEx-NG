@@ -106,6 +106,23 @@ BOOL KEXAPI kex_GetFileVersionInfoExA(DWORD fl, LPCSTR name, DWORD h, DWORD len,
 BOOL KEXAPI kex_GetFileVersionInfoExW(DWORD fl, LPCWSTR name, DWORD h, DWORD len, LPVOID data)
 { return gfvix("GetFileVersionInfoExW", "GetFileVersionInfoW", &cx_w, &c_w, fl, name, h, len, data, 1); }
 
+/* build 216: GetFileVersionInfoSizeExA/W (Vista+): the flags only choose MUI / neutral resources, which Windows 98 has
+ * not; the size is the plain function's. Microsoft Edge's msedgeupdate.dll imports the W form statically (KEXIMP). */
+DWORD KEXAPI kex_GetFileVersionInfoSizeExW(DWORD fl, LPCWSTR name, LPDWORD h)
+{
+    typedef DWORD (WINAPI *T)(LPCWSTR, LPDWORD); static T p; (void)fl;
+    if (!p) p = (T)(void *)kex_prev_impl("VERSION.DLL", "GetFileVersionInfoSizeW");
+    if (!p) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return 0; }
+    return p(name, h);
+}
+DWORD KEXAPI kex_GetFileVersionInfoSizeExA(DWORD fl, LPCSTR name, LPDWORD h)
+{
+    typedef DWORD (WINAPI *T)(LPCSTR, LPDWORD); static T p; (void)fl;
+    if (!p) p = (T)(void *)kex_prev_impl("VERSION.DLL", "GetFileVersionInfoSizeA");
+    if (!p) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return 0; }
+    return p(name, h);
+}
+
 /* Build 152: VerQueryValueA on a raw 32-bit (UTF-16) version resource. Windows NT's VerQueryValueA reads such a block
  * (as LoadResource returns it) and hands back strings converted to ANSI in the upper part of the caller's buffer,
  * which callers size at 1.5 times the resource for that. Windows 98's VerQueryValueA reads only the ANSI blocks of its

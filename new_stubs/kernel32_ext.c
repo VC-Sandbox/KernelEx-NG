@@ -48,6 +48,24 @@ BOOL KEXAPI kex_IsWow64Process2(HANDLE hProcess, USHORT *pProcessMachine, USHORT
     return TRUE;
 }
 
+/* build 216: WOW64 file system redirection. 32-bit Windows 10 exports these from KERNEL32 and, with no WOW64 there,
+ * fails them with ERROR_INVALID_FUNCTION (Wow64EnableWow64FsRedirection returns FALSE the same way). Microsoft Edge's
+ * setup (MicrosoftEdgeUpdateSetup, subsystem 5.1) imports the first two statically: Windows 98 refused to start it
+ * (CreateProcess error 31 = missing import; KEXIMP: KERNEL32!Wow64DisableWow64FsRedirection / ...Revert... MISSING),
+ * so the Edge MSI stopped with error 1721. */
+BOOL KEXAPI kex_Wow64DisableWow64FsRedirection(PVOID *old)
+{
+    (void)old; SetLastError(ERROR_INVALID_FUNCTION); return FALSE;
+}
+BOOL KEXAPI kex_Wow64RevertWow64FsRedirection(PVOID old)
+{
+    (void)old; SetLastError(ERROR_INVALID_FUNCTION); return FALSE;
+}
+BOOLEAN KEXAPI kex_Wow64EnableWow64FsRedirection(BOOLEAN enable)
+{
+    (void)enable; SetLastError(ERROR_INVALID_FUNCTION); return FALSE;
+}
+
 /* ---------------- Critical sections ----------------
  * Win98 CRITICAL_SECTION is a wrapper around a K32 object; spin counts are
  * meaningless on a uniprocessor kernel, so we validate and ignore them.

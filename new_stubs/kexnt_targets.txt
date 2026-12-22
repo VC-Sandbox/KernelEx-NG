@@ -68,6 +68,10 @@ InitializeSRWLock KERNEL32
 IsThreadAFiber KERNEL32
 IsWow64Process KERNEL32
 IsWow64Process2 KERNEL32
+Wow64DisableWow64FsRedirection KERNEL32
+Wow64RevertWow64FsRedirection KERNEL32
+Wow64EnableWow64FsRedirection KERNEL32
+K32EnumProcesses KERNEL32
 K32EnumProcessModules KERNEL32
 K32EnumProcessModulesEx KERNEL32
 K32GetMappedFileNameW KERNEL32
@@ -1707,6 +1711,8 @@ GetFileVersionInfoA VERSION
 GetFileVersionInfoW VERSION
 GetFileVersionInfoExA VERSION
 GetFileVersionInfoExW VERSION
+GetFileVersionInfoSizeExW VERSION
+GetFileVersionInfoSizeExA VERSION
 
 # secsid_ext.c (2026-11-02): one consistent user identity (S-1-5-21-0-0-0-1000), SID <-> string
 GetTokenInformation ADVAPI32
@@ -2149,6 +2155,7 @@ GetAutoRotationState USER32
 GetPointerFrameTouchInfo USER32
 InjectSyntheticPointerInput USER32
 IsOS SHLWAPI
+SHCreateStreamOnFileEx SHLWAPI
 CM_Get_Device_Interface_List_SizeW CFGMGR32
 CM_Get_Device_Interface_ListW CFGMGR32
 CM_Register_Notification CFGMGR32
@@ -2698,3 +2705,6 @@ VariantChangeType OLEAUT32,OLEAUT32@12
 VariantChangeTypeEx OLEAUT32,OLEAUT32@147
 SafeArrayCreate OLEAUT32,OLEAUT32@15
 SafeArrayCreateVector OLEAUT32,OLEAUT32@411
+# build 216 (pkgname_ext.c): package full-name parsers (Windows 8+ KERNEL32)
+PackageIdFromFullName KERNEL32
+PackageFamilyNameFromFullName KERNEL32

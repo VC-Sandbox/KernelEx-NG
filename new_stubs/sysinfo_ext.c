@@ -329,6 +329,21 @@ static BOOL find_module(HANDLE hp, HMODULE hmod, char *path, char *base, MODULEI
 }
 
 /* ===================================== psapi ===================================== */
+/* build 216: K32EnumProcesses (Windows 7+ KERNEL32 name of PSAPI's EnumProcesses). Microsoft Edge's msedgeupdate.dll
+ * imports it statically: its updater could not load it (LoadLibrary error 31, "linked to missing export
+ * KERNEL32.DLL:K32EnumProcesses"). Ids as kexnt shows them everywhere else (pid_ext.c kex_pid_nt). */
+BOOL KEXAPI kex_K32EnumProcesses(DWORD *ids, DWORD cb, DWORD *needed)
+{
+    DWORD kex_pid_nt(DWORD real); HANDLE snap; PROCESSENTRY32 pe; DWORD n = 0, cap = cb / sizeof(DWORD); BOOL ok;
+    if (!needed || (cb && !ids)) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) return FALSE;
+    pe.dwSize = sizeof(pe);
+    for (ok = Process32First(snap, &pe); ok && n < cap; ok = Process32Next(snap, &pe)) ids[n++] = kex_pid_nt(pe.th32ProcessID);
+    CloseHandle(snap);
+    *needed = n * sizeof(DWORD);   /* NT: bytes written; a full buffer means "call again with a bigger one" */
+    return TRUE;
+}
 BOOL KEXAPI kex_K32EnumProcessModules(HANDLE hp, HMODULE *mods, DWORD cb, LPDWORD needed)
 {
     DWORD pid = pid_of(hp), exe_mid = 0, n = 0, cap = cb / sizeof(HMODULE);
