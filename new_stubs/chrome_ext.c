@@ -522,6 +522,15 @@ ULONG KEXAPI kex_RtlNtStatusToDosError(NTSTATUS s)
     case 0xC00000BB: case 0xC0000002: return ERROR_NOT_SUPPORTED;
     case 0xC0000003: return ERROR_INVALID_PARAMETER;
     case 0xC0000004: return ERROR_BAD_LENGTH;
+    /* the other statuses kexnt itself returns, as NT's table has them (unknown ones: 317, as NT) */
+    case 0xC0000001: return ERROR_GEN_FAILURE;
+    case 0xC000000B: return ERROR_INVALID_PARAMETER;
+    case 0xC0000024: return ERROR_INVALID_HANDLE;
+    case 0xC0000033: return ERROR_INVALID_NAME;
+    case 0xC00000BA: return ERROR_ACCESS_DENIED;
+    case 0xC0000103: return ERROR_DIRECTORY;
+    case 0xC0000428: return 577;    /* ERROR_INVALID_IMAGE_HASH */
+    case 0xC0000604: return 1655;   /* ERROR_DYNAMIC_CODE_BLOCKED */
     case 0x103: return ERROR_IO_PENDING;
     default: return ERROR_MR_MID_NOT_FOUND;
     }
