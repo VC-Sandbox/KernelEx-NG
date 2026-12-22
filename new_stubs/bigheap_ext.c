@@ -82,6 +82,7 @@ static void big_take(int i)   /* removes entry i and releases its memory */
     VirtualFree(p, 0, MEM_RELEASE);
 }
 
+static BOOL hold_is(const void *p);                         /* a freed task block that is held back: see kex_CoTaskMemFree */
 static LPVOID big_HeapAlloc(HANDLE heap, DWORD flags, SIZE_T n)
 {
     LPVOID p;
@@ -171,6 +172,7 @@ LPVOID KEXAPI kex_HeapAlloc(HANDLE heap, DWORD flags, SIZE_T n)
 BOOL KEXAPI kex_HeapFree(HANDLE heap, DWORD flags, LPVOID q)
 {
     int d;
+    if (hold_is(q) && heap == GetProcessHeap()) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
     if (heap == GetProcessHeap() && (d = al_dist(q)) != 0) { ((DWORD *)q)[-1] = 0; return big_HeapFree(heap, flags, (BYTE *)q - d); }
     return big_HeapFree(heap, flags, q);
 }
@@ -186,6 +188,7 @@ SIZE_T KEXAPI kex_HeapSize(HANDLE heap, DWORD flags, LPCVOID q)
 LPVOID KEXAPI kex_HeapReAlloc(HANDLE heap, DWORD flags, LPVOID q, SIZE_T n)
 {
     int d; BYTE *p, *p2, *q2; SIZE_T old;
+    if (hold_is(q) && heap == GetProcessHeap()) { SetLastError(ERROR_INVALID_PARAMETER); return NULL; }
     if (heap != GetProcessHeap() || !(d = al_dist(q)) || n > 0x7FFFFFF0UL) return big_HeapReAlloc(heap, flags, q, TINY_UP(heap, n));
     p = (BYTE *)q - d;
     old = big_HeapSize(heap, 0, p);
@@ -242,6 +245,7 @@ HLOCAL KEXAPI kex_LocalFree(HLOCAL h)
         if (l_free((HLOCAL)p)) { ((DWORD *)h)[-1] = AL_TAG | (DWORD)d; return h; }   /* refused: the block stays as it was */
         return NULL;
     }
+    if (hold_is(h)) { SetLastError(ERROR_INVALID_HANDLE); return h; }
     return l_free(h);
 }
 SIZE_T KEXAPI kex_LocalSize(HLOCAL h)
@@ -409,23 +413,146 @@ HGLOBAL KEXAPI kex_GlobalReAlloc(HGLOBAL h, SIZE_T n, UINT flags)
     return r;
 }
 
-/* ---- CoTaskMemFree: small blocks wait before they go back (build NEXT) ----
+/* ---- CoTaskMemFree in a DLL that is being unloaded (build NEXT) ----
  * Windows 98 writes both links of its free list into a block the moment it is freed, at +0 and +4. NT keeps small freed blocks in
  * front of the heap with one link at +0. The ink analyser of Office 2010 (IACOM2.DLL) destroys each of its global smart pointers
  * twice when it is unloaded (once by its own atexit entry, once by a routine that runs all of them again), so 24-byte objects are
  * released after they were freed: the reference count at +4 goes from 0 to -1, which NT never notices. On Windows 98 that made a
  * "previous" link one too low, and OneNote ended with an access violation in HeapFree when it was closed after drawing ink
- * (probes/latefree.c). Freed blocks of up to 128 bytes are therefore kept for the next 1024 frees of the process. */
-#define CTM_RING 1024
-static void *volatile g_ctm_ring[CTM_RING]; static volatile LONG g_ctm_at;
+ * (probes/latefree.c).
+ * So a block of up to 128 bytes that a DLL frees while Windows runs that DLL's own DLL_PROCESS_DETACH is held until the detach is over.
+ * Everything else is freed at once, as Windows 98 does: holding every small block of the process (a ring of the last 1024, an earlier
+ * form of this) made a second free of the same pointer, which Windows 98 refuses when it comes right after the first, give away
+ * a block that belonged to somebody else by then.
+ * A held block still counts as allocated, so kexnt's CoTaskMemFree, CoTaskMemRealloc, HeapFree, HeapReAlloc and LocalFree refuse it as
+ * Windows 98 refuses a freed one. Windows' own IMalloc::Free and system DLLs cannot be asked; for those the block is only given
+ * back when the heap still knows it with its size and its contents (but the dword at +4) are as they were. Else it is left alone. */
+#define HOLD_MAX 128                                        /* bytes */
+typedef struct { void *p; DWORD size, sum; } HOLD;
+static HOLD *g_hold; static DWORD g_hold_cap, g_hold_tid, g_hold_base, *g_hold_at;   /* open addressing; whose detach it is (KERNEL32's exception frame) */
+static volatile LONG g_hold_n, g_hold_lk;
+#define HOLD_SLOT(p, cap) (((ULONG_PTR)(p) >> 2 ^ (ULONG_PTR)(p) >> 11) & ((cap) - 1))
+static DWORD hold_sum(const void *p, DWORD n)
+{
+    const DWORD *d = (const DWORD *)p; DWORD i, s = n;
+    for (i = 0; i < n / 4; i++) if (i != 1) s = ((s << 5) | (s >> 27)) ^ d[i];
+    return s;
+}
+static HOLD *hold_find(const void *p)                       /* under the lock */
+{
+    DWORD i;
+    if (!g_hold) return NULL;
+    for (i = HOLD_SLOT(p, g_hold_cap); g_hold[i].p; i = (i + 1) & (g_hold_cap - 1)) if (g_hold[i].p == p) return &g_hold[i];
+    return NULL;
+}
+static BOOL hold_is(const void *p)                          /* freed already, only held back */
+{
+    BOOL r;
+    if (!g_hold_n || !p) return FALSE;
+    kex_spin_acquire(&g_hold_lk); r = hold_find(p) != NULL; InterlockedExchange((LONG *)&g_hold_lk, 0);
+    return r;
+}
+/* Is Windows running DLL_PROCESS_DETACH of the module that contains `code` on this thread? KERNEL32's call of the entry point is then on
+ * the stack - return address in KERNEL32, module, 0 - a little below an exception frame of KERNEL32's own (measured on Windows 98 SE:
+ * 109 dwords, for FreeLibrary and at process exit). Only that place is looked at, so an ordinary call costs a walk over the
+ * thread's few exception frames. Not found means Windows 98's behaviour. */
+static DWORD *detach_frame(DWORD code, DWORD *base)          /* KERNEL32's exception frame of that detach, or NULL */
+{
+    static DWORD k_lo, k_hi; DWORD *r, *top, *x, *next, *lo; int k; MEMORY_BASIC_INFORMATION m;
+    if (!k_hi) {
+        BYTE *k32 = (BYTE *)GetModuleHandleA("KERNEL32.DLL");
+        k_lo = (DWORD)(ULONG_PTR)k32; InterlockedExchange((LONG *)&k_hi, k_lo + ((IMAGE_NT_HEADERS32 *)(k32 + ((IMAGE_DOS_HEADER *)k32)->e_lfanew))->OptionalHeader.SizeOfImage);
+    }
+    __asm__ volatile("movl %%fs:0, %0" : "=r"(r)); __asm__ volatile("movl %%fs:4, %0" : "=r"(top)); __asm__ volatile("movl %%esp, %0" : "=r"(lo));
+    for (k = 0; k < 256 && r >= lo && r + 2 <= top && !((ULONG_PTR)r & 3); k++, lo = r, r = next) {
+        if (r[1] > k_lo && r[1] < k_hi)
+            for (x = r - lo > 128 ? r - 128 : lo; x + 3 <= r; x++)
+                if ((!x[2] || (r == g_hold_at && x[1] == g_hold_base)) && x[1] && !(x[1] & 0xFFFF) && x[1] <= code && x[0] > k_lo && x[0] < k_hi &&
+                    VirtualQuery((void *)(ULONG_PTR)code, &m, sizeof(m)) && (DWORD)(ULONG_PTR)m.AllocationBase == x[1]) { *base = x[1]; return r; }
+        next = (DWORD *)(ULONG_PTR)r[0];
+        if (next <= r) break;
+    }
+    return NULL;
+}
+typedef void (WINAPI *T_CTF)(void *);
+static void hold_flush(T_CTF give)                          /* the detach is over: nobody releases them again */
+{
+    HOLD *h; DWORD cap, i, left = 0;
+    kex_spin_acquire(&g_hold_lk);
+    h = g_hold; cap = g_hold_cap; g_hold = NULL; g_hold_cap = 0; g_hold_at = NULL; InterlockedExchange((LONG *)&g_hold_n, 0);
+    InterlockedExchange((LONG *)&g_hold_lk, 0);
+    if (!h) return;
+    for (i = 0; i < cap; i++) if (h[i].p) {
+        if (HeapSize(GetProcessHeap(), 0, h[i].p) == h[i].size && !IsBadReadPtr(h[i].p, h[i].size) && hold_sum(h[i].p, h[i].size) == h[i].sum) give(h[i].p);
+        else left++;
+    }
+    HeapFree(GetProcessHeap(), 0, h);
+    if (left) kex_crashnote("CoTaskMemFree: blocks of an unloaded DLL not given back, changed since (count, -, -, -)", left, 0, 0, 0);
+}
+static BOOL hold_add(void *p, DWORD n, DWORD *at, DWORD base)
+{
+    BOOL ok = FALSE; DWORD i, k;
+    kex_spin_acquire(&g_hold_lk);
+    if ((DWORD)g_hold_n * 2 >= g_hold_cap) {                /* at most half full */
+        DWORD cap = g_hold_cap ? g_hold_cap * 2 : 256; HOLD *h = (HOLD *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, cap * sizeof(HOLD));
+        if (!h) goto out;
+        for (i = 0; i < g_hold_cap; i++) if (g_hold[i].p) { for (k = HOLD_SLOT(g_hold[i].p, cap); h[k].p; k = (k + 1) & (cap - 1)) ; h[k] = g_hold[i]; }
+        if (g_hold) HeapFree(GetProcessHeap(), 0, g_hold);
+        g_hold = h; g_hold_cap = cap;
+    }
+    if (!g_hold_at || at > g_hold_at) { g_hold_at = at; g_hold_base = base; g_hold_tid = GetCurrentThreadId(); }   /* the outermost of nested unloads */
+    if (!hold_find(p)) {
+        for (i = HOLD_SLOT(p, g_hold_cap); g_hold[i].p; i = (i + 1) & (g_hold_cap - 1)) ;
+        g_hold[i].p = p; g_hold[i].size = n; g_hold[i].sum = hold_sum(p, n); InterlockedIncrement((LONG *)&g_hold_n);
+    }
+    ok = TRUE;
+out:
+    InterlockedExchange((LONG *)&g_hold_lk, 0);
+    return ok;
+}
+/* the detach that held the blocks is over; `at`: the detach running now, NULL if none. Windows runs one detach at a time in a process, so
+ * a detach on another thread ends the earlier one; without one, only the thread itself knows: KERNEL32's exception frame is linked for as
+ * long as the entry point runs. (Not the entry point's arguments: those are the DLL's own to write over.) */
+static BOOL hold_over(const DWORD *at, DWORD base)
+{
+    const DWORD *w, *f; BOOL r; int k;
+    kex_spin_acquire(&g_hold_lk);
+    w = g_hold_at;
+    if (!w) r = FALSE;
+    else if (g_hold_tid != GetCurrentThreadId()) r = at != NULL;
+    else if (at == w && base != g_hold_base) r = TRUE;      /* the next detach, called from the same place */
+    else {
+        __asm__ volatile("movl %%fs:0, %0" : "=r"(f));
+        for (k = 0; k < 256 && f && f < w; k++) f = (const DWORD *)(ULONG_PTR)f[0];   /* the frames are in the order of their addresses; the end is ~0 */
+        r = f != w;
+    }
+    InterlockedExchange((LONG *)&g_hold_lk, 0);
+    return r;
+}
+static T_CTF g_ctf;                                         /* Windows' own CoTaskMemFree */
+void kex_hold_end(void)                                     /* FreeLibrary returned (ntfacade_ext.c): the next DLL may be unloaded from the same place */
+{
+    if (g_hold_n && g_ctf && hold_over(NULL, 0)) hold_flush(g_ctf);
+}
 void KEXAPI kex_CoTaskMemFree(void *p)
 {
-    typedef void (WINAPI *T)(void *); static T prev; SIZE_T n;
-    if (!prev && !(prev = (T)(void *)kex_prev_impl("OLE32.DLL", "CoTaskMemFree"))) return;
-    if (p) {
+    T_CTF prev = g_ctf; SIZE_T n; DWORD *at, base = 0;
+    if (!prev && !(g_ctf = prev = (T_CTF)(void *)kex_prev_impl("OLE32.DLL", "CoTaskMemFree"))) return;
+    if (!p) return;
+    at = detach_frame((DWORD)(ULONG_PTR)__builtin_return_address(0), &base);
+    if (g_hold_n) {
+        if (hold_over(at, base)) hold_flush(prev);
+        else if (hold_is(p)) return;
+    }
+    if (at) {
         n = HeapSize(GetProcessHeap(), 0, p);                /* (SIZE_T)-1: not one of Windows' own task blocks */
-        if (n && n <= 128) p = (void *)InterlockedExchange((LONG *)&g_ctm_ring[InterlockedIncrement((LONG *)&g_ctm_at) & (CTM_RING - 1)], (LONG)(ULONG_PTR)p);
-        if (!p) return;
+        if (n && n <= HOLD_MAX && hold_add(p, (DWORD)n, at, base)) return;
     }
     prev(p);
+}
+void *KEXAPI kex_CoTaskMemRealloc(void *p, SIZE_T n)
+{
+    typedef void *(WINAPI *T)(void *, SIZE_T); static T prev;
+    if (!prev && !(prev = (T)(void *)kex_prev_impl("OLE32.DLL", "CoTaskMemRealloc"))) return NULL;
+    return hold_is(p) ? NULL : prev(p, n);
 }

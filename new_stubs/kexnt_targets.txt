@@ -2332,6 +2332,7 @@ CoDisableCallCancellation OLE32
 CoGetCancelObject OLE32
 CoWaitForMultipleHandles OLE32
 CoTaskMemFree OLE32
+CoTaskMemRealloc OLE32
 SetupDiGetDeviceInterfaceDetailW SETUPAPI
 RegQueryValueExW ADVAPI32
 OpenPrinterW WINSPOOL.DRV
