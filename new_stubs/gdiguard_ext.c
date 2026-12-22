@@ -1615,7 +1615,7 @@ extern const int kexg_count;
 static int g_ix_setcap = -1, g_ix_relcap = -1, g_ix_gmei = -1;
 static int g_ix_bblt = -1, g_ix_sblt = -1;
 static int g_ix_enw = -1, g_ix_gqs = -1, g_ix_gsm = -1, g_ix_emi = -1, g_ix_dfa = -1, g_ix_dfw = -1, g_ix_liw = -1, g_ix_lia = -1, g_ix_gwdc = -1, g_ix_gdc = -1, g_ix_gdcx = -1;
-static int g_ix_cwa = -2, g_ix_cww, g_ix_setp, g_ix_fwa, g_ix_fww, g_ix_rcw, g_ix_rcxw, g_ix_rca, g_ix_rcxa, g_ix_eds[4];
+static int g_ix_anim = -1, g_ix_cwa = -2, g_ix_cww, g_ix_setp, g_ix_fwa, g_ix_fww, g_ix_rcw, g_ix_rcxw, g_ix_rca, g_ix_rcxa, g_ix_eds[4];
 static int g_ix_ef[6] = { -1, -1, -1, -1, -1, -1 };   /* build 162: EnumFontFamiliesA/W, ExA/ExW, EnumFontsA/W */
 static int g_ix_swha = -1, g_ix_swhw = -1, g_ix_uwh = -1;   /* build 191: low-level hooks (below) */
 static int g_ix_sma = -1, g_ix_sdma = -1, g_ix_sdmw = -1;    /* build 195: WM_MEASUREITEM item data (above) */
@@ -1691,6 +1691,7 @@ static void ix_init(void)
     for (i = 0; i < kexg_count; i++) {
         const char *n = kexg_names[i];
         if (!lstrcmpA(n, "CreateWindowExA")) g_ix_cwa = i;
+        else if (!lstrcmpA(n, "AnimateWindow")) g_ix_anim = i;
         else if (!lstrcmpA(n, "SetWindowsHookExA")) g_ix_swha = i;
         else if (!lstrcmpA(n, "SetWindowsHookExW")) g_ix_swhw = i;
         else if (!lstrcmpA(n, "UnhookWindowsHookEx")) g_ix_uwh = i;
@@ -2091,6 +2092,7 @@ DWORD kexg_dispatch(int idx, const DWORD *args)
         for (k = 0; k < na; k++) fixed[k] = args[k];
         fixed[na - 1] &= 0x3FFFFFFFUL; args = fixed;
     }
+    if (idx == g_ix_anim && (args[2] & 0x00080000UL)) { void kex_fade_ready(void); kex_fade_ready(); }   /* build NEXT: fade_ext.c */
     if (idx == g_ix_enw) { void kex_hang_note_enable(HWND w, BOOL on); kex_hang_note_enable((HWND)(ULONG_PTR)args[0], (BOOL)args[1]); }
     if ((idx == g_ix_cwa || idx == g_ix_cww) && args[8] == K_HWND_MESSAGE) {
         memcpy(fixed, args, sizeof(fixed));

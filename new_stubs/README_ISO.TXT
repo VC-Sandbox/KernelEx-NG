@@ -102,6 +102,8 @@ Build history (most recent first)
     Programs in general:
     - A program could hang for good while it was being started by another program; it could not be ended and Windows did
       not shut down. The setup of the .NET Framework 4.0 stopped this way at random (it starts hundreds of programs).
+    - A program that fades a window in (Office's notifications) could freeze the whole desktop when it was loading a DLL
+      at the same moment.
     - Programs can lock file ranges beyond 4 GB (used as mere markers) and use 64-bit numbers in OLE VARIANTs.
     - More limits of the same kind are gone: many folders watched at once (Java, .NET), many open files that may be
       renamed (Chromium), many SHA-256 hashes, large RPC and COM libraries, more than 63 thread pool waits.

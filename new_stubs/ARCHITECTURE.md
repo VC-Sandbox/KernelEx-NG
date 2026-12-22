@@ -595,6 +595,12 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
   comes from the EXE file alone. Proven from outside the VM: THCB -> ring-0 stack of the child (page fault handler twice, VWIN32's
   copy routine c02a1f0f between them) and of the parent (request: child's THCB, address 10000000h, 2 bytes). Rule: never read another
   process's memory from kexnt while it starts.
+- fade_ext.c: whole-desktop freeze at the first AnimateWindow(AW_BLEND) of a process (Groove's notification balloon, about one start
+  in ten). USER.EXE holds the Win16 lock (0001b3a4 here) and calls up into USER32, which does LoadLibrary("MSIMG32.DLL") for
+  AlphaBlend the first time = loader lock (PDB+60h); a thread in a DllMain holds that one and wants the Win16 lock. kexnt fades a 16x16
+  off-screen window of its own before the first fade, inside _EnterSysLevel(PDB+60h) (KERNEL32 ordinals 97/98), the order every DllMain
+  has. The window must really draw on WM_PRINT, else AnimateWindow stops with error 87 before it needs AlphaBlend. Probe fadelock.c
+  froze the PC every time without it. Tools that read this from a frozen VM: private harness tools/w98*.py.
 - SharePoint Workspace 2010 (GROOVE.EXE), three causes: (1) LockFileEx at 7FFFFFFF:FFFFFFFC (a marker, no data there): Windows 98
   refuses offsets of 4 GB and more with error 87; lockfile_ext.c fold() maps them to F0000000h | low 28 bits. (2) OLEAUT32 of Windows
   98 answers DISP_E_BADVARTYPE for VT_I8 / VT_UI8, even in VariantClear: variant_ext.c asks Windows first and handles those two on
