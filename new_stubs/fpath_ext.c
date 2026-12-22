@@ -119,6 +119,39 @@ static void sd_after_link_move(const char *fa, const char *ta, DWORD flags, BOOL
         SetLastError(*le);
     }
 }
+/* build 216: a "move" that KernelEx did as copy + delete, where the delete failed. KernelEx 4.5's MoveFileExA
+ * (apilibs/kexbases/Kernel32/file.c) copies when the rename fails and ignores a failed DeleteFile of the source, so the
+ * call returns TRUE with the source still there. Windows NT renames a running program's own .exe; Windows 98 refuses
+ * any access to it. Google Chrome's uninstaller moves its running setup.exe to a temporary file and schedules that for
+ * deletion at the next restart: the temporary copy went away, but setup.exe and its Installer folder stayed for good
+ * (measured: "MoveFileExW ok flags 0003 ...setup.exe -> ...tmp", then DeleteFileW error 5 on setup.exe, WININIT.INI
+ * held only the .tmp). The source is now deleted at the next restart through WININIT.INI, as NT's result after the
+ * reboot. Only when the source still exists, the target was written and deleting the source is refused (5 / 32).
+ * KexNG\NoMoveRebootDelete=1: as before. */
+static void move_left_source(const char *fa, const char *ta, DWORD flags, BOOL r)
+{
+    static LONG off = -1; DWORD e = GetLastError(), d;
+    if (!r || !fa || !ta || !lstrcmpiA(fa, ta) || (flags & MOVEFILE_DELAY_UNTIL_REBOOT)) return;
+    if (off < 0) {
+        HKEY hk; DWORD v = 0, n = sizeof(v);
+        if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\KexNG", 0, KEY_QUERY_VALUE, &hk) == ERROR_SUCCESS) {
+            if (RegQueryValueExA(hk, "NoMoveRebootDelete", NULL, NULL, (BYTE *)&v, &n) != ERROR_SUCCESS) v = 0;
+            RegCloseKey(hk);
+        }
+        off = v != 0;
+    }
+    if (off || (d = GetFileAttributesA(fa)) == INVALID_FILE_ATTRIBUTES || (d & FILE_ATTRIBUTE_DIRECTORY) ||
+        GetFileAttributesA(ta) == INVALID_FILE_ATTRIBUTES) { SetLastError(e); return; }
+    if (DeleteFileA(fa) || (GetLastError() != ERROR_ACCESS_DENIED && GetLastError() != ERROR_SHARING_VIOLATION)) { SetLastError(e); return; }
+    {   typedef BOOL (WINAPI *T)(LPCSTR, LPCSTR, DWORD); static T pa; BOOL ok;
+        if (!pa) pa = (T)(void *)kex_prev_impl("KERNEL32.DLL", "MoveFileExA");
+        ok = pa && pa(fa, NULL, MOVEFILE_DELAY_UNTIL_REBOOT);
+        {   static LONG k; char t[MAX_PATH + 96]; if (InterlockedIncrement(&k) <= 20) {
+                lstrcpyA(t, ok ? "--- file move: source in use (copied); deleted at the next restart: " : "--- file move: source in use (copied); scheduling its deletion FAILED: ");
+                lstrcatA(t, fa); kex_crashlog_text(t); } }
+    }
+    SetLastError(e);
+}
 BOOL KEXAPI kex_MoveFileExW_0(LPCWSTR from, LPCWSTR to, DWORD flags)
 {
     typedef BOOL (WINAPI *T)(LPCWSTR, LPCWSTR, DWORD); static T p; BOOL r; DWORD le;
@@ -131,12 +164,14 @@ BOOL KEXAPI kex_MoveFileExW_0(LPCWSTR from, LPCWSTR to, DWORD flags)
             w2a(from, fa, MAX_PATH); if (to) w2a(to, ta, MAX_PATH);
             r = kex_MoveFileExA(fa, to ? ta : NULL, flags); le = GetLastError();
             if (to) sd_after_link_move(fa, ta, flags, &r, &le);
+            if (to && (flags & MOVEFILE_COPY_ALLOWED)) move_left_source(fa, ta, flags, r);
             note_move("MoveFileExW", from, to, r, le, flags);
             SetLastError(le); return r; } }
     r = p(from, to, flags); le = GetLastError();
     if (!r && (le == ERROR_ACCESS_DENIED || le == ERROR_SHARING_VIOLATION)) {   /* build 147: FILE_SHARE_DELETE (sharedel_ext.c) */
         BOOL kex_sd_move(const char *from, const char *to, DWORD flags); char fa[MAX_PATH], ta[MAX_PATH]; w2a(from, fa, MAX_PATH); w2a(to, ta, MAX_PATH);
         if (kex_sd_move(fa, ta, flags)) { r = TRUE; le = 0; } }
+    if (r && from && to && (flags & MOVEFILE_COPY_ALLOWED)) { char fa[MAX_PATH], ta[MAX_PATH]; w2a(from, fa, MAX_PATH); w2a(to, ta, MAX_PATH); move_left_source(fa, ta, flags, r); }
     note_move("MoveFileExW", from, to, r, le, flags);
     { char a[MAX_PATH]; w2a(to, a, MAX_PATH); kex_dl_note("MoveFileExW (to)", a, r, le, flags); }
     SetLastError(le); return r;
