@@ -574,6 +574,41 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
 - prof_ext.c: Gecko child processes ("-contentproc ... <type>") write KEXPROF_<exe>_<type>_<pid>.LOG; before, every
   Firefox/Mypal/Basilisk child overwrote KEXPROF_<exe>.LOG.
 
+## Build NEXT - Outlook 2010 junk filter, people pane, Exchange set-up; OneNote 2010 ink
+
+- dataload_ext.c (called from loader_ext.c, ntfacade_ext.c): a program's own data container loaded with LOAD_LIBRARY_AS_DATAFILE is read into
+  private memory. Outlook's junk filter unprotects and rewrites a part of OUTLFLTR.DAT; Windows 98's view is shared by all processes, so the
+  filter ended with 0x800701E7 and every junk mail stayed in the Inbox.
+- res_ext.c res_dib(), kex_res_load_image: LoadImage(IMAGE_BITMAP) and LoadBitmap from a data-only module returned NULL. The people pane
+  (SOCIALCONNECTOR.DLL) measured its header button from that and drew a row 21700 pixels wide, without icons.
+- gdiguard_ext.c rgn_note() / rgn_keep(): Windows 98 moves a window's region together with the client origin when WM_NCCALCSIZE changes
+  it; NT keeps it relative to the window. Outlook's mail window showed 23 pixels of desktop at its lower edge. Probe rgnshift.c.
+- gdiguard_ext.c AnimateWindow: when Windows 98 returns 0 (AW_BLEND | AW_HIDE) the window is shown or hidden without the animation;
+  SharePoint Workspace's balloon could not be closed.
+- shm_ext.c: the first view of a SEC_RESERVE section that shares a 64 KB window with another view is handed out as it is; it has no
+  committed page to alias. 8 of 12 maps failed in the probe rsvview.c; Outlook now and then said "Cannot start Microsoft Outlook" (its MAPI heap).
+- comsync_ext.c CoWaitForMultipleHandles: own wait. KernelEx 4.5.2 dispatches every message of the waiting apartment thread; NT only COM's own
+  calls, sent messages, painting and DDE. OneNote waits for the ink engine while it places the mini toolbar after a lasso selection; a toolbar
+  timer ran inside the wait and closed the toolbar (access violation, MSO.DLL+51aec5, about every fifth selection). Probe cowait.c.
+- bigheap_ext.c CoTaskMemFree: freed blocks of up to 128 bytes wait for 1024 more frees. IACOM2.DLL runs the destructors of its globals twice
+  when it is unloaded; the second Release changed the back link Windows 98 keeps at +4 of a freed block, and OneNote crashed when it
+  was closed after drawing ink. Found with a gdb trace of every Release during the unload. Probe latefree.c.
+- net_ext.c: GetIfTable / GetIfEntry give dwOperStatus in NT's numbers to programs made for NT 6 ("Network Connection Not Available" in the
+  account wizard); GetBestInterfaceEx through GetBestInterface ("no default gateway" before an Exchange connection).
+- stubs dnsapi.dll (SRV questions are really asked), ntdsapi.dll (DsMakeSpn), credui.dll (a password dialog), more of mprapi, activeds, rasdlg: Outlook's
+  Autodiscover and the Exchange provider import them.
+- sspi_ext.c: the ANSI function table says version 1 like Windows 98's own (RPCRT4 takes no other), and the Unicode calls reach Windows 98's NTLM through its ANSI ones. With version 2
+  every authenticated RPC binding failed with 1747.
+- rpc_ext.c: authentication on a local (ncalrpc) binding is set to none, because Windows 98 with NTLM asks the server for its name first and can
+  wait without end; Negotiate on a network binding becomes NTLM. rpcasync_ext.c: asynchronous calls (NdrAsyncClientCall, RpcAsync*) with event,
+  APC, completion port, callback or window message. Probes ndrasync.c / .idl, sspiw.c.
+- winhttp.c: repeated headers (several WWW-Authenticate lines) are all kept.
+- gate_ext.c newer_cpl(): RUNDLL32 follows the NT rules when it opens a .cpl made for NT (Outlook's Mail applet MLCFG32.CPL).
+- Looked at, not fixable here: the lists of the people pane need Windows Search 4 (Search.CollatorDSO.1); Outlook Anywhere needs a newer RPCRT4 (Outlook hides it),
+  so Exchange 2013 and later cannot work; OneNote's "Ink to Text" has no handwriting recognizer: Office brings none (InkRecognizers.Count = 0,
+  no recognizer in the package's File table), Windows XP Tablet Edition / Vista supply it. OneNote 2010 has no contextual spelling option.
+- kextest office2010net.
+
 ## Build 215 - Office 2010 with .NET 3.5, InfoPath, title bars, table limits
 
 - Setup errors 1304 / 2350 / 1334 (reported by a user with .NET 3.5 and 4.0; reproduced with 3.5 alone). Windows Installer opens every

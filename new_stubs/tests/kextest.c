@@ -6519,9 +6519,68 @@ static void test_aes(void)
     r = acq(&q, NULL, NULL, 1, 0xF0000000UL); if (r) { SetLastError(0); r = gen(q, 0x6610, 1, &g); CHECK(!r && GetLastError() == 0x80090008UL, "a type 1 provider still has no AES (%08lx)", GetLastError()); rel(q, 0); }
 }
 
+/* build NEXT: what Outlook 2010 and OneNote 2010 met (probes cowait, latefree, rsvview, rgnshift, sspiw, ndrasync) */
+static int g_olt; static LRESULT CALLBACK ol_wp(HWND h, UINT m, WPARAM w, LPARAM l)
+{
+    if (m == WM_TIMER) g_olt++;
+    if (m == WM_NCCALCSIZE && g_olt < 0) { RECT *r = (RECT *)l; LONG top = r->top; LRESULT x = DefWindowProcA(h, m, w, l); r->top = top; return x; }   /* client area without the caption */
+    return DefWindowProcA(h, m, w, l);
+}
+static void test_office2010net(void)
+{
+    typedef void (WINAPI *T_CTF)(void *); typedef void *(WINAPI *T_CTA)(SIZE_T); typedef HRESULT (WINAPI *T_CW)(DWORD, DWORD, ULONG, HANDLE *, DWORD *); typedef HRESULT (WINAPI *T_CI)(void *, DWORD); typedef void (WINAPI *T_CU)(void);
+    typedef LPVOID (WINAPI *T_MV)(HANDLE, DWORD, DWORD, DWORD, SIZE_T); typedef HANDLE (WINAPI *T_CFM)(HANDLE, void *, DWORD, DWORD, DWORD, LPCSTR); typedef BOOL (WINAPI *T_UV)(LPCVOID);
+    typedef BOOL (WINAPI *T_SWP)(HWND, HWND, int, int, int, int, UINT); typedef int (WINAPI *T_SWR)(HWND, HRGN, BOOL); typedef LONG (WINAPI *T_RI)(void *, UINT); typedef LONG (WINAPI *T_RS)(void *);
+    typedef DWORD (WINAPI *T_BIE)(void *, DWORD *); typedef void *(WINAPI *T_ISI)(void); typedef LONG (WINAPI *T_QSP)(const WCHAR *, void **);
+    HMODULE ole = LoadLibraryA("OLE32.DLL"); T_CTA cta = (T_CTA)GetProcAddress(ole, "CoTaskMemAlloc"); T_CI ci = (T_CI)GetProcAddress(ole, "CoInitializeEx"); T_CU cu = (T_CU)GetProcAddress(ole, "CoUninitialize");
+    T_CTF ctf = (T_CTF)GetProcAddress(kx, "CoTaskMemFree"); T_CW cw = (T_CW)GetProcAddress(kx, "CoWaitForMultipleHandles"); int i, n; LONG *b[32]; DWORD ix = 99, t; HANDLE ev[2]; HWND w; WNDCLASSA c; HRESULT hr; MSG m;
+    LOG("[Office 2010: waits, freed blocks, views, regions]\n");
+    CHECK(ctf && cw && cta, "exports"); if (!ctf || !cw || !cta) return;
+    for (i = 0; i < 32; i++) { b[i] = cta(24); b[i][1] = 0; }
+    for (i = n = 0; i < 32; i += 2) ctf(b[i]);
+    for (i = 0; i < 32; i += 2) if (b[i][1]) n++;
+    for (i = 1; i < 32; i += 2) ctf(b[i]);
+    CHECK(!n, "a freed 24-byte task block keeps its second dword (%d of 16 changed)", n); ctf(NULL);
+    memset(&c, 0, sizeof c); c.lpfnWndProc = ol_wp; c.lpszClassName = "kextest_ol"; c.hInstance = GetModuleHandleA(NULL); RegisterClassA(&c);
+    w = CreateWindowA("kextest_ol", "ol", WS_OVERLAPPEDWINDOW, 100, 100, 300, 200, NULL, NULL, c.hInstance, NULL);
+    hr = ci(NULL, 2 /* COINIT_APARTMENTTHREADED */); g_olt = 0; SetTimer(w, 1, 50, NULL); ev[0] = CreateEventA(NULL, TRUE, FALSE, NULL); ev[1] = CreateEventA(NULL, TRUE, TRUE, NULL);
+    t = GetTickCount(); i = (int)cw(0, 300, 1, ev, &ix); t = GetTickCount() - t;
+    CHECK(i == (int)0x80010115 && t >= 250 && t < 2000, "CoWaitForMultipleHandles times out (%08x after %lu ms)", i, t);
+    CHECK(!g_olt, "no timer runs inside it (%d)", g_olt);
+    while (PeekMessageA(&m, NULL, 0, 0, PM_REMOVE)) DispatchMessageA(&m);
+    CHECK(g_olt, "the timer runs in the program's own loop"); KillTimer(w, 1);
+    i = (int)cw(0, 300, 2, ev, &ix); CHECK(!i && ix == 1, "the signalled one of two (%08x, %lu)", i, ix);
+    i = (int)cw(1, 100, 2, ev, &ix); CHECK(i == (int)0x80010115, "COWAIT_WAITALL waits for both (%08x)", i);
+    SetEvent(ev[0]); i = (int)cw(1, 100, 2, ev, &ix); CHECK(!i, "COWAIT_WAITALL, both signalled (%08x)", i);
+    CloseHandle(ev[0]); CloseHandle(ev[1]); if (hr >= 0) cu();
+    {   T_SWP swp = (T_SWP)GetProcAddress(kx, "SetWindowPos"); T_SWR swr = (T_SWR)GetProcAddress(kx, "SetWindowRgn"); HRGN r = CreateRectRgn(0, 0, 0, 0); RECT q = {0, 0, 0, 0};
+        CHECK(swp && swr, "SetWindowPos, SetWindowRgn exported");
+        if (swp && swr) {
+            swr(w, CreateRectRgn(4, 4, 200, 150), FALSE); g_olt = -1; swp(w, NULL, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+            GetWindowRgn(w, r); GetRgnBox(r, &q); CHECK(q.left == 4 && q.top == 4 && q.right == 200 && q.bottom == 150, "the window region stays when the client area moves (%ld,%ld-%ld,%ld)", q.left, q.top, q.right, q.bottom);
+        }
+        DeleteObject(r); DestroyWindow(w); UnregisterClassA("kextest_ol", c.hInstance); }
+    {   T_CFM cfm = (T_CFM)GetProcAddress(kx, "CreateFileMappingA"); T_MV mv = (T_MV)GetProcAddress(kx, "MapViewOfFile"); T_UV uv = (T_UV)GetProcAddress(kx, "UnmapViewOfFile"); void *v[16]; HANDLE h[16]; int bad = 0;
+        CHECK(cfm && mv && uv, "file mapping functions exported");
+        if (cfm && mv && uv) {
+            for (i = 0; i < 16; i++) {
+                h[i] = cfm(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE | (i & 1 ? SEC_RESERVE : 0), 0, i & 1 ? 0x3000 : 0x1000, NULL); v[i] = mv(h[i], FILE_MAP_WRITE, 0, 0, 0);
+                if (!v[i]) bad++; else if (!(i & 1)) *(volatile char *)v[i] = 1;   /* committing the reserved ones: probes/rsvview.c (only a modern program's VirtualAlloc does it) */
+            }
+            CHECK(!bad, "views of SEC_RESERVE sections next to others (%d of 16 failed)", bad);
+            for (i = 0; i < 16; i++) { if (v[i]) uv(v[i]); CloseHandle(h[i]); }
+        } }
+    {   T_BIE bie = (T_BIE)GetProcAddress(kx, "GetBestInterfaceEx"); BYTE sa[16] = { 23 }; CHECK(bie && bie(NULL, &ix) == ERROR_INVALID_PARAMETER && bie(sa, &ix) == ERROR_NOT_SUPPORTED, "GetBestInterfaceEx: NULL and IPv6 answers"); }
+    {   T_RI ri = (T_RI)GetProcAddress(kx, "RpcAsyncInitializeHandle"); T_RS rs = (T_RS)GetProcAddress(kx, "RpcAsyncGetCallStatus"); DWORD as[32]; memset(as, 0, sizeof as);
+        CHECK(ri && rs && ri(as, 0x70) == 0 && ri(as, 4) != 0, "RpcAsyncInitializeHandle: right and wrong size"); }
+    {   T_ISI isi = (T_ISI)GetProcAddress(kx, "InitSecurityInterfaceW"); DWORD *tab = isi ? (DWORD *)isi() : NULL; T_QSP qsp = tab ? (T_QSP)(ULONG_PTR)tab[17] : NULL; void *info = NULL; LONG e;
+        isi = (T_ISI)GetProcAddress(kx, "InitSecurityInterfaceA"); info = NULL; { DWORD *ta = isi ? (DWORD *)isi() : NULL; CHECK(ta && ta[0] == 1, "InitSecurityInterfaceA: table version 1, the only one Windows 98's RPCRT4 takes (%lu)", ta ? ta[0] : 0); } e = qsp ? qsp(L"NTLM", &info) : -1; CHECK(!e && info && ((WCHAR **)info)[3][0] == L'N' && ((WCHAR **)info)[3][3] == L'M', "NTLM known by its Unicode name (%08lx)", e); }
+}
+
 /* build 131: "kextest only NAME... [nopause]" runs the named tests in that order (hang bisection) */
 static const struct { const char *n; void (*f)(void); } g_only[] = {
     { "srw", test_srw },
+    { "office2010net", test_office2010net },
     { "cv", test_cv },
     { "wait_on_address", test_wait_on_address },
     { "init_once", test_init_once },
@@ -6726,7 +6785,8 @@ int main(int argc, char **argv)
     test_ntreg();
     test_svcshape();
     test_ntobj();
-    test_pids(); test_aes(); test_oddio(); test_queuewait(); test_imgmany(); test_manyobj(); test_variant64();
+    test_pids(); test_aes(); test_oddio(); test_queuewait();
+    test_office2010net(); test_imgmany(); test_manyobj(); test_variant64();
     test_shm();
     test_stubs();
     test_spawn();
