@@ -6479,11 +6479,14 @@ static void test_queuewait(void)
         for (k = 0; k < 8; k++) DeleteObject(bm[k]);
         ReleaseDC(NULL, s); CHECK(!bad, "new compatible bitmaps are black: %d of 8 are not", bad); }
 }
-/* build NEXT: connect() on a blocking socket (sock_ext.c does it without blocking, to end after XP's 21 s): same results, socket blocking again.
- * The 21 s themselves need an address that does not answer: probes/conntime.c. */
+/* build NEXT: connect() on a blocking socket (sock_ext.c ends an attempt nobody answers after 21 s): results as before; a socket whose
+ * connect timed out can be connected again; a socket closed by another thread during its connect does not touch the one that gets its
+ * number next. The last two need an address that stays silent: 192.0.2.1 (reserved for documentation), else number 200 of the own network; else skipped. */
 #include <winsock2.h>
 static DWORD WINAPI bc_send(LPVOID p) { SOCKET (WINAPI *acc)(SOCKET, void *, int *) = (void *)GetProcAddress(GetModuleHandleA("WS2_32.DLL"), "accept"); int (WINAPI *snd)(SOCKET, const char *, int, int) = (void *)GetProcAddress(GetModuleHandleA("WS2_32.DLL"), "send");
     SOCKET c = acc((SOCKET)p, NULL, NULL); Sleep(300); snd(c, "x", 1, 0); return (DWORD)c; }
+typedef struct { int (WINAPI *con)(SOCKET, const void *, int); SOCKET s; struct sockaddr_in a; int r, e; } BCJ;
+static DWORD WINAPI bc_con(LPVOID p) { BCJ *j = p; j->r = j->con(j->s, &j->a, sizeof j->a); j->e = j->r ? (int)GetLastError() : 0; return 0; }
 static void test_blkconnect(void)
 {
     HMODULE kx = GetModuleHandleA("KEXNT.DLL"), w2 = LoadLibraryA("WS2_32.DLL"); BYTE wd[512]; int k, r, e, n; DWORD t, tid; char ch; u_long one = 1, zero = 0; struct sockaddr_in a, b;
@@ -6506,6 +6509,35 @@ static void test_blkconnect(void)
     s = sk(AF_INET, SOCK_STREAM, 0); r = con(s, &b, sizeof b); e = gle(); CHECK(r && e == WSAECONNREFUSED, "nobody listens: refused (%d, error %d)", r, e); cls(s);
     s = sk(AF_INET, SOCK_STREAM, 0); ioc(s, FIONBIO, &one); r = con(s, &b, sizeof b); e = gle(); CHECK(r && e == WSAEWOULDBLOCK, "non-blocking socket: would block (%d, error %d)", r, e); cls(s);
     ev = CreateEventA(NULL, TRUE, FALSE, NULL); s = sk(AF_INET, SOCK_STREAM, 0); evs(s, ev, FD_CONNECT); r = con(s, &b, sizeof b); e = gle(); CHECK(r && e == WSAEWOULDBLOCK, "after WSAEventSelect: would block (%d, error %d)", r, e); cls(s); CloseHandle(ev);
+    {   int (WINAPI *sso)(SOCKET, int, int, const void *, int) = (void *)GetProcAddress(w2, "setsockopt"), same = 0, bad = 0, skip = 1; BCJ j; char nm[128]; void *(WINAPI *ghn)(const char *) = (void *)GetProcAddress(w2, "gethostbyname"); int (WINAPI *gnm)(char *, int) = (void *)GetProcAddress(w2, "gethostname"); HKEY hk; BOOL own = FALSE;
+        ZeroMemory(&j, sizeof j); j.con = con; j.a.sin_family = AF_INET; j.a.sin_port = 0x0900; ((BYTE *)&j.a.sin_addr)[0] = 192; ((BYTE *)&j.a.sin_addr)[2] = 2; ((BYTE *)&j.a.sin_addr)[3] = 1;
+        for (k = 0; k < 2 && skip; k++) {
+            if (k) { struct hostent *he = gnm(nm, sizeof nm) ? NULL : ghn(nm); if (!he || !he->h_addr_list[0]) break; CopyMemory(&j.a.sin_addr, he->h_addr_list[0], 4); if (((BYTE *)&j.a.sin_addr)[0] == 127) break; ((BYTE *)&j.a.sin_addr)[3] = 200; }
+            j.s = sk(AF_INET, SOCK_STREAM, 0); h = CreateThread(NULL, 0, bc_con, &j, 0, &tid);
+            skip = WaitForSingleObject(h, 2500) != WAIT_TIMEOUT; cls(j.s); WaitForSingleObject(h, 60000); CloseHandle(h);
+            LOG("    %s: %s (%d)\n", k ? "number 200 of the own network" : "192.0.2.1", skip ? "answers" : "silent", j.e);
+        }
+        if (skip) LOG("    no silent address - two tests skipped\n");
+        for (k = 0; k < 4 && !skip; k++) {
+            j.s = sk(AF_INET, SOCK_STREAM, 0); h = CreateThread(NULL, 0, bc_con, &j, 0, &tid); Sleep(500);
+            cls(j.s); s = sk(AF_INET, SOCK_DGRAM, 0); ioc(s, FIONBIO, &one); same += s == j.s; b = a; b.sin_port = 0; bnd(s, &b, sizeof b); n = 1000; sso(s, SOL_SOCKET, SO_RCVTIMEO, &n, sizeof n);
+            WaitForSingleObject(h, 60000); CloseHandle(h); t = GetTickCount(); r = rcv(s, &ch, 1, 0); e = gle(); if (r != -1 || e != WSAEWOULDBLOCK || GetTickCount() - t > 500) bad++;
+            cls(s);
+        }
+        if (!skip) {
+            CHECK(!bad && j.r, "socket closed during its connect: the next socket stays non-blocking (%d of %d wrong, number reused %d times, connect error %d)", bad, k, same, j.e);
+            if (!RegOpenKeyExA(HKEY_LOCAL_MACHINE, "System\\CurrentControlSet\\Services\\VxD\\MSTCP", 0, KEY_READ, &hk)) { own = !RegQueryValueExA(hk, "MaxConnectRetries", NULL, NULL, NULL, NULL); RegCloseKey(hk); }
+            l = sk(AF_INET, SOCK_STREAM, 0); b = a; b.sin_port = 0; bnd(l, &b, sizeof b); lis(l, 5); n = sizeof b; gsn(l, &b, &n);
+            s = sk(AF_INET, SOCK_STREAM, 0); t = GetTickCount(); r = con(s, &j.a, sizeof j.a); e = gle(); t = GetTickCount() - t;
+            if (r && e != WSAETIMEDOUT) LOG("    error %d after %lu ms - skipped\n", e, t);
+            else {
+                CHECK(r && (own || (t > 20000 && t < 25000)), "connect without an answer: timed out after 21 s (%d, %lu ms)", r, t);
+                r = con(s, &b, sizeof b); e = gle(); CHECK(!r, "the same socket can be connected afterwards (%d, error %d)", r, r ? e : 0);
+                if (!r) { h = CreateThread(NULL, 0, bc_send, (LPVOID)l, 0, &tid); r = rcv(s, &ch, 1, 0); e = gle(); CHECK(r == 1, "and carries data (%d, error %d)", r, r < 0 ? e : 0); WaitForSingleObject(h, 3000); GetExitCodeThread(h, &t); CloseHandle(h); cls((SOCKET)t); }
+            }
+            cls(s); cls(l);
+        }
+    }
 }
 /* build 214: AES keys on PROV_RSA_AES handles (aes_ext.c): FIPS 197 / HMAC-SHA1 values computed with OpenSSL, export size */
 static void test_aes(void)
