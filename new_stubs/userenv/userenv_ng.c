@@ -90,3 +90,52 @@ BOOL WINAPI DeleteLinkFileA(INT csidl, LPCSTR sub, LPCSTR name, BOOL delete_subd
     if (delete_subdir && sub && *sub) RemoveDirectoryA(dir);         /* only when empty, as Windows */
     return TRUE;
 }
+
+/* CreateEnvironmentBlock / DestroyEnvironmentBlock: KernelEx's are placeholders that answer FALSE and leave the error
+ * code alone. Microsoft Edge Update builds the browser installer's environment with it, gave up there and reported the
+ * error code of some earlier call (2, "file not found"). Windows 98 has one environment for everybody (AUTOEXEC.BAT and
+ * what the parent passed on, no per-user variables in the registry), so the block is the process's own environment for
+ * every token, with and without bInherit: Unicode, sorted by name, ended by an empty string, as NT returns it. */
+static int env_cmp(const char *a, const char *b)               /* names, without case; the "=C:" entries come first */
+{
+    int i;
+    for (i = 0; ; i++) {
+        unsigned char x = a[i], y = b[i];
+        if (i && x == '=') x = 0;
+        if (i && y == '=') y = 0;
+        if (x >= 'a' && x <= 'z') x -= 32;
+        if (y >= 'a' && y <= 'z') y -= 32;
+        if (x != y) return x < y ? -1 : 1;
+        if (!x) return 0;
+    }
+}
+BOOL WINAPI CreateEnvironmentBlock_NG(LPVOID *out, HANDLE token, BOOL inherit)
+{
+    char *env, *p; const char **v; WCHAR *w = NULL; int n = 0, i, j, len, left; HANDLE hp = GetProcessHeap();
+    (void)token; (void)inherit;
+    if (!out) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    *out = NULL;
+    if (!(env = GetEnvironmentStringsA())) return FALSE;
+    for (p = env; *p; p += lstrlenA(p) + 1) n++;
+    len = (int)(p - env) + 2;                                    /* a character never becomes more than one WCHAR per byte */
+    v = (const char **)HeapAlloc(hp, 0, (n + 1) * sizeof(*v));
+    if (v) w = (WCHAR *)HeapAlloc(hp, HEAP_ZERO_MEMORY, len * sizeof(WCHAR));
+    if (w) {
+        WCHAR *q = w;
+        for (i = 0, p = env; i < n; p += lstrlenA(p) + 1, i++) {
+            for (j = i; j > 0 && env_cmp(p, v[j - 1]) < 0; j--) v[j] = v[j - 1];
+            v[j] = p;
+        }
+        for (i = 0, left = len; i < n; i++) { int k = MultiByteToWideChar(CP_ACP, 0, v[i], -1, q, left); q += k; left -= k; }
+    }
+    if (v) HeapFree(hp, 0, (LPVOID)v);
+    FreeEnvironmentStringsA(env);
+    if (!w) { SetLastError(ERROR_NOT_ENOUGH_MEMORY); return FALSE; }
+    *out = w;
+    return TRUE;
+}
+BOOL WINAPI DestroyEnvironmentBlock_NG(LPVOID env)
+{
+    if (!env) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    return HeapFree(GetProcessHeap(), 0, env);
+}
