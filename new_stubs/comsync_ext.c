@@ -221,7 +221,8 @@ BOOL kex_comsync_create(const GUID *clsid, void *outer, const GUID *riid, void *
  * It also dispatches every message of a waiting apartment thread. Windows NT only serves COM's own calls, sent messages, painting
  * and DDE there; timers, input and the program's posted messages stay queued. OneNote 2010 waits for the ink engine while its mini
  * toolbar is being placed after a lasso selection: a toolbar timer ran inside that wait, closed the toolbar and OneNote ended with
- * an access violation (one selection in about five). probes/cowait.c shows the difference. */
+ * an access violation (one selection in about five). probes/cowait.c shows the difference.
+ * WM_QUIT is taken out and posted again when the wait ends: while it is in the queue, the wait would have to stop serving COM's calls. */
 typedef struct { MSG m; int got; } COWPEEK;
 static BOOL (WINAPI *g_cw_peek)(MSG *, HWND, UINT, UINT, UINT);
 static int (WINAPI *g_cw_class)(HWND, char *, int);
@@ -232,20 +233,20 @@ static BOOL CALLBACK cow_enum(HWND h, LPARAM l)   /* COM's hidden windows: "OleM
     p->got = g_cw_peek(&p->m, h, 0, 0, 1 /* PM_REMOVE */) != 0;
     return !p->got;
 }
-HRESULT KEXAPI kex_CoWaitForMultipleHandles(DWORD flags, DWORD ms, ULONG n, HANDLE *h, DWORD *idx)
+static void (WINAPI *g_cw_quit)(int);
+static HRESULT cow_wait(DWORD flags, DWORD ms, ULONG n, HANDLE *h, DWORD *idx, int *quit, int *code)
 {
-    static BOOL (WINAPI *etw)(DWORD, WNDENUMPROC, LPARAM); static LRESULT (WINAPI *disp)(const MSG *); static void (WINAPI *pqm)(int);
+    static BOOL (WINAPI *etw)(DWORD, WNDENUMPROC, LPARAM); static LRESULT (WINAPI *disp)(const MSG *);
     DWORD start = GetTickCount(), r, left, gone; int apt = -1, q = 0, pump; BOOL all = (flags & 1 /* COWAIT_WAITALL */) != 0, alert = (flags & 2 /* COWAIT_ALERTABLE */) != 0;
-    if (!h || !idx) return E_INVALIDARG;
     if (!n || n > MAXIMUM_WAIT_OBJECTS - 1) return CS_E_NOHANDLES;
     if (FAILED(kex_CoGetApartmentType(&apt, &q))) apt = -1;
     pump = apt == 0 || apt == 3;   /* APTTYPE_STA, APTTYPE_MAINSTA */
-    if (pump && !pqm) {
+    if (pump && !g_cw_quit) {
         *(FARPROC *)&g_cw_peek = kex_sysproc("USER32.DLL", "PeekMessageA"); *(FARPROC *)&g_cw_class = kex_sysproc("USER32.DLL", "GetClassNameA");
         *(FARPROC *)&etw = kex_sysproc("USER32.DLL", "EnumThreadWindows"); *(FARPROC *)&disp = kex_sysproc("USER32.DLL", "DispatchMessageA");
-        *(FARPROC *)&pqm = kex_sysproc("USER32.DLL", "PostQuitMessage");
+        *(FARPROC *)&g_cw_quit = kex_sysproc("USER32.DLL", "PostQuitMessage");
     }
-    if (pump && (!g_cw_peek || !g_cw_class || !etw || !disp || !pqm)) pump = 0;
+    if (pump && (!g_cw_peek || !g_cw_class || !etw || !disp || !g_cw_quit)) pump = 0;
     for (;;) {
         gone = GetTickCount() - start; left = ms == INFINITE ? INFINITE : gone >= ms ? 0 : ms - gone;
         r = kex_WaitForMultipleObjectsEx(n, h, all, pump ? 0 : left, alert);
@@ -259,11 +260,11 @@ HRESULT KEXAPI kex_CoWaitForMultipleHandles(DWORD flags, DWORD ms, ULONG n, HAND
                     if (!p.got) p.got = g_cw_peek(&p.m, NULL, 0x03E0 /* WM_DDE_FIRST */, 0x03E8, 1) || g_cw_peek(&p.m, NULL, 0x000F /* WM_PAINT */, 0x000F, 1);
                 }
                 if (!p.got) break;
-                if (p.m.message == 0x0012 /* WM_QUIT */) { pqm((int)p.m.wParam); pump = 0; break; }   /* stays for the program's own loop */
+                if (p.m.message == 0x0012 /* WM_QUIT */) { *quit = 1; *code = (int)p.m.wParam; served++; continue; }
                 disp(&p.m);
                 if (++served >= 32) break;   /* a window that never validates its paint area must not hide the handles */
             }
-            if (!pump || served) { if (left) continue; return CS_CALLPENDING; }
+            if (served) { if (left) continue; return CS_CALLPENDING; }
             if (!left) return CS_CALLPENDING;
             /* MsgWait...'s "all" would want a message as well as the handles: look at them every 20 ms instead */
             r = kex_MsgWaitForMultipleObjectsEx(all ? 0 : n, all ? NULL : h, all && left > 20 ? 20 : left, flags & 0x10 ? 0x00FF : 0x0068 /* QS_SENDMESSAGE|QS_PAINT|QS_POSTMESSAGE */, alert ? 2 : 0);
@@ -274,4 +275,12 @@ HRESULT KEXAPI kex_CoWaitForMultipleHandles(DWORD flags, DWORD ms, ULONG n, HAND
         *idx = r < WAIT_OBJECT_0 + n ? r - WAIT_OBJECT_0 : r;   /* abandoned mutex and APC: the wait's own number */
         return S_OK;
     }
+}
+HRESULT KEXAPI kex_CoWaitForMultipleHandles(DWORD flags, DWORD ms, ULONG n, HANDLE *h, DWORD *idx)
+{
+    int quit = 0, code = 0; HRESULT r; DWORD e;
+    if (!h || !idx) return E_INVALIDARG;
+    r = cow_wait(flags, ms, n, h, idx, &quit, &code);
+    if (quit) { e = GetLastError(); g_cw_quit(code); SetLastError(e); }   /* for the program's own loop */
+    return r;
 }

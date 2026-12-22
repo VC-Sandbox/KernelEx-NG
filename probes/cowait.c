@@ -68,5 +68,10 @@ int main(int argc, char **argv)
       fprintf(f, "  idle counter: Sleep %ld, wait with messages pending %ld\n", a, b); CHECK(b > a / 2, "the wait does not keep the processor busy"); }
     { MSG m; while (PeekMessageA(&m, NULL, 0, 0, PM_REMOVE)) ; }
     PostQuitMessage(5); ResetEvent(done); r = cw(0, 100, 1, &done, &ix); { MSG m = {0}; int q = 0; while (PeekMessageA(&m, NULL, 0, 0, PM_REMOVE)) if (m.message == WM_QUIT) { q = (int)m.wParam; break; } CHECK(q == 5, "WM_QUIT kept for the program's loop"); }
+    { HANDLE t; DWORD id; MSG m; int fl, seen; fprintf(f, "WM_QUIT pending: calls from the MTA are still served, the program gets it afterwards\n");
+      for (fl = 0; fl <= 0x10; fl += 0x10) { called = 0; ResetEvent(done); CoMarshalInterThreadInterfaceInStream(&IID_IClassFactory, (IUnknown *)&obj, &stm);
+        PostQuitMessage(5); t = CreateThread(NULL, 0, worker, 0, 0, &id); tk = GetTickCount(); r = cw(fl, 6000, 1, &done, &ix); tk = GetTickCount() - tk; WaitForSingleObject(t, 5000);
+        for (seen = 0; PeekMessageA(&m, NULL, 0, 0, PM_REMOVE); ) if (m.message == WM_QUIT) { seen += (int)m.wParam; } else DispatchMessageA(&m);
+        fprintf(f, "  flags %x: result %08lx after %lu ms, COM calls %d, WM_QUIT codes seen %d\n", fl, r, tk, called, seen); CHECK(r == S_OK && called == 1 && tk < 3000, "wait with WM_QUIT pending"); CHECK(seen == 5, "WM_QUIT arrives once in the program's own loop"); } }
     fprintf(f, "wrong %d\n", bad); fclose(f); return bad;
 }
