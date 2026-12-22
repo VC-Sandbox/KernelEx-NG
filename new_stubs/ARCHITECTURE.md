@@ -574,6 +574,42 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
 - prof_ext.c: Gecko child processes ("-contentproc ... <type>") write KEXPROF_<exe>_<type>_<pid>.LOG; before, every
   Firefox/Mypal/Basilisk child overwrote KEXPROF_<exe>.LOG.
 
+## Build NEXT - printing from Office 2010
+
+- Word 2010: "There is no printer installed"; PowerPoint: ActivePrinter empty, PrintOut 80004005; Excel: unknown printer. Measured with
+  probes/prnw.c on build 215: GetDefaultPrinterW error 124; GetPrinterW, GetPrinterDriverW, EnumJobsW error 120 (stubs);
+  GetPrinterDataW says success and returns nothing; DC_SIZE is the ANSI DEVMODE's 148. Word and OneNote import Windows XP's
+  WINSPOOL ordinals 201-204 (Get/SetDefaultPrinterA/W); on Windows 98 these numbers are StartDocPrinterA/W, StartPagePrinter and
+  WaitForPrinterChange. Excel reads HKCU\Software\Microsoft\Windows NT\CurrentVersion\Devices, which Windows 98 does not have (WIN.INI).
+- spool_ext.c converts Windows 98's ANSI calls: the list is in the file's header. GetPrinterW level 3 (security) is refused, forms
+  (EnumFormsW ...) stay error 120: Windows 98 has neither. kexnt_targets.txt can name an ordinal with "!": a modern program gets our
+  function for it, a program built for Windows 9x keeps Windows 98's (gate_ext.c, gen_apitable.py).
+- kex_prn_regkeys(): the three NT keys are brought up to date from the spooler whenever a program opens them (token_ext.c).
+- Backstage showed "No Printers Installed" in Word: Windows 98's WINSPOOL (7fe41132) has one busy flag per process and refuses a call
+  from another thread meanwhile with error 87. Word lists printers on a second thread. Two threads x 300 EnumPrintersW: the second got
+  error 87 300 times; SPOOL() repeats such a call while the spooler is busy: 600 of 600 right.
+- Limits: the Windows 98 driver for the HP DeskJet 500 has no copies of its own (DC_COPIES 0) and Excel does not ask: one copy.
+  PostScript and LaserJet drivers print the number asked for; Word repeats the pages itself.
+- kextest [printer calls]. Also used by .NET's System.Printing/System.Drawing.Printing and every XP program with a print dialog of its own.
+
+## Build NEXT - charts in PowerPoint 2010 and Word 2010 (NDR arrays of pointers)
+
+- Insert > Chart / Shapes.AddChart failed with 800706E6 (1766, RPC_S_INTERNAL_ERROR). OART.DLL's interfaces to Excel (ChDataSource,
+  ChDataSource3, ChDataSourceFactory, ChDataSink; NT 5 NDR) have an array of pointers to arrays of double: FC_BOGUS_ARRAY with
+  FC_UP as element. ndr5_ext.c refused the type string there (offset 7AC), KernelEx's in-place patch took over and left the
+  6-byte correlation descriptors, and RPCRT4 raised 1766.
+- Translated, RPCRT4 4.71 cannot marshal it either: NdrComplexArrayMarshall gives its pointer routine NULL as the place of the id
+  (write to 0 at RPCRT4+3025), i.e. it only knows [ref] elements. ndr5_ext.c pa_size/pa_marshal/pa_unmarshal do these arrays in
+  the DCE form. They are reached through copies of RPCRT4's three routine tables with another entry 21h; the three pointers in
+  RPCRT4's data section are changed only in a process that brings such a type. An RPCRT4 without these tables: refused as before.
+- kextest [NDR arrays of pointers]: rows, a NULL row and the encoded form through NdrMesTypeEncode2/Decode2.
+
+## Build NEXT - a DLL whose .reloc ends on a page boundary
+
+- One kexnt.dll had a .reloc of exactly 18000h bytes at the end of the image: Windows 98's KERNEL32 (bff8585c) reads the word behind the
+  last block when it relocates a DLL, and the program died in LoadLibrary (kextest, which loads a second copy). The same can
+  happen to any size of kexnt. reloc_pad.py (Makefile) gives such a file one more page in memory.
+
 ## Build NEXT - a sound input for test PCs (probe, no product change)
 
 - probes/wavetone: WAVETONE.DRV, a 16-bit wave-in + mixer driver for Windows 98 (GNU as .code16, NE file written by wavetone.py) that
