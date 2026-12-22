@@ -579,12 +579,14 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
 - probes/wavetone: WAVETONE.DRV, a 16-bit wave-in + mixer driver for Windows 98 (GNU as .code16, NE file written by wavetone.py) that
   "records" 8 s of 440 Hz and a 2 s sweep, on the clock. QEMU's SB16 cannot record. Copy to SYSTEM; SYSTEM.INI [drivers] wave1=,
   mixer=mmsystem.dll, mixer1=wavetone.drv; restart. C:\WAVETONE.INI counts samples due / lost. probes/wavein.c records from it.
-- OneNote 2010 audio notes with build 215 + the WMF 9 runtime: DirectShow capture filter -> WM ASF Writer. Recorded .wma files decode to
-  the test signal without a gap (27 s, 106 s, 440 kbps stereo), are stored whole in the .one file, play back in full after a restart.
+- OneNote 2010 audio notes with the WMF 9 runtime: DirectShow capture filter -> WM ASF Writer. Recorded .wma files decode to the test
+  signal without a gap (27 s, 106 s, 165 s at 440 kbps stereo), are stored whole in the .one file and play back after a restart. These
+  runs used the last test build before 215; recording (71 s), reopening and playback were repeated on the released build 215.
 - OneNote refuses ("cannot record audio") a wave device whose mixer has no recording line: the capture filter then has no input pin,
   and ONMAIN.DLL drops a filter without one. Its options page lists codecs without the ones that have no formats (Windows Media Audio 9
   Lossless), but uses the list position as the codec number: "Windows Media Audio 9" gets Lossless's empty format list, and
-  the recording falls back to 4 kbps voice. OneNote's own arithmetic, not Windows 98's.
+  the recording falls back to 4 kbps voice. OneNote's own arithmetic, not Windows 98's. The options page then shows "Windows Media
+  Audio 9 Voice" again although 4 kbps stays in use; pressing OK there once stores the shown codec (tried once).
 
 ## Build 215 - Office 2010 with .NET 3.5, InfoPath, title bars, table limits
 
