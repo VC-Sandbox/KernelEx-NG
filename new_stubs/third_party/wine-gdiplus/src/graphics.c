@@ -251,18 +251,32 @@ static HBRUSH create_gdi_brush(const GpBrush *brush, INT origin_x, INT origin_y)
     return gdibrush;
 }
 
-static INT prepare_dc(GpGraphics *graphics, GpPen *pen)
+/* KernelEx-NG (build NEXT): which pixel a pen line lands on. Wine rounds every coordinate, whatever the pixel offset
+ * mode. Measured on Microsoft's GDI+ (probes/gdipline.c): the pixels whose centre lies in the pen's area; centres are at
+ * whole numbers, with PixelOffsetModeHalf / HighQuality at .5, and a centre on the left/top edge is not in it. So a one
+ * pixel line at 5.6 is pixel 6, with the half offset pixel 5. PowerPoint 2010 draws its selection frames with the half
+ * offset and invalidates exactly those pixels: ours were one further right/below, and stayed on the slide. */
+static REAL pixel_offset(const GpGraphics *graphics)
 {
-    LOGBRUSH lb;
-    HPEN gdipen;
+    return (graphics->pixeloffset == PixelOffsetModeHalf || graphics->pixeloffset == PixelOffsetModeHighQuality) ? 0.5 : 0.0;
+}
+
+static BOOL is_antialiased(const GpGraphics *graphics)
+{
+    return graphics->smoothing == SmoothingModeHighQuality || graphics->smoothing >= SmoothingModeAntiAlias;
+}
+
+/* v = distance from the pixel centre grid (coordinate - pixel_offset). A tie is one pixel without antialiasing; with it
+ * Microsoft's GDI+ shades both pixels, and Wine (which has no antialiasing) keeps the right/lower one. */
+static INT round_line(const GpGraphics *graphics, REAL v)
+{
+    return is_antialiased(graphics) ? gdip_round(v) : ceilr(v - 0.5);
+}
+
+static REAL device_pen_width(GpGraphics *graphics, GpPen *pen)
+{
     REAL width;
-    INT save_state, i, numdashes;
     GpPointF pt[2];
-    DWORD dash_array[MAX_DASHLEN];
-
-    save_state = SaveDC(graphics->hdc);
-
-    EndPath(graphics->hdc);
 
     if(pen->unit == UnitPixel){
         width = pen->width;
@@ -287,6 +301,23 @@ static INT prepare_dc(GpGraphics *graphics, GpPen *pen)
         gdip_transform_points(graphics, WineCoordinateSpaceGdiDevice, CoordinateSpaceDevice, pt, 2);
         width *= hypotf(pt[1].X - pt[0].X, pt[1].Y - pt[0].Y) / sqrt(2.0);
     }
+
+    return width;
+}
+
+static INT prepare_dc(GpGraphics *graphics, GpPen *pen)
+{
+    LOGBRUSH lb;
+    HPEN gdipen;
+    REAL width;
+    INT save_state, i, numdashes;
+    DWORD dash_array[MAX_DASHLEN];
+
+    save_state = SaveDC(graphics->hdc);
+
+    EndPath(graphics->hdc);
+
+    width = device_pen_width(graphics, pen);
 
     if(pen->dash == DashStyleCustom){
         numdashes = min(pen->numdashes, MAX_DASHLEN);
@@ -407,6 +438,25 @@ static GpStatus get_clip_hrgn(GpGraphics *graphics, HRGN *hrgn)
     }
 
     return stat;
+}
+
+/* KernelEx-NG (build NEXT): pen points for GDI, see pixel_offset(). A GDI pen of odd width is centred on its pixel, one of
+ * even width between two. */
+static void round_pen_points(GpGraphics *graphics, GpPen *pen, POINT *pti, const GpPointF *ptf, INT count)
+{
+    REAL off = pixel_offset(graphics);
+    INT i, width = gdip_round(device_pen_width(graphics, pen));
+
+    if (width > 1 && !(width & 1))
+    {
+        if (is_antialiased(graphics)) { round_points(pti, ptf, count); return; }
+        off -= 0.5;
+    }
+    for (i = 0; i < count; i++)
+    {
+        pti[i].x = isnan(ptf[i].X) ? 0 : round_line(graphics, ptf[i].X - off);
+        pti[i].y = isnan(ptf[i].Y) ? 0 : round_line(graphics, ptf[i].Y - off);
+    }
 }
 
 /* Draw ARGB data to the given graphics object */
@@ -2027,7 +2077,10 @@ static GpStatus draw_poly(GpGraphics *graphics, GpPen *pen, GDIPCONST GpPointF *
 
     gdip_transform_points(graphics, WineCoordinateSpaceGdiDevice, CoordinateSpaceWorld, ptcopy, count);
 
-    round_points(pti, ptcopy, count);
+    if (pen)
+        round_pen_points(graphics, pen, pti, ptcopy, count);
+    else
+        round_points(pti, ptcopy, count);
 
     for(i = 0; i < count; i++){
         tp[i] = convert_path_point_type(types[i]);
@@ -3660,6 +3713,17 @@ static GpStatus SOFTWARE_GdipDrawThinPath(GpGraphics *graphics, GpPen *pen, GpPa
     /* estimate the output size in pixels, can be larger than necessary */
     if (stat == Ok)
     {
+        REAL off = pixel_offset(graphics);     /* KernelEx-NG (build NEXT) */
+
+        for (i=0; off != 0.0 && i<flat_path->pathdata.Count; i++)
+        {
+            flat_path->pathdata.Points[i].X -= off;
+            flat_path->pathdata.Points[i].Y -= off;
+        }
+        TRACE("thin path: %d points, offset mode %d, smoothing %d, first %.4f,%.4f from the pixel grid\n",
+            flat_path->pathdata.Count, graphics->pixeloffset, graphics->smoothing, flat_path->pathdata.Points[0].X,
+            flat_path->pathdata.Points[0].Y);
+
         output_area.left = floorf(flat_path->pathdata.Points[0].X);
         output_area.right = ceilf(flat_path->pathdata.Points[0].X);
         output_area.top = floorf(flat_path->pathdata.Points[0].Y);
@@ -3838,7 +3902,7 @@ static GpStatus SOFTWARE_GdipDrawThinPath(GpGraphics *graphics, GpPen *pen, GpPa
 
                     for (y=start_y; y != (end_y+step); y+=step)
                     {
-                        x = gdip_round( start_point.X +
+                        x = round_line(graphics, start_point.X +
                             (end_point.X - start_point.X) * (y + output_area.top - start_point.Y) / (end_point.Y - start_point.Y) )
                             - output_area.left;
 
@@ -3880,7 +3944,7 @@ static GpStatus SOFTWARE_GdipDrawThinPath(GpGraphics *graphics, GpPen *pen, GpPa
 
                     for (x=start_x; x != (end_x+step); x+=step)
                     {
-                        y = gdip_round( start_point.Y +
+                        y = round_line(graphics, start_point.Y +
                             (end_point.Y - start_point.Y) * (x + output_area.left - start_point.X) / (end_point.X - start_point.X) )
                             - output_area.top;
 

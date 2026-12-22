@@ -574,6 +574,20 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
 - prof_ext.c: Gecko child processes ("-contentproc ... <type>") write KEXPROF_<exe>_<type>_<pid>.LOG; before, every
   Firefox/Mypal/Basilisk child overwrote KEXPROF_<exe>.LOG.
 
+## Build NEXT
+
+- PowerPoint 2010's leftover frame edges (title clicked and left, typed in, moved, resized): not GDI, but our gdiplus.dll (Wine's).
+  PowerPoint sets PixelOffsetModeHalf and draws the frames as one pixel GDI+ pens; it invalidates the pixels Microsoft's GDI+
+  covers. Wine stores the mode and ignores it for lines, so the right / bottom lines came out one pixel outside the invalidated
+  rectangle (drawn at x 287, invalidated [41,287)). third_party/wine-gdiplus/src/graphics.c pixel_offset, round_line (one pixel
+  lines), round_pen_points (lines through GDI, also 2 and 3 pixel pens). Rule measured on Microsoft's GDI+ 1.1 with
+  probes/gdipline.c; run it with both DLLs and compare. Battery of 64 states: 47 with leftovers before, 0 after (one stray
+  pixel of a sizing handle in one session, with both DLLs).
+- kx_PolyDraw: CloseFigure works only inside a path; a GDI+ rectangle or polygon drawn straight into a DC lacked its last side.
+- GdiCallTrace also logs CreateRectRgnIndirect's rectangle. %WINDIR%\GDIPDBG.TXT shows each thin path's offset / smoothing mode.
+- Not ours: after maximizing, the slide's bottom border is white until the next full repaint. PowerPoint fills the page to
+  y = 234.82 over the border row and then repaints only [16,234); Microsoft's GDI+ would cover that row to 82 %.
+
 ## Build 215 - Office 2010 with .NET 3.5, InfoPath, title bars, table limits
 
 - Setup errors 1304 / 2350 / 1334 (reported by a user with .NET 3.5 and 4.0; reproduced with 3.5 alone). Windows Installer opens every
@@ -619,8 +633,8 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
 - Scaled text: KernelEx's SetWorldTransform keeps whole and 1/n scales only (0.64 became 1). The exact matrix is remembered per DC
   and SaveDC level, and ExtTextOutW is drawn in device space. Probe wxscale.c.
 - Not done on purpose: Office's own OGL.DLL (component condition "VersionNT < 600") - with it OneNote's page is not cleared.
-- Open: PowerPoint's leftover frame edges. It rasterises frames itself; the invalidated region ends one column before the drawn right
-  edge ([41,287) against x = 287). PathToRegion equals NT's (probe pathrgn.c).
+- Open: PowerPoint's leftover frame edges; the invalidated region ends one column before the drawn right edge ([41,287) against
+  x = 287). PathToRegion equals NT's (probe pathrgn.c). Cause and fix: Build NEXT.
 
 ## Build 214 - RpcImpersonateClient with SandboxEnforce=1 (Office 2007 setup 0x800703F0)
 

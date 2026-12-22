@@ -46,7 +46,7 @@ Microsoft Office 2010 (in progress)
   Internet Explorer 6 SP1. OneNote takes text, pen strokes, highlighter and shapes. Audio notes need Microsoft's
   Windows Media Format 9 runtime for Windows 98 SE (wmfdist.exe, or Windows Media Player 9). If Office 2010 was installed with build 213 or earlier, run its setup again and
   choose Repair: that adds the ink component OneNote needs.
-  Known limits: PowerPoint can leave parts of a dotted frame on the slide until it is redrawn. SharePoint Workspace
+  Known limits: SharePoint Workspace
   (Groove) 2010 waits several minutes for Microsoft's account server, which no longer exists, before it goes on.
   Builds 210-213 could not verify the trial license of a fresh installation (see "Build 214" below).
   A volume-license (KMS) copy shows the Activation Wizard, as on Windows XP without a KMS server. The first Office

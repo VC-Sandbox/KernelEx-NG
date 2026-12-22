@@ -14,7 +14,7 @@ Microsoft's GDI+ is better where it is available
 
 Origin
   Wine 9.0 (https://dl.winehq.org/wine/source/9.0/wine-9.0.tar.xz).
-  src/         dlls/gdiplus/*.c, gdiplus_private.h, gdiplus.spec - unchanged except image.c (see below)
+  src/         dlls/gdiplus/*.c, gdiplus_private.h, gdiplus.spec - unchanged except the files named below
   include/     include/gdiplus*.h, include/wine/list.h, include/wine/heap.h - unchanged
   COPYING.LIB, AUTHORS from the same tree.
 
@@ -33,6 +33,8 @@ KernelEx-NG changes and additions
   kx/kxdecode.c         KernelEx-NG's own PNG (zlib inflate from RFC 1950/1951) and BMP decoders from the old stub
                         (GPL 2.0): images still load when Windows has no WIC
   src/image.c           GdipLoadImageFromStream: when Wine's WIC decoder fails, kx_decode_fallback (two marked lines)
+  src/graphics.c        pen lines cover the pixels Microsoft's GDI+ covers, with PixelOffsetModeHalf / HighQuality too
+                        (pixel_offset, round_line, round_pen_points; measured with probes/gdipline.c)
   gen_def.py            gdiplus.spec -> MinGW .def with Wine's ordinals; Wine's 13 "stub" entries answer
                         NotImplemented with the documented argument sizes (GdipPlayTSClientRecord is not exported)
 
