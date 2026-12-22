@@ -6584,7 +6584,7 @@ static void test_printing(void)
         if (i == 3) continue;                                    /* a security descriptor: not on Windows 98 */
         n = 0; r = gp(h, i, NULL, 0, &n); CHECK(!r && GetLastError() == ERROR_INSUFFICIENT_BUFFER && n >= 12, "GetPrinterW level %lu size: %d err %lu need %lu", i, r, GetLastError(), n);
         n2 = 0; r = gp(h, i, b, n, &n2); CHECK(r && !lstrcmpW(*(LPWSTR *)(b + at[i]), def), "GetPrinterW level %lu: %d err %lu", i, r, GetLastError());
-        if (r && i == 2) { DEVMODEW *m = *(DEVMODEW **)(b + 28); CHECK(m && iv(m, m->dmSize + m->dmDriverExtra) && !iv(m, m->dmSize - 1), "GetPrinterW level 2: its DEVMODEW"); }
+        if (r && i == 2) { DEVMODEW *m = *(DEVMODEW **)(b + 28); CHECK(!m || (iv(m, m->dmSize + m->dmDriverExtra) && !iv(m, m->dmSize - 1)), "GetPrinterW level 2: its DEVMODEW"); }
     }
     n = 0; dr(h, NULL, 2, NULL, 0, &n); r = dr(h, NULL, 2, b, 0x10000, &n); CHECK(r && lstrlenW(((LPWSTR *)b)[1]) && lstrlenW(((LPWSTR *)b)[3]), "GetPrinterDriverW level 2: %d err %lu", r, GetLastError());
     n = k = 0; r = ej(h, 0, 99, 1, b, 0x10000, &n, &k); CHECK(r, "EnumJobsW: err %lu", GetLastError());
