@@ -25,6 +25,9 @@ HRESULT KEXAPI kex_CoGetApartmentType(int *type, int *qual);   /* sysdll_ext.c *
 #define CS_NOAGG         ((HRESULT)0x80040110L)       /* CLASS_E_NOAGGREGATION */
 #define CS_CALLPENDING   ((HRESULT)0x80010115L)       /* RPC_S_CALLPENDING */
 #define CS_COWAIT_ALERTABLE 2
+#define CS_E_NOHANDLES   ((HRESULT)0x80010134L)       /* RPC_E_NO_SYNC: nothing to wait for */
+DWORD KEXAPI kex_WaitForMultipleObjectsEx(DWORD n, const HANDLE *h, BOOL all, DWORD ms, BOOL alert);              /* wait_ext.c: one object listed twice */
+DWORD KEXAPI kex_MsgWaitForMultipleObjectsEx(DWORD n, const HANDLE *h, DWORD ms, DWORD mask, DWORD fl);   /* gdiguard_ext.c: the same */
 
 static const GUID CLSID_StdEvent_         = { 0x0000032B, 0, 0, { 0xC0, 0, 0, 0, 0, 0, 0, 0x46 } };
 static const GUID CLSID_ManualResetEvent_ = { 0x0000032C, 0, 0, { 0xC0, 0, 0, 0, 0, 0, 0, 0x46 } };
@@ -210,20 +213,65 @@ BOOL kex_comsync_create(const GUID *clsid, void *outer, const GUID *riid, void *
     return TRUE;
 }
 
-/* ---- CoWaitForMultipleHandles (build 214) ----
+/* ---- CoWaitForMultipleHandles (build 214, own wait since build NEXT) ----
  * KernelEx 4.5.2's ends an alertable wait (COWAIT_ALERTABLE) that a queued APC interrupted with E_UNEXPECTED and leaves the index
  * alone; Windows NT returns S_OK with the index WAIT_IO_COMPLETION, and an error of the wait itself as HRESULT_FROM_WIN32. The ink
  * engine (INKOBJ.DLL's thread that reads the pen data) gets every new context by QueueUserAPC, found "index 0" - its own stop event -
- * and ended: OneNote 2010 was in pen mode and no stroke appeared. */
-FARPROC kex_prev_impl(const char *dll, const char *name);   /* gdiguard_ext.c */
+ * and ended: OneNote 2010 was in pen mode and no stroke appeared.
+ * It also dispatches every message of a waiting apartment thread. Windows NT only serves COM's own calls, sent messages, painting
+ * and DDE there; timers, input and the program's posted messages stay queued. OneNote 2010 waits for the ink engine while its mini
+ * toolbar is being placed after a lasso selection: a toolbar timer ran inside that wait, closed the toolbar and OneNote ended with
+ * an access violation (one selection in about five). probes/cowait.c shows the difference. */
+typedef struct { MSG m; int got; } COWPEEK;
+static BOOL (WINAPI *g_cw_peek)(MSG *, HWND, UINT, UINT, UINT);
+static int (WINAPI *g_cw_class)(HWND, char *, int);
+static BOOL CALLBACK cow_enum(HWND h, LPARAM l)   /* COM's hidden windows: "OleMainThreadWndClass 0x########" and its like */
+{
+    COWPEEK *p = (COWPEEK *)l; char c[8];
+    if (g_cw_class(h, c, sizeof(c)) < 3 || c[0] != 'O' || c[1] != 'l' || c[2] != 'e') return TRUE;
+    p->got = g_cw_peek(&p->m, h, 0, 0, 1 /* PM_REMOVE */) != 0;
+    return !p->got;
+}
 HRESULT KEXAPI kex_CoWaitForMultipleHandles(DWORD flags, DWORD ms, ULONG n, HANDLE *h, DWORD *idx)
 {
-    typedef HRESULT (WINAPI *T)(DWORD, DWORD, ULONG, HANDLE *, DWORD *); static T prev; HRESULT hr; DWORD r;
-    if (!prev && !(prev = (T)(void *)kex_prev_impl("OLE32.DLL", "CoWaitForMultipleHandles"))) return E_NOTIMPL;
-    hr = prev(flags, ms, n, h, idx);
-    if (hr != E_UNEXPECTED || !(flags & 2 /* COWAIT_ALERTABLE */) || !h || !idx || !n || n > MAXIMUM_WAIT_OBJECTS) return hr;
-    r = WaitForMultipleObjects(n, h, flags & 1 /* COWAIT_WAITALL */, 0);   /* the wait is over: a bad handle, one signalled since, or the APC */
-    if (r == WAIT_FAILED) return HRESULT_FROM_WIN32(GetLastError());
-    *idx = r < WAIT_OBJECT_0 + n ? r - WAIT_OBJECT_0 : r >= WAIT_ABANDONED_0 && r < WAIT_ABANDONED_0 + n ? r : WAIT_IO_COMPLETION;
-    return S_OK;
+    static BOOL (WINAPI *etw)(DWORD, WNDENUMPROC, LPARAM); static LRESULT (WINAPI *disp)(const MSG *); static void (WINAPI *pqm)(int);
+    DWORD start = GetTickCount(), r, left, gone; int apt = -1, q = 0, pump; BOOL all = (flags & 1 /* COWAIT_WAITALL */) != 0, alert = (flags & 2 /* COWAIT_ALERTABLE */) != 0;
+    if (!h || !idx) return E_INVALIDARG;
+    if (!n || n > MAXIMUM_WAIT_OBJECTS - 1) return CS_E_NOHANDLES;
+    if (FAILED(kex_CoGetApartmentType(&apt, &q))) apt = -1;
+    pump = apt == 0 || apt == 3;   /* APTTYPE_STA, APTTYPE_MAINSTA */
+    if (pump && !pqm) {
+        *(FARPROC *)&g_cw_peek = kex_sysproc("USER32.DLL", "PeekMessageA"); *(FARPROC *)&g_cw_class = kex_sysproc("USER32.DLL", "GetClassNameA");
+        *(FARPROC *)&etw = kex_sysproc("USER32.DLL", "EnumThreadWindows"); *(FARPROC *)&disp = kex_sysproc("USER32.DLL", "DispatchMessageA");
+        *(FARPROC *)&pqm = kex_sysproc("USER32.DLL", "PostQuitMessage");
+    }
+    if (pump && (!g_cw_peek || !g_cw_class || !etw || !disp || !pqm)) pump = 0;
+    for (;;) {
+        gone = GetTickCount() - start; left = ms == INFINITE ? INFINITE : gone >= ms ? 0 : ms - gone;
+        r = kex_WaitForMultipleObjectsEx(n, h, all, pump ? 0 : left, alert);
+        if (r == WAIT_TIMEOUT && pump) {
+            COWPEEK p; int served = 0;
+            for (;;) {
+                p.got = 0;
+                if (flags & 0x10 /* COWAIT_DISPATCH_WINDOW_MESSAGES */) p.got = g_cw_peek(&p.m, NULL, 0, 0, 1) != 0;
+                else {
+                    etw(GetCurrentThreadId(), cow_enum, (LPARAM)&p);
+                    if (!p.got) p.got = g_cw_peek(&p.m, NULL, 0x03E0 /* WM_DDE_FIRST */, 0x03E8, 1) || g_cw_peek(&p.m, NULL, 0x000F /* WM_PAINT */, 0x000F, 1);
+                }
+                if (!p.got) break;
+                if (p.m.message == 0x0012 /* WM_QUIT */) { pqm((int)p.m.wParam); pump = 0; break; }   /* stays for the program's own loop */
+                disp(&p.m);
+                if (++served >= 32) break;   /* a window that never validates its paint area must not hide the handles */
+            }
+            if (!pump || served) { if (left) continue; return CS_CALLPENDING; }
+            if (!left) return CS_CALLPENDING;
+            /* MsgWait...'s "all" would want a message as well as the handles: look at them every 20 ms instead */
+            r = kex_MsgWaitForMultipleObjectsEx(all ? 0 : n, all ? NULL : h, all && left > 20 ? 20 : left, flags & 0x10 ? 0x00FF : 0x0068 /* QS_SENDMESSAGE|QS_PAINT|QS_POSTMESSAGE */, alert ? 2 : 0);
+            if (r == WAIT_OBJECT_0 + (all ? 0 : n) || (all && r == WAIT_TIMEOUT)) continue;
+        }
+        if (r == WAIT_FAILED) return HRESULT_FROM_WIN32(GetLastError());
+        if (r == WAIT_TIMEOUT) return CS_CALLPENDING;
+        *idx = r < WAIT_OBJECT_0 + n ? r - WAIT_OBJECT_0 : r;   /* abandoned mutex and APC: the wait's own number */
+        return S_OK;
+    }
 }

@@ -408,3 +408,24 @@ HGLOBAL KEXAPI kex_GlobalReAlloc(HGLOBAL h, SIZE_T n, UINT flags)
     if ((r = prev(h, n, flags)) != NULL) gx_note(r, n);
     return r;
 }
+
+/* ---- CoTaskMemFree: small blocks wait before they go back (build NEXT) ----
+ * Windows 98 writes both links of its free list into a block the moment it is freed, at +0 and +4. NT keeps small freed blocks in
+ * front of the heap with one link at +0. The ink analyser of Office 2010 (IACOM2.DLL) destroys each of its global smart pointers
+ * twice when it is unloaded (once by its own atexit entry, once by a routine that runs all of them again), so 24-byte objects are
+ * released after they were freed: the reference count at +4 goes from 0 to -1, which NT never notices. On Windows 98 that made a
+ * "previous" link one too low, and OneNote ended with an access violation in HeapFree when it was closed after drawing ink
+ * (probes/latefree.c). Freed blocks of up to 128 bytes are therefore kept for the next 1024 frees of the process. */
+#define CTM_RING 1024
+static void *volatile g_ctm_ring[CTM_RING]; static volatile LONG g_ctm_at;
+void KEXAPI kex_CoTaskMemFree(void *p)
+{
+    typedef void (WINAPI *T)(void *); static T prev; SIZE_T n;
+    if (!prev && !(prev = (T)(void *)kex_prev_impl("OLE32.DLL", "CoTaskMemFree"))) return;
+    if (p) {
+        n = HeapSize(GetProcessHeap(), 0, p);                /* (SIZE_T)-1: not one of Windows' own task blocks */
+        if (n && n <= 128) p = (void *)InterlockedExchange((LONG *)&g_ctm_ring[InterlockedIncrement((LONG *)&g_ctm_at) & (CTM_RING - 1)], (LONG)(ULONG_PTR)p);
+        if (!p) return;
+    }
+    prev(p);
+}
