@@ -574,6 +574,22 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
 - prof_ext.c: Gecko child processes ("-contentproc ... <type>") write KEXPROF_<exe>_<type>_<pid>.LOG; before, every
   Firefox/Mypal/Basilisk child overwrote KEXPROF_<exe>.LOG.
 
+## Build NEXT - servers that do not answer (SharePoint Workspace 2010 closes slowly)
+
+- Symptom: GROOVE.EXE "is not responding" for up to a minute when Windows is shut down. Its window thread waits for a critical section
+  whose owner, a worker, is inside WININET: in gethostbyname (no DNS server answers) or in a blocking connect (the server's address
+  does not answer). Proven with probe wintime.c (WM_NULL with a time limit, kexnt thread dump, owner of the critical section). The program does
+  that on any Windows; the waits were longer than on XP for two reasons:
+  (1) ws_ext.c: a name without an answer took Windows 98 17 s (1.5 + 2.5 + 4.5 + 8.5), then kexnt's own lookup another 5 s, and
+  every further lookup of the name the same again. XP's DNS client asks for 15 s and then answers "failed" at once for 30 s
+  (NetFailureCacheTime). Now a lookup Windows itself needed 10 s or more to refuse is remembered for 30 s per name and process, and kexnt's own
+  lookup is left out (it is for a Winsock that fails at once). A "no such name" from a server is not affected.
+  (2) sock_ext.c kex_connect: a blocking connect ends after XP's 21 s (3 SYNs) instead of 45 s (4 SYNs). WS2_32 connect is routed now;
+  WSOCK32 and WININET get it through GetProcAddress, so WININET's synchronous requests (which ignore INTERNET_OPTION_CONNECT_TIMEOUT)
+  are covered. Only sockets known to be blocking; not when MSTCP\MaxConnectRetries is set.
+- Same as XP and unchanged: a lookup or connect that has begun cannot be cancelled, so closing in the middle of one can still take 17 / 21 s.
+- Probes dnstime.c, conntime.c (4.0 build = Windows 98's own times), wintime.c; kextest blkconnect.
+
 ## Build 215 - Office 2010 with .NET 3.5, InfoPath, title bars, table limits
 
 - Setup errors 1304 / 2350 / 1334 (reported by a user with .NET 3.5 and 4.0; reproduced with 3.5 alone). Windows Installer opens every

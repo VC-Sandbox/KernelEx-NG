@@ -306,6 +306,7 @@ BOOL kex_sock_axresult(LPWSAOVERLAPPED ov, LPDWORD n, BOOL *ok)
 
 static void evs_nb(SOCKET real, LONG nb);   /* select() after WSAEventSelect, below */
 static void evs_forget(SOCKET real);
+static void blk_set(SOCKET real, int blocking);   /* blocking connect, below */
 /* ---------------------------------------------------------------- the socket calls .NET makes */
 #define FWD(name, T) static T f; if (!f) f = (T)wsf(name); if (!f) { wsset(WSANOTINITIALISED); return SOCKET_ERROR; }
 typedef SOCKET (WSAAPI *T_ACC2)(SOCKET, struct sockaddr *, int *);
@@ -320,6 +321,7 @@ int KEXAPI kex_closesocket(SOCKET s)
     FWD("closesocket", T_CLS)
     {   SOCKET real = map_take(s); int r;
         evs_forget(s); if (real) evs_forget(real);
+        blk_set(s, 0);
         if (clr()) kex_iocp_close((HANDLE)s);
         if (!real) return f(s);
         r = f(real); f(s);                               /* the accepted connection, then the program's placeholder */
@@ -345,7 +347,7 @@ int KEXAPI kex_ioctlsocket(SOCKET s, long c, u_long *a)
 {
     FWD("ioctlsocket", T_IOC)
     {   SOCKET real = kex_sock_real(s); int r = f(real, c, a);
-        if (!r && c == (long)FIONBIO && a) evs_nb(real, *a != 0);   /* select() after WSAEventSelect: peek only if non-blocking */
+        if (!r && c == (long)FIONBIO && a) { evs_nb(real, *a != 0); blk_set(real, *a == 0); }   /* select() after WSAEventSelect: peek only if non-blocking */
         return r; }
 }
 typedef int (WSAAPI *T_RCV)(SOCKET, char *, int, int);
@@ -358,8 +360,9 @@ typedef int (WSAAPI *T_ST)(SOCKET, const char *, int, int, const struct sockaddr
 int KEXAPI kex_sendto(SOCKET s, const char *b, int n, int fl, const struct sockaddr *a, int l) { FWD("sendto", T_ST) return f(kex_sock_real(s), b, n, fl, a, l); }
 typedef int (WSAAPI *T_SHUT)(SOCKET, int);
 int KEXAPI kex_shutdown(SOCKET s, int h) { FWD("shutdown", T_SHUT) return f(kex_sock_real(s), h); }
+int KEXAPI kex_connect(SOCKET s, const struct sockaddr *a, int l);
 typedef int (WSAAPI *T_WCON)(SOCKET, const struct sockaddr *, int, LPWSABUF, LPWSABUF, LPQOS, LPQOS);
-int KEXAPI kex_WSAConnect(SOCKET s, const struct sockaddr *a, int l, LPWSABUF ci, LPWSABUF co, LPQOS q, LPQOS gq) { FWD("WSAConnect", T_WCON) return f(kex_sock_real(s), a, l, ci, co, q, gq); }
+int KEXAPI kex_WSAConnect(SOCKET s, const struct sockaddr *a, int l, LPWSABUF ci, LPWSABUF co, LPQOS q, LPQOS gq) { FWD("WSAConnect", T_WCON) if (!ci && !co && !q && !gq) return kex_connect(s, a, l); return f(kex_sock_real(s), a, l, ci, co, q, gq); }
 typedef int (WSAAPI *T_DUPA)(SOCKET, DWORD, LPWSAPROTOCOL_INFOA);
 int KEXAPI kex_WSADuplicateSocketA(SOCKET s, DWORD pid, LPWSAPROTOCOL_INFOA pi) { FWD("WSADuplicateSocketA", T_DUPA) return f(kex_sock_real(s), pid, pi); }
 typedef int (WSAAPI *T_DUPW)(SOCKET, DWORD, LPWSAPROTOCOL_INFOW);
@@ -388,7 +391,9 @@ int KEXAPI kex_WSAIoctl(SOCKET s, DWORD c, LPVOID in, DWORD inl, LPVOID out, DWO
             return 0;
         }
     }
-    return f(kex_sock_real(s), c, in, inl, out, outl, ret, ov, cr);
+    {   SOCKET real = kex_sock_real(s); int r = f(real, c, in, inl, out, outl, ret, ov, cr);
+        if (!r && c == (DWORD)FIONBIO && in && inl >= 4) blk_set(real, *(DWORD *)in == 0);
+        return r; }
 }
 typedef BOOL (PASCAL *T_TF)(SOCKET, HANDLE, DWORD, DWORD, LPOVERLAPPED, LPTRANSMIT_FILE_BUFFERS, DWORD);
 BOOL KEXAPI kex_TransmitFile(SOCKET s, HANDLE fh, DWORD n, DWORD per, LPOVERLAPPED ov, LPTRANSMIT_FILE_BUFFERS tb, DWORD fl)
@@ -418,6 +423,7 @@ static int evs_find(SOCKET s) { int i; for (i = 0; i < NEVS; i++) if (g_evs[i].s
 void kex_evsel_note(SOCKET real, long mask)
 {
     int i;
+    blk_set(real, 0);
     if (!mask || real == INVALID_SOCKET) return;
     kex_spin_acquire(&g_evslk);
     if ((i = evs_find(real)) < 0 && (i = evs_find(0)) >= 0) { g_evs[i].s = real; InterlockedIncrement((LONG *)&g_nevs); }
@@ -534,4 +540,74 @@ int KEXAPI kex_select(int nfds, fd_set *rd, fd_set *wr, fd_set *ex, const struct
     if (r >= 0) { if (rd) fs_out(rd, &r2); if (wr) fs_out(wr, &w2); if (ex) fs_out(ex, &e2); }
     (void)nfds;
     return r;
+}
+
+/* ---------------------------------------------------------------- how long a blocking connect() tries (build NEXT)
+ * To an address that does not answer, Windows 98 sends four SYNs (0, 3, 9, 21 s) and gives up after 45 s; Windows XP
+ * sends three and gives up after 21 s (TcpMaxConnectRetransmissions 2; probe conntime.c). WININET's synchronous
+ * requests connect with a blocking socket and no limit of their own (INTERNET_OPTION_CONNECT_TIMEOUT of 5 s: still
+ * 45 s), and SharePoint Workspace 2010 makes them with a lock held that its window needs when it closes. WSOCK32
+ * and WININET take connect from WS2_32 with GetProcAddress, so they arrive here too.
+ * Winsock has no way to ask whether a socket is blocking: g_blk holds the TCP sockets this process made that are still
+ * blocking. Sockets it does not know (inherited, duplicated, pushed out of their slot) are connected as before.
+ * MaxConnectRetries in the registry (Windows 98's own setting) is the user's choice and switches this off. */
+#define XP_CONNECT_MS 21000
+#define NBLK 1024
+static volatile LONG g_blk[NBLK];
+#define BLK(s) g_blk[((DWORD)(s) >> 2) & (NBLK - 1)]
+static void blk_set(SOCKET real, int blocking)
+{
+    if (blocking) InterlockedExchange((LONG *)&BLK(real), (LONG)real);
+    else InterlockedCompareExchange((LONG *)&BLK(real), 0, (LONG)real);
+}
+void kex_sock_made(SOCKET real, int type) { if (real != INVALID_SOCKET && type == SOCK_STREAM) blk_set(real, 1); }   /* ws_ext.c */
+static int own_retries(void)
+{
+    static LONG v = -1; HKEY k;
+    if (v < 0) {
+        LONG x = 0;
+        if (!RegOpenKeyExA(HKEY_LOCAL_MACHINE, "System\\CurrentControlSet\\Services\\VxD\\MSTCP", 0, KEY_READ, &k)) {
+            x = RegQueryValueExA(k, "MaxConnectRetries", NULL, NULL, NULL, NULL) == ERROR_SUCCESS;
+            RegCloseKey(k);
+        }
+        v = x;
+    }
+    return v;
+}
+typedef int (WSAAPI *T_CON)(SOCKET, const struct sockaddr *, int);
+int KEXAPI kex_connect(SOCKET s, const struct sockaddr *a, int l)
+{
+    static T_IOC2 ioc; static T_SEL sel; static T_GSO2 gso;
+    SOCKET real = kex_sock_real(s); int r, e, le; u_long nb = 1;
+    FWD("connect", T_CON)
+    if (!ioc) { sel = (T_SEL)wsf("select"); gso = (T_GSO2)wsf("getsockopt"); ioc = (T_IOC2)wsf("ioctlsocket"); }
+    if ((SOCKET)BLK(real) != real || !real || own_retries() || !ioc || !sel || !gso || ioc(real, FIONBIO, &nb)) return f(real, a, l);
+    r = f(real, a, l); e = r ? wserr() : 0;
+    if (r && (e == WSAEWOULDBLOCK || e == WSAEALREADY)) {   /* ALREADY: called again while the attempt of a call that gave up still runs */
+        fd_set w, x; struct timeval tv; int n;
+        FD_ZERO(&w); FD_ZERO(&x); w.fd_array[0] = x.fd_array[0] = real; w.fd_count = x.fd_count = 1;
+        tv.tv_sec = XP_CONNECT_MS / 1000; tv.tv_usec = 0;
+        n = sel(0, NULL, &w, &x, &tv);                      /* pumps messages for a Winsock 1.1 program, as connect does */
+        if (n < 0) {                                        /* closed by another thread (select says EINTR, connect ENOTSOCK), cancelled */
+            e = wserr(); le = sizeof(n);
+            if (gso(real, SOL_SOCKET, SO_TYPE, (char *)&n, &le) && wserr() == WSAENOTSOCK) e = WSAENOTSOCK;
+        }
+        else if (!n) { e = WSAETIMEDOUT; kex_trace("sock blocking connect: no answer for 21 s (socket)", (DWORD)real, 0, 0, 0); }
+        else {
+            le = sizeof(e); e = 0;
+            if (gso(real, SOL_SOCKET, SO_ERROR, (char *)&e, &le)) e = wserr();
+            if (!e && x.fd_count) e = WSAECONNREFUSED;
+        }
+        r = e ? SOCKET_ERROR : 0;
+    }
+    nb = 0; if (e != WSAENOTSOCK) ioc(real, FIONBIO, &nb);   /* closed: the value may be another thread's new socket by now */
+    wsset(e);
+    return r;
+}
+/* only to know that the socket is not blocking any more */
+typedef int (WSAAPI *T_WAS)(SOCKET, HWND, u_int, long);
+int KEXAPI kex_WSAAsyncSelect(SOCKET s, HWND h, u_int m, long ev)
+{
+    FWD("WSAAsyncSelect", T_WAS)
+    {   SOCKET real = kex_sock_real(s); blk_set(real, 0); return f(real, h, m, ev); }
 }

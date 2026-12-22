@@ -2306,6 +2306,8 @@ sendto WS2_32
 shutdown WS2_32
 select WS2_32,WS2_32@18
 WSAConnect WS2_32
+connect WS2_32,WS2_32@4
+WSAAsyncSelect WS2_32,WS2_32@101
 WSADuplicateSocketA WS2_32
 WSADuplicateSocketW WS2_32
 WSAIoctl WS2_32

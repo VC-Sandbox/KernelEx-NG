@@ -6479,6 +6479,34 @@ static void test_queuewait(void)
         for (k = 0; k < 8; k++) DeleteObject(bm[k]);
         ReleaseDC(NULL, s); CHECK(!bad, "new compatible bitmaps are black: %d of 8 are not", bad); }
 }
+/* build NEXT: connect() on a blocking socket (sock_ext.c does it without blocking, to end after XP's 21 s): same results, socket blocking again.
+ * The 21 s themselves need an address that does not answer: probes/conntime.c. */
+#include <winsock2.h>
+static DWORD WINAPI bc_send(LPVOID p) { SOCKET (WINAPI *acc)(SOCKET, void *, int *) = (void *)GetProcAddress(GetModuleHandleA("WS2_32.DLL"), "accept"); int (WINAPI *snd)(SOCKET, const char *, int, int) = (void *)GetProcAddress(GetModuleHandleA("WS2_32.DLL"), "send");
+    SOCKET c = acc((SOCKET)p, NULL, NULL); Sleep(300); snd(c, "x", 1, 0); return (DWORD)c; }
+static void test_blkconnect(void)
+{
+    HMODULE kx = GetModuleHandleA("KEXNT.DLL"), w2 = LoadLibraryA("WS2_32.DLL"); BYTE wd[512]; int k, r, e, n; DWORD t, tid; char ch; u_long one = 1, zero = 0; struct sockaddr_in a, b;
+    int (WINAPI *st)(WORD, void *) = (void *)GetProcAddress(w2, "WSAStartup"); int (WINAPI *gle)(void) = (void *)GetProcAddress(w2, "WSAGetLastError"); int (WINAPI *bnd)(SOCKET, const void *, int) = (void *)GetProcAddress(w2, "bind");
+    int (WINAPI *lis)(SOCKET, int) = (void *)GetProcAddress(w2, "listen"); int (WINAPI *gsn)(SOCKET, void *, int *) = (void *)GetProcAddress(w2, "getsockname"); int (WINAPI *rcv)(SOCKET, char *, int, int) = (void *)GetProcAddress(w2, "recv");
+    SOCKET (WINAPI *sk)(int, int, int) = (void *)GetProcAddress(kx, "socket"); int (WINAPI *con)(SOCKET, const void *, int) = (void *)GetProcAddress(kx, "connect"); int (WINAPI *ioc)(SOCKET, long, u_long *) = (void *)GetProcAddress(kx, "ioctlsocket");
+    int (WINAPI *cls)(SOCKET) = (void *)GetProcAddress(kx, "closesocket"); int (WINAPI *evs)(SOCKET, HANDLE, long) = (void *)GetProcAddress(kx, "WSAEventSelect"); SOCKET l, s; HANDLE h, ev;
+    LOG("[blocking connect]\n");
+    CHECK(sk && con && ioc && cls && evs, "functions exported by kexnt"); if (!sk || !con || !ioc || !cls || !evs) return;
+    if (st(0x202, wd)) { LOG("    no Winsock - skipped\n"); return; }
+    l = sk(AF_INET, SOCK_STREAM, 0); ZeroMemory(&a, sizeof a); a.sin_family = AF_INET; ((BYTE *)&a.sin_addr)[0] = 127; ((BYTE *)&a.sin_addr)[3] = 1;
+    bnd(l, &a, sizeof a); lis(l, 5); n = sizeof a; gsn(l, &a, &n);
+    for (k = 0; k < 2; k++) {
+        h = CreateThread(NULL, 0, bc_send, (LPVOID)l, 0, &tid); s = sk(AF_INET, SOCK_STREAM, 0); if (k) { ioc(s, FIONBIO, &one); ioc(s, FIONBIO, &zero); }
+        r = con(s, &a, sizeof a); e = gle(); CHECK(!r, "connect to a listener%s: %d (error %d)", k ? ", socket switched to non-blocking and back" : "", r, r ? e : 0);
+        t = GetTickCount(); r = rcv(s, &ch, 1, 0); e = gle(); CHECK(r == 1, "recv waits for the data (%d, error %d, %lu ms)", r, r < 0 ? e : 0, GetTickCount() - t);
+        cls(s); WaitForSingleObject(h, 3000); GetExitCodeThread(h, &t); CloseHandle(h); cls((SOCKET)t);
+    }
+    cls(l); b = a;                                                       /* nobody listens there now */
+    s = sk(AF_INET, SOCK_STREAM, 0); r = con(s, &b, sizeof b); e = gle(); CHECK(r && e == WSAECONNREFUSED, "nobody listens: refused (%d, error %d)", r, e); cls(s);
+    s = sk(AF_INET, SOCK_STREAM, 0); ioc(s, FIONBIO, &one); r = con(s, &b, sizeof b); e = gle(); CHECK(r && e == WSAEWOULDBLOCK, "non-blocking socket: would block (%d, error %d)", r, e); cls(s);
+    ev = CreateEventA(NULL, TRUE, FALSE, NULL); s = sk(AF_INET, SOCK_STREAM, 0); evs(s, ev, FD_CONNECT); r = con(s, &b, sizeof b); e = gle(); CHECK(r && e == WSAEWOULDBLOCK, "after WSAEventSelect: would block (%d, error %d)", r, e); cls(s); CloseHandle(ev);
+}
 /* build 214: AES keys on PROV_RSA_AES handles (aes_ext.c): FIPS 197 / HMAC-SHA1 values computed with OpenSSL, export size */
 static void test_aes(void)
 {
@@ -6535,7 +6563,7 @@ static const struct { const char *n; void (*f)(void); } g_only[] = {
     { "svcshape", test_svcshape },
     { "ntobj", test_ntobj },
     { "mitig", test_mitig },
-    { "pids", test_pids }, { "aes", test_aes }, { "oddio", test_oddio }, { "queuewait", test_queuewait }, { "imgmany", test_imgmany }, { "manyobj", test_manyobj }, { "variant64", test_variant64 },
+    { "pids", test_pids }, { "aes", test_aes }, { "oddio", test_oddio }, { "queuewait", test_queuewait }, { "blkconnect", test_blkconnect }, { "imgmany", test_imgmany }, { "manyobj", test_manyobj }, { "variant64", test_variant64 },
     { "shm", test_shm },
     { "stubs", test_stubs },
     { "spawn", test_spawn },
@@ -6726,7 +6754,7 @@ int main(int argc, char **argv)
     test_ntreg();
     test_svcshape();
     test_ntobj();
-    test_pids(); test_aes(); test_oddio(); test_queuewait(); test_imgmany(); test_manyobj(); test_variant64();
+    test_pids(); test_aes(); test_oddio(); test_queuewait(); test_blkconnect(); test_imgmany(); test_manyobj(); test_variant64();
     test_shm();
     test_stubs();
     test_spawn();

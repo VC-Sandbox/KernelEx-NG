@@ -47,7 +47,8 @@ Microsoft Office 2010 (in progress)
   Windows Media Format 9 runtime for Windows 98 SE (wmfdist.exe, or Windows Media Player 9). If Office 2010 was installed with build 213 or earlier, run its setup again and
   choose Repair: that adds the ink component OneNote needs.
   Known limits: PowerPoint can leave parts of a dotted frame on the slide until it is redrawn. SharePoint Workspace
-  (Groove) 2010 waits several minutes for Microsoft's account server, which no longer exists, before it goes on.
+  (Groove) 2010 looks for its account server at every start. When the server or the DNS server does not answer, closing
+  it in that moment (also when Windows shuts down) takes up to about 20 s, as on Windows XP: let Windows wait.
   Builds 210-213 could not verify the trial license of a fresh installation (see "Build 214" below).
   A volume-license (KMS) copy shows the Activation Wizard, as on Windows XP without a KMS server. The first Office
   start after a restart no longer says "cannot verify the license": Office's licensing service loads its license store

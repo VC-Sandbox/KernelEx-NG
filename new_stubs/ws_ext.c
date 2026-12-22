@@ -62,6 +62,44 @@ VOID KEXAPI kex_freeaddrinfo(struct addrinfo *ai)
     }
 }
 
+/* build NEXT: a name no DNS server answered for. Windows 98 asks for 17 s (1.5 + 2.5 + 4.5 + 8.5) and begins again at the
+ * next lookup of the same name. Windows XP's DNS client asks for 15 s and then answers "failed" at once for 30 s
+ * (NetFailureCacheTime); programs that try a name again and again rely on that: SharePoint Workspace 2010 looks its
+ * account server up twice per attempt with a lock held that its window needs when it closes. So: when Windows itself
+ * took that long to say no, the failure is remembered for 30 s, for that name, in this process. kexnt's own query
+ * (dns_fallback) is left out too: it is there for a Winsock that fails at once because its provider DLL did not
+ * load, and would only ask the same silent servers for another 5 s. */
+#define SILENT_MS 10000      /* a "no such name" from a server comes in ms, plus 2.3 s for the NetBIOS broadcast */
+#define SILENT_KEEP 30000
+static struct { char name[256]; DWORD tick, err; } g_silent[16];
+static volatile LONG g_silent_lock;
+static void silent_lock(void) { while (InterlockedExchange((LONG *)&g_silent_lock, 1)) Sleep(1); }
+static DWORD silent_known(const char *name)              /* the error to give, 0 = look it up */
+{
+    DWORD i, e = 0, now = GetTickCount();
+    if (!name || !*name) return 0;
+    silent_lock();
+    for (i = 0; i < 16 && !e; i++)
+        if (g_silent[i].name[0] && now - g_silent[i].tick < SILENT_KEEP && !lstrcmpiA(g_silent[i].name, name)) e = g_silent[i].err;
+    InterlockedExchange((LONG *)&g_silent_lock, 0);
+    if (e) trace_name("dns: no server answered for this name less than 30 s ago", name, e, 0, 0);
+    return e;
+}
+static BOOL silent_note(const char *name, DWORD t0, DWORD err)   /* Windows' lookup since t0 failed: was it silence? */
+{
+    DWORD i, k = 0, now = GetTickCount();
+    if (now - t0 < SILENT_MS) return FALSE;
+    if (!name || !*name || !err || lstrlenA(name) >= (int)sizeof(g_silent[0].name)) return TRUE;
+    silent_lock();
+    for (i = 0; i < 16; i++) {                           /* its old entry, else a free one, else the oldest */
+        if (!lstrcmpiA(g_silent[i].name, name)) { k = i; break; }
+        if (g_silent[k].name[0] && (!g_silent[i].name[0] || now - g_silent[i].tick > now - g_silent[k].tick)) k = i;
+    }
+    lstrcpyA(g_silent[k].name, name); g_silent[k].tick = now; g_silent[k].err = err;
+    InterlockedExchange((LONG *)&g_silent_lock, 0);
+    return TRUE;
+}
+
 INT KEXAPI kex_getaddrinfo(PCSTR node, PCSTR service, const struct addrinfo *hints, struct addrinfo **res)
 {
     T_GHBN ghbn = (T_GHBN)ws("gethostbyname"); T_GSBN gsbn = (T_GSBN)ws("getservbyname"); T_INADDR inaddr = (T_INADDR)ws("inet_addr");
@@ -95,8 +133,10 @@ INT KEXAPI kex_getaddrinfo(PCSTR node, PCSTR service, const struct addrinfo *hin
         if (a != INADDR_NONE || !strcmp(node, "255.255.255.255")) addrs[naddr++] = a;
         else if (flags & AI_NUMERICHOST) return WSAHOST_NOT_FOUND;
         else {
-            struct hostent *h = ghbn(node);
-            if (!h) { DWORD e0 = gle ? (DWORD)gle() : 0; if (!(h = dns_fallback(node))) SetLastError(e0); }
+            DWORD t0 = GetTickCount(), e0 = silent_known(node);
+            struct hostent *h = e0 ? NULL : ghbn(node);
+            if (e0) SetLastError(e0);
+            else if (!h) { e0 = gle ? (DWORD)gle() : 0; if (silent_note(node, t0, e0) || !(h = dns_fallback(node))) SetLastError(e0); }
             if (!h) { rc = gle ? gle() : WSAHOST_NOT_FOUND; trace_name("getaddrinfo failed", node, rc, 0, 0);
                       return rc == WSATRY_AGAIN || rc == WSANO_RECOVERY || rc == WSANO_DATA ? rc : WSAHOST_NOT_FOUND; }
             if (h->h_addrtype != AF_INET || h->h_length != 4) return WSANO_DATA;
@@ -401,13 +441,15 @@ static LONG g_ws_socks, g_ws_conns;
 static struct hostent *ghbn_traced(const char *tag, T_GHBN real, T_WSAGLE gle, const char *name)
 {
     struct hostent *h; DWORD t0 = GetTickCount();
+    DWORD known;
     if (!real) { trace_name(tag, name, 0xDEAD, 0, 0); return NULL; }
+    if ((known = silent_known(name)) != 0) { SetLastError(known); return NULL; }     /* build NEXT */
     h = real(name);
     if (kex_prof_enabled()) kex_prof_sock(5, 0, (LONG)(GetTickCount() - t0));
     if (!h) {
         DWORD err = gle ? (DWORD)gle() : 0;
         trace_name(tag, name, 0, err, 0);
-        if ((h = dns_fallback(name))) return h;
+        if (!silent_note(name, t0, err) && (h = dns_fallback(name))) return h;
         SetLastError(err);
     }
     else trace_name(tag, name, 1, (h->h_addr_list && h->h_addr_list[0]) ? BS32(*(ULONG *)h->h_addr_list[0]) : 0, (DWORD)h->h_addrtype);
@@ -629,6 +671,7 @@ typedef SOCKET (WSAAPI *T_WSOCKA)(int, int, int, LPWSAPROTOCOL_INFOA, GROUP, DWO
 static int ws_family_ok(int af) { return af == AF_INET || af == AF_UNSPEC; }
 BOOL kex_tok_check_fixed(int kind, DWORD desired);   /* token_ext.c (M5 S1): network = kind 8 */
 #define TOK_NET_DENIED() (!kex_tok_check_fixed(8, GENERIC_READ | GENERIC_WRITE))
+void kex_sock_made(SOCKET real, int type);   /* sock_ext.c */
 SOCKET KEXAPI kex_WSASocketW(int af, int type, int proto, LPWSAPROTOCOL_INFOW pi, GROUP g, DWORD fl)
 {
     static T_WSOCKW f; static T_WSOCKA fa; static volatile LONG c; int on, e; SOCKET r; DWORD t0 = GetTickCount();
@@ -641,6 +684,7 @@ SOCKET KEXAPI kex_WSASocketW(int af, int type, int proto, LPWSAPROTOCOL_INFOW pi
         r = (!pi && fa) ? fa(af, type, proto, NULL, g, fl) : f(af, type, proto, pi, g, fl);
         e = (r == INVALID_SOCKET) ? WS_ERR() : 0;
         if (r != INVALID_SOCKET && type == SOCK_STREAM) tcp_tune(r);
+        if (!pi) kex_sock_made(r, type);
     }
     ws_t_leave(on, "WSASocketW", (DWORD)r, (DWORD)e, t0, 0);
     if (e) WS_SETERR(e);
@@ -653,7 +697,7 @@ SOCKET KEXAPI kex_WSASocketA(int af, int type, int proto, LPWSAPROTOCOL_INFOA pi
     on = ws_t_enter(&c, "WSASocketA", (DWORD)af, (DWORD)type, (DWORD)proto, fl); t0 = GetTickCount();
     if (!ws_family_ok(af) || (pi && !ws_family_ok(pi->iAddressFamily)) || !fa) { r = INVALID_SOCKET; e = WSAEAFNOSUPPORT; }
     else if (TOK_NET_DENIED()) { r = INVALID_SOCKET; e = WSAEACCES; }
-    else { r = fa(af, type, proto, pi, g, fl); e = (r == INVALID_SOCKET) ? WS_ERR() : 0; }
+    else { r = fa(af, type, proto, pi, g, fl); e = (r == INVALID_SOCKET) ? WS_ERR() : 0; if (!pi) kex_sock_made(r, type); }
     ws_t_leave(on, "WSASocketA", (DWORD)r, (DWORD)e, t0, 0);
     if (e) WS_SETERR(e);
     return r;
@@ -669,6 +713,7 @@ SOCKET KEXAPI kex_ws2_socket(int af, int type, int proto)
     else {
         r = f(af, type, proto); e = (r == INVALID_SOCKET) ? WS_ERR() : 0;
         if (r != INVALID_SOCKET && type == SOCK_STREAM) tcp_tune(r);
+        kex_sock_made(r, type);
     }
     ws_t_leave(on, "socket", (DWORD)r, (DWORD)e, t0, 0);
     if (e) WS_SETERR(e);
