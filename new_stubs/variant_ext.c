@@ -1,4 +1,4 @@
-/* variant_ext.c - 64-bit integers in VARIANTs (VT_I8, VT_UI8) and typed vectors for modern programs (build NEXT).
+/* variant_ext.c - 64-bit integers in VARIANTs (VT_I8, VT_UI8) and typed vectors for modern programs (build 215).
  *
  * Windows XP's OLEAUT32 knows them, Windows 98's (2.40) answers DISP_E_BADVARTYPE in every function, even VariantClear
  * (probe vari8.c: the only two types it lacks). SharePoint Workspace / Groove 2010 keeps 64-bit numbers of its database in VARIANTs and

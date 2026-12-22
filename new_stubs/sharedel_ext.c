@@ -35,7 +35,7 @@ void kex_crashnote(const char *what, DWORD a, DWORD b, DWORD c, DWORD d);
 void kex_fpos_lock(HANDLE h);     /* pipe_ext.c */
 void kex_fpos_unlock(HANDLE h);
 
-/* build NEXT: no limits. The three tables of this file were fixed: 64 open FILE_SHARE_DELETE handles, the last 32 files created
+/* build 215: no limits. The three tables of this file were fixed: 64 open FILE_SHARE_DELETE handles, the last 32 files created
  * for writing, 16 loaded DLL files waiting for their delete. What came beyond was silently not recorded (or pushed out the oldest
  * created file), and then renaming / deleting that open or loaded file failed with Windows 98's error 5/32 - the same kind of
  * fault as imgsec_ext.c's 65th mapping. Now heap entries: the handles hashed by handle (CloseHandle looks here every time), the
@@ -214,7 +214,7 @@ BOOL kex_sd_delete(const char *path)
 
 /* MoveFile(Ex)W failed with 5/32: copy through the open handle, delete the old name at last close */
 static BOOL sd_move(const char *from, const char *to, DWORD flags, BYTE *buf);
-/* build NEXT: a buffer per call - one shared by the whole process could mix the contents of two files moved at the same time */
+/* build 215: a buffer per call - one shared by the whole process could mix the contents of two files moved at the same time */
 BOOL kex_sd_move(const char *from, const char *to, DWORD flags)
 {
     BYTE *b = (BYTE *)VirtualAlloc(NULL, 65536, MEM_COMMIT, PAGE_READWRITE); BOOL r; DWORD e;

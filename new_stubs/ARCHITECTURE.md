@@ -574,7 +574,7 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
 - prof_ext.c: Gecko child processes ("-contentproc ... <type>") write KEXPROF_<exe>_<type>_<pid>.LOG; before, every
   Firefox/Mypal/Basilisk child overwrote KEXPROF_<exe>.LOG.
 
-## Build NEXT - Office 2010 with .NET 3.5, InfoPath, title bars, table limits
+## Build 215 - Office 2010 with .NET 3.5, InfoPath, title bars, table limits
 
 - Setup errors 1304 / 2350 / 1334 (reported by a user with .NET 3.5 and 4.0; reproduced with 3.5 alone). Windows Installer opens every
   .NET assembly of a package through IAssemblyCacheItem and commits them all at the end; fusion maps each file as SEC_IMAGE once

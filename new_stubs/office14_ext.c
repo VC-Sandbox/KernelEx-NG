@@ -21,7 +21,7 @@
 #define HR_NOIF ((HRESULT)0x80004002L)
 #define HR_MEM ((HRESULT)0x8007000EL)
 
-/* ---- SHGetPropertyStoreForWindow (build NEXT) ----
+/* ---- SHGetPropertyStoreForWindow (build 215) ----
  * The per-window property store of Windows 7 (taskbar identity: AppUserModel.ID and relatives). Until now it answered
  * E_NOTIMPL. InfoPath 2010 asks for the function on every Windows (its version test takes the wrong branch below Windows 7;
  * on XP the export is missing and the step is skipped), and a failing call ended its start-up without a message: the window was
@@ -123,7 +123,7 @@ HRESULT KEXAPI kex_SHGetPropertyStoreForWindow(HWND w, const GUID *riid, void **
     return hr;
 }
 
-/* ---- SHCreateFileExtractIconW (build NEXT; E_NOTIMPL since build 189) ----
+/* ---- SHCreateFileExtractIconW (build 215; E_NOTIMPL since build 189) ----
  * The icon of a file that need not exist, by name and attributes. OneNote 2010 takes the icon of a recording or an attached file from
  * it and has no other way: without an icon it gave up half-way, and the note stayed at the page's corner without its icon
  * (ONMAIN 3af04de4). The object asks Windows 98's shell (SHGetFileInfo with SHGFI_USEFILEATTRIBUTES). */

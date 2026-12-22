@@ -100,7 +100,7 @@ static void block(const SCHED *c, const BYTE *in, BYTE *out, int dec)
 }
 
 /* ---------------------------------------------------------------- provider handles opened as type 24 */
-/* build NEXT: a list without a limit (it held 256 handles: the 257th open one was not remembered and AES keys on it were
+/* build 215: a list without a limit (it held 256 handles: the 257th open one was not remembered and AES keys on it were
  * refused with NTE_BAD_ALGID). 64 short lists by address; an empty one is answered without the lock (a program can only ask
  * about a handle that was entered before it got it). Nothing is allocated or freed under the lock. */
 typedef struct PROV { struct PROV *next; ULONG_PTR h; LONG refs; } PROV;
@@ -132,7 +132,7 @@ void kex_aes_prov_ref(ULONG_PTR h, int d)
 static int is_aes_prov(ULONG_PTR h) { int r; if (!h || !g_p[BK(h)]) return 0; lock(); r = *prov_at(h) != NULL; unlock(); return r; }
 
 /* ---------------------------------------------------------------- key objects */
-/* build NEXT: each key is a heap block (the table held 256: the next CryptGenKey / CryptImportKey / CryptDuplicateKey failed with
+/* build 215: each key is a heap block (the table held 256: the next CryptGenKey / CryptImportKey / CryptDuplicateKey failed with
  * ERROR_NOT_ENOUGH_MEMORY). The handle is still the object's address. Windows 98's own key and hash handles are addresses of
  * live blocks of the process heap too (FileTrace: 0040BB68, 00411180), so a live object of ours never has the value of a live
  * handle of the provider; a handle is ours only when it is found in the lists below, and is not dereferenced before that.
@@ -162,7 +162,7 @@ static AKEY *key_new(UINT alg, const BYTE *key, DWORD flags)    /* not in the li
     return k;
 }
 static ULONG_PTR key_add(AKEY *k) { ULONG_PTR h = (ULONG_PTR)k; lock(); k->next = g_k[BK(h)]; g_k[BK(h)] = k; unlock(); return h; }
-/* is it one of our keys? build NEXT: only that - the key bytes are copied out by kex_aes_key_copy, because a pointer to them could
+/* is it one of our keys? build 215: only that - the key bytes are copied out by kex_aes_key_copy, because a pointer to them could
  * outlive the key (key and len must be NULL) */
 int kex_aes_key(ULONG_PTR h, const BYTE **key, DWORD *len)
 {

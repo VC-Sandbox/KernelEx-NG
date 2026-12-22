@@ -2690,7 +2690,7 @@ NdrMesTypeAlignSize2 RPCRT4
 NdrMesTypeFree2 RPCRT4
 DsGetDcNameA NETAPI32
 DsGetDcNameW NETAPI32
-# build NEXT: VT_I8 / VT_UI8 (variant_ext.c)
+# build 215: VT_I8 / VT_UI8 (variant_ext.c)
 VariantClear OLEAUT32,OLEAUT32@9
 VariantCopy OLEAUT32,OLEAUT32@10
 VariantCopyInd OLEAUT32,OLEAUT32@11

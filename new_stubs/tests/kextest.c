@@ -2041,7 +2041,7 @@ static void test_lockfile(void)
     CHECK(p_LockFileEx(b, 3, 0, 510, 0, &o), "exclusive lock on B once the readers are gone");
     CHECK(!p_LockFileEx(a, 1, 0, 510, 0, &o), "shared lock on A fails while B writes");
     CHECK(p_UnlockFileEx(b, 0, 510, 0, &o), "exclusive lock released");
-    memset(&o, 0, sizeof(o)); o.Offset = 0xFFFFFFFCUL; o.OffsetHigh = 0x7FFFFFFFUL;    /* build NEXT: a signal byte above 4 GB (Groove 2010) */
+    memset(&o, 0, sizeof(o)); o.Offset = 0xFFFFFFFCUL; o.OffsetHigh = 0x7FFFFFFFUL;    /* build 215: a signal byte above 4 GB (Groove 2010) */
     CHECK(p_LockFileEx(a, 3, 0, 1, 0, &o), "exclusive lock at 7FFFFFFF:FFFFFFFC");
     CHECK(!p_LockFileEx(b, 3, 0, 1, 0, &o), "the same byte refused on handle B");
     CHECK(p_UnlockFileEx(a, 0, 1, 0, &o) && p_LockFileEx(b, 3, 0, 1, 0, &o) && p_UnlockFileEx(b, 0, 1, 0, &o), "free again after the unlock");
@@ -6368,7 +6368,7 @@ static void test_oddio(void)
     CHECK(!badpos, "file position after them: %lu wrong", badpos);
     CloseHandle(h); DeleteFileA(path); VirtualFree(a, 0, MEM_RELEASE); VirtualFree(b, 0, MEM_RELEASE);
 }
-/* build NEXT: tables that had a fixed size: more objects at once than they held (sharedel, dirhandle, authsha2, tpwork) */
+/* build 215: tables that had a fixed size: more objects at once than they held (sharedel, dirhandle, authsha2, tpwork) */
 static volatile LONG g_tpw;
 static VOID CALLBACK many_cb(PVOID inst, PVOID ctx, PVOID wait, DWORD res) { (void)inst; (void)ctx; (void)wait; (void)res; InterlockedIncrement(&g_tpw); }
 static void test_manyobj(void)
@@ -6404,7 +6404,7 @@ static void test_manyobj(void)
             CHECK(made == 150 && g_tpw == 150, "150 thread pool waits armed at once: %d made, %ld called back", made, g_tpw);
             for (i = 0; i < 150; i++) { if (tw[i]) { s(tw[i], NULL, NULL); x(tw[i]); } CloseHandle(h[i]); } } }
 }
-/* build NEXT: many image mappings at once (imgsec_ext.c): the 65th used to get Windows 98's flat view */
+/* build 215: many image mappings at once (imgsec_ext.c): the 65th used to get Windows 98's flat view */
 static void test_imgmany(void)
 {
     typedef HANDLE (WINAPI *T_CFM)(HANDLE, LPSECURITY_ATTRIBUTES, DWORD, DWORD, DWORD, LPCSTR); typedef LPVOID (WINAPI *T_MVF)(HANDLE, DWORD, DWORD, DWORD, SIZE_T); typedef BOOL (WINAPI *T_UVF)(LPCVOID); typedef BOOL (WINAPI *T_CH)(HANDLE);

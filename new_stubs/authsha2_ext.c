@@ -738,7 +738,7 @@ static void free_chain(void *v)
  * policies, and for the Microsoft-root policy only when the chain ends at a Microsoft root. Everything else goes to
  * Windows. */
 typedef struct { DWORD cb; FILETIME asof; DWORD ncert; void *certs; DWORD type; void *signer; DWORD err; DWORD ncs; void *cs; void *chain; DWORD verr; } SGNR_K;
-/* build NEXT: a list without a limit. The table held 32 states: with all of them open, the next verified file took over a random one and
+/* build 215: a list without a limit. The table held 32 states: with all of them open, the next verified file took over a random one and
  * freed its certificate chain while the program could still be reading it, and that state lost its signer (the NULL chain CRYPT32
  * crashes on, above). An entry lives until its state is closed or verified again by the same thread; the program holds
  * pointers to its sg. Newest first; allocated and freed outside the lock. */
@@ -867,7 +867,7 @@ BOOL KEXAPI kex_CryptQueryObject(DWORD type, const void *obj, DWORD want, DWORD 
  * other handle goes to Windows' functions unchanged. */
 /* build 214: also HMAC (CALG_HMAC, HMAC_INFO SHA-1 or SHA-256) keyed with one of kexnt's AES keys (aes_ext.c) - the provider
  * cannot take such a key handle. h = 1 SHA-1, 2 SHA-256, 0 = HMAC whose HP_HMAC_INFO has not been set yet. */
-/* build NEXT: each object is a heap block, without a limit. The table held 32: the 33rd live one could not be made and CryptCreateHash
+/* build 215: each object is a heap block, without a limit. The table held 32: the 33rd live one could not be made and CryptCreateHash
  * failed with NTE_BAD_ALGID, as if SHA-256 were unknown (.NET keeps hash objects alive until its finalizers run). As with
  * the AES keys (aes_ext.c, there also why a handle cannot be mistaken for the provider's): the handle is the object's address,
  * ours only when found in one of 64 lists of live objects; refs = 1 for the list + 1 per running call, the last one wipes

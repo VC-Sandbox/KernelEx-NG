@@ -19,7 +19,7 @@
 void kex_crashnote(const char *what, DWORD a, DWORD b, DWORD c, DWORD d);
 BOOL kex_fpath_get(HANDLE h, char *buf, DWORD cb);       /* fpath_ext.c */
 
-/* build NEXT: lists without a limit. The tables held 64 mappings and 128 views. Windows Installer keeps every .NET assembly of a package
+/* build 215: lists without a limit. The tables held 64 mappings and 128 views. Windows Installer keeps every .NET assembly of a package
  * open until the end, each with one image mapping and two views: with .NET 3.5 installed, Office 2010's setup failed at its
  * 65th assembly - that one got Windows 98's flat view, .NET refused the file, and setup said "Error 1304. Error writing to file:
  * Microsoft.BusinessData.dll" (which file came 65th differed; then 2350, 1334). Measured with KexNG\\FileTrace. */

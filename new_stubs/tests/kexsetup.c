@@ -640,7 +640,7 @@ static void wpf_software(BOOL add)
     RegCloseKey(k); RegCloseKey(ng);
 }
 
-/* build NEXT: rules earlier builds added without recording them. Up to build 213 ExeRules held 2 KB; once full, a further rule was
+/* build 215: rules earlier builds added without recording them. Up to build 213 ExeRules held 2 KB; once full, a further rule was
  * set but not recorded, so an uninstall left it. The names lost that way always come in the same blocks, each with one value.
  * A block is taken over (recorded) only when every name of it is there with exactly our value and none is recorded; the names in
  * the second list go with their block. KernelEx's own rules (OFFICE12\\MSO.DLL, WORDCONV.EXE = NT2K) are not among them. */

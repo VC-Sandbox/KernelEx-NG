@@ -709,7 +709,7 @@ static PVOID fpeb_get(DWORD pid)
     return r;
 }
 /* procspawn_ext.c: a child kexnt just created - its EXE base from the EXE's own header (Windows 98 never moves an EXE).
- * build NEXT: the child's memory is not read any more to confirm the "MZ" there. Windows 98 does a ReadProcessMemory of another
+ * build 215: the child's memory is not read any more to confirm the "MZ" there. Windows 98 does a ReadProcessMemory of another
  * process on one of that process's own threads, as a kernel callback; the child, just started, was often loading that very page
  * (the first page of its EXE) from disk. The callback then waited for the page and the page for the thread under the callback:
  * the child hung for good, unkillable, and whoever waited for it too (ngen's workers in the setup of .NET 4.0, about one start

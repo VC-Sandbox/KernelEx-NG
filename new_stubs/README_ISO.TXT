@@ -88,7 +88,7 @@ Explorer crash diagnosis (EXPLDBG) - independent of KernelEx-NG
   c) The log is appended after each crash. Run EXPLDBG.BAT again after each Windows start.
 
 Build history (most recent first)
-  Build NEXT: Microsoft Office 2010 on a PC that has the .NET Framework 3.5:
+  Build 215 (2026-12-22): Microsoft Office 2010 on a PC that has the .NET Framework 3.5:
     - Its setup failed with "Error 1304. Error writing to file: Microsoft.BusinessData.dll" (or another file), then errors
       2350 and 1334. KernelEx-NG could keep only 64 .NET files open at once; there is no limit any more.
     - Excel ("Not enough memory to run Microsoft Excel"), PowerPoint, OneNote and Publisher 2010 did not start.

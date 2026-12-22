@@ -472,7 +472,7 @@ NTSTATUS KEXAPI kex_NtClose(HANDLE h)
     void kex_section_forget(HANDLE h);
     if (h == (HANDLE)(ULONG_PTR)0xCAFE) return STATUS_SUCCESS;   /* token placeholder (sec_ext.c, nttoken_ext.c) */
     kex_section_forget(h);                                        /* shm_ext.c */
-    { void kex_imgsec_forget(HANDLE s); kex_imgsec_forget(h); }   /* build NEXT */
+    { void kex_imgsec_forget(HANDLE s); kex_imgsec_forget(h); }   /* build 215 */
     if (remove_key((HKEY)h)) return reg_status(RegCloseKey((HKEY)h));
     if (is_predef((HKEY)h)) return STATUS_SUCCESS;
     if (CloseHandle(h)) return STATUS_SUCCESS;

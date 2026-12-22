@@ -11,7 +11,7 @@
  */
 #include "kexnt_common.h"
 
-/* build NEXT: lists without a limit. The tables held 64 directory handles and 64 pending ReadDirectoryChangesW requests. A
+/* build 215: lists without a limit. The tables held 64 directory handles and 64 pending ReadDirectoryChangesW requests. A
  * program that watches one folder per handle (Java's WatchService, .NET's FileSystemWatcher) got ERROR_ACCESS_DENIED for the
  * 65th folder: the full table made CreateFile fall through to Windows 98's, which cannot open directories. Each handle now has
  * an entry of its own, which also holds its pending requests. Hashed, because CloseHandle, GetFileType, GetFileSize... ask
@@ -32,7 +32,7 @@ static DIRH **dfind(HANDLE h)        /* lock held: the link that points to h's e
 }
 
 /* CreateFileA path for directories: returns a handle, or NULL if this is not a directory request.
- * build NEXT: INVALID_HANDLE_VALUE (error set) when there is no memory for it; the callers return any non-NULL answer as it is */
+ * build 215: INVALID_HANDLE_VALUE (error set) when there is no memory for it; the callers return any non-NULL answer as it is */
 HANDLE kex_dir_open(LPCSTR name, DWORD disp, DWORD flags)
 {
     char full[MAX_PATH], *fp; DWORD a; HANDLE h; DIRH *d;
@@ -76,7 +76,7 @@ BOOL KEXAPI kex_ReadDirectoryChangesW_0(HANDLE h, LPVOID buf, DWORD len, BOOL su
     if (!len || !ov) { SetLastError(ERROR_NOT_SUPPORTED); return FALSE; }   /* a synchronous call would wait forever */
     if (!(r = (RDC *)HeapAlloc(GetProcessHeap(), 0, sizeof(*r)))) { SetLastError(ERROR_NOT_ENOUGH_MEMORY); return FALSE; }
     r->ov = ov;
-    /* build NEXT: before the request is linked - from then on another thread's CloseHandle/CancelIo may complete it, and the
+    /* build 215: before the request is linked - from then on another thread's CloseHandle/CancelIo may complete it, and the
      * program may free the OVERLAPPED (written afterwards, "pending" could overwrite "cancelled") */
     ov->Internal = 0x103; ov->InternalHigh = 0;                                 /* STATUS_PENDING */
     if (ov->hEvent) ResetEvent(ov->hEvent);

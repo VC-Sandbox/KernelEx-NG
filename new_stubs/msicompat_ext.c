@@ -521,7 +521,7 @@ static int ink_conditions(const char *path)
 /* Office 2010's OGL.DLL (its own GDI+ 1.1; component OGL_Dll, "VersionNT < 600") stays uninstalled on purpose: with it OneNote's page is
  * not cleared any more and what was on the screen shows through (tried 2026-12-21: this one file added to a good installation). MSO
  * uses the system's gdiplus.dll instead. */
-/* ---- the source of a product that was installed through a converted copy (build NEXT) ----
+/* ---- the source of a product that was installed through a converted copy (build 215) ----
  * Windows Installer registers the package under the copy's name (<name>_kx98.msi). When the folder has been refreshed since (Office's setup
  * rebuilds its MSOCache), only <name>.msi is there, and a patch or repair that needs the source asked "The feature you are trying to use
  * is on a network resource that is unavailable ... 'RosebudMUI_kx98.msi'". The copy is made again before such a call. */

@@ -216,7 +216,7 @@ static BOOL file_has_marker(const char *path, const char *mark)
     for (i = 0; i + n <= got; i++) { DWORD k; for (k = 0; k < n && buf[i + k] == mark[k]; k++) ; if (k == n) return TRUE; }
     return FALSE;
 }
-/* build NEXT: the module at ra delay-loads functions of GDI+ 1.1 (Vista; Office 2010's MSO.DLL brings its own OGL.DLL for it on XP). The
+/* build 215: the module at ra delay-loads functions of GDI+ 1.1 (Vista; Office 2010's MSO.DLL brings its own OGL.DLL for it on XP). The
  * .NET 2.0 folder has GDI+ 1.0: with .NET 3.5 installed, Excel ("Not enough memory to run Microsoft Excel"), PowerPoint, OneNote and
  * Publisher 2010 did not start. */
 static int wants_gdiplus11(const void *ra)
@@ -333,7 +333,7 @@ static HMODULE load_ex_a_from(LPCSTR name, HANDLE file, DWORD flags, void *ra)
     {   DWORD e0 = GetLastError();
         SetLastError(0);
         if ((h = kex_climg_load(name, flags))) return h;      /* .NET assembly, DONT_RESOLVE_DLL_REFERENCES: no entry point */
-        if (GetLastError() == ERROR_NOT_ENOUGH_MEMORY) return NULL;   /* build NEXT: ours, but no memory */
+        if (GetLastError() == ERROR_NOT_ENOUGH_MEMORY) return NULL;   /* build 215: ours, but no memory */
         SetLastError(e0); }
     note_runtime_load(name, flags);
     kex_tls_before_load();

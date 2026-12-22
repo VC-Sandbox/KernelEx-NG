@@ -1,5 +1,5 @@
 /*
- * fade_ext.c - the first AnimateWindow(AW_BLEND) of a program must not freeze Windows 98 (build NEXT).
+ * fade_ext.c - the first AnimateWindow(AW_BLEND) of a program must not freeze Windows 98 (build 215).
  *
  * For the fade, 16-bit USER calls up into USER32 while it holds the Win16 lock; USER32 does LoadLibrary("MSIMG32.DLL") +
  * GetProcAddress("AlphaBlend") the first time in each process and so needs the process's loader lock. A thread that runs a

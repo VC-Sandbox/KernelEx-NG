@@ -62,7 +62,7 @@ static ULONGLONG clamp_len(ULONGLONG off, ULONGLONG len)
     return len;
 }
 
-/* build NEXT: a lock at 4 GB or higher. NT takes any 64-bit offset, whatever the size of the file; programs lock such a byte as a
+/* build 215: a lock at 4 GB or higher. NT takes any 64-bit offset, whatever the size of the file; programs lock such a byte as a
  * signal between handles (Office 2010's CSI.DLL: byte FFFFFFFC of a high offset; Groove did not start without it). Windows 98's
  * LockFile refuses them (87; probe lockhigh.c), and no file here is that large: they go to the last 256 MB below 4 GB. */
 static ULONGLONG fold(ULONGLONG off)

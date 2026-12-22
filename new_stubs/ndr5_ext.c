@@ -249,7 +249,7 @@ done:
 }
 
 /* ======================================================================== procedures */
-/* build NEXT: the tables of this file are lists without a limit. They held 32 stubs, 128 client procedures, 32 server interfaces,
+/* build 215: the tables of this file are lists without a limit. They held 32 stubs, 128 client procedures, 32 server interfaces,
  * 256 COM interfaces and 32 proxy file lists (of 64 files each; the rest of a longer list was lost); whatever came after that went
  * to Windows 98's engine as it was, which cannot read it (error 1829, or a crash with a wrong stack). A refused client procedure
  * was also never found again and took a new entry at every call, so a few such calls filled that table for everybody.
@@ -488,7 +488,7 @@ void *__cdecl kex_c_NdrClientCall2(void *stub, void *fmt, void *args)
         return r; }
 }
 
-/* ---- type pickling (build NEXT): NdrMesTypeDecode2 / Encode2 / AlignSize2 / Free2 of NT 5. ----
+/* ---- type pickling (build 215): NdrMesTypeDecode2 / Encode2 / AlignSize2 / Free2 of NT 5. ----
  * Outlook 2010's junk mail filter (OUTLFLTR.DLL) reads its data file with them and could not load. The first three are NT 4's
  * functions with a translated stub description and type; MIDL_TYPE_PICKLING_INFO's flag 2 (HasNewCorrDesc) says which
  * correlation form the types have. Free2 releases what a decoded object points to with the engine's own Ndr...Free. */

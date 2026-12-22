@@ -17,7 +17,7 @@
 int kex_gate_is_clr(void);                                    /* gate_ext.c */
 void kex_crashnote(const char *what, DWORD a, DWORD b, DWORD c, DWORD d);
 
-/* build NEXT: a list without a limit. The table held 64 images; the 65th assembly a .NET program loaded this way was treated as
+/* build 215: a list without a limit. The table held 64 images; the 65th assembly a .NET program loaded this way was treated as
  * "not ours" and went to Windows 98's loader, which calls the entry point and fails with 1114 - the fault this file exists
  * to avoid. Same fault as imgsec_ext.c's 64 mappings (Office 2010's setup). */
 typedef struct CLIMG { struct CLIMG *next; BYTE *base; DWORD refs; char path[MAX_PATH]; } CLIMG;
@@ -40,7 +40,7 @@ static BOOL find_path(const char *name, char *out)
 }
 
 /* NULL = not ours (caller loads normally); else the image (error set to 0).
- * build NEXT: NULL with ERROR_NOT_ENOUGH_MEMORY = ours, but there is no memory for it */
+ * build 215: NULL with ERROR_NOT_ENOUGH_MEMORY = ours, but there is no memory for it */
 HMODULE kex_climg_load(const char *name, DWORD flags)
 {
     char path[MAX_PATH]; HANDLE f; BYTE h[0x1000]; IMAGE_NT_HEADERS32 *nt; IMAGE_SECTION_HEADER *s;

@@ -25,7 +25,7 @@ typedef struct KINST { HMODULE freelib; HANDLE setev, relmutex, relsem; LONG sem
 enum { K_WORK = 1, K_WAIT = 2, K_SIMPLE = 3 };
 typedef struct KOBJ { int kind; PVOID fn, ctx; LONG queued, running, closed; HANDLE h; ULONGLONG due; LONG armed;
                       struct KGRP *g; struct KOBJ *gnext; } KOBJ;   /* K_WAIT: its waiter, the waiter's next object */
-/* build NEXT: one waiter thread served all wait objects, but WaitForMultipleObjects takes 64 handles: with 256 objects allowed,
+/* build 215: one waiter thread served all wait objects, but WaitForMultipleObjects takes 64 handles: with 256 objects allowed,
  * the armed ones after the first 63 were not watched - their callbacks came neither for the signal nor for the timeout - and
  * the 257th CreateThreadpoolWait failed. Now every wait object belongs to a waiter with room for 63; a new waiter thread is
  * started when all are full, so there is no limit. Waiters stay (their places are used again), g_cs guards the lists. */
@@ -201,7 +201,7 @@ static DWORD WINAPI waiter(LPVOID p)
         if (r > WAIT_OBJECT_0 && r < WAIT_OBJECT_0 + (DWORD)n) {
             int k = (int)(r - WAIT_OBJECT_0);
             EnterCriticalSection(&g_cs);
-            /* build NEXT: the object may have been closed and freed, or set to another handle, during the wait: os[k] is only
+            /* build 215: the object may have been closed and freed, or set to another handle, during the wait: os[k] is only
              * compared, and used once it is found in the list, still armed for the handle that was signalled */
             for (o = g->objs; o && o != os[k]; o = o->gnext) ;
             if (o && o->armed && !o->closed && o->h == hs[k]) { o->armed = 0; enqueue(o, WAIT_OBJECT_0); }
@@ -235,7 +235,7 @@ VOID KEXAPI kex_SetThreadpoolWait(PVOID w, HANDLE h, const FILETIME *timeout)
 {
     KOBJ *o = (KOBJ *)w; ULONGLONG due = 0; KGRP *g;
     if (!o) return;
-    EnterCriticalSection(&g_cs);                       /* build NEXT: from here, ms64() keeps its state under it */
+    EnterCriticalSection(&g_cs);                       /* build 215: from here, ms64() keeps its state under it */
     if (h && timeout) {
         LONGLONG v = (LONGLONG)(((ULONGLONG)timeout->dwHighDateTime << 32) | timeout->dwLowDateTime);
         if (v < 0) due = ms64() + (ULONGLONG)(-v) / 10000;

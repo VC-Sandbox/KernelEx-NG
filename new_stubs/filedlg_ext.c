@@ -499,7 +499,7 @@ static void vt_init(void)
  * A small queue of move / copy / rename / delete operations carried out with the plain file functions. */
 static const GUID CLSID_FileOperation_ = {0x3AD05575,0x8857,0x4850,{0x92,0x77,0x11,0xB8,0x5B,0xDB,0x8E,0x09}};
 static const GUID IID_IFileOperation_  = {0x947AAB5F,0x0A5C,0x4C13,{0xB4,0xD6,0x4B,0xF7,0x83,0x6F,0xC9,0xF8}};
-/* build NEXT: the queue grows. It held 16 operations and the 17th MoveItem / CopyItem / DeleteItem returned E_OUTOFMEMORY, so a
+/* build 215: the queue grows. It held 16 operations and the 17th MoveItem / CopyItem / DeleteItem returned E_OUTOFMEMORY, so a
  * program that queues a whole selection of files before PerformOperations failed. */
 typedef struct { int kind; WCHAR *src, *dst; } FOpItem;            /* kind 1 move/rename, 2 copy, 3 delete */
 typedef struct FOp { void **vt; LONG ref; DWORD flags; int n, cap; FOpItem *it; BOOL aborted; } FOp;
