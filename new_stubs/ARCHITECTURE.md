@@ -588,6 +588,19 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
   exception, an error result is not.
 - msicompat_ext.c source_back(): a product installed through a converted copy is registered under <name>_kx98.msi; when its folder was
   refreshed, the copy is made again before a configure / repair / patch call.
+- Hang at program start (also in released builds; about one start in 100 with ngen, .NET 4.0 setup). Windows 98 does
+  ReadProcessMemory of another process as a kernel callback on one of that process's own threads. procspawn_ext.c read the "MZ" of
+  each new child at its image base; when the child was just paging in that page, the callback faulted on the same page, waited for the
+  "page-in running" bit, and the thread that had to clear it lay under the callback. Unkillable, blocks the shutdown. The base now
+  comes from the EXE file alone. Proven from outside the VM: THCB -> ring-0 stack of the child (page fault handler twice, VWIN32's
+  copy routine c02a1f0f between them) and of the parent (request: child's THCB, address 10000000h, 2 bytes). Rule: never read another
+  process's memory from kexnt while it starts.
+- SharePoint Workspace 2010 (GROOVE.EXE), three causes: (1) LockFileEx at 7FFFFFFF:FFFFFFFC (a marker, no data there): Windows 98
+  refuses offsets of 4 GB and more with error 87; lockfile_ext.c fold() maps them to F0000000h | low 28 bits. (2) OLEAUT32 of Windows
+  98 answers DISP_E_BADVARTYPE for VT_I8 / VT_UI8, even in VariantClear: variant_ext.c asks Windows first and handles those two on
+  refusal, conversions through DECIMAL. (3) SafeArrayCreateVector does not store the element type, so SafeArrayGetVartype fails:
+  made through SafeArrayCreate. Probes lockhigh.c, vari8.c, savt.c; kextest variant64. "Creating account" waits for a server that no
+  longer exists (port 443) until it times out, then goes on.
 - InfoPath 2010: SHGetPropertyStoreForWindow returned E_NOTIMPL, a fatal start-up error there (InfoPath.exe 3004ff03; on XP the export is
   missing and the step is skipped). office14_ext.c has a real per-window store. The other functions of that file came from comparing the
   imports of all 372 Office 2010 modules with what is provided.

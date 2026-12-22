@@ -708,10 +708,15 @@ static PVOID fpeb_get(DWORD pid)
     }
     return r;
 }
-/* procspawn_ext.c: a child kexnt just created - its EXE base from the EXE's own header (Windows 98 never moves an EXE) */
-void kex_fpeb_note_child(DWORD pid, HANDLE ph, const char *exe)
+/* procspawn_ext.c: a child kexnt just created - its EXE base from the EXE's own header (Windows 98 never moves an EXE).
+ * build NEXT: the child's memory is not read any more to confirm the "MZ" there. Windows 98 does a ReadProcessMemory of another
+ * process on one of that process's own threads, as a kernel callback; the child, just started, was often loading that very page
+ * (the first page of its EXE) from disk. The callback then waited for the page and the page for the thread under the callback:
+ * the child hung for good, unkillable, and whoever waited for it too (ngen's workers in the setup of .NET 4.0, about one start
+ * in 100; seen in the ring-0 stacks of both sides, in the released build 214 as well). */
+void kex_fpeb_note_child(DWORD pid, const char *exe)
 {
-    char full[MAX_PATH], *fp; HANDLE f; BYTE h[0x200]; DWORD n = 0, base = 0; BYTE mz[2];
+    char full[MAX_PATH], *fp; HANDLE f; BYTE h[0x200]; DWORD n = 0, base = 0;
     if (!pid || !exe || !exe[0]) return;
     if (!SearchPathA(NULL, exe, ".exe", MAX_PATH, full, &fp)) lstrcpynA(full, exe, MAX_PATH);
     f = CreateFileA(full, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
@@ -721,8 +726,7 @@ void kex_fpeb_note_child(DWORD pid, HANDLE ph, const char *exe)
         if (o > 0 && o + 0x38 < (LONG)n && *(DWORD *)(h + o) == IMAGE_NT_SIGNATURE) base = *(DWORD *)(h + o + 0x34);
     }
     CloseHandle(f);
-    if (base && ph && ReadProcessMemory(ph, (LPCVOID)(ULONG_PTR)base, mz, 2, &n) && mz[0] == 'M' && mz[1] == 'Z')
-        fpeb_put(pid, base);
+    if (base) fpeb_put(pid, base);
 }
 
 NTSTATUS KEXAPI kex_NtQueryInformationProcess(HANDLE process, ULONG cls, PVOID buf, ULONG len, PULONG retlen)

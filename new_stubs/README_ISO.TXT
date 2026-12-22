@@ -46,8 +46,8 @@ Microsoft Office 2010 (in progress)
   Internet Explorer 6 SP1. OneNote takes text, pen strokes, highlighter and shapes. Audio notes need Microsoft's
   Windows Media Format 9 runtime for Windows 98 SE (wmfdist.exe, or Windows Media Player 9). If Office 2010 was installed with build 213 or earlier, run its setup again and
   choose Repair: that adds the ink component OneNote needs.
-  Known limits: PowerPoint can leave parts of a dotted frame on the slide until it is redrawn; SharePoint Workspace
-  (Groove) 2010 shows no window.
+  Known limits: PowerPoint can leave parts of a dotted frame on the slide until it is redrawn. SharePoint Workspace
+  (Groove) 2010 waits several minutes for Microsoft's account server, which no longer exists, before it goes on.
   Builds 210-213 could not verify the trial license of a fresh installation (see "Build 214" below).
   A volume-license (KMS) copy shows the Activation Wizard, as on Windows XP without a KMS server. The first Office
   start after a restart no longer says "cannot verify the license": Office's licensing service loads its license store
@@ -96,9 +96,13 @@ Build history (most recent first)
     - Programs made with .NET's WPF no longer crash once Office 2010 is installed ("Unable to load DLL msctf.dll").
     Office 2010 in general:
     - InfoPath 2010 (Filler and Designer) and Office Picture Manager start.
+    - SharePoint Workspace 2010 (formerly Groove) starts; an account can be created and its Launchbar opens.
     - OneNote, Outlook and PowerPoint keep their own title bar and buttons; parts of the Windows 98 caption came through.
     - OneNote: audio notes and attached files appear at the cursor with their icon; text on a zoomed page has the right size.
     Programs in general:
+    - A program could hang for good while it was being started by another program; it could not be ended and Windows did
+      not shut down. The setup of the .NET Framework 4.0 stopped this way at random (it starts hundreds of programs).
+    - Programs can lock file ranges beyond 4 GB (used as mere markers) and use 64-bit numbers in OLE VARIANTs.
     - More limits of the same kind are gone: many folders watched at once (Java, .NET), many open files that may be
       renamed (Chromium), many SHA-256 hashes, large RPC and COM libraries, more than 63 thread pool waits.
     - KEXSETUP /u also removes the program rules that builds up to 213 had forgotten to record.

@@ -193,7 +193,7 @@ static void exe_of(const char *app, const char *cmd, char *out, int cb)
     else for (q = cmd; *q && *q != ' ' && *q != '\t' && n < cb - 1; q++) out[n++] = *q;
     out[n] = 0;
 }
-void kex_fpeb_note_child(DWORD pid, HANDLE ph, const char *exe);   /* chrome_ext.c */
+void kex_fpeb_note_child(DWORD pid, const char *exe);   /* chrome_ext.c */
 static void note_child_w(LPCWSTR app, LPCWSTR cmd, LPPROCESS_INFORMATION pi)
 {
     char a[MAX_PATH], c[MAX_PATH * 2], e[MAX_PATH];
@@ -202,7 +202,7 @@ static void note_child_w(LPCWSTR app, LPCWSTR cmd, LPPROCESS_INFORMATION pi)
     if (cmd) WideCharToMultiByte(CP_ACP, 0, cmd, -1, c, sizeof(c), NULL, NULL);
     a[sizeof(a) - 1] = c[sizeof(c) - 1] = 0;
     exe_of(a, c, e, sizeof(e));
-    kex_fpeb_note_child(pi->dwProcessId, pi->hProcess, e);
+    kex_fpeb_note_child(pi->dwProcessId, e);
 }
 
 /* M5: the other creation attributes Chromium's broker passes (measured with Chromium 159: job list 0x2000D, child process
@@ -416,7 +416,7 @@ BOOL KEXAPI kex_CreateProcessA(LPCSTR app, LPSTR cmd, LPSECURITY_ATTRIBUTES pa, 
             if (r && stdp) kex_std_pass(pi->hProcess, pi->dwProcessId, s.hStdInput, s.hStdOutput, s.hStdError);
             if (r && (stdp || tk) && !(flags & CREATE_SUSPENDED)) ResumeThread(pi->hThread);
         } }
-    if (r && pi) { DWORD kex_pid_nt(DWORD); char x[MAX_PATH]; exe_of(app, cmd, x, sizeof(x)); kex_fpeb_note_child(pi->dwProcessId, pi->hProcess, x); pi->dwProcessId = kex_pid_nt(pi->dwProcessId); }   /* build 131 */
+    if (r && pi) { DWORD kex_pid_nt(DWORD); char x[MAX_PATH]; exe_of(app, cmd, x, sizeof(x)); kex_fpeb_note_child(pi->dwProcessId, x); pi->dwProcessId = kex_pid_nt(pi->dwProcessId); }   /* build 131 */
     if (aenv) HeapFree(GetProcessHeap(), 0, aenv);
     if (mcmd) HeapFree(GetProcessHeap(), 0, mcmd);
     SetLastError(e);
