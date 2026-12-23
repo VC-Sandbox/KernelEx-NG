@@ -17,5 +17,10 @@ int main(int c, char **v)
     ck(SetThreadToken(NULL, d), "SetThreadToken(token)"); ck(has(), "OpenThreadToken after it"); ck(SetThreadToken(NULL, NULL), "SetThreadToken(NULL)"); ck(!has(), "no token after it");
     for (i = 0; i < 200; i++) k += run((void *)1) != 0;
     ck(!k, "200 threads that ended while impersonating leave nothing behind"); ck(ImpersonateSelf(SecurityImpersonation) && has(), "still works after them"); RevertToSelf();
+    {   static const struct { const char *n; int sub, ok; DWORD a, b; BYTE auth; } q[] = { { "Everyone", 1, 1, 0, 0, 1 }, { "Administrators", 2, 1, 32, 544, 5 },
+            { "Users", 2, 1, 32, 545, 5 }, { "Local System", 1, 0, 18, 0, 5 }, { "Local Service", 1, 0, 19, 0, 5 }, { "Guests", 2, 0, 32, 546, 5 }, { "Anonymous", 1, 0, 7, 0, 5 } };
+        for (i = 0; i < 7; i++) { SID_IDENTIFIER_AUTHORITY au = { { 0, 0, 0, 0, 0, q[i].auth } }; PSID p; BOOL m = 9; char l[64];
+            AllocateAndInitializeSid(&au, q[i].sub, q[i].a, q[i].b, 0, 0, 0, 0, 0, 0, &p); wsprintfA(l, "CheckTokenMembership: %s = %d", q[i].n, q[i].ok);
+            ck(CheckTokenMembership(NULL, p, &m) && m == q[i].ok, l); FreeSid(p); } }
     fprintf(t, "failed %d\n", bad); fclose(t); return bad;
 }

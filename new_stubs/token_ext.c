@@ -1447,8 +1447,17 @@ BOOL KEXAPI kex_CheckTokenMembership(HANDLE tok, PSID sid, PBOOL is)
 {
     PREVF(T_CTM, f, "ADVAPI32.DLL", "CheckTokenMembership");
     if (kex_tok_on() && tab() && (!tok || kex_tok_is(tok))) return kex_tok_membership(tok, sid, is);
-    if (f) return f(tok, sid, is);
-    return fail(ERROR_CALL_NOT_IMPLEMENTED);
+    /* build 216: without the token layer KernelEx's stub said "member" for every group there is. Microsoft Edge asks for Local System
+     * and does not run as that account (exit code 1002 right after its start). The answer now comes from the identity
+     * GetTokenInformation gives (secsid_ext.c: user, primary group, groups); Local System only for a service kexnt runs. */
+    if (tsid_ok(sid) && is && !IsBadWritePtr(is, sizeof(*is))) {
+        BOOL kex_svc_self(void); TSID t; int i; BOOL m; (void)f;
+        sid_user(&t); m = tsid_eq(sid, &t); t.sub[4] = 513; m |= tsid_eq(sid, &t);
+        for (i = 0; i < NG && !m; i++) { sid_group(i, &t); m = tsid_eq(sid, &t); }
+        if (!m) { tsid_mk(&t, 5, 1, 18, 0, 0, 0, 0); m = tsid_eq(sid, &t) && kex_svc_self(); }
+        *is = m; SetLastError(ERROR_SUCCESS); return TRUE;
+    }
+    return fail(ERROR_INVALID_PARAMETER);
 }
 typedef BOOL (WINAPI *T_AC)(PSECURITY_DESCRIPTOR, HANDLE, DWORD, PGENERIC_MAPPING, PPRIVILEGE_SET, LPDWORD, LPDWORD, LPBOOL);
 BOOL KEXAPI kex_AccessCheck(PSECURITY_DESCRIPTOR sd, HANDLE tok, DWORD desired, PGENERIC_MAPPING gm, PPRIVILEGE_SET ps,

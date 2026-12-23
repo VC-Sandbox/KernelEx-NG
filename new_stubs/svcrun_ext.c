@@ -199,6 +199,8 @@ static BOOL started_as(char *name, DWORD cb)
     RegCloseKey(r);
     return f;
 }
+BOOL kex_svc_self(void)                                /* token_ext.c CheckTokenMembership */
+{ static LONG c = -1; char nm[256]; if (c < 0) c = started_as(nm, sizeof nm); return c; }
 /* argv = service name + the start arguments (split like CommandLineToArgvW: spaces, double quotes) */
 static DWORD split_args(const char *name, const char *args, LPWSTR **outw, LPSTR **outa)
 {
