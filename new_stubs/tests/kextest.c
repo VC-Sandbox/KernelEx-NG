@@ -6903,6 +6903,32 @@ static DWORD WINAPI ow_server(LPVOID p)
     if (SUCCEEDED(hr)) CoUninitialize();
     return 0;
 }
+/* build NEXT: a word sink and text sources for the word breaker test */
+typedef struct WBTS { HRESULT (WINAPI *fill)(struct WBTS *); const WCHAR *b; ULONG end, cur; } WBTS;      /* TEXT_SOURCE */
+typedef struct { void *unk[3]; HRESULT (WINAPI *Init)(void *, BOOL, ULONG, BOOL *); HRESULT (WINAPI *BreakText)(void *, WBTS *, void *, void *); } WBRKVT;
+static const GUID g_iid_wbrk = {0xD53552C8,0x77E3,0x101A,{0xB5,0x52,0x08,0x00,0x2B,0x33,0xB0,0xE6}};
+static char g_wbout[300]; static WCHAR g_wbbuf[32]; static int g_wbpart;
+static HRESULT WINAPI wbs_qi(void *t, REFIID i, void **p) { *p = NULL; return E_NOINTERFACE; }
+static ULONG WINAPI wbs_ref(void *t) { return 1; }
+static HRESULT WINAPI wbs_put(void *t, ULONG n, const WCHAR *w, ULONG sl, ULONG sp)
+{
+    char *o = g_wbout + strlen(g_wbout); ULONG i;
+    if (n != sl || strlen(g_wbout) + n + 12 > sizeof g_wbout) return E_FAIL;
+    o += sprintf(o, "%lu:", sp); for (i = 0; i < n; i++) *o++ = w[i] < 128 ? (char)w[i] : '?';
+    *o++ = '|'; *o = 0; return S_OK;
+}
+static HRESULT WINAPI wbs_none(void *t) { return S_OK; }
+static HRESULT WINAPI wbs_brk(void *t, int k) { return S_OK; }
+static const struct { void *f[8]; } g_wbsinkvt = { { wbs_qi, wbs_ref, wbs_ref, wbs_put, wbs_put, wbs_none, wbs_none, wbs_brk } };
+typedef struct { const void *vt; } WBSINK;
+static HRESULT WINAPI wb_nofill(WBTS *s) { return 0x80041780; }   /* WBREAK_E_END_OF_TEXT */
+static HRESULT WINAPI wb_refill(WBTS *s)                         /* keeps the unread rest, adds the second half of the text */
+{
+    ULONG n = s->end - s->cur;
+    if (g_wbpart++) return 0x80041780;
+    memmove(g_wbbuf, g_wbbuf + s->cur, n * 2); lstrcpyW(g_wbbuf + n, L"o three"); s->cur = 0; s->end = n + 7;
+    return S_OK;
+}
 static void test_office2010misc(void)
 {
     /* metafiles in files with long names (Windows 98: 8.3 names only) */
@@ -6935,6 +6961,24 @@ static void test_office2010misc(void)
             n = da(g, 1, NULL, 0); n1 = dw(g, 1, NULL, 0); n2 = dw(g, 0, w, 4); CHECK(n == 15 && n1 == 15 && n2 == 3 && !lstrcmpW(w, L"C:\\"), "DragQueryFile: length, short buffer (%u, %u, %u)", n, n1, n2);
             CHECK(!da(g, 2, a, sizeof a) && !dw(g, 2, w, 40), "DragQueryFile: no third file"); GlobalFree(g);
         }
+    }
+    /* the neutral word breaker (KEXWBRK.DLL), found through the registry as Outlook 2010 finds it */
+    {   HKEY k; char cl[64] = ""; WCHAR wcl[64]; DWORD sz = sizeof cl, loc = 1, l4 = 4; CLSID c; IUnknown *u = NULL; HRESULT hr = CoInitialize(NULL), e;
+        if (!RegOpenKeyExA(HKEY_LOCAL_MACHINE, "SYSTEM\\CurrentControlSet\\Control\\ContentIndex\\Language\\Neutral", 0, KEY_READ, &k)) {
+            RegQueryValueExA(k, "WBreakerClass", NULL, NULL, (BYTE *)cl, &sz); RegQueryValueExA(k, "Locale", NULL, NULL, (BYTE *)&loc, &l4); RegCloseKey(k); }
+        CHECK(cl[0] && !loc, "neutral word breaker registered (\"%s\")", cl);
+        MultiByteToWideChar(CP_ACP, 0, cl, -1, wcl, 64);
+        e = CLSIDFromString(wcl, &c); if (!e) e = CoCreateInstance(&c, NULL, CLSCTX_INPROC_SERVER, &g_iid_wbrk, (void **)&u); CHECK(!e && u, "IWordBreaker (%08lx)", e);
+        if (u) {
+            const WBRKVT *v = *(const WBRKVT **)u; BOOL lic = TRUE; WBSINK sink = { &g_wbsinkvt }; WBTS ts;
+            CHECK(!v->Init(u, TRUE, 100, &lic) && !lic, "IWordBreaker::Init");
+            g_wbout[0] = 0; ts.fill = wb_nofill; ts.b = L"Apple-pie, don't 'quote' x_1 \x00FC\x0062\x0065r \x65E5\x672C!"; ts.end = lstrlenW(ts.b); ts.cur = 0;
+            e = v->BreakText(u, &ts, &sink, NULL); CHECK(!e && !strcmp(g_wbout, "0:Apple|6:pie|11:don't|18:quote|25:x_1|29:?ber|34:?|35:?|"), "the words (%08lx, \"%s\")", e, g_wbout);
+            g_wbout[0] = 0; g_wbpart = 0; ts.fill = wb_refill; ts.b = g_wbbuf; lstrcpyW(g_wbbuf, L"one tw"); ts.end = 6; ts.cur = 0;
+            e = v->BreakText(u, &ts, &sink, NULL); CHECK(!e && !strcmp(g_wbout, "0:one|0:two|4:three|"), "a word over the end of the buffer (%08lx, \"%s\")", e, g_wbout);
+            u->lpVtbl->Release(u);
+        }
+        if (SUCCEEDED(hr)) CoUninitialize();
     }
     /* Word 2010, a clip inserted: RegQueryValueW with no buffer and an unset size - the size is output only there */
     {   typedef LONG (WINAPI *T_RQ)(HKEY, LPCWSTR, LPWSTR, PLONG); T_RQ rq = (T_RQ)GetProcAddress(kx, "RegQueryValueW"); HKEY k, k2; LONG e, cb; WCHAR w[32];
