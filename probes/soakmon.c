@@ -1,6 +1,6 @@
 /* soakmon.c - SOAKMON.EXE: what a long Windows 98 session uses up. A plain Windows 95 program (no kexnt).
  *   SOAKMON <log> <tag>                    one line now
- *   SOAKMON <log> <tag> full               one line and every allocation of the shared arena (80000000-BFFFFFFF)
+ *   SOAKMON <log> <tag> full               one line, every allocation of the shared arena (80000000-BFFFFFFF), every LDT descriptor
  *   SOAKMON <log> every <s> <stop file>    a line every <s> seconds until <stop file> exists
  * Line: tag, seconds since start of Windows, MB free of RAM / page file, commit / swap / locked MB of the VMM, the shared arena's
  * free / largest / committed / reserved KB and number of allocations, LDT descriptors in use / of, free system / GDI / USER resources
@@ -19,14 +19,15 @@ static int stat_read(const char *key, const char *name, DWORD *v)
     ok = RegQueryValueExA(h, name, NULL, &t, (BYTE *)v, &n) == ERROR_SUCCESS; RegCloseKey(h); return ok;
 }
 static long st(const char *n) { DWORD v = 0; return stat_read("PerfStats\\StatData", n, &v) ? (long)(v >> 20) : -1; }
-static void ldt(int *used, int *all)
+static void ldt(int *used, int *all, FILE *o)
 {
     BYTE gd[6], *g, *l; WORD s; DWORD base, lim, i, n; *used = *all = 0;
     __asm__ volatile("sgdt %0\n sldt %1" : "=m"(gd), "=r"(s));
     g = (BYTE *)(ULONG_PTR)(*(DWORD *)(gd + 2) + (s & ~7)); if (IsBadReadPtr(g, 8)) return;
     base = g[2] | g[3] << 8 | g[4] << 16 | (DWORD)g[7] << 24; lim = g[0] | g[1] << 8 | (g[6] & 15) << 16; if (g[6] & 0x80) lim = lim << 12 | 0xFFF;
     n = (lim + 1) / 8; *all = n;
-    for (i = 0; i < n; i++) { l = (BYTE *)(ULONG_PTR)(base + i * 8); if (!(i & 511) && IsBadReadPtr(l, 4096)) { i += 511; continue; } if (l[5]) (*used)++; }
+    for (i = 0; i < n; i++) { l = (BYTE *)(ULONG_PTR)(base + i * 8); if (!(i & 511) && IsBadReadPtr(l, 4096)) { i += 511; continue; } if (l[5]) (*used)++; else continue;
+        if (o) fprintf(o, "L %04lx %08lx %05lx %02x\n", i * 8 + 7, (DWORD)(l[2] | l[3] << 8 | l[4] << 16 | (DWORD)l[7] << 24), (DWORD)(l[0] | l[1] << 8 | (l[6] & 15) << 16), l[5]); }
 }
 /* USER.GetFreeSystemResources through KERNEL32's own thunk functions (exported by number only, which GetProcAddress refuses) */
 static DWORD ord(DWORD n)
@@ -98,12 +99,13 @@ static void line(const char *log, const char *tag, int full)
         CloseHandle(s);
     }
     for (i = 0xC000; i < 0x10000; i++) if (GlobalGetAtomNameA((ATOM)i, nm, sizeof nm)) at++;
-    ldt(&lu, &la); i = fsr(0); low(&lt, &lb); ms.dwLength = sizeof ms; GlobalMemoryStatus(&ms);
+    ldt(&lu, &la, NULL); i = fsr(0); low(&lt, &lb); ms.dwLength = sizeof ms; GlobalMemoryStatus(&ms);
     if (!(o = fopen(log, "a"))) return;
     fprintf(o, "%-14s t %6lu ram %4lu pf %4lu | vmm %ld %ld %ld | arena free %7lu big %7lu com %6lu res %6lu n %4d | ldt %4d/%d | rsrc %d %d %d | low %lu/%lu | p %d t %d m %d | atoms %d\n",
             tag, GetTickCount() / 1000, ms.dwAvailPhys >> 20, ms.dwAvailPageFile >> 20, st("VMM\\cpgCommit"), st("VMM\\cpgSwapfileInUse"), st("VMM\\cpgLocked"),
             fr >> 10, big >> 10, com >> 10, res >> 10, nal, lu, la, fsr(0), fsr(1), fsr(2), lt, lb, np, nt, ns, at);
     if (full) for (i = 0; i < nal; i++) fprintf(o, "A %08lx %7lu %7lu %lx\n", al[i].base, al[i].size >> 10, al[i].com >> 10, al[i].type >> 16);
+    if (full) ldt(&lu, &la, o);
     fclose(o);
 }
 int main(int c, char **v)
