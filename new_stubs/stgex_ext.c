@@ -10,12 +10,20 @@
  * Windows' function runs first; only that refusal is answered here, and only for compound files (STGFMT_STORAGE, STGFMT_DOCFILE,
  * and STGFMT_ANY on a file that is one). Property sets in NTFS streams (STGFMT_FILE) cannot exist here: such requests
  * keep Windows' answer. Windows 98 makes compound files with 512-byte sectors only; a new file asked for with 4096-byte ones gets
- * those (the sector size is a matter of speed and of the largest size, every reader takes both). */
+ * those (the sector size is a matter of speed and of the largest size, every reader takes both).
+ *
+ * StgCreateStorageEx refuses STGM_SIMPLE (STG_E_INVALIDFLAG). PowerPoint 2010 asks for it as soon as a presentation is more than very
+ * small, and makes a normal file when it is refused. With it no .ppt of 8 slides or with a larger picture could be saved: first 80030001,
+ * because Windows 98's simple objects have no Stat and DestroyElement, and with full objects 80CB4002, because PowerPoint makes the
+ * stream of a simple file 4096 bytes long at the start and Office's package writer only appends when it stands at the stream's end
+ * (all calls of the storage and its streams logged, with 1 and with 8 slides). */
 #include "kexnt_common.h"
 FARPROC kex_prev_impl(LPCSTR dll, LPCSTR name);   /* gdiguard_ext.c */
 
 #define K_UNIMPL ((HRESULT)0x800300FEL)   /* STG_E_UNIMPLEMENTEDFUNCTION */
 #define K_BADPTR ((HRESULT)0x80030009L)   /* STG_E_INVALIDPOINTER */
+#define K_BADFLAG ((HRESULT)0x800300FFL)  /* STG_E_INVALIDFLAG */
+#define K_SIMPLE 0x08000000UL             /* STGM_SIMPLE */
 enum { F_STORAGE = 0, F_FILE = 3, F_ANY = 4, F_DOCFILE = 5 };
 typedef struct { USHORT ver, res; ULONG sector; const WCHAR *templ; } K_OPT;      /* STGOPTIONS: templ from version 2 on */
 
@@ -65,6 +73,7 @@ HRESULT KEXAPI kex_StgCreateStorageEx(const WCHAR *name, DWORD mode, DWORD fmt, 
     static T_EX prev; static T_MAKE make; HRESULT r; void *stg = NULL;
     if (!prev) prev = (T_EX)(void *)kex_prev_impl("OLE32.DLL", "StgCreateStorageEx");
     if (prev && (r = prev(name, mode, fmt, attrs, opt, sd, iid, out)) != K_UNIMPL) return r;
+    if (mode & K_SIMPLE) return K_BADFLAG;
     if (!make) make = (T_MAKE)(void *)kex_sysproc("OLE32.DLL", "StgCreateDocfile");
     if (!make || (fmt != F_STORAGE && fmt != F_DOCFILE) || !plain(fmt, attrs, opt) || (opt && opt->sector && opt->sector != 512 && opt->sector != 4096)) return K_UNIMPL;
     if (!out || !iid) return K_BADPTR;
