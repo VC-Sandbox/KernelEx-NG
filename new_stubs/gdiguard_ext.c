@@ -722,7 +722,7 @@ static void rel_after(const char *name, int nargs, const DWORD *args, DWORD r)
     if (!args) return;
     if (r && ((nargs == 1 && !lstrcmpA(name, "GetDC")) || (nargs == 1 && !lstrcmpA(name, "GetWindowDC")) ||
               (nargs == 3 && !lstrcmpA(name, "GetDCEx")) || (nargs == 2 && !lstrcmpA(name, "BeginPaint")))) {
-        if (g_wx_any && args[0] && !own_dc(args[0])) wx_gone(r);   /* build 215: the handle's last user may have left a transform */
+        if (g_wx_any && (!args[0] || !own_dc(args[0]))) wx_gone(r);   /* build 215: the handle's last user may have left a transform */
         rel_forget(r); return; }
     if (r && nargs == 2 && args[1] && !lstrcmpA(name, "ReleaseDC")) {
         typedef DWORD (WINAPI *T_GCL)(HWND, int); static T_GCL gcl; LONG j;
@@ -789,16 +789,120 @@ static double x87_sqrt(double v) { double r; __asm__("fsqrt" : "=t"(r) : "0"(v))
  * with an escapement copy of the selected font, sized by the matrix's scales. Forgotten at RestoreDC / DeleteDC / the
  * next unrotated SetWorldTransform on that DC. */
 /* build NEXT: every transform a program sets is recorded, also one the DC's mapping holds exactly (plain: text needs no help). in: the
- * transform sits in the DC's mapping; bx, by: the viewport origin the DC had before - on NT it stays in force next to the transform. */
-typedef struct { volatile DWORD dc; float m[6]; int vx, vy, wx, wy, bx, by; char plain, in; } WXREC;   /* vx..wy: the viewport / window origins that belong to the matrix itself */
-#define NWX 64
-static WXREC g_wx[NWX]; static volatile LONG g_wx_n;
-/* build 208: dc 0 never matches - free slots hold 0, and wx_forget(0) (RestoreDC / DeleteDC of NULL) looped forever
- * clearing a free slot and finding it again (PowerPoint 2010 hung once ModifyWorldTransform records were in use) */
-static WXREC *wx_rec(DWORD dc) { int i; if (!g_wx_any || !dc) return NULL; for (i = 0; i < NWX; i++) if (g_wx[i].dc == dc) return &g_wx[i]; return NULL; }
+ * transform sits in the DC's mapping, with its offset (vx, vy) added to the viewport origin; the rest of that origin is the program's own.
+ * hw, lx, ly, ext: the DC's window and mapping as they were then - by them wx_live sees that a handle now belongs to another DC. */
+typedef struct { volatile DWORD dc; float m[6]; int vx, vy, wx, wy; char plain, in; HWND hw; int lx, ly, ext[4]; } WXREC;   /* vx..wy: the viewport / window origins that belong to the matrix itself */
+typedef struct { volatile DWORD dc; int level; WXREC r; } WXSAVE;
+/* Records in blocks of 64; a new block when all are in use by living DCs, so none is lost. Slots are handed out under a lock and stay
+ * marked (WX_BUSY) until the record is complete. */
+#define WXB 64
+#define WXBN 64
+#define WX_BUSY 0xFFFFFFFF
+static WXREC g_wx0[WXB], *g_wxb[WXBN] = { g_wx0 }; static volatile LONG g_wxn = WXB, g_wx_lk, g_wx_turn;
+static WXSAVE g_wxs0[WXB], *g_wxsb[WXBN] = { g_wxs0 }; static volatile LONG g_wxsn = WXB;
+#define WXR(i) (&g_wxb[(i) / WXB][(i) % WXB])
+#define WXSV(i) (&g_wxsb[(i) / WXB][(i) % WXB])
+static DWORD wx_type(DWORD h)                                  /* Windows' own answer */
+{
+    typedef DWORD (WINAPI *T_GOT)(HGDIOBJ); static T_GOT got; DWORD t, le = GetLastError();
+    if (!got) got = (T_GOT)(void *)kex_sysproc("GDI32.DLL", "GetObjectType");
+    t = got ? got((HGDIOBJ)(ULONG_PTR)h) : 0; SetLastError(le);
+    return t;
+}
+/* With some 200 DCs in a program GDI moves idle ones to its upper heap. KernelEx looks into the DC itself (kexbases GetGDIObjectPtr) and takes a
+ * tenth of the moved ones for invalid (their handle in the upper heap is below the local heap's address): its GetObjectType said 0 and its
+ * SetWorldTransform failed. Using the DC brings it back; asking it does not. */
+static void wx_here(DWORD dc)
+{
+    typedef BOOL (WINAPI *T_PV)(HDC, int, int); static T_PV pv; DWORD t = wx_type(dc);
+    if (!pv) pv = (T_PV)(void *)kex_sysproc("GDI32.DLL", "PtVisible");     /* changes nothing; SetTextColor and SetMapMode with the same value do not reach the DC */
+    if (pv && (t == OBJ_DC || t == OBJ_MEMDC)) pv((HDC)(ULONG_PTR)dc, 0, 0);
+}
+static int wx_is_dc(DWORD dc)                                  /* a living DC? */
+{
+    DWORD t = wx_type(dc);
+    return t == OBJ_DC || t == OBJ_MEMDC || t == OBJ_METADC || t == OBJ_ENHMETADC;
+}
+static void wx_origins(DWORD dc, int *vx, int *vy, int *wx, int *wy);
+static void wx_exts(DWORD dc, int *e)                         /* viewport x, y, window x, y */
+{
+    typedef BOOL (WINAPI *T_E)(HDC, SIZE *); static T_E gv, gw; SIZE v = { 1, 1 }, w = { 1, 1 };
+    if (!gv) gv = (T_E)(void *)kex_sysproc("GDI32.DLL", "GetViewportExtEx");
+    if (!gw) gw = (T_E)(void *)kex_sysproc("GDI32.DLL", "GetWindowExtEx");
+    if (gv) gv((HDC)(ULONG_PTR)dc, &v);
+    if (gw) gw((HDC)(ULONG_PTR)dc, &w);
+    e[0] = v.cx; e[1] = v.cy; e[2] = w.cx; e[3] = w.cy;
+}
+static int wx_ext_same(const int *e) { return e[0] == e[2] && e[1] == e[3]; }   /* nobody has scaled this DC */
+static HWND wx_window(DWORD dc)
+{
+    typedef HWND (WINAPI *T_WFDC)(HDC); static T_WFDC f;
+    if (!f) f = (T_WFDC)(void *)kex_sysproc("USER32.DLL", "WindowFromDC");
+    return f ? f((HDC)(ULONG_PTR)dc) : NULL;
+}
+static WXREC *wx_raw(DWORD dc) { int i, n = g_wxn; if (!g_wx_any || !dc || dc == WX_BUSY) return NULL; for (i = 0; i < n; i++) if (WXR(i)->dc == dc) return WXR(i); return NULL; }
+static void wx_forget(DWORD dc) { WXREC *w; while ((w = wx_raw(dc)) != NULL) w->dc = 0; }
+/* Not every end of a DC is seen here (a destroyed window that owns its DC, ReleaseDC in a system DLL), and Windows 98 gives the next DC the
+ * same handle. The record is that DC's only while its window is the same and its mapping is not the untouched one of a new DC. */
+static int wx_live(const WXREC *w)
+{
+    int e[4], x, y, wx, wy;
+    if (wx_window(w->dc) != w->hw) return 0;
+    if (!w->in) return 1;
+    wx_exts(w->dc, e);
+    if (!wx_ext_same(e)) return 1;
+    if (!wx_ext_same(w->ext)) return 0;
+    if (!w->lx && !w->ly) return 1;
+    wx_origins(w->dc, &x, &y, &wx, &wy);
+    return x || y || wx || wy;
+}
+static WXREC *wx_rec(DWORD dc)
+{
+    WXREC *w = wx_raw(dc); DWORD le; int ok;
+    if (!w) return NULL;
+    le = GetLastError(); ok = wx_live(w); SetLastError(le);
+    if (ok) return w;
+    wx_gone(dc); return NULL;
+}
+static int wx_begins(const char *n, const char *p) { while (*p && *n == *p) { n++; p++; } return !*p; }
 static WXREC *wx_find(DWORD dc) { WXREC *w = wx_rec(dc); return w && !w->plain ? w : NULL; }        /* text must be drawn with the matrix */
-static WXREC *wx_slot(void) { int i; for (i = 0; i < NWX; i++) if (!g_wx[i].dc) return &g_wx[i]; return &g_wx[InterlockedIncrement(&g_wx_n) & (NWX - 1)]; }
-static void wx_forget(DWORD dc) { WXREC *w; while ((w = wx_rec(dc)) != NULL) w->dc = 0; }
+static void wx_enter(void) { while (InterlockedExchange(&g_wx_lk, 1)) Sleep(0); }
+static void wx_leave(void) { InterlockedExchange(&g_wx_lk, 0); }
+static WXREC *wx_slot(void)
+{
+    int i, pass, n; WXREC *w = NULL; DWORD d;
+    wx_enter();
+    for (pass = 0; pass < 2 && !w; pass++) {
+        for (i = 0, n = g_wxn; i < n && !w; i++) if (!WXR(i)->dc) w = WXR(i);
+        if (!w && !pass) for (i = 0; i < n; i++) if ((d = WXR(i)->dc) != 0 && d != WX_BUSY && !wx_is_dc(d)) WXR(i)->dc = 0;     /* its DC is gone */
+    }
+    if (!w && n < WXB * WXBN && (g_wxb[n / WXB] = (WXREC *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, WXB * sizeof(WXREC))) != NULL) { w = WXR(n); g_wxn = n + WXB; }
+    if (!w) w = WXR((unsigned)InterlockedIncrement(&g_wx_turn) % n);
+    w->dc = WX_BUSY;
+    wx_leave();
+    return w;
+}
+static WXSAVE *wx_save_slot(void)
+{
+    int i, pass, n; WXSAVE *w = NULL; DWORD d;
+    wx_enter();
+    for (pass = 0; pass < 2 && !w; pass++) {
+        for (i = 0, n = g_wxsn; i < n && !w; i++) if (!WXSV(i)->dc) w = WXSV(i);
+        if (!w && !pass) for (i = 0; i < n; i++) if ((d = WXSV(i)->dc) != 0 && d != WX_BUSY && !wx_is_dc(d)) WXSV(i)->dc = 0;
+    }
+    if (!w && n < WXB * WXBN && (g_wxsb[n / WXB] = (WXSAVE *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, WXB * sizeof(WXSAVE))) != NULL) { w = WXSV(n); g_wxsn = n + WXB; }
+    if (!w) w = WXSV((unsigned)InterlockedIncrement(&g_wx_turn) % n);
+    w->dc = WX_BUSY;
+    wx_leave();
+    return w;
+}
+/* a window is gone, and with it a DC of its own; the next window may get both handles */
+static void wx_windows_gone(void)
+{
+    typedef BOOL (WINAPI *T_IW)(HWND); static T_IW iw; int i; DWORD d;
+    if (!iw) iw = (T_IW)(void *)kex_sysproc("USER32.DLL", "IsWindow");
+    for (i = 0; iw && i < g_wxn; i++) if ((d = WXR(i)->dc) != 0 && d != WX_BUSY && WXR(i)->hw && !iw(WXR(i)->hw)) wx_gone(d);
+}
 static void wx_origins(DWORD dc, int *vx, int *vy, int *wx, int *wy)
 {
     typedef BOOL (WINAPI *T_O)(HDC, POINT *); static T_O gv, gw; POINT v = { 0, 0 }, w = { 0, 0 };
@@ -808,40 +912,41 @@ static void wx_origins(DWORD dc, int *vx, int *vy, int *wx, int *wy)
     if (gw) gw((HDC)(ULONG_PTR)dc, &w);
     *vx = v.x; *vy = v.y; *wx = w.x; *wy = w.y;
 }
-static void wx_remember(DWORD dc, const XFORM *x)
+static void wx_note(WXREC *w)                                 /* the DC's origin as the last call left it */
 {
-    WXREC *w = wx_rec(dc);
-    if (!w) { w = wx_slot(); w->dc = 0; w->in = 0; }
+    int a, b;
+    wx_origins(w->dc, &w->lx, &w->ly, &a, &b);
+}
+static WXREC *wx_remember(DWORD dc, const XFORM *x)
+{
+    WXREC *w = wx_raw(dc), *n = NULL;
+    if (!w) { w = n = wx_slot(); w->in = 0; w->hw = wx_window(dc); wx_origins(dc, &w->vx, &w->vy, &w->wx, &w->wy); w->lx = w->vx; w->ly = w->vy; }   /* ModifyWorldTransform: the DC's origins as they are now */
     w->plain = 0;
     w->m[0] = x->eM11; w->m[1] = x->eM12; w->m[2] = x->eM21; w->m[3] = x->eM22; w->m[4] = x->eDx; w->m[5] = x->eDy;
-    if (w->dc != dc) wx_origins(dc, &w->vx, &w->vy, &w->wx, &w->wy);       /* ModifyWorldTransform: the DC's origins as they are now */
-    w->dc = dc; g_wx_any = 1;
+    if (n) w->dc = dc;
+    g_wx_any = 1;
+    return w;
 }
 /* build 215: the record follows SaveDC / RestoreDC. It used to end at any RestoreDC, also one back to a level where the transform is
  * still in force (transform, then SaveDC - clip - text - RestoreDC for each block: only the first block was scaled). */
-typedef struct { volatile DWORD dc; int level; WXREC r; } WXSAVE;
-#define NWXS 64
-static WXSAVE g_wxs[NWXS]; static volatile LONG g_wxs_n;
 static void wx_saved(DWORD dc, int level)                     /* SaveDC returned level */
 {
-    WXREC *w = wx_rec(dc); int i;
-    for (i = 0; i < NWXS; i++) if (g_wxs[i].dc == dc && g_wxs[i].level >= level) g_wxs[i].dc = 0;
-    for (i = 0; i < NWXS && g_wxs[i].dc; i++) ;
-    if (i == NWXS) i = InterlockedIncrement(&g_wxs_n) & (NWXS - 1);
-    g_wxs[i].dc = 0; g_wxs[i].level = level;
-    if (w) g_wxs[i].r = *w; else memset(&g_wxs[i].r, 0, sizeof(WXREC));
-    g_wxs[i].dc = dc;
+    WXREC *w = wx_rec(dc); WXSAVE *v; int i;
+    for (i = 0; i < g_wxsn; i++) if (WXSV(i)->dc == dc && WXSV(i)->level >= level) WXSV(i)->dc = 0;
+    v = wx_save_slot(); v->level = level;
+    if (w) { if (w->in) wx_note(w); v->r = *w; } else memset(&v->r, 0, sizeof(WXREC));
+    v->dc = dc;
 }
 static void wx_restored(DWORD dc, int n)                      /* RestoreDC(dc, n) worked */
 {
     int i, top = 0, to; WXREC r;
-    for (i = 0; i < NWXS; i++) if (g_wxs[i].dc == dc && g_wxs[i].level > top) top = g_wxs[i].level;
+    for (i = 0; i < g_wxsn; i++) if (WXSV(i)->dc == dc && WXSV(i)->level > top) top = WXSV(i)->level;
     to = n < 0 ? top + 1 + n : n; memset(&r, 0, sizeof(r));
-    for (i = 0; i < NWXS; i++) if (g_wxs[i].dc == dc && to > 0 && g_wxs[i].level >= to) { if (g_wxs[i].level == to) r = g_wxs[i].r; g_wxs[i].dc = 0; }
+    for (i = 0; i < g_wxsn; i++) if (WXSV(i)->dc == dc && to > 0 && WXSV(i)->level >= to) { if (WXSV(i)->level == to) r = WXSV(i)->r; WXSV(i)->dc = 0; }
     wx_forget(dc);
-    if (r.dc) { WXREC *w = wx_slot(); w->dc = 0; r.dc = 0; *w = r; w->dc = dc; }
+    if (r.dc) { WXREC *w = wx_slot(); r.dc = WX_BUSY; *w = r; w->dc = dc; }
 }
-static void wx_gone(DWORD dc) { int i; wx_forget(dc); for (i = 0; i < NWXS; i++) if (g_wxs[i].dc == dc) g_wxs[i].dc = 0; }
+static void wx_gone(DWORD dc) { int i; wx_forget(dc); for (i = 0; i < g_wxsn; i++) if (WXSV(i)->dc == dc) WXSV(i)->dc = 0; }
 static double x87_atan2(double y, double x) { double r; __asm__("fpatan" : "=t"(r) : "0"(x), "u"(y) : "st(1)"); return r; }
 static double x87_sqrt(double v);
 static int wx_round(double v) { return (int)(v < 0 ? v - 0.5 : v + 0.5); }
@@ -1107,35 +1212,18 @@ static int wx_is_identity(const XFORM *x)
  * origin, answered GetWorldTransform with whatever origin the program itself had set, and "identity" set that origin to 0. Office 2010's
  * drawing code (MSO.DLL) reads both and adds them: contact cards, drawn into a bitmap of the changed part only (origin -8, -10),
  * came out shifted by the origin a second time, with black strips where nothing was drawn. As on NT now: no transform = identity,
- * an offset is added to the DC's own origin, and identity gives that origin back. */
-static void wx_base(DWORD dc, const WXREC *w, int *bx, int *by)
-{
-    int wx, wy;
-    wx_origins(dc, bx, by, &wx, &wy);
-    if (w && w->in && *bx == w->bx + (int)w->m[4] && *by == w->by + (int)w->m[5]) { *bx = w->bx; *by = w->by; }   /* else the program has set a new one since */
-}
-static int wx_ext_plain(DWORD dc)                             /* nobody has scaled this DC */
-{
-    typedef BOOL (WINAPI *T_E)(HDC, SIZE *); static T_E gv, gw; SIZE v = { 1, 1 }, w = { 1, 1 };
-    if (!gv) gv = (T_E)(void *)kex_sysproc("GDI32.DLL", "GetViewportExtEx");
-    if (!gw) gw = (T_E)(void *)kex_sysproc("GDI32.DLL", "GetWindowExtEx");
-    if (gv) gv((HDC)(ULONG_PTR)dc, &v);
-    if (gw) gw((HDC)(ULONG_PTR)dc, &w);
-    return v.cx == w.cx && v.cy == w.cy;
-}
+ * an offset is added to the DC's own origin, and identity gives that origin back. The program's own origin is the DC's without the
+ * recorded offset, whoever moved it meanwhile; Get/Set/OffsetViewportOrgEx (guarded_at) speak of the program's own origin only. */
 static DWORD swt_nt(const DWORD *args); int kex_own_emf(HDC dc);
 static DWORD swt_call(const DWORD *args)
 {
-    const XFORM *x = (const XFORM *)(ULONG_PTR)args[1]; XFORM y; DWORD a[2], dc = args[0], r; WXREC *w = wx_rec(dc); int bx, by;
+    const XFORM *x = (const XFORM *)(ULONG_PTR)args[1]; XFORM y; DWORD a[2], dc = args[0], r; WXREC *w = wx_rec(dc); int bx, by, wx, wy, e[4];
+    if (!wx_is_dc(dc)) { SetLastError(ERROR_INVALID_HANDLE); return FALSE; }
     if (!x || IsBadReadPtr(x, sizeof(XFORM))) return swt_nt(args);
-    if (wx_is_identity(x) && (w ? !w->in : wx_ext_plain(dc))) {        /* nothing of a transform in the DC */
-        typedef DWORD (WINAPI *T_GOT)(HGDIOBJ); static T_GOT got;
-        if (!got) got = (T_GOT)(void *)kex_sysproc("GDI32.DLL", "GetObjectType");
-        wx_forget(dc);
-        if (got && !got((HGDIOBJ)(ULONG_PTR)dc)) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
-        return TRUE;
-    }
-    wx_base(dc, w, &bx, &by);
+    if (!w) wx_exts(dc, e);
+    if (wx_is_identity(x) && (w ? !w->in : wx_ext_same(e))) { wx_forget(dc); return TRUE; }   /* nothing of a transform in the DC */
+    wx_origins(dc, &bx, &by, &wx, &wy);
+    if (w && w->in) { bx -= w->vx; by -= w->vy; }
     y = *x; y.eDx = (FLOAT)((int)x->eDx + bx); y.eDy = (FLOAT)((int)x->eDy + by);
     a[0] = dc; a[1] = (DWORD)(ULONG_PTR)&y;
     if (kex_own_emf((HDC)(ULONG_PTR)dc)) {   /* KernelEx sets the map mode behind Windows' back: the metafile had the extents without it, and a scale was lost */
@@ -1144,8 +1232,8 @@ static DWORD swt_call(const DWORD *args)
         if (smm) smm((HDC)(ULONG_PTR)dc, MM_ANISOTROPIC);
     }
     if (!(r = swt_nt(a)) || wx_is_identity(x)) return r;
-    if (!(w = wx_find(dc))) { wx_remember(dc, x); if ((w = wx_rec(dc)) != NULL) w->plain = 1; }
-    if (w) { w->m[4] = x->eDx; w->m[5] = x->eDy; w->vx = (int)x->eDx; w->vy = (int)x->eDy; w->wx = w->wy = 0; w->bx = bx; w->by = by; w->in = 1; }
+    if (!(w = wx_raw(dc))) { w = wx_remember(dc, x); w->plain = 1; }
+    w->m[4] = x->eDx; w->m[5] = x->eDy; w->vx = (int)x->eDx; w->vy = (int)x->eDy; w->wx = w->wy = 0; w->in = 1; wx_exts(dc, w->ext); wx_note(w);
     return r;
 }
 static DWORD swt_nt(const DWORD *args)                        /* the emulation in the DC's mapping: replaces its viewport origin */
@@ -1156,6 +1244,7 @@ static DWORD swt_nt(const DWORD *args)                        /* the emulation i
     if (!nt) { nt = (T_SWT)(void *)kex_prev_impl_nth("GDI32.DLL", "SetWorldTransform", 1);         /* SetWorldTransform_NT */
                if (!nt) nt = (T_SWT)(void *)kex_prev_impl("GDI32.DLL", "SetWorldTransform"); }
     if (!nt) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
+    wx_here(args[0]);
     if (on < 0) {
         HKEY hk; DWORD v = 1, n = sizeof(v);
         if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\KexNG", 0, KEY_QUERY_VALUE, &hk) == ERROR_SUCCESS) {
@@ -1173,7 +1262,7 @@ static DWORD swt_nt(const DWORD *args)                        /* the emulation i
         y.eM22 = (FLOAT)(x->eM22 < 0 && x->eM22 * x->eM22 >= x->eM21 * x->eM21 ? -b : b);
         y.eM12 = y.eM21 = 0; y.eDx = x->eDx; y.eDy = x->eDy;
         wx_remember(args[0], x);                                                /* build 167: text drawn rotated */
-        {   DWORD rr = nt((HDC)(ULONG_PTR)args[0], &y); WXREC *w = wx_find(args[0]);
+        {   DWORD rr = nt((HDC)(ULONG_PTR)args[0], &y); WXREC *w = wx_raw(args[0]);
             if (w) { w->vx = (int)y.eDx; w->vy = (int)y.eDy; w->wx = w->wy = 0; }
             return rr; }
     }
@@ -1184,7 +1273,7 @@ static DWORD swt_nt(const DWORD *args)                        /* the emulation i
     if (nt((HDC)(ULONG_PTR)args[0], x)) {
         if (x && x->eM11 > 0.01f && x->eM22 > 0.01f && (!scale_kept(x->eM11) || !scale_kept(x->eM22))) {
             WXREC *w; wx_remember(args[0], x);
-            if ((w = wx_find(args[0])) != NULL) { w->vx = (int)x->eDx; w->vy = (int)x->eDy; w->wx = w->wy = 0; }   /* what SetWorldTransform_NT put into the DC */
+            if ((w = wx_raw(args[0])) != NULL) { w->vx = (int)x->eDx; w->vy = (int)x->eDy; w->wx = w->wy = 0; }   /* what SetWorldTransform_NT put into the DC */
         }
         return TRUE;
     }
@@ -1224,6 +1313,7 @@ static DWORD mwt_call(const DWORD *args)
     static T_MWT prev; static T_GWT gwt; static LONG nn;
     DWORD dc = args[0], mode = args[2]; const XFORM *x = (const XFORM *)(ULONG_PTR)args[1];
     WXREC *w; XFORM cur, res; DWORD a2[2]; int moved = 0;
+    if (!wx_is_dc(dc)) { SetLastError(ERROR_INVALID_HANDLE); return FALSE; }
     if (!prev) prev = (T_MWT)(void *)kex_prev_impl("GDI32.DLL", "ModifyWorldTransform");
     if (!gwt) gwt = (T_GWT)(void *)kex_prev_impl("GDI32.DLL", "GetWorldTransform");
     if (mode == MWT_IDENTITY) {
@@ -1259,7 +1349,7 @@ static DWORD mwt_call(const DWORD *args)
 
 static DWORD guarded_at(const char *dll, const char *name, FARPROC *cache, int nargs, const DWORD *args, DWORD caller)
 {
-    GSAVE s; DWORD r; FARPROC fn = *cache;
+    GSAVE s; DWORD r, va[6]; FARPROC fn = *cache; WXREC *vr = NULL; RECT tr, *tro = NULL;
     { void kex_hang_note_call(const char *n); LONG kex_hang_drawn(void); if (!kex_hang_drawn()) kex_hang_note_call(name); }
     if (g_mv_hwnd && args && nargs >= 1 && (DWORD)g_mv_tid != GetCurrentThreadId() &&
         (!lstrcmpA(name, "BitBlt") || !lstrcmpA(name, "StretchDIBits") || !lstrcmpA(name, "SetDIBitsToDevice"))) {
@@ -1279,13 +1369,29 @@ static DWORD guarded_at(const char *dll, const char *name, FARPROC *cache, int n
         return r;
     }
     if (args && nargs == 2 && name[0] == 'G' && !lstrcmpA(name, "GetWorldTransform")) {   /* build 208; NEXT: identity when none was set */
-        typedef DWORD (WINAPI *T_GOT)(HGDIOBJ); static T_GOT got; WXREC *w = wx_rec(args[0]); XFORM *o = (XFORM *)(ULONG_PTR)args[1];
-        if (!got) got = (T_GOT)(void *)kex_sysproc("GDI32.DLL", "GetObjectType");
-        if (!o || IsBadWritePtr(o, sizeof(XFORM)) || (got && !got((HGDIOBJ)(ULONG_PTR)args[0]))) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+        WXREC *w = wx_rec(args[0]); XFORM *o = (XFORM *)(ULONG_PTR)args[1];
+        if (!o || IsBadWritePtr(o, sizeof(XFORM)) || !wx_is_dc(args[0])) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
         if (w) { o->eM11 = w->m[0]; o->eM12 = w->m[1]; o->eM21 = w->m[2]; o->eM22 = w->m[3]; o->eDx = w->m[4]; o->eDy = w->m[5]; }
         else { o->eM11 = o->eM22 = 1; o->eM12 = o->eM21 = o->eDx = o->eDy = 0; }
         if (g_gct_on > 0) { DWORD le = GetLastError(); gct_note(name, args, nargs, TRUE, caller); SetLastError(le); }
         return TRUE;
+    }
+    if (g_wx_any && args && (nargs == 2 || nargs == 4) && (name[0] == 'G' || name[0] == 'S' || name[0] == 'O') &&      /* NEXT: the program's own origin */
+        (!lstrcmpA(name, "GetViewportOrgEx") || !lstrcmpA(name, "SetViewportOrgEx") || !lstrcmpA(name, "OffsetViewportOrgEx")) && (vr = wx_rec(args[0])) != NULL) {
+        if (!vr->in) vr = NULL;
+        else if (name[0] == 'S') { va[0] = args[0]; va[1] = args[1] + vr->vx; va[2] = args[2] + vr->vy; va[3] = args[3]; args = va; }
+    }
+    if (args && (nargs == 5 || nargs == 6) && name[0] == 'D' && name[4] == 'T' && args[3] &&         /* NEXT */
+        (!lstrcmpA(name, "DrawTextW") || !lstrcmpA(name, "DrawTextA") || !lstrcmpA(name, "DrawTextExW") || !lstrcmpA(name, "DrawTextExA"))) {
+        /* USER cuts the rectangle to 16 bits: one with "no limit" (0x7FFFFFFF: .NET's TextRenderer.DrawText at a point) ended left of its start, nothing
+         * was drawn, and the program's rectangle came back cut */
+        RECT *q = (RECT *)(ULONG_PTR)args[3]; int i;
+        if (!IsBadWritePtr(q, sizeof(RECT)) && (q->left != (SHORT)q->left || q->top != (SHORT)q->top || q->right != (SHORT)q->right || q->bottom != (SHORT)q->bottom)) {
+            LONG *c = (LONG *)&tr; tr = *q; tro = q;
+            for (i = 0; i < 4; i++) c[i] = c[i] > 32767 ? 32767 : c[i] < -32767 ? -32767 : c[i];
+            for (i = 0; i < nargs; i++) va[i] = args[i];
+            va[3] = (DWORD)(ULONG_PTR)&tr; args = va;
+        }
     }
     if (g_wx_any && args && nargs == 1 && (!lstrcmpA(name, "DeleteDC") ||             /* build 167 */
         !lstrcmpA(name, "CloseEnhMetaFile") || !lstrcmpA(name, "CloseMetaFile"))) wx_gone(args[0]);   /* NEXT: the next metafile often gets the same handle */
@@ -1457,7 +1563,17 @@ static DWORD guarded_at(const char *dll, const char *name, FARPROC *cache, int n
         r = guard_call((void *)fn, nargs, args, &s);
         kex_prof_call(name, __rdtsc() - t0);
     } else r = guard_call((void *)fn, nargs, args, &s);
+    if (!r && nargs == 1 && args && args[0] && name[3] == 'O' && !lstrcmpA(name, "GetObjectType")) r = wx_type(args[0]);   /* see wx_here */
+    if (tro && (args[4] & DT_CALCRECT)) *tro = tr;
+    if (vr) {
+        POINT *o = (POINT *)(ULONG_PTR)args[nargs - 1];
+        if (r && o && !IsBadWritePtr(o, sizeof(POINT))) { o->x -= vr->vx; o->y -= vr->vy; }
+        if (r && nargs == 4) wx_note(vr);
+    }
     if (g_wx_any && args && r) {                              /* build 215 */
+        if (name[0] == 'D' && nargs == 1 && !lstrcmpA(name, "DestroyWindow")) wx_windows_gone();
+        else if (name[0] == 'C' && (wx_begins(name, "CreateDC") || wx_begins(name, "CreateIC") || !lstrcmpA(name, "CreateCompatibleDC") ||
+                 wx_begins(name, "CreateEnhMetaFile") || wx_begins(name, "CreateMetaFile"))) wx_gone(r);
         if (name[0] == 'S' && nargs == 1 && !lstrcmpA(name, "SaveDC")) wx_saved(args[0], (int)r);
         else if (name[0] == 'R' && nargs == 2 && !lstrcmpA(name, "RestoreDC")) wx_restored(args[0], (int)args[1]);
     }
@@ -2276,7 +2392,7 @@ static void stat_tick(void)
  * fallback (Mypal drew "5" in its tab titles with html5test's logo font). The program's callback sees every other face. */
 int kex_webfont_hidden(const char *face); void kex_webfont_cleanup(void);
 typedef int (CALLBACK *T_EFP)(const void *, const void *, DWORD, LPARAM);
-typedef struct { T_EFP real; LPARAM lp; int wide; } EFCTX;
+typedef struct { T_EFP real; LPARAM lp; int wide, ex; } EFCTX;
 static int CALLBACK ef_filter(const void *lf, const void *tm, DWORD type, LPARAM lp)
 {
     EFCTX *c = (EFCTX *)lp; char face[64];
@@ -2284,6 +2400,20 @@ static int CALLBACK ef_filter(const void *lf, const void *tm, DWORD type, LPARAM
         if (c->wide) { const WCHAR *w = (const WCHAR *)((const BYTE *)lf + 28); int i; for (i = 0; i < 31 && w[i]; i++) face[i] = w[i] < 0x80 ? (char)w[i] : '?'; face[i] = 0; }
         else lstrcpynA(face, (const char *)lf + 28, 32);
         if (face[0] == 'u' && face[1] == 'f' && kex_webfont_hidden(face)) return 1;   /* skip, keep enumerating */
+    }
+    /* build NEXT: for a raster font Windows 98 hands over the LOGFONT and nothing behind it (probes/enumraster.c), and KernelEx copied whatever
+     * followed as the full name and the style. Mypal takes a font's name from there and asked for "\x0Cj": its menus came up in Tahoma or Times New
+     * Roman, whatever that name happened to be. On NT the full name of a raster font is its face name. */
+    if (lf && !(type & (TRUETYPE_FONTTYPE | DEVICE_FONTTYPE))) {
+        if (c->wide) {
+            ENUMLOGFONTEXW e; memset(&e, 0, sizeof e); memcpy(&e.elfLogFont, lf, sizeof(LOGFONTW)); memcpy(e.elfFullName, e.elfLogFont.lfFaceName, sizeof(e.elfLogFont.lfFaceName) - sizeof(WCHAR));
+            if (c->ex) memcpy(e.elfScript, ((const ENUMLOGFONTEXW *)lf)->elfScript, sizeof(e.elfScript) - sizeof(WCHAR));
+            return c->real(&e, tm, type, c->lp);
+        } else {
+            ENUMLOGFONTEXA e; memset(&e, 0, sizeof e); memcpy(&e.elfLogFont, lf, sizeof(LOGFONTA)); memcpy(e.elfFullName, e.elfLogFont.lfFaceName, sizeof(e.elfLogFont.lfFaceName) - 1);
+            if (c->ex && !IsBadReadPtr(lf, sizeof e)) memcpy(e.elfScript, ((const ENUMLOGFONTEXA *)lf)->elfScript, sizeof(e.elfScript) - 1);
+            return c->real(&e, tm, type, c->lp);
+        }
     }
     return c->real(lf, tm, type, c->lp);
 }
@@ -2707,7 +2837,7 @@ DWORD kexg_dispatch(int idx, const DWORD *args)
     if (args && (idx == g_ix_ef[0] || idx == g_ix_ef[1] || idx == g_ix_ef[2] || idx == g_ix_ef[3] || idx == g_ix_ef[4] || idx == g_ix_ef[5]) && args[2]) {
         kex_webfont_cleanup();                            /* build 162: first enumeration - remove fonts of ended processes */
         efc.real = (T_EFP)(ULONG_PTR)args[2]; efc.lp = (LPARAM)args[3];
-        efc.wide = idx == g_ix_ef[1] || idx == g_ix_ef[3] || idx == g_ix_ef[5];
+        efc.wide = idx == g_ix_ef[1] || idx == g_ix_ef[3] || idx == g_ix_ef[5]; efc.ex = idx == g_ix_ef[2] || idx == g_ix_ef[3];
         if (args != fixed) { memcpy(fixed, args, (size_t)kexg_nargs[idx] * 4); args = fixed; }
         fixed[2] = (DWORD)(ULONG_PTR)ef_filter; fixed[3] = (DWORD)(ULONG_PTR)&efc;
     }
