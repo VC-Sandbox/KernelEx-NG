@@ -6778,6 +6778,56 @@ static void test_emfxform(void)
     }
     DeleteDC(p);
 }
+/* build NEXT: a DC's own viewport origin and its transform are two things; a transform ends with its DC, also when Windows 98 gives the next DC the
+ * same handle; any number of DCs may have one. Numbers from Wine (probes/wxorg.c). */
+static BOOL (WINAPI *g_ws)(HDC, const XFORM *), (WINAPI *g_wg)(HDC, XFORM *), (WINAPI *g_wm)(HDC, const XFORM *, DWORD), (WINAPI *g_wd)(HDC), (WINAPI *g_vg)(HDC, POINT *), (WINAPI *g_vs)(HDC, int, int, POINT *), (WINAPI *g_vo)(HDC, int, int, POINT *);
+static LONG g_wbad; static DWORD g_wend;
+static void wo_set(HDC d, double s, int x, int y) { XFORM f = { 0 }; f.eM11 = f.eM22 = (FLOAT)s; f.eDx = (FLOAT)x; f.eDy = (FLOAT)y; g_ws(d, &f); }
+static int wo_is(HDC d, int s, int x, int y, int ox, int oy)    /* transform, origin, and where 10, 10 lands */
+{
+    XFORM f; POINT o = { -99, -99 }, p = { 10, 10 }; memset(&f, 0, sizeof f); g_wg(d, &f); g_vg(d, &o); LPtoDP(d, &p, 1);
+    if (f.eM11 == s && f.eM22 == s && f.eDx == x && f.eDy == y && o.x == ox && o.y == oy && p.x == 10 * s + x + ox && p.y == 10 * s + y + oy) return 1;
+    LOG("    got x%ld/100 %ld,%ld origin %ld,%ld, 10,10 at %ld,%ld\n", (long)(f.eM11 * 100), (long)f.eDx, (long)f.eDy, o.x, o.y, p.x, p.y); return 0;
+}
+static DWORD WINAPI wo_thread(LPVOID p)
+{
+    int k = (int)(INT_PTR)p; XFORM x; POINT o;
+    while ((LONG)(GetTickCount() - g_wend) < 0) {
+        HDC d = CreateCompatibleDC(NULL); SetGraphicsMode(d, GM_ADVANCED); g_vs(d, k, 7, NULL); wo_set(d, 1, 20 + k, 10); memset(&x, 0, sizeof x); g_wg(d, &x); g_wm(d, NULL, MWT_IDENTITY); g_vg(d, &o); g_wd(d);
+        if (x.eDx != 20 + k || x.eDy != 10 || o.x != k || o.y != 7) InterlockedIncrement(&g_wbad);
+    }
+    return 0;
+}
+static void test_wxorigin(void)
+{
+    HMODULE kx = GetModuleHandleA("KEXNT.DLL"); HDC (WINAPI *gdc)(HWND) = (void *)GetProcAddress(kx, "GetDC"); int (WINAPI *rdc)(HWND, HDC) = (void *)GetProcAddress(kx, "ReleaseDC"); int (WINAPI *sv)(HDC) = (void *)GetProcAddress(kx, "SaveDC"); BOOL (WINAPI *rs)(HDC, int) = (void *)GetProcAddress(kx, "RestoreDC");
+    HDC (WINAPI *ce)(HDC, LPCSTR, const RECT *, LPCSTR) = (void *)GetProcAddress(kx, "CreateEnhMetaFileA"); HENHMETAFILE (WINAPI *cl)(HDC) = (void *)GetProcAddress(kx, "CloseEnhMetaFile"); HDC d, *m; POINT o; int i, bad, same; HDC last; WNDCLASSA c; HWND w; HBRUSH br; XFORM id = { 1, 0, 0, 1, 0, 0 }; HANDLE h[8]; DWORD t;
+    g_ws = (void *)GetProcAddress(kx, "SetWorldTransform"); g_wg = (void *)GetProcAddress(kx, "GetWorldTransform"); g_wm = (void *)GetProcAddress(kx, "ModifyWorldTransform"); g_wd = (void *)GetProcAddress(kx, "DeleteDC"); g_vg = (void *)GetProcAddress(kx, "GetViewportOrgEx"); g_vs = (void *)GetProcAddress(kx, "SetViewportOrgEx"); g_vo = (void *)GetProcAddress(kx, "OffsetViewportOrgEx");
+    LOG("[world transform and viewport origin]\n"); CHECK(gdc && rdc && sv && rs && ce && cl && g_ws && g_wg && g_wm && g_wd && g_vg && g_vs && g_vo, "functions exported by kexnt"); if (!(gdc && rdc && sv && rs && ce && cl && g_ws && g_wg && g_wm && g_wd && g_vg && g_vs && g_vo)) return;
+#define WO_NEW d = CreateCompatibleDC(NULL); SetGraphicsMode(d, GM_ADVANCED); g_vs(d, 10, 10, NULL)
+    WO_NEW; wo_set(d, 1, 20, 10); g_vo(d, 3, 4, &o); CHECK(o.x == 10 && o.y == 10 && wo_is(d, 1, 20, 10, 13, 14), "offset 20,10, origin moved by 3,4"); g_wm(d, NULL, MWT_IDENTITY); CHECK(wo_is(d, 1, 0, 0, 13, 14), "  and identity"); g_wd(d);
+    WO_NEW; wo_set(d, 2, 20, 10); g_vs(d, 5, 6, &o); CHECK(o.x == 10 && o.y == 10 && wo_is(d, 2, 20, 10, 5, 6), "scale 2, origin set to 5,6"); wo_set(d, 1, 1, 1); CHECK(wo_is(d, 1, 1, 1, 5, 6), "  then offset 1,1"); g_wd(d);
+    WO_NEW; wo_set(d, 1, -10, -10); CHECK(wo_is(d, 1, -10, -10, 10, 10), "offset -10,-10: the sum is 0,0"); g_wm(d, NULL, MWT_IDENTITY); CHECK(wo_is(d, 1, 0, 0, 10, 10), "  and identity"); g_wd(d);
+    WO_NEW; wo_set(d, 1, 20, 10); g_vs(d, -20, -10, NULL); CHECK(wo_is(d, 1, 20, 10, -20, -10), "origin -20,-10: the sum is 0,0"); g_wd(d);
+    WO_NEW; wo_set(d, 1, 20, 10); g_vo(d, 3, 4, NULL); sv(d); wo_set(d, 2, 1, 1); rs(d, -1); CHECK(wo_is(d, 1, 20, 10, 13, 14), "moved, SaveDC, another transform, RestoreDC"); g_wm(d, NULL, MWT_IDENTITY); CHECK(wo_is(d, 1, 0, 0, 13, 14), "  and identity"); g_wd(d);
+    WO_NEW; for (i = 0; i < 6; i++) { wo_set(d, 1, 20, 10); g_vo(d, 0, 5, NULL); g_vo(d, 0, -5, NULL); g_wm(d, NULL, MWT_IDENTITY); } CHECK(wo_is(d, 1, 0, 0, 10, 10), "scrolled painting, 6 rounds");
+    for (i = 0; i < 6; i++) { wo_set(d, 1, 20, 10); g_vg(d, &o); g_vs(d, o.x, o.y + 1, NULL); g_wm(d, NULL, MWT_IDENTITY); } CHECK(wo_is(d, 1, 0, 0, 10, 16), "6 rounds of read, +1, set"); g_wd(d);
+#undef WO_NEW
+    for (i = same = bad = 0, last = NULL; i < 6; i++) { d = gdc(NULL); SetGraphicsMode(d, GM_ADVANCED); same += d == last; last = d; if (!wo_is(d, 1, 0, 0, 0, 0)) bad++; wo_set(d, i & 1 ? 3 : 1, 50, 40); rdc(NULL, d); } CHECK(!bad, "screen DC, taken again after a transform: %d of 6 wrong (same handle %d times)", bad, same);
+    d = gdc(NULL); SetGraphicsMode(d, GM_ADVANCED); id.eDx = id.eDy = 5; g_wm(d, &id, MWT_LEFTMULTIPLY); CHECK(wo_is(d, 1, 5, 5, 0, 0) || (g_wg(d, &id) && id.eDx == 5 && id.eDy == 5 && id.eM11 == 1), "  multiplied: only the new offset"); g_wm(d, NULL, MWT_IDENTITY); rdc(NULL, d); id.eDx = id.eDy = 0;
+    memset(&c, 0, sizeof c); c.style = CS_OWNDC; c.lpfnWndProc = DefWindowProcA; c.hInstance = GetModuleHandleA(NULL); c.lpszClassName = "kxwxown"; RegisterClassA(&c);
+    for (i = same = bad = 0, last = NULL; i < 6; i++) {
+        w = CreateWindowA("kxwxown", "x", WS_POPUP, 0, 0, 50, 50, NULL, NULL, c.hInstance, NULL); d = gdc(w); same += d == last; last = d; SetGraphicsMode(d, GM_ADVANCED); if (!wo_is(d, 1, 0, 0, 0, 0)) bad++;
+        wo_set(d, i & 1 ? 3 : 1, 50, 40); rdc(w, d); d = gdc(w); if (!wo_is(d, i & 1 ? 3 : 1, 50, 40, 0, 0)) bad++; DestroyWindow(w);
+    }
+    UnregisterClassA("kxwxown", c.hInstance); CHECK(!bad, "windows with a DC of their own, one after another: %d wrong (same handle %d times)", bad, same);
+    for (i = same = bad = 0, last = NULL; i < 4; i++) { d = ce(NULL, NULL, NULL, NULL); same += d == last; last = d; SetGraphicsMode(d, GM_ADVANCED); if (!wo_is(d, 1, 0, 0, 0, 0)) bad++; wo_set(d, 1, 50, 40); DeleteEnhMetaFile(cl(d)); } CHECK(!bad, "metafiles one after another: %d of 4 wrong (same handle %d times)", bad, same);
+    m = (HDC *)HeapAlloc(GetProcessHeap(), 0, 250 * sizeof(HDC)); for (i = 0; i < 250; i++) { m[i] = CreateCompatibleDC(NULL); SetGraphicsMode(m[i], GM_ADVANCED); wo_set(m[i], i % 3 ? 1 : 2, 20 + i, 10); }
+    for (i = bad = 0; i < 250; i++) if (((DWORD (WINAPI *)(HGDIOBJ))GetProcAddress(kx, "GetObjectType"))(m[i]) != OBJ_MEMDC) bad++; CHECK(!bad, "GetObjectType for 250 DCs: %d wrong", bad);   /* KernelEx took DCs that GDI had moved to its upper heap for invalid */
+    for (i = bad = 0; i < 250; i++) { XFORM x; memset(&x, 0, sizeof x); g_wg(m[i], &x); g_wm(m[i], NULL, MWT_IDENTITY); g_vg(m[i], &o); if (x.eDx != 20 + i || x.eM11 != (i % 3 ? 1 : 2) || o.x || o.y) bad++; g_wd(m[i]); } HeapFree(GetProcessHeap(), 0, m); CHECK(!bad, "250 DCs with a transform at once: %d wrong", bad);
+    br = CreateSolidBrush(1); CHECK(!g_ws((HDC)br, &id) && !g_wm((HDC)br, NULL, MWT_IDENTITY) && !g_wg((HDC)br, &id), "a brush is no DC"); DeleteObject(br);
+    g_wbad = 0; g_wend = GetTickCount() + 4000; for (i = 0; i < 8; i++) h[i] = CreateThread(NULL, 0, wo_thread, (LPVOID)(INT_PTR)(i + 1), 0, &t); for (i = 0; i < 8; i++) { WaitForSingleObject(h[i], 30000); CloseHandle(h[i]); } CHECK(!g_wbad, "8 threads, 4 seconds: %ld wrong", g_wbad);
+}
 static int g_txn;
 static int CALLBACK text_rec(HDC d, HANDLETABLE *t, const ENHMETARECORD *r, int n, LPARAM l)
 {
@@ -7631,7 +7681,7 @@ static const struct { const char *n; void (*f)(void); } g_only[] = {
     { "svcshape", test_svcshape },
     { "ntobj", test_ntobj },
     { "mitig", test_mitig },
-    { "pids", test_pids }, { "aes", test_aes }, { "oddio", test_oddio }, { "emfxform", test_emfxform }, { "printing", test_printing }, { "ndrptrs", test_ndrptrs }, { "publisher", test_publisher }, { "pdfpages", test_pdfpages }, { "bigprint", test_bigprint }, { "queuewait", test_queuewait }, { "blkconnect", test_blkconnect }, { "imgmany", test_imgmany }, { "manyobj", test_manyobj }, { "variant64", test_variant64 },
+    { "pids", test_pids }, { "aes", test_aes }, { "oddio", test_oddio }, { "emfxform", test_emfxform }, { "wxorigin", test_wxorigin }, { "printing", test_printing }, { "ndrptrs", test_ndrptrs }, { "publisher", test_publisher }, { "pdfpages", test_pdfpages }, { "bigprint", test_bigprint }, { "queuewait", test_queuewait }, { "blkconnect", test_blkconnect }, { "imgmany", test_imgmany }, { "manyobj", test_manyobj }, { "variant64", test_variant64 },
     { "shm", test_shm },
     { "stubs", test_stubs },
     { "spawn", test_spawn },
@@ -7824,7 +7874,7 @@ int main(int argc, char **argv)
     test_ntreg();
     test_svcshape();
     test_ntobj();
-    test_pids(); test_aes(); test_oddio(); test_printing(); test_ndrptrs(); test_publisher(); test_pdfpages(); test_bigprint(); test_emfxform(); test_queuewait(); test_blkconnect();
+    test_pids(); test_aes(); test_oddio(); test_printing(); test_ndrptrs(); test_publisher(); test_pdfpages(); test_bigprint(); test_emfxform(); test_wxorigin(); test_queuewait(); test_blkconnect();
     test_office2010net(); test_office2010misc(); test_stgex(); test_envblock(); test_xwnd(); test_shcrdir(); test_imgmany(); test_manyobj(); test_variant64();
     test_shm();
     test_stubs();
