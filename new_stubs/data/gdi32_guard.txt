@@ -20,8 +20,6 @@ ColorMatchToTarget 12
 CombineRgn 16
 CopyEnhMetaFileA 8
 CopyEnhMetaFileW 8
-CopyMetaFileA 8
-CopyMetaFileW 8
 CreateBitmap 20
 CreateBitmapIndirect 4
 CreateBrushIndirect 4
@@ -163,9 +161,7 @@ GetLayout 4
 GetLogColorSpaceA 12
 GetLogColorSpaceW 12
 GetMapMode 4
-GetMetaFileA 4
 GetMetaFileBitsEx 12
-GetMetaFileW 4
 GetMetaRgn 8
 GetMiterLimit 8
 GetNearestColor 8

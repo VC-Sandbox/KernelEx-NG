@@ -6905,6 +6905,38 @@ static DWORD WINAPI ow_server(LPVOID p)
 }
 static void test_office2010misc(void)
 {
+    /* metafiles in files with long names (Windows 98: 8.3 names only) */
+    {   typedef HMETAFILE (WINAPI *T_GMA)(LPCSTR); typedef HMETAFILE (WINAPI *T_GMW)(LPCWSTR); typedef HMETAFILE (WINAPI *T_CMA)(HMETAFILE, LPCSTR);
+        T_GMA ga = (T_GMA)GetProcAddress(kx, "GetMetaFileA"); T_GMW gw = (T_GMW)GetProcAddress(kx, "GetMetaFileW"); T_CMA ca = (T_CMA)GetProcAddress(kx, "CopyMetaFileA");
+        const char *dir = "C:\\Kextest long name", *fn = "C:\\Kextest long name\\a long name.wmf"; HDC dc = CreateMetaFileA(NULL); HMETAFILE m, m2; UINT n; HANDLE h; DWORD w;
+        Rectangle(dc, 1, 1, 50, 40); m = CloseMetaFile(dc); n = GetMetaFileBitsEx(m, 0, NULL); CreateDirectoryA(dir, NULL);
+        CHECK(ga && gw && ca && n, "metafile functions in kexnt");
+        if (ga && gw && ca && n) {
+            m2 = ca(m, fn); CHECK(m2 && GetMetaFileBitsEx(m2, 0, NULL) == n && GetFileAttributesA(fn) != 0xFFFFFFFF, "CopyMetaFile to a long name (%p, error %lu)", m2, GetLastError()); if (m2) DeleteMetaFile(m2);
+            m2 = ca(m, NULL); CHECK(m2 && m2 != m && GetMetaFileBitsEx(m2, 0, NULL) == n, "CopyMetaFile in memory"); if (m2) DeleteMetaFile(m2);
+            h = CreateFileA(fn, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+            m2 = ga(fn); CHECK(m2 && GetMetaFileBitsEx(m2, 0, NULL) == n, "GetMetaFileA: long name, the file open (%p, error %lu)", m2, GetLastError()); if (m2) DeleteMetaFile(m2);
+            m2 = gw(L"C:\\Kextest long name\\a long name.wmf"); CHECK(m2 != NULL, "GetMetaFileW: long name (error %lu)", GetLastError()); if (m2) DeleteMetaFile(m2);
+            if (h != INVALID_HANDLE_VALUE) { SetFilePointer(h, 0, NULL, FILE_BEGIN); WriteFile(h, "junk", 4, &w, NULL); CloseHandle(h); }
+            m2 = ga(fn); CHECK(!m2 && GetLastError() == ERROR_INVALID_DATA, "GetMetaFileA: no metafile (%p, error %lu)", m2, GetLastError());
+            DeleteFileA(fn); m2 = ga(fn); CHECK(!m2 && GetLastError() == ERROR_FILE_NOT_FOUND, "GetMetaFileA: no file (%p, error %lu)", m2, GetLastError());
+        }
+        DeleteMetaFile(m); RemoveDirectoryA(dir);
+    }
+    /* Word 2010, a clip inserted: RegQueryValueW with no buffer and an unset size - the size is output only there */
+    {   typedef LONG (WINAPI *T_RQ)(HKEY, LPCWSTR, LPWSTR, PLONG); T_RQ rq = (T_RQ)GetProcAddress(kx, "RegQueryValueW"); HKEY k, k2; LONG e, cb; WCHAR w[32];
+        CHECK(rq != NULL, "RegQueryValueW in kexnt");
+        if (rq && !RegCreateKeyA(HKEY_CURRENT_USER, "Software\\KexTestRQ", &k)) {
+            RegSetValueA(k, "Sub", REG_SZ, "hello", 5); if (!RegCreateKeyA(k, "Empty", &k2)) RegCloseKey(k2);
+            cb = (LONG)(ULONG_PTR)&cb; e = rq(k, L"Sub", NULL, &cb); CHECK(!e && cb == 12, "RegQueryValueW: size only, the size unset before (%ld, %ld)", e, cb);
+            cb = sizeof w; w[0] = 0; e = rq(k, L"Sub", w, &cb); CHECK(!e && cb == 12 && !lstrcmpW(w, L"hello"), "RegQueryValueW: text (%ld, %ld)", e, cb);
+            cb = 4; e = rq(k, L"Sub", w, &cb); CHECK(e == ERROR_MORE_DATA && cb == 12, "RegQueryValueW: buffer too small (%ld, %ld)", e, cb);
+            cb = sizeof w; w[0] = 1; e = rq(k, L"Empty", w, &cb); CHECK(!e && cb == 2 && !w[0], "RegQueryValueW: no default value = empty text (%ld, %ld)", e, cb);
+            cb = 0x7FFFFFFF; e = rq(k, L"None", NULL, &cb); CHECK(e == ERROR_FILE_NOT_FOUND, "RegQueryValueW: no such subkey (%ld)", e);
+            CHECK(rq(k, L"Sub", NULL, NULL) == ERROR_SUCCESS, "RegQueryValueW: does the key exist");
+            RegDeleteKeyA(k, "Sub"); RegDeleteKeyA(k, "Empty"); RegCloseKey(k); RegDeleteKeyA(HKEY_CURRENT_USER, "Software\\KexTestRQ");
+        }
+    }
     typedef HRESULT (WINAPI *T_SFP)(HWND, int, HANDLE, DWORD, LPWSTR); typedef LPVOID (WINAPI *T_MV)(HANDLE, DWORD, DWORD, DWORD, SIZE_T); typedef HANDLE (WINAPI *T_CFM)(HANDLE, void *, DWORD, DWORD, DWORD, LPCSTR);
     typedef BOOL (WINAPI *T_UV)(LPCVOID); typedef LPVOID (WINAPI *T_VA)(LPVOID, SIZE_T, DWORD, DWORD); int i, ok = 0;
     LOG("[Office 2010: Clip Organizer]\n");

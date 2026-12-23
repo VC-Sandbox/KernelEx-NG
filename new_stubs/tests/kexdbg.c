@@ -354,6 +354,7 @@ int main(int argc, char **argv)
         if (sn != INVALID_HANDLE_VALUE) CloseHandle(sn);
         if (!pid) pid = strtoul(attach, NULL, 16);
         L("kexdbg: attach to %s (process %08lx)\n", attach, pid);
+        bp_load(bpfile);                                       /* build NEXT: -bp with -attach too */
         if (!pid || !DebugActiveProcess(pid)) {
             L("attach failed %lu\n", GetLastError()); printf("cannot attach to %s (error %lu)\n", attach, GetLastError()); return 1;
         }

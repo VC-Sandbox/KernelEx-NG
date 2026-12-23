@@ -12,6 +12,7 @@
  *   CredDeleteW, CoInternetSetFeatureEnabled   Outlook Social Connector
  *   RpcError*, RpcCancelThreadEx    Exchange accounts (EMSMDB32.DLL)
  *   DsGetDcNameA/W                  MSO.DLL (loaded on demand): there is no domain
+ *   GetMetaFileA/W, CopyMetaFileA/W clips (.WMF) from the Clip Art pane: files with long names
  */
 #include "kexnt_common.h"
 
@@ -320,6 +321,60 @@ LONG KEXAPI kex_RpcCancelThreadEx(HANDLE th, LONG timeout)                      
     typedef LONG (WINAPI *T)(HANDLE); static T f;
     if (!f) f = (T)(void *)kex_sysproc("RPCRT4.DLL", "RpcCancelThread");
     return f ? f(th) : 1764L /* RPC_S_CANNOT_SUPPORT */;
+}
+
+/* ---- metafiles in files with long names (build NEXT) ----
+ * Windows 98's GetMetaFile, CopyMetaFile and CreateMetaFile are 16-bit code: they take 8.3 names only - any long file or
+ * folder name gives NULL - and a file that is open for writing brings GDI's own full-screen box "Windows cannot find ..."
+ * (probe: MIA.WMF works, "Mi long name.wmf" and "Mi long name dir\\a.wmf" do not). Office's picture code writes the metafile to
+ * "Temporary Internet Files\\Content.MSO\\..." and calls GetMetaFileW: every .WMF clip inserted into a Word document from the Clip Art
+ * pane became "Error! Not a valid embedded object." The file is read and written here, GDI gets it in memory. */
+typedef HMETAFILE (WINAPI *T_SMFB)(UINT, const BYTE *);
+typedef UINT (WINAPI *T_GMFB)(HMETAFILE, UINT, LPVOID);
+HANDLE KEXAPI kex_CreateFileW(LPCWSTR name, DWORD access, DWORD share, LPSECURITY_ATTRIBUTES sa, DWORD disp, DWORD flags, HANDLE tmpl);
+static HMETAFILE mf_from(HANDLE h)
+{
+    static T_SMFB set; HMETAFILE m = NULL; DWORD n, g = 0, e; BYTE *b;
+    if (h == INVALID_HANDLE_VALUE) return NULL;
+    if (!set) set = (T_SMFB)(void *)kex_sysproc("GDI32.DLL", "SetMetaFileBitsEx");
+    n = GetFileSize(h, NULL); e = ERROR_INVALID_DATA;
+    if (set && n != 0xFFFFFFFF && n >= 18) {                       /* METAHEADER */
+        if (!(b = (BYTE *)HeapAlloc(GetProcessHeap(), 0, n))) e = ERROR_NOT_ENOUGH_MEMORY;
+        else {
+            if (ReadFile(h, b, n, &g, NULL) && g == n && (b[0] == 1 || b[0] == 2) && !b[1] && b[2] == 9 && !b[3]) m = set(n, b);
+            HeapFree(GetProcessHeap(), 0, b);
+        }
+    }
+    CloseHandle(h); if (!m) SetLastError(e);
+    return m;
+}
+HMETAFILE KEXAPI kex_GetMetaFileA(LPCSTR name)
+{
+    return mf_from(CreateFileA(name, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL));
+}
+HMETAFILE KEXAPI kex_GetMetaFileW(LPCWSTR name)
+{
+    return mf_from(kex_CreateFileW(name, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL));
+}
+static HMETAFILE mf_to(HMETAFILE m, HANDLE h)                      /* h NULL: a copy in memory */
+{
+    static T_SMFB set; static T_GMFB get; HMETAFILE r = NULL; UINT n; DWORD w; BYTE *b;
+    if (h == INVALID_HANDLE_VALUE) return NULL;
+    if (!set) set = (T_SMFB)(void *)kex_sysproc("GDI32.DLL", "SetMetaFileBitsEx");
+    if (!get) get = (T_GMFB)(void *)kex_sysproc("GDI32.DLL", "GetMetaFileBitsEx");
+    n = set && get ? get(m, 0, NULL) : 0; b = n ? (BYTE *)HeapAlloc(GetProcessHeap(), 0, n) : NULL;
+    if (b && get(m, n, b) == n && (!h || (WriteFile(h, b, n, &w, NULL) && w == n))) r = set(n, b);
+    if (b) HeapFree(GetProcessHeap(), 0, b); else SetLastError(n ? ERROR_NOT_ENOUGH_MEMORY : ERROR_INVALID_HANDLE);
+    if (h) CloseHandle(h);
+    return r;
+}
+HMETAFILE KEXAPI kex_CopyMetaFileA(HMETAFILE m, LPCSTR name)
+{
+    return mf_to(m, name ? CreateFileA(name, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL) : NULL);
+}
+HMETAFILE KEXAPI kex_CopyMetaFileW(HMETAFILE m, LPCWSTR name)
+{
+    return mf_to(m, name ? kex_CreateFileW(name, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL) : NULL);
 }
 
 /* ---- no Active Directory domain ---- */

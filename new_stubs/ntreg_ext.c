@@ -695,6 +695,28 @@ LONG KEXAPI kex_RegQueryValueExW(HKEY h, LPCWSTR name, LPDWORD res, LPDWORD type
         return r; }
 }
 
+/* ---------------------------------------------------------------- RegQueryValueW (build NEXT)
+ * The default value of a key or of a subkey. KernelEx passed this to the Unicode layer (UNICOWS.DLL), which allocates
+ * *cb bytes on the stack even when data is NULL - where *cb is output only and may hold anything. Word 2010 asks
+ * this way for "{class}\\Implemented Categories\\{category}" with an unset *cb when a clip is inserted: *cb was a stack
+ * address, the allocation ran off the stack (exception C00000FD) and Word ended. As on NT: a key without a default
+ * value gives an empty string, not an error. */
+LONG KEXAPI kex_RegOpenKeyExW(HKEY k, LPCWSTR sub, DWORD opt, REGSAM sam, PHKEY out);   /* token_ext.c */
+LONG KEXAPI kex_RegQueryValueW(HKEY h, LPCWSTR sub, LPWSTR data, PLONG cb)
+{
+    HKEY k = h; DWORD n = data && cb ? (*cb > 0 ? (DWORD)*cb : 0) : 0, room = n; LONG r;
+    if (data && !cb) return ERROR_INVALID_PARAMETER;
+    if (sub && *sub && (r = kex_RegOpenKeyExW(h, sub, 0, KEY_QUERY_VALUE, &k)) != ERROR_SUCCESS) return r;
+    r = kex_RegQueryValueExW(k, NULL, NULL, NULL, (LPBYTE)data, &n);
+    if (r == ERROR_FILE_NOT_FOUND) {
+        n = sizeof(WCHAR); r = ERROR_SUCCESS;
+        if (data) { if (room < n) r = ERROR_MORE_DATA; else *data = 0; }
+    }
+    if (k != h) RegCloseKey(k);
+    if (cb && (r == ERROR_SUCCESS || r == ERROR_MORE_DATA)) *cb = (LONG)n;
+    return r;
+}
+
 /* ---------------------------------------------------------------- RegDeleteKey (build 187)
  * NT deletes only a key without subkeys (RegDeleteKey: "The subkey to be deleted must not have subkeys";
  * ERROR_ACCESS_DENIED otherwise); Windows 98's RegDeleteKey deletes the key with everything below it. NT programs
