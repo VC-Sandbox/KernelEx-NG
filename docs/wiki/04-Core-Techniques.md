@@ -134,7 +134,8 @@ Discord's tab in Chrome ran out.
 **Solution (`laa_ext.c`).** When the private 2 GB cannot hold a reservation, it is placed in the **shared arena**
 (0x80000000–0xBFFFFFFF) with an undocumented `VA_SHARED` flag. Probes measured that commit, decommit and protect
 work there like private memory, but **Windows does not free those blocks when the process dies**. So kexnt keeps a
-system-wide table of lent blocks and their owners, and sweeps the blocks of ended processes. The rules prefer a
+system-wide table of lent blocks and their owners, and sweeps the blocks of ended processes. An owner counts as
+ended when the named event it holds is gone, because Windows 98 reuses process ids at once. The rules prefer a
 leak over a wrong free:
 - only reservations, at most 32 MB each;
 - the arena always keeps at least 128 MB free;

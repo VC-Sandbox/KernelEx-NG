@@ -574,6 +574,18 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
 - prof_ext.c: Gecko child processes ("-contentproc ... <type>") write KEXPROF_<exe>_<type>_<pid>.LOG; before, every
   Firefox/Mypal/Basilisk child overwrote KEXPROF_<exe>.LOG.
 
+## Build NEXT - long sessions: what is lost for good
+
+- laa_ext.c: blocks above 2 GB of an ended program could stay for ever. The table of lent blocks lived only as long as a program that
+  used it, and "has the owner ended" was asked by process id, which Windows 98 gives to the next program at once. Measured: 8 MB per run
+  when the only large-address-aware program ends; 8 MB as long as a program with the same id runs (probes/laapid.c). Now KERNEL32.DLL's
+  process holds the table, each lender holds an event KXLAA_OWNER_<id>, and every kexnt program sweeps once when it starts. What the last
+  one leaves is given back when the next kexnt program starts.
+- Windows 98's own losses, the same with plain Windows 98 programs: 1 MB of shared arena for every program that is killed after it opened
+  or listed printers; one LDT selector for every thread that waits in GetMessage when its process ends. The LDT has 8192 entries for the
+  whole system: with about 7565 in use every CreateProcess failed with error 8 (probes/selleak.c).
+- probes/soakmon.c logs arena, LDT, resources, memory, processes; probes/soakcyc.c runs a program N times and ends or kills it.
+
 ## Build NEXT - printing, second part: names, print dialogs, keys
 
 - spool_ext.c: dmDeviceName is the printer's name for a modern program (Windows 98 has the driver's there; the common print dialog then
