@@ -607,6 +607,9 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
 - Limit of Windows 98: Word 2010 prints a picture through two bitmaps of the whole page (5160 x 6689 x 32, 2107 selectors in a row each). From
   the second or third Word since the Windows start on there is no such row (2060 the longest, 6628 free, while it failed): text and shapes print,
   pictures do not, without a message. PDF export has them. Nothing here gives a broken row back; a Windows restart does.
+- Size of PostScript files: Windows 98's driver writes every 24-bit picture as hexadecimal text, 6 bytes a pixel, at any size and for its own
+  programs, too; only one-bit pictures are run-length coded. Word hands over its picture already scaled to the printer (2351 x 1763 dots,
+  25 MB).
 - kextest "prnrepair", "bdjob".
 
 ## Build NEXT - long sessions: what is lost for good
