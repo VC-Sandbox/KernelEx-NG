@@ -6868,6 +6868,11 @@ static HRESULT WINAPI ow_qi(IRowChange *t, REFIID r, void **o)
     return S_OK;
 }
 static ULONG WINAPI ow_ref(IRowChange *t) { return 2; }
+/* an object that says it is a rowset: a rowset that exists already cannot travel */
+static HRESULT WINAPI owr_qi(void *t, REFIID r, void **o) { static const GUID rs = { 0x0C733A7C, 0x2A1C, 0x11CE, { 0xAD, 0xE5, 0, 0xAA, 0, 0x44, 0x77, 0x3D } }; if (!memcmp(r, &IID_IUnknown, 16) || !memcmp(r, &rs, 16)) { *o = t; return S_OK; } *o = NULL; return E_NOINTERFACE; }
+static ULONG WINAPI owr_ref(void *t) { return 2; }
+static const void *const g_owr_v[] = { owr_qi, owr_ref, owr_ref, NULL, NULL, NULL, NULL, NULL }; static const void *const g_ow_rs = g_owr_v;
+static DWORD g_ow_max, g_ow_len; static BYTE g_ow_sum;
 static HRESULT WINAPI ow_getcols(IRow *t, DBORDINAL n, DBCOLUMNACCESS *c)
 {
     ULONG i; int ok = 0; g_ow_calls++; g_ow_tid = GetCurrentThreadId();
@@ -6877,6 +6882,10 @@ static HRESULT WINAPI ow_getcols(IRow *t, DBORDINAL n, DBCOLUMNACCESS *c)
         else if (c->columnid.eKind == DBKIND_NAME && c->columnid.uName.pwszName && !lstrcmpW(c->columnid.uName.pwszName, L"Title") && c->wType == DBTYPE_WSTR) {
             ULONG k = lstrlenW(g_ow_w) * 2; c->cbDataLen = k; if (k + 2 > c->cbMaxLen) { k = (c->cbMaxLen & ~1u) - 2; c->dwStatus = DBSTATUS_S_TRUNCATED; } memcpy(c->pData, g_ow_w, k); ((WCHAR *)c->pData)[k / 2] = 0; }
         else if (c->columnid.eKind == DBKIND_NAME && c->wType == DBTYPE_BSTR) { *(BSTR *)c->pData = ((BSTR (WINAPI *)(const WCHAR *))GetProcAddress(LoadLibraryA("OLEAUT32.DLL"), "SysAllocString"))(L"a basic string"); c->cbDataLen = 4; }
+        else if (c->columnid.eKind == DBKIND_PROPID && c->columnid.uName.ulPropid == 8 && c->wType == DBTYPE_IUNKNOWN) {   /* a long column: a stream */
+            IStream *st = NULL; ULONG k; LARGE_INTEGER z; z.QuadPart = 0; CreateStreamOnHGlobal(NULL, TRUE, &st); if (st) { st->lpVtbl->Write(st, "hello", 5, &k); st->lpVtbl->Seek(st, z, STREAM_SEEK_SET, NULL); } *(IStream **)c->pData = st; c->cbDataLen = 4; }
+        else if (c->columnid.eKind == DBKIND_PROPID && c->columnid.uName.ulPropid == 9 && c->wType == DBTYPE_IUNKNOWN) { *(const void **)c->pData = &g_ow_rs; c->cbDataLen = 4; }
+        else if (c->columnid.eKind == DBKIND_PROPID && c->columnid.uName.ulPropid == 10 && c->wType == DBTYPE_BYTES) { g_ow_max = c->cbMaxLen; memcpy(c->pData, "0123456789", 10); c->cbDataLen = 10; }
         else { c->dwStatus = DBSTATUS_E_DOESNOTEXIST; continue; }
         ok++;
     }
@@ -6887,7 +6896,9 @@ static HRESULT WINAPI ow_open(IRow *t, IUnknown *u, DBID *id, REFGUID g, DWORD f
 static HRESULT WINAPI ow_setcols(IRowChange *t, DBORDINAL n, DBCOLUMNACCESS *c)
 {
     ULONG i; g_ow_calls++;
-    for (i = 0; i < n; i++, c++) { c->dwStatus = DBSTATUS_S_OK; if (c->wType == DBTYPE_I4) g_ow_i4 = *(LONG *)c->pData; else if (c->wType == DBTYPE_WSTR) lstrcpynW(g_ow_w, c->pData, 32); else c->dwStatus = DBSTATUS_E_UNAVAILABLE; }
+    for (i = 0; i < n; i++, c++) { c->dwStatus = DBSTATUS_S_OK; if (c->wType == DBTYPE_I4) g_ow_i4 = *(LONG *)c->pData; else if (c->wType == DBTYPE_WSTR) { ULONG k = c->cbDataLen / 2; if (k > 31) k = 31; memcpy(g_ow_w, c->pData, k * 2); g_ow_w[k] = 0; g_ow_len = c->cbDataLen; g_ow_max = c->cbMaxLen; }
+        else if (c->wType == DBTYPE_BYTES) { ULONG k; g_ow_len = c->cbDataLen; g_ow_max = c->cbMaxLen; for (g_ow_sum = 0, k = 0; k < c->cbDataLen; k++) g_ow_sum += ((BYTE *)c->pData)[k]; }
+        else c->dwStatus = DBSTATUS_E_UNAVAILABLE; }
     return S_OK;
 }
 static const IRowVtbl g_ow_v = { (void *)ow_qi, (void *)ow_ref, (void *)ow_ref, ow_getcols, ow_src, ow_open };
@@ -6950,6 +6961,18 @@ static void test_office2010misc(void)
             h = CreateFileA(fn, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
             m2 = ga(fn); CHECK(m2 && GetMetaFileBitsEx(m2, 0, NULL) == n, "GetMetaFileA: long name, the file open (%p, error %lu)", m2, GetLastError()); if (m2) DeleteMetaFile(m2);
             m2 = gw(L"C:\\Kextest long name\\a long name.wmf"); CHECK(m2 != NULL, "GetMetaFileW: long name (error %lu)", GetLastError()); if (m2) DeleteMetaFile(m2);
+            {   typedef HMETAFILE (WINAPI *T_CMW)(HMETAFILE, LPCWSTR); T_CMW cw = (T_CMW)GetProcAddress(kx, "CopyMetaFileW"); HMETAFILE dead; HDC d2 = CreateMetaFileA(NULL); int i;
+                const char *kn = "C:\\Kextest long name\\keep me.wmf"; dead = CloseMetaFile(d2); DeleteMetaFile(dead); m2 = ca(m, kn); if (m2) DeleteMetaFile(m2);
+                for (i = 0; i < 4; i++) {
+                    HANDLE k; DWORD z; m2 = i & 1 ? cw(i & 2 ? dead : NULL, L"C:\\Kextest long name\\keep me.wmf") : ca(i & 2 ? dead : NULL, kn);
+                    k = CreateFileA(kn, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL); z = GetFileSize(k, NULL); if (k != INVALID_HANDLE_VALUE) CloseHandle(k);
+                    CHECK(!m2 && z == n, "CopyMetaFile%c of no metafile leaves the file alone (%p, %lu bytes of %u)", i & 1 ? 'W' : 'A', m2, z, n);
+                }
+                CHECK(!ca(NULL, "C:\\Kextest long name\\new.wmf") && GetFileAttributesA("C:\\Kextest long name\\new.wmf") == 0xFFFFFFFF, "CopyMetaFile of no metafile makes no file");
+                {   HANDLE k = CreateFileA(kn, GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL); DWORD z; SetFilePointer(k, n + 5000, NULL, FILE_BEGIN); SetEndOfFile(k); CloseHandle(k);
+                    m2 = ca(m, kn); if (m2) DeleteMetaFile(m2); k = CreateFileA(kn, GENERIC_READ, 0, NULL, OPEN_EXISTING, 0, NULL); z = GetFileSize(k, NULL); CloseHandle(k); CHECK(m2 && z == n, "CopyMetaFile over a longer file (%lu of %u)", z, n); }
+                DeleteFileA(kn);
+            }
             if (h != INVALID_HANDLE_VALUE) { SetFilePointer(h, 0, NULL, FILE_BEGIN); WriteFile(h, "junk", 4, &w, NULL); CloseHandle(h); }
             m2 = ga(fn); CHECK(!m2 && GetLastError() == ERROR_INVALID_DATA, "GetMetaFileA: no metafile (%p, error %lu)", m2, GetLastError());
             DeleteFileA(fn); m2 = ga(fn); CHECK(!m2 && GetLastError() == ERROR_FILE_NOT_FOUND, "GetMetaFileA: no file (%p, error %lu)", m2, GetLastError());
@@ -6981,6 +7004,8 @@ static void test_office2010misc(void)
             CHECK(!v->Init(u, TRUE, 100, &lic) && !lic, "IWordBreaker::Init");
             g_wbout[0] = 0; ts.fill = wb_nofill; ts.b = L"Apple-pie, don't 'quote' x_1 \x00FC\x0062\x0065r \x65E5\x672C!"; ts.end = lstrlenW(ts.b); ts.cur = 0;
             e = v->BreakText(u, &ts, &sink, NULL); CHECK(!e && !strcmp(g_wbout, "0:Apple|6:pie|11:don't|18:quote|25:x_1|29:?ber|34:?|35:?|"), "the words (%08lx, \"%s\")", e, g_wbout);
+            g_wbout[0] = 0; ts.fill = wb_nofill; ts.b = L"\x0939\x093F\x0928\x094D\x0926\x0940 \x05E9\x05C1\x05B8\x05DC \x0643\x064E\x062A\x064E \x0E17\x0E35\x0E48 \x0645\x06CC\x200C\x062E \x043F\x0440, \x20AC\x201E\x00AB\x03B1\x00BB"; ts.end = lstrlenW(ts.b); ts.cur = 0;
+            e = v->BreakText(u, &ts, &sink, NULL); CHECK(!e && !strcmp(g_wbout, "0:??????|7:????|12:????|17:???|21:????|26:??|33:?|"), "words with vowel signs, points, a joiner (%08lx, \"%s\")", e, g_wbout);
             g_wbout[0] = 0; g_wbpart = 0; ts.fill = wb_refill; ts.b = g_wbbuf; lstrcpyW(g_wbbuf, L"one tw"); ts.end = 6; ts.cur = 0;
             e = v->BreakText(u, &ts, &sink, NULL); CHECK(!e && !strcmp(g_wbout, "0:one|0:two|4:three|"), "a word over the end of the buffer (%08lx, \"%s\")", e, g_wbout);
             g_wbout[0] = 0; g_wbpart = 0; ts.fill = wb_full; ts.b = g_wbbuf; lstrcpyW(g_wbbuf, L"abcdefgh"); ts.end = 8; ts.cur = 0;
@@ -7001,6 +7026,8 @@ static void test_office2010misc(void)
             cb = 4; e = rq(k, L"Sub", w, &cb); CHECK(e == ERROR_MORE_DATA && cb == 12, "RegQueryValueW: buffer too small (%ld, %ld)", e, cb);
             cb = sizeof w; w[0] = 1; e = rq(k, L"Empty", w, &cb); CHECK(!e && cb == 2 && !w[0], "RegQueryValueW: no default value = empty text (%ld, %ld)", e, cb);
             cb = 0x7FFFFFFF; e = rq(k, L"None", NULL, &cb); CHECK(e == ERROR_FILE_NOT_FOUND, "RegQueryValueW: no such subkey (%ld)", e);
+            if (!RegCreateKeyA(k, "Bin", &k2)) { RegSetValueExA(k2, NULL, 0, REG_BINARY, (const BYTE *)"A\0B\0C", 6); RegCloseKey(k2); }
+            cb = sizeof w; e = rq(k, L"Bin", w, &cb); CHECK(e == ERROR_INVALID_DATA, "RegQueryValueW: a default value that is no text (%ld)", e); RegDeleteKeyA(k, "Bin");
             CHECK(rq(k, L"Sub", NULL, NULL) == ERROR_SUCCESS, "RegQueryValueW: does the key exist");
             RegDeleteKeyA(k, "Sub"); RegDeleteKeyA(k, "Empty"); RegCloseKey(k); RegDeleteKeyA(HKEY_CURRENT_USER, "Software\\KexTestRQ");
         }
@@ -7020,7 +7047,14 @@ static void test_office2010misc(void)
         v = h ? mv(h, FILE_MAP_ALL_ACCESS, 0, 0, 0) : NULL; CHECK(v && va(v, 0x2000, MEM_COMMIT, PAGE_READWRITE), "commit the start of a reserved section"); if (v) uv(v);
         v = h ? mv(h, FILE_MAP_ALL_ACCESS, 0, 0, 0) : NULL; q = v ? va(v + 0x2000, 0x5000, MEM_COMMIT, PAGE_READWRITE) : NULL;
         CHECK(q == v + 0x2000 && v, "mapped again: commit behind the committed pages (%p, error %lu)", q, GetLastError()); if (q) q[0x4FFF] = 1;
-        q = v ? va(v + 0x1FF000, 0x2000, MEM_COMMIT, PAGE_READWRITE) : NULL; CHECK(q != NULL, "commit at its end"); if (v) uv(v); if (h) CloseHandle(h); }
+        q = v ? va(v + 0x1FF000, 0x2000, MEM_COMMIT, PAGE_READWRITE) : NULL; CHECK(q != NULL, "commit at its end"); if (v) uv(v); if (h) CloseHandle(h);
+        {   /* the view from an offset to the end (size 0): Windows 98 gives the section's start as its AllocationBase */
+            typedef BOOL (WINAPI *T_VP)(LPVOID, SIZE_T, DWORD, DWORD *); T_VP vp = (T_VP)GetProcAddress(m, "VirtualProtect"); DWORD old = 0; MEMORY_BASIC_INFORMATION mi;
+            h = cfm ? cfm(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE | SEC_RESERVE, 0, 0x100000, NULL) : NULL; v = h ? mv(h, FILE_MAP_WRITE, 0, 0x10000, 0) : NULL;
+            for (i = 0; i < 3; i++) { DWORD at = i == 0 ? 0 : i == 1 ? 0x20000 : 0xEF000; q = v ? va(v + at, 0x1000, MEM_COMMIT, PAGE_READWRITE) : NULL; CHECK(q == v + at && v, "view from an offset to the end: commit at +%lx (%p, error %lu)", at, q, GetLastError()); if (q) *q = 1; }
+            if (v) uv(v); if (h) CloseHandle(h);
+            h = cfm ? cfm(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, 0x40000, NULL) : NULL; v = h ? mv(h, FILE_MAP_WRITE, 0, 0x10000, 0) : NULL; if (v) *v = 1;
+            CHECK(v && vp && vp(v, 0x1000, PAGE_READONLY, &old) && VirtualQuery(v, &mi, sizeof mi) && mi.Protect == PAGE_READWRITE, "the same, VirtualProtect: acknowledged, not passed to Windows (%lx)", v ? mi.Protect : 0); if (v) uv(v); if (h) CloseHandle(h); } }
     {   DWORD id; HANDLE th; HRESULT hr = CoInitialize(NULL); IRow *r = NULL; IRowChange *rc = NULL; HRESULT e;
         g_ow_ev = CreateEventA(NULL, FALSE, FALSE, NULL); th = CreateThread(NULL, 0, ow_server, NULL, 0, &id); WaitForSingleObject(g_ow_ev, 5000);
         CHECK(g_ow_stm != NULL, "IRow marshals (KEXOLEDB.DLL registered)");
@@ -7031,9 +7065,23 @@ static void test_office2010misc(void)
             c[1].pData = w; c[1].columnid.eKind = DBKIND_NAME; c[1].columnid.uName.pwszName = L"Title"; c[1].wType = DBTYPE_WSTR; c[1].cbMaxLen = sizeof w;
             c[2] = c[1]; c[2].pData = &bs; c[2].wType = DBTYPE_BSTR; c[2].cbMaxLen = 4; c[3] = c[0]; c[3].columnid.uName.ulPropid = 99;
             e = r->lpVtbl->GetColumns(r, 3, c); CHECK(!e && v == 1234 && !lstrcmpW(w, L"old") && c[1].cbDataLen == 6 && g_ow_calls == 1 && g_ow_tid == id, "GetColumns: number and text (%08lx, %ld, length %lu, thread %lx)", e, v, (DWORD)c[1].cbDataLen, g_ow_tid);
+            {   DBCOLUMNACCESS d[3]; ISequentialStream *ss = NULL; IUnknown *ur = (IUnknown *)-1; char hb[8] = ""; ULONG got = 0; LONG v2 = 0; BSTR b2 = NULL; static BYTE big[64]; CLSID pc; static const GUID sch = { 0x0C733AAE, 0x2A1C, 0x11CE, { 0xAD, 0xE5, 0, 0xAA, 0, 0x44, 0x77, 0x3D } };
+                memset(d, 0, sizeof d); d[0].pData = &ss; d[0].columnid.eKind = DBKIND_PROPID; d[0].columnid.uName.ulPropid = 8; d[0].wType = DBTYPE_IUNKNOWN; d[0].cbMaxLen = 4;
+                e = r->lpVtbl->GetColumns(r, 1, d); if (!e && ss) { e = ss->lpVtbl->Read(ss, hb, 5, &got); ss->lpVtbl->Release(ss); } CHECK(!e && ss && got == 5 && !lstrcmpA(hb, "hello"), "GetColumns: a stream, read without asking for its interface (%08lx, %lu \"%s\")", e, got, hb);
+                d[1] = d[0]; d[1].pData = &ur; d[1].columnid.uName.ulPropid = 9; d[0] = c[2]; d[0].pData = &b2; d[2] = c[0]; d[2].pData = &v2;
+                e = r->lpVtbl->GetColumns(r, 3, d); CHECK(e == DB_S_ERRORSOCCURRED && !d[0].dwStatus && b2 && d[1].dwStatus == DBSTATUS_E_CANTCONVERTVALUE && !ur && !d[2].dwStatus && v2 == 1234, "GetColumns: one object cannot travel, the others arrive (%08lx, %lu %lu %lu, %ld)", e, d[0].dwStatus, d[1].dwStatus, d[2].dwStatus, v2);
+                if (b2) ((void (WINAPI *)(BSTR))GetProcAddress(GetModuleHandleA("OLEAUT32.DLL"), "SysFreeString"))(b2);
+                memset(&d[0], 0, sizeof d[0]); d[0].pData = big; d[0].columnid.eKind = DBKIND_PROPID; d[0].columnid.uName.ulPropid = 10; d[0].wType = DBTYPE_BYTES; d[0].cbMaxLen = 0x7FFFFFFF;
+                e = r->lpVtbl->GetColumns(r, 1, d); CHECK(!e && !memcmp(big, "0123456789", 10) && g_ow_max <= 0x1000000, "GetColumns: 'any size' tells the provider the real room (%08lx, %lx)", e, g_ow_max);
+                e = CoGetPSClsid(&sch, &pc); CHECK(!e, "IRowSchemaChange has a proxy (%08lx)", e); }
             CHECK(bs && !lstrcmpW(bs, L"a basic string"), "GetColumns: BSTR"); if (bs) ((void (WINAPI *)(BSTR))GetProcAddress(GetModuleHandleA("OLEAUT32.DLL"), "SysFreeString"))(bs);
             e = r->lpVtbl->GetColumns(r, 1, c + 3); CHECK(e == DB_E_ERRORSOCCURRED && c[3].dwStatus == DBSTATUS_E_DOESNOTEXIST, "a column that does not exist (%08lx, status %lu)", e, c[3].dwStatus);
             e = r->lpVtbl->QueryInterface(r, &g_iid_rowchg, (void **)&rc); CHECK(!e && rc, "IRowChange (%08lx)", e);
+            if (rc) {   /* input values: cbDataLen counts, cbMaxLen may be anything */
+                static BYTE by[4096]; DBCOLUMNACCESS d; ULONG k; BYTE sum = 0; memset(&d, 0, sizeof d); d.columnid.eKind = DBKIND_NAME; d.columnid.uName.pwszName = L"Title"; d.wType = DBTYPE_WSTR; d.pData = (void *)L"hello"; d.cbDataLen = 10;
+                for (k = 0; k < 2; k++) { d.cbMaxLen = k ? 0 : 10; g_ow_w[0] = 0; e = rc->lpVtbl->SetColumns(rc, 1, &d); CHECK(!e && !d.dwStatus && !lstrcmpW(g_ow_w, L"hello") && g_ow_len == 10 && g_ow_max >= 10, "SetColumns: text, cbMaxLen %lu (%08lx, length %lu, room %lu)", (DWORD)d.cbMaxLen, e, g_ow_len, g_ow_max); }
+                for (k = 0; k < sizeof by; k++) sum += by[k] = (BYTE)(k * 7 + 1);
+                d.wType = DBTYPE_BYTES; d.pData = by; d.cbDataLen = sizeof by; d.cbMaxLen = 0; e = rc->lpVtbl->SetColumns(rc, 1, &d); CHECK(!e && g_ow_len == sizeof by && g_ow_max >= sizeof by && g_ow_sum == sum, "SetColumns: 4096 bytes, cbMaxLen 0 (%08lx, %lu)", e, g_ow_len); }
             if (rc) { v = -5; lstrcpyW(w, L"a new title"); c[0].cbDataLen = 4; c[1].cbDataLen = lstrlenW(w) * 2; e = rc->lpVtbl->SetColumns(rc, 2, c); CHECK(!e && g_ow_i4 == -5 && !lstrcmpW(g_ow_w, L"a new title"), "SetColumns (%08lx, %ld)", e, g_ow_i4); rc->lpVtbl->Release(rc); }
             w2[0] = 0; c[1].pData = w2; c[1].cbMaxLen = sizeof w2; e = r->lpVtbl->GetColumns(r, 1, c + 1); CHECK(!e && c[1].dwStatus == DBSTATUS_S_TRUNCATED && !lstrcmpW(w2, L"a n") && c[1].cbDataLen == 22, "a short buffer (%08lx, status %lu, length %lu)", e, c[1].dwStatus, (DWORD)c[1].cbDataLen);
             { IUnknown *u = (IUnknown *)1; HROW hr2; e = r->lpVtbl->GetSourceRowset(r, &IID_IUnknown, &u, &hr2); CHECK(e == DB_E_NOSOURCEOBJECT && !u, "GetSourceRowset passes the error on (%08lx)", e); }
