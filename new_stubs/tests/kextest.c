@@ -6996,10 +6996,198 @@ static void test_xwnd(void)
     }
 }
 
+/* build NEXT: KEXOLEDB.DLL (oledb/kexoledb.c), the proxies of the OLE DB 2.5 row interfaces Windows 98's MDAC lacks: a made-up row
+ * object lives in a second apartment, this thread reads and changes its columns through the marshalled interface */
+#include <oledb.h>
+#include <oledberr.h>
+static const GUID g_iid_row = { 0x0C733AB4, 0x2A1C, 0x11CE, { 0xAD, 0xE5, 0, 0xAA, 0, 0x44, 0x77, 0x3D } }, g_iid_rowchg = { 0x0C733AB5, 0x2A1C, 0x11CE, { 0xAD, 0xE5, 0, 0xAA, 0, 0x44, 0x77, 0x3D } };
+static LONG g_ow_i4 = 1234; static WCHAR g_ow_w[32] = L"old"; static int g_ow_calls; static DWORD g_ow_tid; static IStream *g_ow_stm; static HANDLE g_ow_ev;
+static HRESULT WINAPI ow_qi(IRowChange *t, REFIID r, void **o)
+{
+    extern const void *const g_ow_objs[2];
+    if (!memcmp(r, &g_iid_rowchg, 16)) *o = (void *)&g_ow_objs[1]; else if (!memcmp(r, &IID_IUnknown, 16) || !memcmp(r, &g_iid_row, 16)) *o = (void *)&g_ow_objs[0]; else { *o = NULL; return E_NOINTERFACE; }
+    return S_OK;
+}
+static ULONG WINAPI ow_ref(IRowChange *t) { return 2; }
+static HRESULT WINAPI ow_getcols(IRow *t, DBORDINAL n, DBCOLUMNACCESS *c)
+{
+    ULONG i; int ok = 0; g_ow_calls++; g_ow_tid = GetCurrentThreadId();
+    for (i = 0; i < n; i++, c++) {
+        c->dwStatus = DBSTATUS_S_OK;
+        if (c->columnid.eKind == DBKIND_PROPID && c->columnid.uName.ulPropid == 7 && c->wType == DBTYPE_I4) { *(LONG *)c->pData = g_ow_i4; c->cbDataLen = 4; }
+        else if (c->columnid.eKind == DBKIND_NAME && c->columnid.uName.pwszName && !lstrcmpW(c->columnid.uName.pwszName, L"Title") && c->wType == DBTYPE_WSTR) {
+            ULONG k = lstrlenW(g_ow_w) * 2; c->cbDataLen = k; if (k + 2 > c->cbMaxLen) { k = (c->cbMaxLen & ~1u) - 2; c->dwStatus = DBSTATUS_S_TRUNCATED; } memcpy(c->pData, g_ow_w, k); ((WCHAR *)c->pData)[k / 2] = 0; }
+        else if (c->columnid.eKind == DBKIND_NAME && c->wType == DBTYPE_BSTR) { *(BSTR *)c->pData = ((BSTR (WINAPI *)(const WCHAR *))GetProcAddress(LoadLibraryA("OLEAUT32.DLL"), "SysAllocString"))(L"a basic string"); c->cbDataLen = 4; }
+        else { c->dwStatus = DBSTATUS_E_DOESNOTEXIST; continue; }
+        ok++;
+    }
+    return ok == (int)n ? S_OK : ok ? DB_S_ERRORSOCCURRED : DB_E_ERRORSOCCURRED;
+}
+static HRESULT WINAPI ow_src(IRow *t, REFIID r, IUnknown **o, HROW *h) { if (o) *o = NULL; if (h) *h = 0; return DB_E_NOSOURCEOBJECT; }
+static HRESULT WINAPI ow_open(IRow *t, IUnknown *u, DBID *id, REFGUID g, DWORD f, REFIID r, IUnknown **o) { *o = NULL; return DB_E_NOTFOUND; }
+static HRESULT WINAPI ow_setcols(IRowChange *t, DBORDINAL n, DBCOLUMNACCESS *c)
+{
+    ULONG i; g_ow_calls++;
+    for (i = 0; i < n; i++, c++) { c->dwStatus = DBSTATUS_S_OK; if (c->wType == DBTYPE_I4) g_ow_i4 = *(LONG *)c->pData; else if (c->wType == DBTYPE_WSTR) lstrcpynW(g_ow_w, c->pData, 32); else c->dwStatus = DBSTATUS_E_UNAVAILABLE; }
+    return S_OK;
+}
+static const IRowVtbl g_ow_v = { (void *)ow_qi, (void *)ow_ref, (void *)ow_ref, ow_getcols, ow_src, ow_open };
+static const IRowChangeVtbl g_owc_v = { ow_qi, ow_ref, ow_ref, ow_setcols };
+const void *const g_ow_objs[2] = { &g_ow_v, &g_owc_v };
+static DWORD WINAPI ow_server(LPVOID p)
+{
+    MSG m; HRESULT hr = CoInitialize(NULL);
+    PeekMessageA(&m, NULL, 0, 0, PM_NOREMOVE);
+    if (FAILED(CoMarshalInterThreadInterfaceInStream(&g_iid_row, (IUnknown *)&g_ow_objs[0], &g_ow_stm))) g_ow_stm = NULL;
+    SetEvent(g_ow_ev);
+    while (GetMessageA(&m, NULL, 0, 0) > 0) DispatchMessageA(&m);
+    if (SUCCEEDED(hr)) CoUninitialize();
+    return 0;
+}
+/* build NEXT: a word sink and text sources for the word breaker test */
+typedef struct WBTS { HRESULT (WINAPI *fill)(struct WBTS *); const WCHAR *b; ULONG end, cur; } WBTS;      /* TEXT_SOURCE */
+typedef struct { void *unk[3]; HRESULT (WINAPI *Init)(void *, BOOL, ULONG, BOOL *); HRESULT (WINAPI *BreakText)(void *, WBTS *, void *, void *); } WBRKVT;
+static const GUID g_iid_wbrk = {0xD53552C8,0x77E3,0x101A,{0xB5,0x52,0x08,0x00,0x2B,0x33,0xB0,0xE6}};
+static char g_wbout[300]; static WCHAR g_wbbuf[32]; static int g_wbpart;
+static HRESULT WINAPI wbs_qi(void *t, REFIID i, void **p) { *p = NULL; return E_NOINTERFACE; }
+static ULONG WINAPI wbs_ref(void *t) { return 1; }
+static HRESULT WINAPI wbs_put(void *t, ULONG n, const WCHAR *w, ULONG sl, ULONG sp)
+{
+    char *o = g_wbout + strlen(g_wbout); ULONG i;
+    if (n != sl || strlen(g_wbout) + n + 12 > sizeof g_wbout) return E_FAIL;
+    o += sprintf(o, "%lu:", sp); for (i = 0; i < n; i++) *o++ = w[i] < 128 ? (char)w[i] : '?';
+    *o++ = '|'; *o = 0; return S_OK;
+}
+static HRESULT WINAPI wbs_none(void *t) { return S_OK; }
+static HRESULT WINAPI wbs_brk(void *t, int k) { return S_OK; }
+static const struct { void *f[8]; } g_wbsinkvt = { { wbs_qi, wbs_ref, wbs_ref, wbs_put, wbs_put, wbs_none, wbs_none, wbs_brk } };
+typedef struct { const void *vt; } WBSINK;
+static HRESULT WINAPI wb_nofill(WBTS *s) { return 0x80041780; }   /* WBREAK_E_END_OF_TEXT */
+static HRESULT WINAPI wb_refill(WBTS *s)                         /* keeps the unread rest, adds the second half of the text */
+{
+    ULONG n = s->end - s->cur;
+    if (g_wbpart++) return 0x80041780;
+    memmove(g_wbbuf, g_wbbuf + s->cur, n * 2); lstrcpyW(g_wbbuf + n, L"o three"); s->cur = 0; s->end = n + 7;
+    return S_OK;
+}
+static HRESULT WINAPI wb_full(WBTS *s)      /* a buffer of 8 characters: nothing can be added while all of it is unread */
+{
+    if (s->end - s->cur == 8) return S_OK;
+    if (g_wbpart++) return 0x80041780;
+    lstrcpyW(g_wbbuf, L"ij k"); s->cur = 0; s->end = 4; return S_OK;
+}
+static HRESULT WINAPI wb_empty(WBTS *s) { return S_OK; }
+static void test_office2010misc(void)
+{
+    /* metafiles in files with long names (Windows 98: 8.3 names only) */
+    {   typedef HMETAFILE (WINAPI *T_GMA)(LPCSTR); typedef HMETAFILE (WINAPI *T_GMW)(LPCWSTR); typedef HMETAFILE (WINAPI *T_CMA)(HMETAFILE, LPCSTR);
+        T_GMA ga = (T_GMA)GetProcAddress(kx, "GetMetaFileA"); T_GMW gw = (T_GMW)GetProcAddress(kx, "GetMetaFileW"); T_CMA ca = (T_CMA)GetProcAddress(kx, "CopyMetaFileA");
+        const char *dir = "C:\\Kextest long name", *fn = "C:\\Kextest long name\\a long name.wmf"; HDC dc = CreateMetaFileA(NULL); HMETAFILE m, m2; UINT n; HANDLE h; DWORD w;
+        Rectangle(dc, 1, 1, 50, 40); m = CloseMetaFile(dc); n = GetMetaFileBitsEx(m, 0, NULL); CreateDirectoryA(dir, NULL);
+        CHECK(ga && gw && ca && n, "metafile functions in kexnt");
+        if (ga && gw && ca && n) {
+            m2 = ca(m, fn); CHECK(m2 && GetMetaFileBitsEx(m2, 0, NULL) == n && GetFileAttributesA(fn) != 0xFFFFFFFF, "CopyMetaFile to a long name (%p, error %lu)", m2, GetLastError()); if (m2) DeleteMetaFile(m2);
+            m2 = ca(m, NULL); CHECK(m2 && m2 != m && GetMetaFileBitsEx(m2, 0, NULL) == n, "CopyMetaFile in memory"); if (m2) DeleteMetaFile(m2);
+            h = CreateFileA(fn, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+            m2 = ga(fn); CHECK(m2 && GetMetaFileBitsEx(m2, 0, NULL) == n, "GetMetaFileA: long name, the file open (%p, error %lu)", m2, GetLastError()); if (m2) DeleteMetaFile(m2);
+            m2 = gw(L"C:\\Kextest long name\\a long name.wmf"); CHECK(m2 != NULL, "GetMetaFileW: long name (error %lu)", GetLastError()); if (m2) DeleteMetaFile(m2);
+            if (h != INVALID_HANDLE_VALUE) { SetFilePointer(h, 0, NULL, FILE_BEGIN); WriteFile(h, "junk", 4, &w, NULL); CloseHandle(h); }
+            m2 = ga(fn); CHECK(!m2 && GetLastError() == ERROR_INVALID_DATA, "GetMetaFileA: no metafile (%p, error %lu)", m2, GetLastError());
+            DeleteFileA(fn); m2 = ga(fn); CHECK(!m2 && GetLastError() == ERROR_FILE_NOT_FOUND, "GetMetaFileA: no file (%p, error %lu)", m2, GetLastError());
+        }
+        DeleteMetaFile(m); RemoveDirectoryA(dir);
+    }
+    /* a list of files with Unicode names (DROPFILES.fWide), as Clip Organizer 2010 copies clips; and an ANSI one as before */
+    {   typedef UINT (WINAPI *T_DA)(HGLOBAL, UINT, LPSTR, UINT); typedef UINT (WINAPI *T_DW)(HGLOBAL, UINT, LPWSTR, UINT);
+        T_DA da = (T_DA)GetProcAddress(kx, "DragQueryFileA"); T_DW dw = (T_DW)GetProcAddress(kx, "DragQueryFileW"); static const WCHAR ls[] = L"C:\\one.jpg\0C:\\two long.png\0"; static const char la[] = "C:\\one.jpg\0C:\\two long.png\0";
+        int wd; CHECK(da && dw, "DragQueryFile in kexnt");
+        for (wd = 1; da && dw && wd >= 0; wd--) {
+            HGLOBAL g = GlobalAlloc(GHND | GMEM_SHARE, 20 + sizeof ls); DWORD *p = GlobalLock(g); char a[40] = ""; WCHAR w[40] = {0}; UINT n, n1, n2;
+            p[0] = 20; p[4] = (DWORD)wd; memcpy(p + 5, wd ? (const void *)ls : (const void *)la, wd ? sizeof ls : sizeof la); GlobalUnlock(g);
+            CHECK(da(g, 0xFFFFFFFF, NULL, 0) == 2 && dw(g, 0xFFFFFFFF, NULL, 0) == 2, "DragQueryFile: two files (%s list)", wd ? "Unicode" : "ANSI");
+            n = da(g, 0, a, sizeof a); n1 = dw(g, 1, w, 40); CHECK(n == 10 && !lstrcmpA(a, "C:\\one.jpg") && n1 == 15 && !lstrcmpW(w, L"C:\\two long.png"), "DragQueryFile: the names (%u \"%s\", %u)", n, a, n1);
+            n = da(g, 1, NULL, 0); n1 = dw(g, 1, NULL, 0); n2 = dw(g, 0, w, 4); CHECK(n == 15 && n1 == 15 && n2 == 3 && !lstrcmpW(w, L"C:\\"), "DragQueryFile: length, short buffer (%u, %u, %u)", n, n1, n2);
+            CHECK(!da(g, 2, a, sizeof a) && !dw(g, 2, w, 40), "DragQueryFile: no third file"); GlobalFree(g);
+        }
+    }
+    /* the neutral word breaker (KEXWBRK.DLL), found through the registry as Outlook 2010 finds it */
+    {   HKEY k; char cl[64] = ""; WCHAR wcl[64]; DWORD sz = sizeof cl, loc = 1, l4 = 4; CLSID c; IUnknown *u = NULL; HRESULT hr = CoInitialize(NULL), e;
+        if (!RegOpenKeyExA(HKEY_LOCAL_MACHINE, "SYSTEM\\CurrentControlSet\\Control\\ContentIndex\\Language\\Neutral", 0, KEY_READ, &k)) {
+            RegQueryValueExA(k, "WBreakerClass", NULL, NULL, (BYTE *)cl, &sz); RegQueryValueExA(k, "Locale", NULL, NULL, (BYTE *)&loc, &l4); RegCloseKey(k); }
+        CHECK(cl[0] && !loc, "neutral word breaker registered (\"%s\")", cl);
+        MultiByteToWideChar(CP_ACP, 0, cl, -1, wcl, 64);
+        e = CLSIDFromString(wcl, &c); if (!e) e = CoCreateInstance(&c, NULL, CLSCTX_INPROC_SERVER, &g_iid_wbrk, (void **)&u); CHECK(!e && u, "IWordBreaker (%08lx)", e);
+        if (u) {
+            const WBRKVT *v = *(const WBRKVT **)u; BOOL lic = TRUE; WBSINK sink = { &g_wbsinkvt }; WBTS ts;
+            CHECK(!v->Init(u, TRUE, 100, &lic) && !lic, "IWordBreaker::Init");
+            g_wbout[0] = 0; ts.fill = wb_nofill; ts.b = L"Apple-pie, don't 'quote' x_1 \x00FC\x0062\x0065r \x65E5\x672C!"; ts.end = lstrlenW(ts.b); ts.cur = 0;
+            e = v->BreakText(u, &ts, &sink, NULL); CHECK(!e && !strcmp(g_wbout, "0:Apple|6:pie|11:don't|18:quote|25:x_1|29:?ber|34:?|35:?|"), "the words (%08lx, \"%s\")", e, g_wbout);
+            g_wbout[0] = 0; g_wbpart = 0; ts.fill = wb_refill; ts.b = g_wbbuf; lstrcpyW(g_wbbuf, L"one tw"); ts.end = 6; ts.cur = 0;
+            e = v->BreakText(u, &ts, &sink, NULL); CHECK(!e && !strcmp(g_wbout, "0:one|0:two|4:three|"), "a word over the end of the buffer (%08lx, \"%s\")", e, g_wbout);
+            g_wbout[0] = 0; g_wbpart = 0; ts.fill = wb_full; ts.b = g_wbbuf; lstrcpyW(g_wbbuf, L"abcdefgh"); ts.end = 8; ts.cur = 0;
+            e = v->BreakText(u, &ts, &sink, NULL); CHECK(!e && !strcmp(g_wbout, "0:abcdefgh|0:ij|3:k|"), "a word as long as the buffer (%08lx, \"%s\")", e, g_wbout);
+            g_wbout[0] = 0; ts.fill = wb_empty; ts.b = L"end"; ts.end = 3; ts.cur = 0;
+            e = v->BreakText(u, &ts, &sink, NULL); CHECK(!e && !strcmp(g_wbout, "0:end|"), "a source that never says 'end' (%08lx, \"%s\")", e, g_wbout);
+            u->lpVtbl->Release(u);
+        }
+        if (SUCCEEDED(hr)) CoUninitialize();
+    }
+    /* Word 2010, a clip inserted: RegQueryValueW with no buffer and an unset size - the size is output only there */
+    {   typedef LONG (WINAPI *T_RQ)(HKEY, LPCWSTR, LPWSTR, PLONG); T_RQ rq = (T_RQ)GetProcAddress(kx, "RegQueryValueW"); HKEY k, k2; LONG e, cb; WCHAR w[32];
+        CHECK(rq != NULL, "RegQueryValueW in kexnt");
+        if (rq && !RegCreateKeyA(HKEY_CURRENT_USER, "Software\\KexTestRQ", &k)) {
+            RegSetValueA(k, "Sub", REG_SZ, "hello", 5); if (!RegCreateKeyA(k, "Empty", &k2)) RegCloseKey(k2);
+            cb = (LONG)(ULONG_PTR)&cb; e = rq(k, L"Sub", NULL, &cb); CHECK(!e && cb == 12, "RegQueryValueW: size only, the size unset before (%ld, %ld)", e, cb);
+            cb = sizeof w; w[0] = 0; e = rq(k, L"Sub", w, &cb); CHECK(!e && cb == 12 && !lstrcmpW(w, L"hello"), "RegQueryValueW: text (%ld, %ld)", e, cb);
+            cb = 4; e = rq(k, L"Sub", w, &cb); CHECK(e == ERROR_MORE_DATA && cb == 12, "RegQueryValueW: buffer too small (%ld, %ld)", e, cb);
+            cb = sizeof w; w[0] = 1; e = rq(k, L"Empty", w, &cb); CHECK(!e && cb == 2 && !w[0], "RegQueryValueW: no default value = empty text (%ld, %ld)", e, cb);
+            cb = 0x7FFFFFFF; e = rq(k, L"None", NULL, &cb); CHECK(e == ERROR_FILE_NOT_FOUND, "RegQueryValueW: no such subkey (%ld)", e);
+            CHECK(rq(k, L"Sub", NULL, NULL) == ERROR_SUCCESS, "RegQueryValueW: does the key exist");
+            RegDeleteKeyA(k, "Sub"); RegDeleteKeyA(k, "Empty"); RegCloseKey(k); RegDeleteKeyA(HKEY_CURRENT_USER, "Software\\KexTestRQ");
+        }
+    }
+    typedef HRESULT (WINAPI *T_SFP)(HWND, int, HANDLE, DWORD, LPWSTR); typedef LPVOID (WINAPI *T_MV)(HANDLE, DWORD, DWORD, DWORD, SIZE_T); typedef HANDLE (WINAPI *T_CFM)(HANDLE, void *, DWORD, DWORD, DWORD, LPCSTR);
+    typedef BOOL (WINAPI *T_UV)(LPCVOID); typedef LPVOID (WINAPI *T_VA)(LPVOID, SIZE_T, DWORD, DWORD); int i, ok = 0;
+    LOG("[Office 2010: Clip Organizer]\n");
+    {   /* a system DLL the program itself loads and frees around each call: the address kexnt keeps must stay good */
+        T_SFP f = (T_SFP)GetProcAddress(kx, "SHGetFolderPathW"); WCHAR b[MAX_PATH]; CHECK(f != NULL, "SHGetFolderPathW exported");
+        for (i = 0; f && i < 4; i++) { HMODULE h = LoadLibraryA("SHFOLDER.DLL"); b[0] = 0; if (SUCCEEDED(f(NULL, 0x1A, NULL, 0, b)) && b[1] == ':') ok++; if (h) FreeLibrary(h); }
+        CHECK(ok == 4, "SHGetFolderPathW after SHFOLDER.DLL was freed by the program (%d of 4)", ok); }
+    {   /* a reserved section whose first pages are committed already (the other side of MDAC's shared memory did it).
+         * All calls into the system copy of kexnt.dll: it answers for VirtualAlloc and has to know the view */
+        char sp[MAX_PATH]; HMODULE m = GetWindowsDirectoryA(sp, MAX_PATH - 24) ? GetModuleHandleA(lstrcatA(sp, "\\KERNELEX\\KEXNT.DLL")) : NULL; if (!m) m = kx;
+        T_CFM cfm = (T_CFM)GetProcAddress(m, "CreateFileMappingA"); T_MV mv = (T_MV)GetProcAddress(m, "MapViewOfFile"); T_UV uv = (T_UV)GetProcAddress(m, "UnmapViewOfFile"); T_VA va = (T_VA)GetProcAddress(m, "VirtualAlloc");
+        HANDLE h = cfm ? cfm(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE | SEC_RESERVE, 0, 0x201000, NULL) : NULL; BYTE *v, *q;
+        v = h ? mv(h, FILE_MAP_ALL_ACCESS, 0, 0, 0) : NULL; CHECK(v && va(v, 0x2000, MEM_COMMIT, PAGE_READWRITE), "commit the start of a reserved section"); if (v) uv(v);
+        v = h ? mv(h, FILE_MAP_ALL_ACCESS, 0, 0, 0) : NULL; q = v ? va(v + 0x2000, 0x5000, MEM_COMMIT, PAGE_READWRITE) : NULL;
+        CHECK(q == v + 0x2000 && v, "mapped again: commit behind the committed pages (%p, error %lu)", q, GetLastError()); if (q) q[0x4FFF] = 1;
+        q = v ? va(v + 0x1FF000, 0x2000, MEM_COMMIT, PAGE_READWRITE) : NULL; CHECK(q != NULL, "commit at its end"); if (v) uv(v); if (h) CloseHandle(h); }
+    {   DWORD id; HANDLE th; HRESULT hr = CoInitialize(NULL); IRow *r = NULL; IRowChange *rc = NULL; HRESULT e;
+        g_ow_ev = CreateEventA(NULL, FALSE, FALSE, NULL); th = CreateThread(NULL, 0, ow_server, NULL, 0, &id); WaitForSingleObject(g_ow_ev, 5000);
+        CHECK(g_ow_stm != NULL, "IRow marshals (KEXOLEDB.DLL registered)");
+        e = g_ow_stm ? CoGetInterfaceAndReleaseStream(g_ow_stm, &g_iid_row, (void **)&r) : E_FAIL; CHECK(!e && r && (void *)r != (void *)&g_ow_objs[0], "a proxy for it (%08lx)", e);
+        if (r) {
+            LONG v = 0; WCHAR w[32] = {0}, w2[4]; BSTR bs = NULL; DBCOLUMNACCESS c[5]; memset(c, 0, sizeof c);
+            c[0].pData = &v; c[0].columnid.eKind = DBKIND_PROPID; c[0].columnid.uName.ulPropid = 7; c[0].wType = DBTYPE_I4; c[0].cbMaxLen = 4;
+            c[1].pData = w; c[1].columnid.eKind = DBKIND_NAME; c[1].columnid.uName.pwszName = L"Title"; c[1].wType = DBTYPE_WSTR; c[1].cbMaxLen = sizeof w;
+            c[2] = c[1]; c[2].pData = &bs; c[2].wType = DBTYPE_BSTR; c[2].cbMaxLen = 4; c[3] = c[0]; c[3].columnid.uName.ulPropid = 99;
+            e = r->lpVtbl->GetColumns(r, 3, c); CHECK(!e && v == 1234 && !lstrcmpW(w, L"old") && c[1].cbDataLen == 6 && g_ow_calls == 1 && g_ow_tid == id, "GetColumns: number and text (%08lx, %ld, length %lu, thread %lx)", e, v, (DWORD)c[1].cbDataLen, g_ow_tid);
+            CHECK(bs && !lstrcmpW(bs, L"a basic string"), "GetColumns: BSTR"); if (bs) ((void (WINAPI *)(BSTR))GetProcAddress(GetModuleHandleA("OLEAUT32.DLL"), "SysFreeString"))(bs);
+            e = r->lpVtbl->GetColumns(r, 1, c + 3); CHECK(e == DB_E_ERRORSOCCURRED && c[3].dwStatus == DBSTATUS_E_DOESNOTEXIST, "a column that does not exist (%08lx, status %lu)", e, c[3].dwStatus);
+            e = r->lpVtbl->QueryInterface(r, &g_iid_rowchg, (void **)&rc); CHECK(!e && rc, "IRowChange (%08lx)", e);
+            if (rc) { v = -5; lstrcpyW(w, L"a new title"); c[0].cbDataLen = 4; c[1].cbDataLen = lstrlenW(w) * 2; e = rc->lpVtbl->SetColumns(rc, 2, c); CHECK(!e && g_ow_i4 == -5 && !lstrcmpW(g_ow_w, L"a new title"), "SetColumns (%08lx, %ld)", e, g_ow_i4); rc->lpVtbl->Release(rc); }
+            w2[0] = 0; c[1].pData = w2; c[1].cbMaxLen = sizeof w2; e = r->lpVtbl->GetColumns(r, 1, c + 1); CHECK(!e && c[1].dwStatus == DBSTATUS_S_TRUNCATED && !lstrcmpW(w2, L"a n") && c[1].cbDataLen == 22, "a short buffer (%08lx, status %lu, length %lu)", e, c[1].dwStatus, (DWORD)c[1].cbDataLen);
+            { IUnknown *u = (IUnknown *)1; HROW hr2; e = r->lpVtbl->GetSourceRowset(r, &IID_IUnknown, &u, &hr2); CHECK(e == DB_E_NOSOURCEOBJECT && !u, "GetSourceRowset passes the error on (%08lx)", e); }
+            r->lpVtbl->Release(r);
+        }
+        PostThreadMessageA(id, WM_QUIT, 0, 0); WaitForSingleObject(th, 5000); CloseHandle(th); CloseHandle(g_ow_ev); if (SUCCEEDED(hr)) CoUninitialize(); }
+}
+
 /* build 131: "kextest only NAME... [nopause]" runs the named tests in that order (hang bisection) */
 static const struct { const char *n; void (*f)(void); } g_only[] = {
     { "srw", test_srw },
     { "office2010net", test_office2010net }, { "stgex", test_stgex }, { "envblock", test_envblock }, { "xwnd", test_xwnd }, { "shcrdir", test_shcrdir },
+    { "office2010misc", test_office2010misc },
     { "cv", test_cv },
     { "wait_on_address", test_wait_on_address },
     { "init_once", test_init_once },
@@ -7207,7 +7395,7 @@ int main(int argc, char **argv)
     test_svcshape();
     test_ntobj();
     test_pids(); test_aes(); test_oddio(); test_printing(); test_ndrptrs(); test_queuewait(); test_blkconnect();
-    test_office2010net(); test_stgex(); test_envblock(); test_xwnd(); test_shcrdir(); test_imgmany(); test_manyobj(); test_variant64();
+    test_office2010net(); test_office2010misc(); test_stgex(); test_envblock(); test_xwnd(); test_shcrdir(); test_imgmany(); test_manyobj(); test_variant64();
     test_shm();
     test_stubs();
     test_spawn();

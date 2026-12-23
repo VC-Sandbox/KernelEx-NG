@@ -94,6 +94,23 @@ int main(int argc, char **argv)
         }
         if (s) s->lpVtbl->Release(s);
     }
+    {   /* 4x2 GIF89a: red red blue blue / transparent red blue blue */
+        static const BYTE gif[] = { 0x47,0x49,0x46,0x38,0x39,0x61,0x04,0x00,0x02,0x00,0x81,0x00,0x00,0xFF,0x00,0x00,0x00,0x00,0xFF,0x09,0x09,0x09,0x00,0x00,0x00,0x21,0xF9,0x04,0x01,0x00,0x00,0x02,0x00,0x2C,0x00,0x00,0x00,0x00,0x04,0x00,0x02,0x00,0x00,0x08,0x0B,0x00,0x01,0x00,0x08,0x10,0x40,0xC0,0xC0,0x00,0x01,0x01,0x00,0x3B };
+        HGLOBAL hg = GlobalAlloc(GMEM_MOVEABLE, sizeof(gif)); IStream *s = NULL; DWORD a = 0, b = 0, c = 1; GUID fmt; static const GUID gf = {0xb96b3cb0,0x0728,0x11d3,{0x9d,0x7b,0x00,0x00,0xf8,0x1e,0xf3,0x2e}};
+        HRESULT (WINAPI *csohg)(HGLOBAL, BOOL, IStream **) = (void *)GetProcAddress(LoadLibraryA("ole32.dll"), "CreateStreamOnHGlobal");
+        memcpy(GlobalLock(hg), gif, sizeof(gif)); GlobalUnlock(hg); csohg(hg, TRUE, &s); img = NULL; w = h = 0;
+        st = ((int (WINAPI *)(IStream *, void **))P("GdipLoadImageFromStreamICM"))(s, &img);
+        if (img) { ((int (WINAPI *)(void *, UINT *))P("GdipGetImageWidth"))(img, &w); ((int (WINAPI *)(void *, UINT *))P("GdipGetImageHeight"))(img, &h); }
+        CHK(st == 0 && w == 4 && h == 2, "GIF from a stream = %d, %ux%u", st, w, h);
+        if (img) {
+            int (WINAPI *gp)(void *, int, int, DWORD *) = (void *)P("GdipBitmapGetPixel"); gp(img, 1, 0, &a); gp(img, 3, 1, &b); gp(img, 0, 1, &c);
+            CHK(a == 0xFFFF0000 && b == 0xFF0000FF && !(c >> 24), "GIF pixels %08lx (red) %08lx (blue) %08lx (transparent)", a, b, c);
+            memset(&fmt, 0, sizeof(fmt)); ((int (WINAPI *)(void *, GUID *))P("GdipGetImageRawFormat"))(img, &fmt);
+            CHK(!memcmp(&fmt, &gf, sizeof(GUID)), "GIF raw format = ImageFormatGIF");
+            ((int (WINAPI *)(void *))P("GdipDisposeImage"))(img);
+        }
+        if (s) s->lpVtbl->Release(s);
+    }
     ((int (WINAPI *)(void *))P("GdipDisposeImage"))(bmp);
     ((void (WINAPI *)(ULONG_PTR))P("GdiplusShutdown"))(tok);
     fprintf(o, "RESULT %s (%d bad)\n", bad ? "FAIL" : "PASS", bad);

@@ -254,7 +254,8 @@ GpStatus kx_gif_load(const BYTE *d, DWORD n, GpBitmap **bitmap)
 
     if (!(data = zalloc(n - at + 1)) || !(px = zalloc(iw * ih))) { zfree(data); return OutOfMemory; }
     for (; at < n && d[at]; at += size + 1) { size = min(d[at], n - at - 1); memcpy(data + len, d + at + 1, size); len += size; }
-    lzw(data, len, px, iw * ih, bits, 0);
+    size = lzw(data, len, px, iw * ih, bits, 0);
+    memset(px + size, back, iw * ih - size);                          /* a file cut short: the rest stays empty */
 
     if ((st = GdipCreateBitmapFromScan0(w, h, 0, PixelFormat8bppIndexed, NULL, &b)) == Ok) {
         pal.flags = 0; pal.count = 256;

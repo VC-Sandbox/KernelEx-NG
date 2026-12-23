@@ -687,6 +687,8 @@ GetMapMode GDI32
 GetMetaFileA GDI32
 GetMetaFileBitsEx GDI32
 GetMetaFileW GDI32
+DragQueryFileA SHELL32
+DragQueryFileW SHELL32
 GetMetaRgn GDI32
 GetMiterLimit GDI32
 GetNearestColor GDI32
@@ -2336,6 +2338,7 @@ CoTaskMemFree OLE32
 CoTaskMemRealloc OLE32
 SetupDiGetDeviceInterfaceDetailW SETUPAPI
 RegQueryValueExW ADVAPI32
+RegQueryValueW ADVAPI32
 OpenPrinterW WINSPOOL.DRV
 ClosePrinter WINSPOOL.DRV
 EnumPrintersW WINSPOOL.DRV

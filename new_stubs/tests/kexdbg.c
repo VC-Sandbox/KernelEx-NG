@@ -152,6 +152,12 @@ static BOOL bp_hit(DWORD tid, DWORD addr)
     }
     if (rd(c.Esp, st, sizeof(st)))
         L("   [esp] %08lx %08lx %08lx %08lx %08lx %08lx %08lx %08lx\n", st[0], st[1], st[2], st[3], st[4], st[5], st[6], st[7]);
+    if (g_bp[i].label[0] == '*') {                    /* build NEXT: label "*name" - the callers, along the EBP chain */
+        DWORD f[2], b = c.Ebp; int k;
+        L("   callers:");
+        for (k = 0; k < 40 && b && rd(b, f, 8) && f[1]; k++) { L(" %s", where(f[1])); if (f[0] <= b) break; b = f[0]; }
+        L("\n");
+    }
     if (g_bp[i].mlen) {
         DWORD at = reg_of(&c, g_bp[i].reg) + g_bp[i].off, k;
         if (g_bp[i].deref && !rd(at, &at, 4)) at = 0;
@@ -354,6 +360,7 @@ int main(int argc, char **argv)
         if (sn != INVALID_HANDLE_VALUE) CloseHandle(sn);
         if (!pid) pid = strtoul(attach, NULL, 16);
         L("kexdbg: attach to %s (process %08lx)\n", attach, pid);
+        bp_load(bpfile);                                       /* build NEXT: -bp with -attach too */
         if (!pid || !DebugActiveProcess(pid)) {
             L("attach failed %lu\n", GetLastError()); printf("cannot attach to %s (error %lu)\n", attach, GetLastError()); return 1;
         }

@@ -526,6 +526,25 @@ HRESULT KEXAPI kex_SHGetKnownFolderPath(const GUID *id, DWORD flags, HANDLE toke
     return S_OK;
 }
 
+/* build NEXT: an address we hand out and keep must stay valid. Up to build 215 a DLL that was already there was used without a
+ * reference of our own (GetModuleHandle). Clip Organizer 2010 does LoadLibrary("shfolder.dll"), GetProcAddress, call,
+ * FreeLibrary each time it wants a folder: the first call left SHFOLDER's SHGetFolderPathW in kex_SHGetFolderPathW, the next
+ * one jumped into the freed DLL (crash at File, Add Clips to Organizer, On My Own). One reference per DLL and process now;
+ * the four DLLs of the shared arena never leave. */
+FARPROC kex_sysproc(const char *dll, const char *name)
+{
+    static HMODULE kept[64]; static volatile LONG n;        /* a kept DLL is never unloaded, so its handle stays its own */
+    HMODULE h = GetModuleHandleA(dll); FARPROC f; LONG i; BOOL own = FALSE;
+    if (!h) { h = LoadLibraryA(dll); own = TRUE; }
+    if (!h || !(f = GetProcAddress(h, name))) return NULL;
+    if ((DWORD_PTR)h >= 0x80000000u) return f;
+    for (i = 0; i < n && i < 64; i++) if (kept[i] == h) return f;
+    if (!own) LoadLibraryA(dll);
+    i = InterlockedIncrement((LONG *)&n) - 1;
+    if (i < 64) kept[i] = h; else n = 64;
+    return f;
+}
+
 /* build 131: Windows 98's SHELL32/SHFOLDER do not know the Windows 2000+ folder ids for Program Files:
  * CSIDL_PROGRAM_FILES (0x26) is refused by SHELL32 (E_INVALIDARG), CSIDL_PROGRAM_FILESX86 (0x2A) and
  * CSIDL_PROGRAM_FILES_COMMONX86 (0x2C) also by SHFOLDER. On 32-bit Windows the X86 ids mean the same folders.
