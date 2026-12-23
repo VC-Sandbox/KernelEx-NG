@@ -2233,6 +2233,7 @@ TaskDialogIndirect COMCTL32
 TaskDialog COMCTL32
 GetGlyphIndicesW GDI32
 GetCharWidthI GDI32
+GetCharABCWidthsI GDI32
 AlphaBlend MSIMG32
 LsaOpenPolicy ADVAPI32
 LsaClose ADVAPI32
@@ -2356,6 +2357,23 @@ DeviceCapabilitiesW WINSPOOL.DRV
 DocumentPropertiesW WINSPOOL.DRV
 IsValidDevmodeW WINSPOOL.DRV
 IsValidDevmodeA WINSPOOL.DRV
+DocumentPropertiesA WINSPOOL.DRV
+GetPrinterA WINSPOOL.DRV
+EnumPrintersA WINSPOOL.DRV
+# build NEXT: the common print dialogs (prndlg_ext.c), compound files (stgex_ext.c), GDI's questions about metafiles
+PrintDlgA COMDLG32
+PrintDlgW COMDLG32
+PageSetupDlgA COMDLG32
+PageSetupDlgW COMDLG32
+PrintDlgExA COMDLG32
+PrintDlgExW COMDLG32
+StgCreateStorageEx OLE32
+StgOpenStorageEx OLE32
+GdiIsMetaPrintDC GDI32
+GdiRealizationInfo GDI32
+GetFontUnicodeRanges GDI32
+GdiIsMetaFileDC GDI32
+GdiIsPlayMetafileDC GDI32
 I_RpcExceptionFilter RPCRT4
 RpcAsyncInitializeHandle RPCRT4
 RpcAsyncCompleteCall RPCRT4

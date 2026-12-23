@@ -22,5 +22,12 @@ for path in sys.argv[1:]:
         sys.exit('%s: .reloc fills its last page and is not the last section' % path)
     struct.pack_into('<I', b, s + 8, vs + 0x1000)             # memory only: Windows fills the page with zeros
     struct.pack_into('<I', b, pe + 80, image + 0x1000)
+    if struct.unpack_from('<I', b, pe + 88)[0]:               # the file had a checksum: make it right again
+        struct.pack_into('<I', b, pe + 88, 0)
+        c = 0
+        for (w,) in struct.iter_unpack('<H', bytes(b) + b'\0' * (len(b) & 1)):
+            c += w
+            c = (c & 0xffff) + (c >> 16)
+        struct.pack_into('<I', b, pe + 88, ((c & 0xffff) + (c >> 16)) + len(b))
     open(path, 'wb').write(b)
     print('reloc_pad: %s: one page added behind .reloc' % path)

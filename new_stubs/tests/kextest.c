@@ -16,6 +16,8 @@
 #include <sddl.h>
 #include <psapi.h>
 #include <objbase.h>
+#include <winspool.h>
+#include <commdlg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -6613,12 +6615,35 @@ static void test_printing(void)
         DEVMODEW *a = (DEVMODEW *)b, *o = (DEVMODEW *)d; FillMemory(b + l, 64, 0xCC);
         l = dp(NULL, h, def, a, NULL, DM_OUT_BUFFER); CHECK(l == IDOK && a->dmSize >= 188 && iv(a, a->dmSize + a->dmDriverExtra), "DocumentPropertiesW out: %ld size %u", l, a->dmSize);
         n = dp(NULL, h, def, NULL, NULL, 0); for (i = 0; i < 64 && b[n + i] == 0xCC; i++) ; CHECK(i == 64, "DocumentPropertiesW stays in the size it named");
+        for (i = 0; i < 31 && def[i] && a->dmDeviceName[i] == def[i]; i++) ; CHECK(!a->dmDeviceName[i] && (!def[i] || i == 31), "dmDeviceName is the printer's name (%lu)", i);   /* build NEXT */
         if (a->dmFields & DM_ORIENTATION) {
             a->dmOrientation = DMORIENT_LANDSCAPE; a->dmFields = DM_ORIENTATION; l = dp(NULL, h, def, o, a, DM_IN_BUFFER | DM_OUT_BUFFER);
             CHECK(l == IDOK && o->dmOrientation == DMORIENT_LANDSCAPE, "DocumentPropertiesW landscape: %ld, %d", l, o->dmOrientation);
         }
     }
     cl(h);
+    MultiByteToWideChar(CP_ACP, 0, "KexNG no such printer", -1, w, 300); h = NULL; n = GetTickCount(); r = op(w, &h, NULL); k = GetLastError();
+    CHECK(!r && k == ERROR_INVALID_PRINTER_NAME && GetTickCount() - n < 1000, "OpenPrinterW(unknown): %d err %lu after %lu ms", r, k, GetTickCount() - n);
+    {   /* build NEXT: PrintDlgEx gives its answer back */
+        typedef HRESULT (WINAPI *T_PX)(PRINTDLGEXW *); T_PX px = (T_PX)GetProcAddress(kx, "PrintDlgExW"); PRINTDLGEXW x; HRESULT hr; DEVNAMES *dn; DEVMODEW *m;
+        ZeroMemory(&x, sizeof x); x.lStructSize = sizeof x; x.hwndOwner = GetDesktopWindow(); x.Flags = PD_RETURNDEFAULT | PD_NOPAGENUMS | PD_RETURNDC; x.nStartPage = START_PAGE_GENERAL;
+        hr = px ? px(&x) : E_NOTIMPL; dn = x.hDevNames ? GlobalLock(x.hDevNames) : NULL; m = x.hDevMode ? GlobalLock(x.hDevMode) : NULL;
+        CHECK(hr == S_OK && x.dwResultAction == PD_RESULT_PRINT && x.hDC && dn && m && !lstrcmpW((WCHAR *)dn + dn->wDeviceOffset, def), "PrintDlgExW(default): %08lx action %lu dc %p", (unsigned long)hr, x.dwResultAction, (void *)x.hDC);
+        for (i = 0; m && i < 31 && def[i] && m->dmDeviceName[i] == def[i]; i++) ;
+        CHECK(m && !m->dmDeviceName[i] && (!def[i] || i == 31), "its DEVMODE names the printer");
+        if (x.hDC) DeleteDC(x.hDC); if (dn) { GlobalUnlock(x.hDevNames); GlobalFree(x.hDevNames); } if (m) { GlobalUnlock(x.hDevMode); GlobalFree(x.hDevMode); }
+        x.lStructSize = 4; hr = px ? px(&x) : S_OK; CHECK(hr == E_INVALIDARG, "PrintDlgExW(wrong size) %08lx", (unsigned long)hr);
+    }
+    {   /* build NEXT: NT's keys through the other functions, too */
+        typedef LONG (WINAPI *T_RC)(HKEY, LPCWSTR, DWORD, LPWSTR, DWORD, REGSAM, LPSECURITY_ATTRIBUTES, PHKEY, LPDWORD); T_RC rc = (T_RC)GetProcAddress(kx, "RegCreateKeyExW"); HKEY up; static const char base[] = "Software\\Microsoft\\Windows NT\\CurrentVersion";
+        char p2[80]; lstrcpyA(p2, base); lstrcatA(p2, "\\Devices"); RegDeleteKeyA(HKEY_CURRENT_USER, p2);
+        MultiByteToWideChar(CP_ACP, 0, base, -1, w, 300); l = ro(HKEY_CURRENT_USER, w, 0, KEY_READ, &up); CHECK(!l, "the key above: %ld", l);
+        if (!l) { MultiByteToWideChar(CP_ACP, 0, "Devices", -1, w, 300); l = ro(up, w, 0, KEY_READ, &hk); n = 600; if (!l) { l = rq(hk, def, NULL, NULL, b, &n); RegCloseKey(hk); } CHECK(!l, "default printer through the key above: %ld", l); RegCloseKey(up); }
+        l = !RegOpenKeyExA(HKEY_CURRENT_USER, p2, 0, KEY_ALL_ACCESS, &hk); if (l) { RegSetValueExA(hk, "KexNG foreign", 0, REG_SZ, (const BYTE *)"other,x:", 9); RegDeleteValueA(hk, da); RegCloseKey(hk); }
+        MultiByteToWideChar(CP_ACP, 0, p2, -1, w, 300); l = rc ? rc(HKEY_CURRENT_USER, w, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &hk, NULL) : 1;
+        if (!l) { n = 600; l = rq(hk, def, NULL, NULL, b, &n); CHECK(!l, "default printer through RegCreateKeyExW: %ld", l);
+            n = 600; l = RegQueryValueExA(hk, "KexNG foreign", NULL, NULL, b, &n); CHECK(!l, "a value of another program stays: %ld", l); RegDeleteValueA(hk, "KexNG foreign"); RegCloseKey(hk); }
+    }
     MultiByteToWideChar(CP_ACP, 0, "Software\\Microsoft\\Windows NT\\CurrentVersion\\Devices", -1, w, 300);
     l = ro(HKEY_CURRENT_USER, w, 0, KEY_READ, &hk); CHECK(!l, "NT's key of printers: %ld", l);
     if (!l) { n = 600; l = rq(hk, def, NULL, NULL, b, &n); CHECK(!l && ((WCHAR *)b)[8] == ',', "default printer in NT's key: %ld", l); RegCloseKey(hk); }
@@ -6628,6 +6653,103 @@ static void test_printing(void)
     if (k != WAIT_TIMEOUT) VirtualFree(b, 0, MEM_RELEASE);
 }
 
+/* build NEXT: scroll bar controls of a program's own class, window origins beyond 16 bits, compound files by the Windows 2000 functions,
+ * GDI32's questions about metafiles (Publisher 2010, Office 2007) */
+static struct { int min, max, pos; UINT page, set; } g_sbt;
+static LRESULT CALLBACK sbt_proc(HWND h, UINT m, WPARAM w, LPARAM l)
+{
+    SCROLLINFO *s = (SCROLLINFO *)l;
+    if (m == SBM_SETSCROLLINFO) { g_sbt.set++; if (s->fMask & SIF_RANGE) { g_sbt.min = s->nMin; g_sbt.max = s->nMax; } if (s->fMask & SIF_PAGE) g_sbt.page = s->nPage; if (s->fMask & SIF_POS) g_sbt.pos = s->nPos; return g_sbt.pos; }
+    if (m == SBM_GETSCROLLINFO) { s->nMin = g_sbt.min; s->nMax = g_sbt.max; s->nPage = g_sbt.page; s->nPos = g_sbt.pos; return TRUE; }
+    if (m == SBM_GETPOS) return g_sbt.pos;
+    if (m == SBM_GETRANGE) { *(int *)w = g_sbt.min; *(int *)l = g_sbt.max; return 0; }
+    return DefWindowProcA(h, m, w, l);
+}
+static void test_publisher(void)
+{
+    typedef int (WINAPI *T_SI)(HWND, int, SCROLLINFO *, BOOL); typedef BOOL (WINAPI *T_GI)(HWND, int, SCROLLINFO *); typedef int (WINAPI *T_SP)(HWND, int, int, BOOL); typedef int (WINAPI *T_GPO)(HWND, int);
+    typedef BOOL (WINAPI *T_SR)(HWND, int, int, int, BOOL); typedef BOOL (WINAPI *T_GR)(HWND, int, int *, int *); typedef BOOL (WINAPI *T_IS)(HDC);
+    typedef BOOL (WINAPI *T_SW)(HDC, int, int, POINT *); typedef BOOL (WINAPI *T_GW)(HDC, POINT *); typedef int (WINAPI *T_CB)(HDC, RECT *); typedef BOOL (WINAPI *T_LP)(HDC, POINT *, int); typedef int (WINAPI *T_IC)(HDC, int, int, int, int); typedef int (WINAPI *T_FR)(HDC, const RECT *, HBRUSH);
+    typedef HRESULT (WINAPI *T_ST)(const WCHAR *, DWORD, DWORD, DWORD, void *, void *, const GUID *, void **);
+    HMODULE kx = GetModuleHandleA("KEXNT.DLL"); int k, a, b, i; WNDCLASSA c; HWND h; SCROLLINFO s; HDC d; HBITMAP bm; POINT p; RECT r; HRESULT hr; void *o;
+#define KF(t, v, n) t v = (t)GetProcAddress(kx, n)
+    KF(T_SI, si, "SetScrollInfo"); KF(T_GI, gi, "GetScrollInfo"); KF(T_SP, sp, "SetScrollPos"); KF(T_GPO, gpo, "GetScrollPos"); KF(T_SR, sr, "SetScrollRange"); KF(T_GR, gr, "GetScrollRange");
+    KF(T_IS, m1, "GdiIsMetaPrintDC"); KF(T_IS, m2, "GdiIsMetaFileDC"); KF(T_IS, m3, "GdiIsPlayMetafileDC"); KF(T_SW, sw, "SetWindowOrgEx"); KF(T_GW, gw, "GetWindowOrgEx"); KF(T_CB, cb, "GetClipBox"); KF(T_LP, dl, "DPtoLP");
+    KF(T_IC, ic, "IntersectClipRect"); KF(T_FR, fr, "FillRect"); KF(T_ST, cr, "StgCreateStorageEx"); KF(T_ST, op, "StgOpenStorageEx");
+#undef KF
+    static const GUID istg = { 0x0000000B, 0, 0, { 0xC0, 0, 0, 0, 0, 0, 0, 0x46 } }, ips = { 0x0000013A, 0, 0, { 0xC0, 0, 0, 0, 0, 0, 0, 0x46 } };
+    LOG("[own scroll bars, big origins, StgCreateStorageEx]\n");
+    CHECK(si && gi && sp && gpo && sr && gr && m1 && m2 && m3 && sw && gw && cb && dl && ic && fr && cr && op, "functions exported by kexnt");
+    if (!(si && gi && sp && gpo && sr && gr && m1 && m2 && m3 && sw && gw && cb && dl && ic && fr && cr && op)) return;
+    ZeroMemory(&c, sizeof c); c.lpfnWndProc = sbt_proc; c.hInstance = GetModuleHandleA(NULL); c.lpszClassName = "KexNGOwnScroll"; RegisterClassA(&c);
+    for (k = 0; k < 2; k++) {
+        h = CreateWindowA(k ? "SCROLLBAR" : "KexNGOwnScroll", "", WS_POPUP, 0, 0, 200, 16, NULL, NULL, c.hInstance, NULL);
+        a = b = -1; sr(h, SB_CTL, 2128, 2932, FALSE); gr(h, SB_CTL, &a, &b); CHECK(a == 2128 && b == 2932, "%s scroll bar: range %d..%d", k ? "Windows'" : "own", a, b);
+        ZeroMemory(&s, sizeof s); s.cbSize = sizeof s; s.fMask = SIF_PAGE; s.nPage = 50; si(h, SB_CTL, &s, FALSE); sp(h, SB_CTL, 2500, FALSE); a = gpo(h, SB_CTL); CHECK(a == 2500, "  position %d", a);
+        s.fMask = SIF_ALL; i = gi(h, SB_CTL, &s); CHECK(i && s.nMin == 2128 && s.nMax == 2932 && s.nPage == 50 && s.nPos == 2500, "  GetScrollInfo %d: %d..%d page %u pos %d", i, s.nMin, s.nMax, s.nPage, s.nPos);
+        DestroyWindow(h);
+    }
+    CHECK(g_sbt.set == 3, "the own control got %u SBM_SETSCROLLINFO", g_sbt.set); UnregisterClassA("KexNGOwnScroll", c.hInstance);
+    d = CreateCompatibleDC(NULL); bm = CreateBitmap(200, 200, 1, 1, NULL); SelectObject(d, bm); PatBlt(d, 0, 0, 200, 200, WHITENESS);
+    sw(d, 69900, 69150, NULL); gw(d, &p); CHECK(p.x == 69900 && p.y == 69150, "window origin %ld,%ld", p.x, p.y);
+    cb(d, &r); CHECK(r.left == 69900 && r.top == 69150 && r.right == 70100 && r.bottom == 69350, "clip box %ld,%ld-%ld,%ld", r.left, r.top, r.right, r.bottom);
+    p.x = 50; p.y = 60; dl(d, &p, 1); CHECK(p.x == 69950 && p.y == 69210, "DPtoLP %ld,%ld", p.x, p.y);
+    SaveDC(d); sw(d, 5, 6, &p); CHECK(p.x == 69900 && p.y == 69150, "old origin %ld,%ld", p.x, p.y); gw(d, &p); CHECK(p.x == 5 && p.y == 6, "small origin %ld,%ld", p.x, p.y); RestoreDC(d, -1); gw(d, &p); CHECK(p.x == 69900 && p.y == 69150, "origin restored %ld,%ld", p.x, p.y);
+    ic(d, 69910, 69160, 69930, 69180); cb(d, &r); CHECK(r.left == 69910 && r.top == 69160 && r.right == 69930 && r.bottom == 69180, "clip cut %ld,%ld-%ld,%ld", r.left, r.top, r.right, r.bottom);
+    r.left = 69900; r.top = 69150; r.right = 70100; r.bottom = 69350; fr(d, &r, (HBRUSH)GetStockObject(BLACK_BRUSH)); SelectClipRgn(d, NULL); sw(d, 0, 0, NULL);
+    CHECK(!GetPixel(d, 20, 20) && GetPixel(d, 5, 5) && GetPixel(d, 35, 20), "FillRect inside the cut only"); gw(d, &p); CHECK(!p.x && !p.y, "origin 0 again");
+    CHECK(!m1(d) && !m2(d) && !m3(d), "GdiIs...: a memory DC"); DeleteDC(d); DeleteObject(bm);
+    d = CreateEnhMetaFileA(NULL, NULL, NULL, NULL); CHECK(d && m2(d) && !m1(d), "GdiIsMetaFileDC(enhanced metafile)"); DeleteEnhMetaFile(CloseEnhMetaFile(d));
+    d = CreateMetaFileA(NULL); CHECK(d && m2(d), "GdiIsMetaFileDC(metafile)"); DeleteMetaFile(CloseMetaFile(d));
+    hr = cr(NULL, 0x04000012, 5, 0, NULL, NULL, &istg, &o); CHECK(hr == S_OK && o, "StgCreateStorageEx(scratch file) %08lx", (unsigned long)hr); if (o) (*(ULONG (WINAPI ***)(void *))o)[2](o);
+    hr = cr(NULL, 0x04000012, 0, 0, NULL, NULL, &ips, &o); CHECK(hr == S_OK && o, "  as IPropertySetStorage %08lx", (unsigned long)hr); if (o) (*(ULONG (WINAPI ***)(void *))o)[2](o);
+    hr = cr(NULL, 0x04000012, 3, 0, NULL, NULL, &istg, &o); CHECK(hr == (HRESULT)0x800300feL && !o, "  STGFMT_FILE %08lx", (unsigned long)hr);
+    hr = op(L"C:\\KexNG no such file", 0x20, 4, 0, NULL, NULL, &istg, &o); CHECK(hr == (HRESULT)0x80030002L && !o, "StgOpenStorageEx(missing) %08lx", (unsigned long)hr);
+}
+
+/* build NEXT: what Office 2010's PDF export asks of GDI (gdiguard_ext.c, fontinfo_ext.c) */
+static struct { int n, first, text, glyph, dx; POINT at; BOOL (WINAPI *lp)(HDC, POINT *, int); } g_pdf;
+static int CALLBACK pdf_cb(HDC d, HANDLETABLE *t, const ENHMETARECORD *r, int n, LPARAM l)
+{
+    (void)t; (void)n;
+    if (r->iType == EMR_EXTTEXTOUTW) { const EMREXTTEXTOUTW *e = (const EMREXTTEXTOUTW *)r; g_pdf.text = *(const WCHAR *)((const char *)r + e->emrtext.offString); g_pdf.glyph = (e->emrtext.fOptions & 0x10) != 0; g_pdf.dx = e->emrtext.offDx ? *(const INT *)((const char *)r + e->emrtext.offDx) : 0; }
+    if (l && !g_pdf.n) { g_pdf.at.x = g_pdf.at.y = 1000; g_pdf.lp(d, &g_pdf.at, 1); }
+    g_pdf.n++; return 1;
+}
+static void test_pdfpages(void)
+{
+    typedef BOOL (WINAPI *T_RI)(HDC, DWORD *); typedef DWORD (WINAPI *T_UR)(HDC, LPGLYPHSET); typedef UINT (WINAPI *T_OT)(HDC, UINT, LPOUTLINETEXTMETRICA); typedef BOOL (WINAPI *T_LP)(HDC, POINT *, int);
+    typedef BOOL (WINAPI *T_EE)(HDC, HENHMETAFILE, ENHMFENUMPROC, LPVOID, const RECT *); typedef HDC (WINAPI *T_CE)(HDC, LPCSTR, const RECT *, LPCSTR); typedef HENHMETAFILE (WINAPI *T_CL)(HDC); typedef BOOL (WINAPI *T_XT)(HDC, int, int, UINT, const RECT *, LPCWSTR, UINT, const INT *);
+    HMODULE kx = GetModuleHandleA("KEXNT.DLL"); HDC d, m; HFONT f1, f2; DWORD i1[8] = { 0 }, i2[8] = { 0 }, i3[8] = { 0 }, n, i; GLYPHSET *g; OUTLINETEXTMETRICA *o; POINT p[2] = { { -4194304, -4194304 }, { 4194304, 40000 } }; HENHMETAFILE e; ENHMETAHEADER eh; RECT q = { 0, 0, 25495, 32995 }, fr = { 0, 0, 21000, 29700 }; int a = 0, z = 0, ex, ey; BOOL ok; char dev[128] = "", *c; WCHAR w = 0x436, gi = 36;
+#define KF(t, v, n) t v = (t)GetProcAddress(kx, n)
+    KF(T_RI, ri, "GdiRealizationInfo"); KF(T_UR, ur, "GetFontUnicodeRanges"); KF(T_OT, ot, "GetOutlineTextMetricsA"); KF(T_LP, lp, "LPtoDP"); KF(T_LP, dl, "DPtoLP"); KF(T_EE, ee, "EnumEnhMetaFile"); KF(T_CE, ce, "CreateEnhMetaFileA"); KF(T_CL, cl, "CloseEnhMetaFile"); KF(T_XT, xt, "ExtTextOutW");
+#undef KF
+    LOG("[GDI for PDF pages]\n");
+    CHECK(ri && ur && ot && lp && dl && ee && ce && cl && xt, "functions exported by kexnt"); if (!(ri && ur && ot && lp && dl && ee && ce && cl && xt)) return;
+    m = CreateCompatibleDC(NULL); f1 = CreateFontA(-40, 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET, 0, 0, 0, 0, "Arial"); f2 = CreateFontA(-60, 0, 0, 0, 400, 0, 0, 0, DEFAULT_CHARSET, 0, 0, 0, 0, "Times New Roman"); SelectObject(m, f1);
+    ok = ri(m, i1); SelectObject(m, f2); ri(m, i2); SelectObject(m, f1); ri(m, i3); CHECK(ok && i1[0] == 3 && i1[1] && i1[1] == i3[1] && i1[1] != i2[1], "GdiRealizationInfo %d kind %lu, ids %lu %lu %lu", ok, i1[0], i1[1], i2[1], i3[1]);
+    n = ur(m, NULL); g = (GLYPHSET *)HeapAlloc(GetProcessHeap(), 0, n + 16); memset(g, 0xCC, n + 16); i = ur(m, g);
+    for (ex = 0; n && (DWORD)ex < g->cRanges; ex++) { if ('A' >= g->ranges[ex].wcLow && 'A' < g->ranges[ex].wcLow + g->ranges[ex].cGlyphs) a = 1; z += g->ranges[ex].cGlyphs; }
+    CHECK(n && i == n && g->cbThis == n && a && (DWORD)z == g->cGlyphsSupported && ((BYTE *)g)[n] == 0xCC, "GetFontUnicodeRanges %lu bytes, %lu ranges, %lu characters", n, g->cRanges, g->cGlyphsSupported); HeapFree(GetProcessHeap(), 0, g);
+    o = (OUTLINETEXTMETRICA *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, 4096); n = ot(m, sizeof *o, o); CHECK(n && !o->otmpFamilyName && !o->otmpFaceName && !o->otmpStyleName && !o->otmpFullName, "GetOutlineTextMetricsA without room for names: %lu, %p", n, (void *)o->otmpFamilyName);
+    n = ot(m, 4096, o); CHECK(n && o->otmpFamilyName && !lstrcmpA((char *)o + (ULONG_PTR)o->otmpFamilyName, "Arial"), "  with room"); HeapFree(GetProcessHeap(), 0, o);
+    SetMapMode(m, MM_ANISOTROPIC); SetWindowExtEx(m, 1000, 1000, NULL); SetViewportExtEx(m, 2000, 1000, NULL); lp(m, p, 2); CHECK(p[0].x == -8388608 && p[0].y == -4194304 && p[1].x == 8388608 && p[1].y == 40000, "LPtoDP beyond 16 bits %ld,%ld %ld,%ld", p[0].x, p[0].y, p[1].x, p[1].y);
+    dl(m, p, 2); CHECK(p[0].x == -4194304 && p[1].x == 4194304 && p[1].y == 40000, "DPtoLP back %ld %ld,%ld", p[0].x, p[1].x, p[1].y); SetMapMode(m, MM_TEXT);
+    g_pdf.lp = lp; d = ce(NULL, NULL, &fr, NULL); SelectObject(d, f1); xt(d, 100, 100, 0, NULL, L"A", 1, NULL); e = cl(d); GetEnhMetaFileHeader(e, sizeof eh, &eh);
+    ex = MulDiv(MulDiv(1000, eh.szlMillimeters.cx * 100, eh.szlDevice.cx), 25495, 21000); ey = MulDiv(MulDiv(1000, eh.szlMillimeters.cy * 100, eh.szlDevice.cy), 32995, 29700);
+    g_pdf.n = 0; ok = ee(m, e, (ENHMFENUMPROC)pdf_cb, (LPVOID)1, &q); CHECK(ok && g_pdf.n > 2 && abs(g_pdf.at.x - ex) <= ex / 100 && abs(g_pdf.at.y - ey) <= ey / 100, "EnumEnhMetaFile into 25495 x 32995: %d, %d records, 1000 -> %ld,%ld (%d,%d)", ok, g_pdf.n, g_pdf.at.x, g_pdf.at.y, ex, ey);
+    p[0].x = p[0].y = 500; lp(m, p, 1); CHECK(p[0].x == 500, "  and the DC is as before: %ld", p[0].x); DeleteEnhMetaFile(e);
+    GetProfileStringA("windows", "device", "", dev, sizeof dev); if ((c = strchr(dev, ','))) *c = 0;
+    if (dev[0] && (d = CreateDCA(NULL, dev, NULL, NULL))) {
+        for (i = 0; i < 3; i++) {
+            HDC r = ce(d, NULL, NULL, NULL); SelectObject(r, f1); ok = i == 2 ? xt(r, 200, 200, 0x14, &fr, &gi, 1, NULL) : xt(r, 200, 200, 0, NULL, i ? &w : L"A", 1, NULL); e = cl(r);
+            g_pdf.n = g_pdf.text = 0; ee(NULL, e, (ENHMFENUMPROC)pdf_cb, NULL, NULL); DeleteEnhMetaFile(e);
+            CHECK(ok && (i == 0 ? g_pdf.text == 'A' && !g_pdf.glyph : g_pdf.text && g_pdf.dx > 0), "%s into a metafile made for the printer: %d, record %04x glyph %d width %d", i == 2 ? "a glyph" : i ? "Cyrillic text" : "wide text", ok, g_pdf.text, g_pdf.glyph, g_pdf.dx);
+        }
+        DeleteDC(d);
+    } else LOG("  no printer: metafiles for a printer not tested\n");
+    DeleteDC(m); DeleteObject(f1); DeleteObject(f2);
+}
 /* build NEXT: an NT 5 type with an array of pointers to arrays (ndr5_ext.c), as Office 2010's chart data source interfaces have:
  * struct { ULONG rows, cols; [size_is(rows, cols)] double **v; } written and read back through NdrMesTypeEncode2/Decode2 */
 typedef struct PFRAME { struct PFRAME *prev; void *handler; jmp_buf jb; DWORD code; } PFRAME;
@@ -6682,6 +6804,14 @@ static void test_ndrptrs(void)
     if (u.rows == 4 && u.v) {
         for (i = 0; i < 4; i++) { if (i == 2) { if (u.v[i]) bad++; continue; } if (!u.v[i] || u.v[i] == row[i]) { bad++; continue; } for (j = 0; j < 3; j++) if (u.v[i][j] != val[i][j]) bad++; }
         CHECK(!bad, "decoded rows: %lu wrong", bad);
+    }
+    {   /* build NEXT: into an array that is already there and holds NULL pointers */
+        double *nr[4] = { NULL, NULL, NULL, NULL }; bad = 0; st = md(buf, used, &h); if (st) return;
+        ZeroMemory(&u, sizeof u); u.rows = 4; u.cols = 3; u.v = nr; k = pa_call(de, h, pick, stub, ty + 42, &u); mf(h);
+        for (i = 0; !k && i < 4; i++) { if (i == 2) { if (u.v[i]) bad++; continue; } if (!u.v[i]) { bad++; continue; } for (j = 0; j < 3; j++) if (u.v[i][j] != val[i][j]) bad++; }
+        CHECK(!k && !bad, "decoding into existing NULL rows raised %lu, %lu wrong", k, bad);
+        for (i = 0; i + 8 < used / 4; i++) if (w[i] == 4 && w[i + 1] == 3 && w[i + 2] && w[i + 3] == 4) break;
+        if (i + 8 < used / 4) { w[i + 3] = 0x7fffffff; w[i] = 0x7fffffff; st = md(buf, used, &h); if (!st) { ZeroMemory(&u, sizeof u); k = pa_call(de, h, pick, stub, ty + 42, &u); mf(h); CHECK(k && k != 0xc0000005UL, "a count beyond the data raised %lu", k); } }
     }
 }
 
@@ -6872,7 +7002,7 @@ static const struct { const char *n; void (*f)(void); } g_only[] = {
     { "svcshape", test_svcshape },
     { "ntobj", test_ntobj },
     { "mitig", test_mitig },
-    { "pids", test_pids }, { "aes", test_aes }, { "oddio", test_oddio }, { "printing", test_printing }, { "ndrptrs", test_ndrptrs }, { "queuewait", test_queuewait }, { "blkconnect", test_blkconnect }, { "imgmany", test_imgmany }, { "manyobj", test_manyobj }, { "variant64", test_variant64 },
+    { "pids", test_pids }, { "aes", test_aes }, { "oddio", test_oddio }, { "printing", test_printing }, { "ndrptrs", test_ndrptrs }, { "publisher", test_publisher }, { "pdfpages", test_pdfpages }, { "queuewait", test_queuewait }, { "blkconnect", test_blkconnect }, { "imgmany", test_imgmany }, { "manyobj", test_manyobj }, { "variant64", test_variant64 },
     { "shm", test_shm },
     { "stubs", test_stubs },
     { "spawn", test_spawn },
@@ -7063,7 +7193,7 @@ int main(int argc, char **argv)
     test_ntreg();
     test_svcshape();
     test_ntobj();
-    test_pids(); test_aes(); test_oddio(); test_printing(); test_ndrptrs(); test_queuewait(); test_blkconnect();
+    test_pids(); test_aes(); test_oddio(); test_printing(); test_ndrptrs(); test_publisher(); test_pdfpages(); test_queuewait(); test_blkconnect();
     test_office2010net(); test_imgmany(); test_manyobj(); test_variant64();
     test_shm();
     test_stubs();

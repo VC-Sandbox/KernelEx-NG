@@ -230,6 +230,7 @@ static void nx_type(NX *x, unsigned *p)
 }
 
 static int pa_install(void);
+static int g_pa_used;                                     /* a type with an array of pointers was translated */
 
 /* rewrite a whole type format string; returns the new string (and its old -> new map), NULL if not possible */
 static u8 *nx_rewrite(const u8 *in, unsigned corr, unsigned short **mapout, unsigned *oldlen)
@@ -365,6 +366,20 @@ static u8 *WINAPI pa_marshal(void *m, u8 *mem, const u8 *f)
     if (mark) { SM(m, SM_PTRMARK) = SM(m, SM_BUF); SM(m, SM_BUF) = end; }
     return NULL;
 }
+/* The end of the received data: BufferEnd; where the caller left it unset, the message's own length; 0 = not known. */
+static DWORD pa_end(const void *m)
+{
+    const DWORD *msg = (const DWORD *)(ULONG_PTR)SM(m, 0);        /* RPC_MESSAGE: [2] Buffer, [3] BufferLength */
+    if (SM(m, SM_BUFEND)) return SM(m, SM_BUFEND);
+    if (msg && !IsBadReadPtr(msg, 16) && msg[2] && msg[3] && SM(m, SM_BUF) >= msg[2] && SM(m, SM_BUF) <= msg[2] + msg[3]) return msg[2] + msg[3];
+    return 0;
+}
+static int pa_room(const DWORD *id, DWORD n, DWORD end)
+{
+    if (n > 0x1fffffffUL) return 0;
+    if (end) return (DWORD)(ULONG_PTR)id <= end && n <= (end - (DWORD)(ULONG_PTR)id) / 4;
+    return !n || !IsBadReadPtr(id, n * 4);
+}
 static u8 *WINAPI pa_unmarshal(void *m, u8 **pmem, const u8 *f, u8 must)
 {
     typedef void *(WINAPI *T_AL)(void *, SIZE_T); static T_AL al;
@@ -372,9 +387,10 @@ static u8 *WINAPI pa_unmarshal(void *m, u8 **pmem, const u8 *f, u8 must)
     if (!pa_mine(m, f)) return ((T_UNM)g_pa_orig[2])(m, pmem, f, must);
     t = pa_target(f);
     id = (DWORD *)(ULONG_PTR)((SM(m, SM_BUF) + 3) & ~3UL);
+    end = pa_end(m);
+    if (!pa_room(id, 1, end)) { pa_raise(1783); return NULL; }
     if (*(const DWORD *)(f + 4) != 0xffffffffUL) n = *id++; else n = *(const unsigned short *)(f + 2);
-    end = SM(m, SM_BUFEND);
-    if (n > 0x1fffffffUL || (end > (DWORD)(ULONG_PTR)id && n > (end - (DWORD)(ULONG_PTR)id) / 4)) { pa_raise(1783); return NULL; }   /* RPC_X_BAD_STUB_DATA */
+    if (n > 0x1fffffffUL || !pa_room(id, n, end)) { pa_raise(1783); return NULL; }   /* RPC_X_BAD_STUB_DATA */
     SM(m, SM_MAXCOUNT) = n; SM(m, SM_OFFSET) = 0; SM(m, SM_ACTUAL) = n;
     end = (DWORD)(ULONG_PTR)(id + n);
     if (must || !*pmem) {
@@ -387,7 +403,7 @@ static u8 *WINAPI pa_unmarshal(void *m, u8 **pmem, const u8 *f, u8 must)
     SM(m, SM_BUF) = mark ? mark : end; SM(m, SM_PTRMARK) = 0;
     for (i = 0; i < n; i++) {
         if (!id[i]) { a[i] = NULL; if (f[12] == 0x11) pa_raise(1780); continue; }
-        ((T_UNM)g_pa_tab[2][t[0] & 0x7f])(m, &a[i], t, must);
+        ((T_UNM)g_pa_tab[2][t[0] & 0x7f])(m, &a[i], t, (u8)(must || !a[i]));   /* nothing there yet: the engine must allocate */
         SM(m, SM_MEMORY) = base; SM(m, SM_ARRAYINFO) = 0;
     }
     if (mark) { SM(m, SM_PTRMARK) = SM(m, SM_BUF); SM(m, SM_BUF) = end; }
@@ -426,6 +442,7 @@ static int pa_install(void)
             if (q + 4 <= qe) { ok++; break; }
         }
     }
+    if (ok == 3) g_pa_used = 1;
     if (ok == 3) for (k = 0; k < 3; k++) *g_pa_slot[k] = (const void *)g_pa_tab[k];   /* all or nothing */
     InterlockedExchange(&lock, 0);
     kex_trace("NDR: arrays of pointers handled by kexnt (tables found, RPCRT4)", (DWORD)ok, (DWORD)(ULONG_PTR)b, 0, 0);
@@ -522,6 +539,7 @@ static const NSTUB *ndr_stub(const void *stub, unsigned corr)   /* without g_ndr
     kex_spin_acquire(&g_ndr_lock);
     s = ndr_stub_find(stub);
     InterlockedExchange(&g_ndr_lock, 0);
+    if (s && s->desc && g_pa_used) pa_install();      /* RPCRT4 may have been unloaded and loaded again since */
     if (s) return s->desc ? s : NULL;
     if (!(s = (NSTUB *)ndr_alloc(sizeof(*s)))) return NULL;
     s->orig = stub; memcpy(s->sig, stub, SIG_SIZE);

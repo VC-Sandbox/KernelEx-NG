@@ -1508,13 +1508,18 @@ static int reg_route_a(int create, HKEY k, LPCSTR sub, DWORD opt, REGSAM sam, LP
     if (sub && !MultiByteToWideChar(CP_ACP, 0, sub, -1, w, MAX_PATH)) return 0;
     return kex_ntroute_regkey(create, k, sub ? w : NULL, opt, sam, sa, out, disp, e);
 }
-void kex_prn_regkeys(HKEY root, LPCWSTR sub);   /* spool_ext.c: NT's printer list in the registry */
+void kex_prn_regkeys(HKEY root, LPCWSTR sub);   /* spool_ext.c: NT's printer list in the registry (build NEXT) */
+static void prn_regkeys_a(HKEY k, LPCSTR sub)
+{
+    WCHAR w[MAX_PATH];
+    if (sub && k != HKEY_LOCAL_MACHINE && k != HKEY_CLASSES_ROOT && MultiByteToWideChar(CP_ACP, 0, sub, -1, w, MAX_PATH)) kex_prn_regkeys(k, w);
+}
 LONG KEXAPI kex_RegOpenKeyExA(HKEY k, LPCSTR sub, DWORD opt, REGSAM sam, PHKEY out)
 {
     PREVF(T_ROEA, f, "ADVAPI32.DLL", "RegOpenKeyExA"); LONG e;
     if (reg_route_a(0, k, sub, opt, KEYACC(sam), NULL, out, NULL, &e)) return e;
     KEYCHECK(KEYACC(sam));
-    if (k == HKEY_CURRENT_USER && sub) { WCHAR w[MAX_PATH]; if (MultiByteToWideChar(CP_ACP, 0, sub, -1, w, MAX_PATH)) kex_prn_regkeys(k, w); }   /* build NEXT */
+    prn_regkeys_a(k, sub);
     return f ? f(k, sub, opt, sam, out) : ERROR_CALL_NOT_IMPLEMENTED;
 }
 int kex_devclass_alias(void *open, HKEY k, LPCWSTR sub, DWORD opt, REGSAM sam, PHKEY out, LONG *err);   /* dispdev_ext.c */
@@ -1524,23 +1529,23 @@ LONG KEXAPI kex_RegOpenKeyExW(HKEY k, LPCWSTR sub, DWORD opt, REGSAM sam, PHKEY 
     if (kex_ntroute_regkey(0, k, sub, opt, KEYACC(sam), NULL, out, NULL, &e)) return e;
     KEYCHECK(KEYACC(sam));
     if (!f) return ERROR_CALL_NOT_IMPLEMENTED;
-    if (k == HKEY_CURRENT_USER) kex_prn_regkeys(k, sub);   /* build NEXT */
+    kex_prn_regkeys(k, sub);
     e = f(k, sub, opt, sam, out);
     if (e == ERROR_FILE_NOT_FOUND) { LONG e2; if (kex_devclass_alias((void *)f, k, sub, opt, sam, out, &e2)) return e2; }   /* build 208 */
     return e;
 }
 LONG KEXAPI kex_RegCreateKeyExA(HKEY k, LPCSTR sub, DWORD r, LPSTR cls, DWORD opt, REGSAM sam, LPSECURITY_ATTRIBUTES sa, PHKEY out, LPDWORD disp)
-{ PREVF(T_RCEA, f, "ADVAPI32.DLL", "RegCreateKeyExA"); LONG e; if (!cls && reg_route_a(1, k, sub, opt, KEYACC(sam), sa, out, disp, &e)) return e; KEYCHECK(KEYACC(sam) | KEY_CREATE_SUB_KEY); return f ? f(k, sub, r, cls, opt, sam, sa, out, disp) : ERROR_CALL_NOT_IMPLEMENTED; }
+{ PREVF(T_RCEA, f, "ADVAPI32.DLL", "RegCreateKeyExA"); LONG e; if (!cls && reg_route_a(1, k, sub, opt, KEYACC(sam), sa, out, disp, &e)) return e; KEYCHECK(KEYACC(sam) | KEY_CREATE_SUB_KEY); prn_regkeys_a(k, sub); return f ? f(k, sub, r, cls, opt, sam, sa, out, disp) : ERROR_CALL_NOT_IMPLEMENTED; }
 LONG KEXAPI kex_RegCreateKeyExW(HKEY k, LPCWSTR sub, DWORD r, LPWSTR cls, DWORD opt, REGSAM sam, LPSECURITY_ATTRIBUTES sa, PHKEY out, LPDWORD disp)
-{ PREVF(T_RCEW, f, "ADVAPI32.DLL", "RegCreateKeyExW"); LONG e; if (!cls && kex_ntroute_regkey(1, k, sub, opt, KEYACC(sam), sa, out, disp, &e)) return e; KEYCHECK(KEYACC(sam) | KEY_CREATE_SUB_KEY); return f ? f(k, sub, r, cls, opt, sam, sa, out, disp) : ERROR_CALL_NOT_IMPLEMENTED; }
+{ PREVF(T_RCEW, f, "ADVAPI32.DLL", "RegCreateKeyExW"); LONG e; if (!cls && kex_ntroute_regkey(1, k, sub, opt, KEYACC(sam), sa, out, disp, &e)) return e; KEYCHECK(KEYACC(sam) | KEY_CREATE_SUB_KEY); kex_prn_regkeys(k, sub); return f ? f(k, sub, r, cls, opt, sam, sa, out, disp) : ERROR_CALL_NOT_IMPLEMENTED; }
 LONG KEXAPI kex_RegOpenKeyA(HKEY k, LPCSTR sub, PHKEY out)
-{ PREVF(T_ROA, f, "ADVAPI32.DLL", "RegOpenKeyA"); KEYCHECK(MAXIMUM_ALLOWED); return f ? f(k, sub, out) : ERROR_CALL_NOT_IMPLEMENTED; }
+{ PREVF(T_ROA, f, "ADVAPI32.DLL", "RegOpenKeyA"); KEYCHECK(MAXIMUM_ALLOWED); prn_regkeys_a(k, sub); return f ? f(k, sub, out) : ERROR_CALL_NOT_IMPLEMENTED; }
 LONG KEXAPI kex_RegOpenKeyW(HKEY k, LPCWSTR sub, PHKEY out)
-{ PREVF(T_ROW, f, "ADVAPI32.DLL", "RegOpenKeyW"); KEYCHECK(MAXIMUM_ALLOWED); return f ? f(k, sub, out) : ERROR_CALL_NOT_IMPLEMENTED; }
+{ PREVF(T_ROW, f, "ADVAPI32.DLL", "RegOpenKeyW"); KEYCHECK(MAXIMUM_ALLOWED); kex_prn_regkeys(k, sub); return f ? f(k, sub, out) : ERROR_CALL_NOT_IMPLEMENTED; }
 LONG KEXAPI kex_RegCreateKeyA(HKEY k, LPCSTR sub, PHKEY out)
-{ PREVF(T_ROA, f, "ADVAPI32.DLL", "RegCreateKeyA"); KEYCHECK(MAXIMUM_ALLOWED | KEY_CREATE_SUB_KEY); return f ? f(k, sub, out) : ERROR_CALL_NOT_IMPLEMENTED; }
+{ PREVF(T_ROA, f, "ADVAPI32.DLL", "RegCreateKeyA"); KEYCHECK(MAXIMUM_ALLOWED | KEY_CREATE_SUB_KEY); prn_regkeys_a(k, sub); return f ? f(k, sub, out) : ERROR_CALL_NOT_IMPLEMENTED; }
 LONG KEXAPI kex_RegCreateKeyW(HKEY k, LPCWSTR sub, PHKEY out)
-{ PREVF(T_ROW, f, "ADVAPI32.DLL", "RegCreateKeyW"); KEYCHECK(MAXIMUM_ALLOWED | KEY_CREATE_SUB_KEY); return f ? f(k, sub, out) : ERROR_CALL_NOT_IMPLEMENTED; }
+{ PREVF(T_ROW, f, "ADVAPI32.DLL", "RegCreateKeyW"); KEYCHECK(MAXIMUM_ALLOWED | KEY_CREATE_SUB_KEY); kex_prn_regkeys(k, sub); return f ? f(k, sub, out) : ERROR_CALL_NOT_IMPLEMENTED; }
 LONG KEXAPI kexb_RegDeleteKeyA(HKEY, LPCSTR); LONG KEXAPI kexb_RegDeleteKeyW(HKEY, LPCWSTR);   /* ntreg_ext.c: NT's delete */
 LONG KEXAPI kex_RegDeleteKeyA(HKEY k, LPCSTR sub) { KEYCHECK(DELETE); return kexb_RegDeleteKeyA(k, sub); }
 LONG KEXAPI kex_RegDeleteKeyW(HKEY k, LPCWSTR sub) { KEYCHECK(DELETE); return kexb_RegDeleteKeyW(k, sub); }
