@@ -794,12 +794,12 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
 PowerPoint could not save .ppt). The files are good. Office File Validation (GKWord/GKExcel/GKPowerPoint.dll) opens the file itself with
 StgOpenStorageEx(STGM_PRIORITY, STGFMT_DOCFILE); Windows 98's OLE32 exports StgOpenStorageEx and StgCreateStorageEx, but both only
 answer 800300FE (probes/stgex.c). stgex_ext.c lets Windows answer first and does the compound-file cases with StgOpenStorage and
-StgCreateDocfile. The validation itself is not touched: really damaged files are still reported.
+StgCreateDocfile. A new file asked for with 4096-byte sectors gets 512-byte ones, the only size Windows 98 makes. The validation itself is not touched: really damaged files are still reported.
 
 **Protected View** (files from the Internet cache, mail attachments): Office starts a second, sandboxed copy of itself and shows
 its window. Five separate causes, each hidden behind the one before:
 1. MSO.DLL read the token's default DACL, which was NULL, and crashed. secsid_ext.c / token_ext.c: TokenDefaultDacl has one (the
-   user and SYSTEM, GENERIC_ALL), as on NT.
+   user and SYSTEM, GENERIC_ALL), as on NT; one set to NULL is read back as NULL (real tokens, SandboxEnforce=1).
 2. CreateEnvironmentBlock was a stub that failed. userenv/userenv_ng.c makes the block (Unicode, sorted; the process' environment plus
    the variables NT always has) and DestroyEnvironmentBlock frees it.
 3. IPreviewHandler could not go from process to process (80040155). Office's package registers its own proxy (OPHPROXY.DLL) only where
@@ -809,8 +809,20 @@ its window. Five separate causes, each hidden behind the one before:
 4. SetWindowLong on another process' window does nothing on Windows 98 and returns 0 (probes/xwnd.c); Office took that as "not enough
    memory or disk space". xwnd_ext.c: the owner makes the change, asked by a registered message that ends in kexnt's
    DefWindowProc. Tried first and measured not to work on Windows 98: AttachThreadInput, 16-bit SetWindowLong, a WH_CALLWNDPROC hook
-   on the owner's thread (not called for messages from another process). GWL_WNDPROC stays refused, as on NT. Limits: the window
-   procedure must pass unknown messages on, and both programs must be served by kexnt; otherwise Windows 98's answer stays.
+   on the owner's thread (not called for messages from another process).
+   - Only GWL_STYLE and GWL_EXSTYLE; every other index keeps Windows 98's answer. Office makes one such call per file, GWL_STYLE.
+   - No lock: 64 request slots in a shared section, each claimed and given back by compare-and-exchange, with a generation number that the
+     message carries. Nested, mutual and parallel calls have a slot each; a late owner finds its request withdrawn and changes nothing.
+   - The caller waits at most 3 s (SMTO_ABORTIFHUNG) and serves messages sent to it meanwhile.
+     Measured in Protected View: Word and Excel 2-5 ms, PowerPoint about 60 ms (KVM); PowerPoint up to 450 ms under plain emulation, and about
+     1.4 s with KVM given 4 % of the processor time (194 ms on the guest's clock, which then ran at 1/7 speed).
+   - A process is asked only if the gate counts it as modern and kexnt's DefWindowProc has run in it (a named event says so);
+     kexnt.dll being loaded means nothing, Windows 98's own programs have it too.
+   - SandboxEnforce=1: a caller of lower integrity than the owner gets ERROR_ACCESS_DENIED (token_ext.c kex_tok_window_ok), checked in
+     the caller and in the owner. Not covered: code that writes the shared section itself instead of calling SetWindowLong; it could
+     also send the window any message, which kexnt does not filter by integrity.
+   - Limits: the window procedure must pass unknown messages on; an owner that is in the middle of the change when the time is up
+     finishes it although the caller was told 0.
 5. Only Excel: SetParent(w, HWND_MESSAGE) on a window that is message-only already. kexnt made it SetParent(w, NULL), and Windows 98
    ACTIVATES a hidden top-level window there (probes/setparent.c): Excel got a WM_ACTIVATE in the middle of making its
    Protected View window and crashed (EXCEL.EXE+12392a). gdiguard_ext.c: such a window stays as it is.
@@ -819,8 +831,11 @@ its window. Five separate causes, each hidden behind the one before:
 previewed. Outlook makes its folder Temporary Internet Files\Content.Outlook\XXXXXXXX with SHELL32 ordinal 165, SHCreateDirectory: a
 Unicode path on NT, an ANSI path on Windows 98, which answers 0 = done to a Unicode one and makes nothing (probes/shcrdir.c).
 assoc_ext.c kex_SHCreateDirectory converts a Unicode path; ANSI callers (Windows 98's own shell DLLs) are passed on unchanged.
+A path counts as Unicode when it starts with a drive or \\ in Unicode (the function is documented for full paths), so a one-letter ANSI name
+stays one.
 
-kextest: stgex, envblock, xwnd, shcrdir, and the default DACL in the sandbox token test.
+kextest: stgex, envblock, xwnd, shcrdir, and the default DACL in the sandbox token test. xwnd covers nested and mutual
+calls, a hanging owner, a full table and its recovery, a Windows 98 program as the owner, and a caller of low integrity.
 
 ## Build 215 - Office 2010 with .NET 3.5, InfoPath, title bars, table limits
 
