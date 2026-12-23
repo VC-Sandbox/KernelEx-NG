@@ -6021,6 +6021,12 @@ static void test_sbtoken(void)
         }
         free(dd);
     }
+    if (rt2) {                                            /* build NEXT: an explicit NULL default DACL is read back as NULL (real tokens only) */
+        TOKEN_DEFAULT_DACL z = { NULL }; BYTE rb[256]; HKEY k; DWORD v = 0, vl = sizeof v; ((TOKEN_DEFAULT_DACL *)rb)->DefaultDacl = (PACL)1;
+        if (!RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\KexNG", 0, KEY_READ, &k)) { RegQueryValueExA(k, "SandboxEnforce", NULL, NULL, (BYTE *)&v, &vl); RegCloseKey(k); }
+        ok = SetTokenInformation(rt2, TokenDefaultDacl, &z, sizeof z) && GetTokenInformation(rt2, TokenDefaultDacl, rb, sizeof rb, &len);
+        if (v) CHECK(ok && !((TOKEN_DEFAULT_DACL *)rb)->DefaultDacl, "a default DACL set to NULL is read back as NULL (%p)", (void *)((TOKEN_DEFAULT_DACL *)rb)->DefaultDacl);
+    }
     SB("ConvertStringSidToSidW(S-1-16-4096 low integrity)", ConvertStringSidToSidW(L"S-1-16-4096", &il));
     CHECK(ok && il, "ConvertStringSidToSidW %lu", e);
     if (il) {
@@ -6879,6 +6885,10 @@ static void test_stgex(void)
     h = CreateFileA(a, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL); WriteFile(h, "not a compound file", 19, &n, NULL); CloseHandle(h);
     s = NULL; r = op_(x, 0x40000, 5, 0, NULL, NULL, &istg, &s); CHECK(r == (HRESULT)0x80030050L && !s, "a file that is none is refused (%08lx)", r);
     r = op_(L"C:\\KXNONE\\X.DOC", 0x20, 5, 0, NULL, NULL, &istg, &s); CHECK(r == (HRESULT)0x80030003L || r == (HRESULT)0x80030002L, "a missing one is reported missing (%08lx)", r);
+    s = NULL; r = mk(NULL, 0x04011012 /* DELETEONRELEASE | TRANSACTED | CREATE | READWRITE | EXCLUSIVE */, 5, 0, NULL, NULL, &istg, &s); CHECK(!r && s, "a scratch file without a name (%08lx)", r);
+    if (s) { r = VT(s, 3, T_CS)(s, L"Data", 0x1012, 0, 0, &t); CHECK(!r, "it takes a stream (%08lx)", r); if (!r) VT(t, 2, T_R)(t); VT(s, 2, T_R)(s); }
+    op.sec = 4096; s = NULL; r = mk(NULL, 0x04001012, 5, 0, &op, NULL, &istg, &s); CHECK(!r && s, "the same asked for with 4096-byte sectors (%08lx)", r); if (s) VT(s, 2, T_R)(s);
+    s = NULL; r = mk(w, 0x1012, 5, 0, &op, NULL, &istg, &s); if (s) VT(s, 2, T_R)(s); s = NULL; r1 = op_(w, 0x20, 5, 0, NULL, NULL, &istg, &s); if (s) VT(s, 2, T_R)(s); CHECK(!r && !r1, "a named one with 4096-byte sectors, opened again (%08lx, %08lx)", r, r1);
     DeleteFileA(a); a[lstrlenA(a) - 1] = 0; DeleteFileA(a);
 #undef VT
 }
@@ -6902,26 +6912,86 @@ static void test_envblock(void)
     CHECK(rm(e), "and freed"); SetEnvironmentVariableA("KXENVTEST", NULL); FreeLibrary(u);
 }
 
-/* build NEXT: SetWindowLong on another process' window. The owner is a second kextest: "kx" passes unknown messages on to kexnt's DefWindowProc, "drop" does not */
-static LRESULT (WINAPI *g_xdef)(HWND, UINT, WPARAM, LPARAM); static int g_xst, g_xdrop;
+/* build NEXT: a style set on another process' window (xwnd_ext.c). The owner is a second kextest: "kx" passes unknown messages on to kexnt's
+ * DefWindowProc, "drop" does not, "native" is a copy of KEXTEST.EXE that the gate takes for a Windows 98 program. */
+#define XU_COUNT (WM_USER + 5)   /* style messages seen */
+#define XU_BUSY  (WM_USER + 6)   /* wParam ms without serving messages */
+#define XU_RELAY (WM_USER + 7)   /* wParam: our request is first told to this window (XU_NEST), then passed on */
+#define XU_NEST  (WM_USER + 8)   /* sets lParam's style to g_xstyle2 */
+#define XU_PEER  (WM_USER + 9)   /* sets wParam's style lParam times */
+#define XU_REG   (WM_USER + 10)  /* registered messages seen */
+#define XU_RES   (WM_USER + 11)  /* result of XU_PEER: 0 = still at it, else 1 + failures | longest call (ms) << 16 */
+static int kx_xparent;
+static LRESULT (WINAPI *g_xdef)(HWND, UINT, WPARAM, LPARAM); static LONG (WINAPI *g_xswl)(HWND, int, LONG);
+static int g_xst, g_xdrop, g_xreg, g_xnest; static HWND g_xrelay; static LONG g_xstyle2, g_xnestold, g_xres;
 static LRESULT CALLBACK xwnd_proc(HWND w, UINT m, WPARAM a, LPARAM b)
 {
     if (m == WM_STYLECHANGING || m == WM_STYLECHANGED) g_xst++;
-    if (m == WM_USER + 5) return g_xst;
+    if (m >= 0xC000) g_xreg++;
+    if (m == XU_COUNT) return g_xst;
+    if (m == XU_REG) return g_xreg;
+    if (m == XU_BUSY) { Sleep((DWORD)a); return 1; }
+    if (m == XU_RELAY) { g_xrelay = (HWND)a; return 1; }
+    if (m == XU_RES) return g_xres;
+    if (m == XU_NEST) { g_xnest++; g_xnestold = g_xswl((HWND)b, GWL_STYLE, g_xstyle2); return 1; }
+    if (m == XU_PEER) {
+        LONG st = GetWindowLongA((HWND)a, GWL_STYLE), v; DWORD t, mx = 0; int i, bad = 0;
+        for (i = 0; i < (int)b; i++) { v = st ^ (i & 1 ? 0 : WS_THICKFRAME); t = GetTickCount(); g_xswl((HWND)a, GWL_STYLE, v); t = GetTickCount() - t; if (t > mx) mx = t; if (GetWindowLongA((HWND)a, GWL_STYLE) != v) bad++; }
+        g_xres = (1 + bad) | (LONG)(mx << 16); return 1; }
     if (g_xdrop && m >= 0xC000) return 0;
-    if (m == WM_DESTROY) PostQuitMessage(0);
+    if (g_xrelay && m >= 0xC000) { HWND r = g_xrelay; g_xrelay = NULL; SendMessageA(r, XU_NEST, 0, (LPARAM)FindWindowA("KXTESTX3", NULL)); }
+    if (m == WM_DESTROY && !kx_xparent) PostQuitMessage(0);
     return g_xdef(w, m, a, b);
 }
-static int xwnd_child(const char *how)
+static DWORD WINAPI xwnd_flood(void *w) { return (DWORD)g_xswl((HWND)w, GWL_EXSTYLE, 0); }
+/* xwndchild CLASS how | xwndchild setflood HWND (64 calls at once, then waits to be ended) | xwndchild set HWND (exit code: 100 + error if refused, 1 = changed, 2 = neither); setc and "core": with the installed kexnt */
+static int xwnd_child(const char *cls, const char *how)
 {
     WNDCLASSA c; MSG m; char p[MAX_PATH], *s;
-    g_xdef = DefWindowProcA; g_xdrop = how[0] == 'd';
-    if (!g_xdrop) { GetModuleFileNameA(NULL, p, MAX_PATH - 12); if ((s = strrchr(p, '\\'))) strcpy(s + 1, "kexnt.dll");
-        if (!(kx = LoadLibraryA(p)) || !(g_xdef = (void *)GetProcAddress(kx, "DefWindowProcA"))) return 2; }
-    memset(&c, 0, sizeof c); c.lpfnWndProc = xwnd_proc; c.hInstance = GetModuleHandleA(NULL); c.lpszClassName = how[0] == 'k' ? "KXTESTXWK" : "KXTESTXWP"; c.cbWndExtra = 8; RegisterClassA(&c);
-    if (!CreateWindowExA(0, c.lpszClassName, "x", WS_OVERLAPPED | WS_CLIPSIBLINGS | WS_CLIPCHILDREN, 0, 0, 50, 50, NULL, NULL, c.hInstance, NULL)) return 3;
+    g_xdef = DefWindowProcA; g_xswl = SetWindowLongA; g_xdrop = how[0] == 'd';
+    if (how[0] != 'd' && how[0] != 'n' && how[0] != 'c' && strcmp(cls, "setc")) {   /* low integrity: the installed kexnt - in the copy kextest loads, Windows' functions are kexnt's too and the sandbox refuses it the tables */
+         GetModuleFileNameA(NULL, p, MAX_PATH - 12); if ((s = strrchr(p, '\\'))) strcpy(s + 1, "kexnt.dll");
+        if (!(kx = LoadLibraryA(p)) || !(g_xdef = (void *)GetProcAddress(kx, "DefWindowProcA")) || !(g_xswl = (void *)GetProcAddress(kx, "SetWindowLongA"))) return 90; }
+    if (!strncmp(cls, "set", 3)) {
+        HWND w = (HWND)(ULONG_PTR)strtoul(how, NULL, 16); LONG st = GetWindowLongA(w, GWL_STYLE), r; DWORD e;
+        if (!strcmp(cls, "setflood")) { int i; for (i = 0; i < 64; i++) CloseHandle(CreateThread(NULL, 0, xwnd_flood, w, 0, &e)); Sleep(20000); return 0; }
+        SetLastError(0); r = g_xswl(w, GWL_STYLE, st ^ WS_THICKFRAME); e = GetLastError();
+        return GetWindowLongA(w, GWL_STYLE) != st ? 1 : !r && e ? 100 + (int)e : 2;
+    }
+    memset(&c, 0, sizeof c); c.lpfnWndProc = xwnd_proc; c.hInstance = GetModuleHandleA(NULL); c.lpszClassName = cls; c.cbWndExtra = 8; RegisterClassA(&c);
+    if (!CreateWindowExA(0, cls, "x", WS_OVERLAPPED | WS_CLIPSIBLINGS | WS_CLIPCHILDREN, 0, 0, 50, 50, NULL, NULL, c.hInstance, NULL)) return 91;
     while (GetMessageA(&m, NULL, 0, 0) > 0) DispatchMessageA(&m);
     return 0;
+}
+static HWND xwnd_start(const char *exe, const char *cls, const char *how, HANDLE tok, PROCESS_INFORMATION *pi)
+{
+    char cl[MAX_PATH + 64]; STARTUPINFOA si; HWND w = NULL; int i; BOOL ok;
+    memset(pi, 0, sizeof *pi); memset(&si, 0, sizeof si); si.cb = sizeof si; sprintf(cl, "\"%s\" xwndchild %s %s", exe, cls, how);
+    ok = tok ? CreateProcessAsUserA(tok, NULL, cl, NULL, NULL, FALSE, 0, NULL, NULL, &si, pi) : CreateProcessA(NULL, cl, NULL, NULL, FALSE, 0, NULL, NULL, &si, pi);
+    if (!ok) { LOG("    %s does not start (%lu)\n", cl, GetLastError()); return NULL; }
+    if (strncmp(cls, "set", 3)) for (i = 0; i < 100 && !w; i++) { Sleep(100); w = FindWindowA(cls, NULL); }
+    return w;
+}
+static void xwnd_pump(DWORD ms) { MSG m; DWORD t = GetTickCount(); do { while (PeekMessageA(&m, NULL, 0, 0, PM_REMOVE)) DispatchMessageA(&m); Sleep(10); } while (GetTickCount() - t < ms); }
+static int xwnd_end(HWND w, PROCESS_INFORMATION *pi)
+{
+    DWORD ex = 99, t = GetTickCount();
+    if (w) PostMessageA(w, WM_CLOSE, 0, 0);
+    if (!pi->hProcess) return 98;
+    while (WaitForSingleObject(pi->hProcess, 0) && GetTickCount() - t < 15000) xwnd_pump(50);
+    if (WaitForSingleObject(pi->hProcess, 0)) TerminateProcess(pi->hProcess, 97);
+    GetExitCodeProcess(pi->hProcess, &ex); CloseHandle(pi->hThread); CloseHandle(pi->hProcess); return (int)ex;
+}
+/* a copy of ourselves without the export that makes the gate count KEXTEST as a modern program */
+static BOOL xwnd_native(const char *me, char *out)
+{
+    static const char mark[] = "KexNG_ModernProcess"; HANDLE h; DWORD n, k, i; char *b; BOOL found = FALSE;
+    GetTempPathA(MAX_PATH - 20, out); lstrcatA(out, "KXNATIVE.EXE");
+    h = CreateFileA(me, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL); if (h == INVALID_HANDLE_VALUE) return FALSE;
+    n = GetFileSize(h, NULL); b = (char *)malloc(n); if (!b || !ReadFile(h, b, n, &k, NULL) || k != n) { CloseHandle(h); free(b); return FALSE; } CloseHandle(h);
+    for (i = 0; i + sizeof mark < n; i++) if (b[i] == 'K' && !memcmp(b + i, mark, sizeof mark)) { b[i + 6] = 'X'; found = TRUE; }
+    h = CreateFileA(out, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL); found = found && h != INVALID_HANDLE_VALUE && WriteFile(h, b, n, &k, NULL) && k == n;
+    if (h != INVALID_HANDLE_VALUE) CloseHandle(h); free(b); return found;
 }
 /* build NEXT: SHELL32 ordinal 165 takes a Unicode path on NT */
 static void test_shcrdir(void)
@@ -6933,12 +7003,17 @@ static void test_shcrdir(void)
     CHECK(r == 0 && at != INVALID_FILE_ATTRIBUTES && (at & FILE_ATTRIBUTE_DIRECTORY), "Unicode path makes the folders (%d, %08lx)", r, at);
     CHECK(r2 == ERROR_ALREADY_EXISTS, "a second time: ERROR_ALREADY_EXISTS (%d)", r2);
     strcat(a, "a"); r = f(NULL, a); CHECK(r == 0 && GetFileAttributesA(a) != INVALID_FILE_ATTRIBUTES, "ANSI path as before (%d)", r); RemoveDirectoryA(a);
+    {   char old[MAX_PATH], *pg; DWORD op; GetCurrentDirectoryA(MAX_PATH, old); SetCurrentDirectoryA(t);
+        r = f(NULL, "q\0zzzzzzzz\0\0"); at = GetFileAttributesA("q"); CHECK(r == 0 && at != INVALID_FILE_ATTRIBUTES, "a one-letter ANSI name stays ANSI (%d)", r); RemoveDirectoryA("q");
+        pg = VirtualAlloc(NULL, 8192, MEM_COMMIT, PAGE_READWRITE); VirtualProtect(pg + 4096, 4096, PAGE_NOACCESS, &op); lstrcpyA(pg + 4094, "q");
+        r = f(NULL, pg + 4094); at = GetFileAttributesA("q"); CHECK(r == 0 && at != INVALID_FILE_ATTRIBUTES, "and at the end of a page (%d)", r); RemoveDirectoryA("q"); VirtualFree(pg, 0, MEM_RELEASE);
+        SetCurrentDirectoryA(old); }
     a[strlen(a) - 1] = 0; RemoveDirectoryA(a); *strrchr(a, '\\') = 0; RemoveDirectoryA(a); *strrchr(a, '\\') = 0; RemoveDirectoryA(a);
 }
 static void test_xwnd(void)
 {
     typedef LONG (WINAPI *T_S)(HWND, int, LONG); T_S swa = (T_S)GetProcAddress(kx, "SetWindowLongA"), sww = (T_S)GetProcAddress(kx, "SetWindowLongW");
-    char me[MAX_PATH], cl[MAX_PATH + 32]; STARTUPINFOA si; PROCESS_INFORMATION pi; HWND w; LONG st, r, r2; int k, i;
+    char me[MAX_PATH], cl[MAX_PATH + 32]; PROCESS_INFORMATION p2, p3, p4, p5; WNDCLASSA wc; HWND w, w3, w4, mine; LONG st, r, r2; DWORD t; int i;
     LOG("[another process' window]\n"); CHECK(swa && sww, "exports"); if (!swa || !sww) return;
     GetModuleFileNameA(NULL, me, MAX_PATH);
     {   /* SetParent(w, HWND_MESSAGE) of a message-only window does not activate it */
@@ -6952,21 +7027,77 @@ static void test_xwnd(void)
         CHECK(c && p2 == a && !IsWindowVisible(c) && GetActiveWindow() == a, "SetParent(child, HWND_MESSAGE) hides it (%p)", p2);
         DestroyWindow(b); DestroyWindow(c); DestroyWindow(a);
     }
-    for (k = 0; k < 2; k++) {
-        sprintf(cl, "\"%s\" xwndchild %s", me, k ? "drop" : "kx"); memset(&si, 0, sizeof si); si.cb = sizeof si;
-        if (!CreateProcessA(NULL, cl, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) { CHECK(0, "the owner starts (%lu)", GetLastError()); return; }
-        for (i = 0, w = NULL; i < 100 && !w; i++) { Sleep(100); w = FindWindowA(k ? "KXTESTXWP" : "KXTESTXWK", NULL); }
-        CHECK(w != NULL, "the owner's window"); st = GetWindowLongA(w, GWL_STYLE);
-        if (w && !k) {
-            r = sww(w, GWL_STYLE, (st & ~WS_OVERLAPPEDWINDOW) | WS_CHILD); r2 = GetWindowLongA(w, GWL_STYLE);
-            CHECK(r == st && r2 == (LONG)((st & ~WS_OVERLAPPEDWINDOW) | WS_CHILD), "GWL_STYLE changed: old %08lx (was %08lx), now %08lx", r, st, r2);
-            CHECK(SendMessageA(w, WM_USER + 5, 0, 0) == 2, "the owner got WM_STYLECHANGING and WM_STYLECHANGED");
-            r = swa(w, GWL_USERDATA, 0x12345678); r2 = swa(w, GWL_USERDATA, 5); CHECK(r == 0 && r2 == 0x12345678, "GWL_USERDATA (%08lx, %08lx)", r, r2);
-            r = swa(w, 4, 0x23456789); CHECK(r == 0 && GetWindowLongA(w, 4) == 0x23456789, "extra bytes");
-            r = swa(w, GWL_WNDPROC, 0x401000); CHECK(r == 0, "not the window procedure");
-        } else if (w) { r = swa(w, GWL_USERDATA, 7); r2 = GetWindowLongA(w, GWL_USERDATA); i = (int)SendMessageA(w, WM_USER + 5, 0, 0); CHECK(r == 0 && r2 == 0 && i == 0, "an owner that drops unknown messages: Windows 98's answer, nothing changed (%08lx, now %08lx, style messages %d)", r, r2, i); }
-        if (w) PostMessageA(w, WM_CLOSE, 0, 0); if (WaitForSingleObject(pi.hProcess, 5000)) TerminateProcess(pi.hProcess, 9); CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
+    g_xdef = (void *)GetProcAddress(kx, "DefWindowProcA"); g_xswl = swa;
+    /* one owner: the style, and nothing else */
+    w = xwnd_start(me, "KXTESTX2", "kx", NULL, &p2); CHECK(w != NULL, "the owner's window"); if (!w) return;
+    st = GetWindowLongA(w, GWL_STYLE);
+    r = sww(w, GWL_STYLE, (st & ~WS_OVERLAPPEDWINDOW) | WS_CHILD); r2 = GetWindowLongA(w, GWL_STYLE);
+    CHECK(r == st && r2 == (LONG)((st & ~WS_OVERLAPPEDWINDOW) | WS_CHILD), "GWL_STYLE changed: old %08lx (was %08lx), now %08lx", r, st, r2);
+    CHECK(SendMessageA(w, XU_COUNT, 0, 0) == 2, "the owner got WM_STYLECHANGING and WM_STYLECHANGED");
+    swa(w, GWL_STYLE, st); r = swa(w, GWL_EXSTYLE, WS_EX_TOOLWINDOW); r2 = GetWindowLongA(w, GWL_EXSTYLE); CHECK(r2 & WS_EX_TOOLWINDOW, "GWL_EXSTYLE (%08lx, now %08lx)", r, r2);
+    i = (int)SendMessageA(w, XU_REG, 0, 0);
+    r = swa(w, GWL_USERDATA, 0x12345678); r2 = swa(w, 4, 0x23456789); CHECK(!r && !r2 && !GetWindowLongA(w, GWL_USERDATA) && !GetWindowLongA(w, 4), "user data and extra bytes: Windows 98's answer (%08lx, %08lx)", r, r2);
+    r = swa(w, GWL_WNDPROC, 0x401000); r2 = swa(w, GWL_ID, 5); CHECK(!r && !r2 && SendMessageA(w, XU_REG, 0, 0) == i, "window procedure and id too; the owner is not asked");
+    /* nested: the owner, asked, first sends us a message in which we set a third window's style */
+    memset(&wc, 0, sizeof wc); wc.lpfnWndProc = xwnd_proc; wc.hInstance = GetModuleHandleA(NULL); wc.lpszClassName = "KXTESTX1"; RegisterClassA(&wc); kx_xparent = 1;
+    mine = CreateWindowExA(0, "KXTESTX1", "x", WS_OVERLAPPED, 0, 0, 50, 50, NULL, NULL, wc.hInstance, NULL);
+    w3 = xwnd_start(me, "KXTESTX3", "kx", NULL, &p3); CHECK(mine && w3, "two more windows");
+    if (mine && w3) {
+        LONG st3 = GetWindowLongA(w3, GWL_STYLE); int bad = 0, n = 0;
+        g_xstyle2 = st3 ^ WS_THICKFRAME;
+        for (i = 0; i < 8; i++) { g_xnest = 0; g_xnestold = 0; SendMessageA(w, XU_RELAY, (WPARAM)mine, 0); swa(w3, GWL_STYLE, st3); swa(w, GWL_STYLE, st);
+            /* the relay served the call just made: arm it again for the one that counts */
+            g_xnest = 0; swa(w3, GWL_STYLE, st3); SendMessageA(w, XU_RELAY, (WPARAM)mine, 0);
+            r = swa(w, GWL_STYLE, st ^ WS_DLGFRAME); n += g_xnest;
+            if (r != st || GetWindowLongA(w, GWL_STYLE) != (LONG)(st ^ WS_DLGFRAME) || g_xnestold != st3 || GetWindowLongA(w3, GWL_STYLE) != g_xstyle2) bad++; }
+        CHECK(n == 8 && !bad, "a call inside a call: each window gets its own style and each caller its own old value (%d inner calls, %d of 8 wrong)", n, bad);
+        /* mutual: two processes set each other's window at the same time */
+        PostMessageA(w, XU_PEER, (WPARAM)w3, 200); PostMessageA(w3, XU_PEER, (WPARAM)w, 200); t = GetTickCount();
+        for (r = r2 = 0; (!r || !r2) && GetTickCount() - t < 60000; ) { xwnd_pump(50); r = (LONG)SendMessageA(w, XU_RES, 0, 0); r2 = (LONG)SendMessageA(w3, XU_RES, 0, 0); }
+        CHECK((r & 0xFFFF) == 1 && (r2 & 0xFFFF) == 1, "two processes setting each other's window, 200 calls each: %lu ms, failed %ld and %ld, longest %ld and %ld ms", GetTickCount() - t, (r & 0xFFFF) - 1, (r2 & 0xFFFF) - 1, r >> 16, r2 >> 16);
+        /* an owner that serves no messages: bounded, and what comes too late changes nothing */
+        st = GetWindowLongA(w, GWL_STYLE); st3 = GetWindowLongA(w3, GWL_STYLE);
+        PostMessageA(w, XU_BUSY, 5000, 0); Sleep(200); t = GetTickCount(); r = swa(w, GWL_STYLE, st ^ WS_THICKFRAME); t = GetTickCount() - t;
+        CHECK(!r && t < 4000, "an owner that hangs: Windows 98's answer after %lu ms (%08lx)", t, r);
+        t = GetTickCount(); r = swa(w3, GWL_STYLE, st3 ^ WS_THICKFRAME); t = GetTickCount() - t;
+        CHECK(r == st3 && GetWindowLongA(w3, GWL_STYLE) == (LONG)(st3 ^ WS_THICKFRAME) && t < 500, "meanwhile another window is not held up (%lu ms)", t);
+        SendMessageA(w, XU_COUNT, 0, 0); xwnd_pump(300);
+        CHECK(GetWindowLongA(w, GWL_STYLE) == st && GetWindowLongA(w3, GWL_STYLE) == (LONG)(st3 ^ WS_THICKFRAME), "the late owner changes nothing");
+        for (i = r2 = 0; i < 200; i++) { LONG v = st ^ (i & 1 ? 0 : WS_THICKFRAME); swa(w, GWL_STYLE, v); if (GetWindowLongA(w, GWL_STYLE) != v) r2++; }
+        CHECK(!r2, "200 more calls, more than the table has slots (%ld wrong)", r2);
     }
+    if (w && w3) {   /* 64 callers wait for a busy owner: the table is full; ended, their slots serve again */
+        LONG st3 = GetWindowLongA(w3, GWL_STYLE); char h[16]; DWORD t2;
+        PostMessageA(w, XU_BUSY, 4000, 0); Sleep(100); sprintf(h, "%lx", (unsigned long)(ULONG_PTR)w); xwnd_start(me, "setflood", h, NULL, &p4); Sleep(1500);
+        t = GetTickCount(); r = swa(w3, GWL_STYLE, st3 ^ WS_THICKFRAME); t = GetTickCount() - t; r2 = GetWindowLongA(w3, GWL_STYLE);
+        CHECK(!r && r2 == st3 && t < 1000, "every slot taken: Windows 98's answer (%08lx, %lu ms)", r, t);
+        TerminateProcess(p4.hProcess, 0); WaitForSingleObject(p4.hProcess, 3000); CloseHandle(p4.hThread); CloseHandle(p4.hProcess);
+        t2 = GetTickCount(); r = swa(w3, GWL_STYLE, st3 ^ WS_THICKFRAME); t2 = GetTickCount() - t2;
+        CHECK(r == st3 && GetWindowLongA(w3, GWL_STYLE) == (LONG)(st3 ^ WS_THICKFRAME), "their process ended: the slots are taken back (%08lx, %lu ms)", r, t2);
+        SendMessageA(w, XU_COUNT, 0, 0);
+    }
+    /* owners that are not to be asked, or do not answer */
+    w4 = xwnd_start(me, "KXTESTX4", "drop", NULL, &p4); st = GetWindowLongA(w4, GWL_STYLE); r = swa(w4, GWL_STYLE, st ^ WS_THICKFRAME);
+    CHECK(w4 && !r && GetWindowLongA(w4, GWL_STYLE) == st, "an owner that drops unknown messages: Windows 98's answer (%08lx)", r); xwnd_end(w4, &p4);
+    if (xwnd_native(me, cl)) {
+        w4 = xwnd_start(cl, "KXTESTX5", "native", NULL, &p4); st = GetWindowLongA(w4, GWL_STYLE); i = (int)SendMessageA(w4, XU_REG, 0, 0); r = swa(w4, GWL_STYLE, st ^ WS_THICKFRAME);
+        CHECK(w4 && !r && GetWindowLongA(w4, GWL_STYLE) == st, "a Windows 98 program's window: Windows 98's answer (%08lx)", r);
+        CHECK(w4 && SendMessageA(w4, XU_REG, 0, 0) == i, "and it is not sent anything"); xwnd_end(w4, &p4); DeleteFileA(cl);
+    } else CHECK(0, "a copy without the KexNG_ModernProcess export");
+    /* integrity: a low process may not, a medium one may change a low one's (Protected View) */
+    {   HANDLE tk = NULL, low = NULL; PSID sid = NULL; TOKEN_MANDATORY_LABEL l; BYTE b[64]; DWORD len = 0; char h[16]; int ex; BOOL real = FALSE;
+        OpenProcessToken(GetCurrentProcess(), TOKEN_ALL_ACCESS, &tk); DuplicateTokenEx(tk, TOKEN_ALL_ACCESS, NULL, SecurityImpersonation, TokenPrimary, &low); ConvertStringSidToSidA("S-1-16-4096", &sid);
+        l.Label.Sid = sid; l.Label.Attributes = SE_GROUP_INTEGRITY; SetTokenInformation(low, TokenIntegrityLevel, &l, sizeof l + GetLengthSid(sid));
+        if (GetTokenInformation(low, TokenIntegrityLevel, b, sizeof b, &len)) real = *GetSidSubAuthority(((TOKEN_MANDATORY_LABEL *)b)->Label.Sid, 0) == 0x1000;
+        sprintf(h, "%lx", (unsigned long)(ULONG_PTR)w); xwnd_start(me, "set", h, NULL, &p4); ex = xwnd_end(NULL, &p4); CHECK(ex == 1, "a process like ours changes the style (%d)", ex);
+        xwnd_start(me, "setc", h, low, &p4); ex = xwnd_end(NULL, &p4);
+        if (real) CHECK(ex == 100 + ERROR_ACCESS_DENIED, "a process of low integrity: ERROR_ACCESS_DENIED (%d)", ex); else LOG("    SandboxEnforce=0, no integrity levels: %d\n", ex);
+        w4 = xwnd_start(me, "KXTESTX6", "core", low, &p4); st = GetWindowLongA(w4, GWL_STYLE); r = SetWindowLongA(w4, GWL_STYLE, st ^ WS_THICKFRAME);
+        CHECK(w4 && r == st && GetWindowLongA(w4, GWL_STYLE) == (LONG)(st ^ WS_THICKFRAME), "the window of a low process is changed by ours (%08lx of %08lx)", r, st);
+        if (w4) { sprintf(h, "%lx", (unsigned long)(ULONG_PTR)w4); xwnd_start(me, "setc", h, low, &p5); ex = xwnd_end(NULL, &p5); CHECK(ex == 1, "and by another low one (%d)", ex); }
+        xwnd_end(w4, &p4); LocalFree(sid); CloseHandle(low); CloseHandle(tk);
+    }
+    if (mine) DestroyWindow(mine); xwnd_end(w3, &p3); xwnd_end(w, &p2); kx_xparent = 0;
 }
 
 /* build 131: "kextest only NAME... [nopause]" runs the named tests in that order (hang bisection) */
@@ -7052,7 +7183,7 @@ int main(int argc, char **argv)
         for (j = 2; j < argc; j++) { HMODULE h = LoadLibraryA(argv[j]); LOG("loadlib %s: %p (error %lu)\n", argv[j], (void *)h, h ? 0 : GetLastError()); }
         LOG("loadlib: exiting\n"); fclose(g_log); return 0;
     }
-    if (argc > 2 && !strcmp(argv[1], "xwndchild")) return xwnd_child(argv[2]);
+    if (argc > 3 && !strcmp(argv[1], "xwndchild")) return xwnd_child(argv[2], argv[3]);
     if (argc > 1 && !strcmp(argv[1], "sleeper")) { Sleep(60000); return 0; }
     if (argc > 1 && (!strcmp(argv[1], "dwrite") || !strcmp(argv[1], "dwritekx"))) {   /* [DirectWrite] alone */
         g_log = fopen("kextest_dwrite.log", "w");

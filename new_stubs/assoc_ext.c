@@ -294,7 +294,8 @@ int KEXAPI kex_SHCreateDirectory(HWND w, const void *path)
     typedef int (WINAPI *T_CD)(HWND, const void *); T_CD f = (T_CD)(void *)kex_sysproc("SHELL32.DLL", (LPCSTR)165);
     const BYTE *p = (const BYTE *)path; char a[MAX_PATH];
     if (!f) return ERROR_CALL_NOT_IMPLEMENTED;
-    if (!p || IsBadReadPtr(p, 2) || !p[0] || p[1]) return f(w, path);
+    /* Unicode = its first two characters are "C:" or "\\\\" (the function is documented for full paths): a one-letter ANSI name is not mistaken for it */
+    if (!p || IsBadReadPtr(p, 4) || !p[0] || p[1] || p[3] || !(p[2] == ':' || (p[0] == '\\' && p[2] == '\\'))) return f(w, path);
     if (IsBadStringPtrW((LPCWSTR)path, MAX_PATH) || !WideCharToMultiByte(CP_ACP, 0, (LPCWSTR)path, -1, a, sizeof(a), NULL, NULL)) return ERROR_FILENAME_EXCED_RANGE;
     return f(w, a);
 }

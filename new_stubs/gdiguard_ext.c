@@ -1597,11 +1597,12 @@ static void rgn_keep(void)
         }
     SetLastError(le);
 }
-int kex_xwnd_defproc(HWND w, UINT m, WPARAM wp);           /* build NEXT: SetWindowLong asked for by another process (xwnd_ext.c) */
+int kex_xwnd_defproc(HWND w, UINT m, WPARAM wp, LPARAM lp); void kex_xwnd_serve(void);   /* build NEXT: a window style set by another process (xwnd_ext.c) */
 LRESULT KEXAPI kex_DefWindowProcW(HWND w, UINT m, WPARAM wp, LPARAM lp)
 {
     DWORD a[5] = { D(w), m, wp, lp };
-    if (m >= 0xC000 && kex_xwnd_defproc(w, m, wp)) return 0;
+    kex_xwnd_serve();
+    if (m >= 0xC000 && kex_xwnd_defproc(w, m, wp, lp)) return 0;
     UI_HWND_OR(w, 0);
     if (m == WM_NCACTIVATE && lp == -1) return nc_quiet("DefWindowProcW", &c_DefWindowProcW, a);
     if (m == WM_SETCURSOR && size_cursor(w, wp, lp)) return TRUE;
@@ -1613,7 +1614,8 @@ LRESULT KEXAPI kex_DefWindowProcW(HWND w, UINT m, WPARAM wp, LPARAM lp)
 LRESULT KEXAPI kex_DefWindowProcA(HWND w, UINT m, WPARAM wp, LPARAM lp)
 {
     DWORD a[5] = { D(w), m, wp, lp };
-    if (m >= 0xC000 && kex_xwnd_defproc(w, m, wp)) return 0;
+    kex_xwnd_serve();
+    if (m >= 0xC000 && kex_xwnd_defproc(w, m, wp, lp)) return 0;
     UI_HWND_OR(w, 0);
     if (m == WM_NCACTIVATE && lp == -1) return nc_quiet("DefWindowProcA", &c_DefWindowProcA, a);
     if (m == WM_SETCURSOR && size_cursor(w, wp, lp)) return TRUE;

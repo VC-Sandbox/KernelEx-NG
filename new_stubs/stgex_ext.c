@@ -8,8 +8,9 @@
  * names the first level, "Docfile", without a single table read.
  *
  * Windows' function runs first; only that refusal is answered here, and only for compound files (STGFMT_STORAGE, STGFMT_DOCFILE,
- * and STGFMT_ANY on a file that is one). Property sets in NTFS streams (STGFMT_FILE) cannot exist here and compound files
- * with 4096-byte sectors cannot be made by Windows 98: those requests keep Windows' answer. */
+ * and STGFMT_ANY on a file that is one). Property sets in NTFS streams (STGFMT_FILE) cannot exist here: such requests
+ * keep Windows' answer. Windows 98 makes compound files with 512-byte sectors only; a new file asked for with 4096-byte ones gets
+ * those (the sector size is a matter of speed and of the largest size, every reader takes both). */
 #include "kexnt_common.h"
 FARPROC kex_prev_impl(LPCSTR dll, LPCSTR name);   /* gdiguard_ext.c */
 
@@ -65,7 +66,7 @@ HRESULT KEXAPI kex_StgCreateStorageEx(const WCHAR *name, DWORD mode, DWORD fmt, 
     if (!prev) prev = (T_EX)(void *)kex_prev_impl("OLE32.DLL", "StgCreateStorageEx");
     if (prev && (r = prev(name, mode, fmt, attrs, opt, sd, iid, out)) != K_UNIMPL) return r;
     if (!make) make = (T_MAKE)(void *)kex_sysproc("OLE32.DLL", "StgCreateDocfile");
-    if (!make || (fmt != F_STORAGE && fmt != F_DOCFILE) || !plain(fmt, attrs, opt) || (opt && opt->sector && opt->sector != 512)) return K_UNIMPL;
+    if (!make || (fmt != F_STORAGE && fmt != F_DOCFILE) || !plain(fmt, attrs, opt) || (opt && opt->sector && opt->sector != 512 && opt->sector != 4096)) return K_UNIMPL;
     if (!out || !iid) return K_BADPTR;
     *out = NULL;
     r = make(name, mode, 0, &stg);                          /* sd: Windows 98 has no file security to set */
