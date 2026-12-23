@@ -225,12 +225,55 @@ done:
     return 0;
 }
 
+/* ---- build 216: the same check built into other functions ----
+ * Microsoft Edge 159's msedge.dll has nine copies inside larger functions (msedge.dll+75568f5 read 0000100c on a pool
+ * thread and the browser ended), all of the form
+ *     mov eax,fs:[18h] / mov eax,[eax+0F80h] / test eax,eax / jz none / <read of [eax+0Ch]>
+ * More places than there are debug registers, so the read is answered where it faults: EAX is pointed at a block that has
+ * at +0Ch the flags NT's COM keeps for this apartment, and the instruction runs again. Only that exact sequence, in a
+ * module of TO_MINIMAGE or more, is answered. Limit: when TIB+0F80h happens to hold a readable address nothing faults
+ * and the program sees those flags. */
+static volatile BYTE *g_big[4]; static DWORD g_bigsize[4]; static volatile LONG g_nbig;
+static LONG CALLBACK teboleread_veh(PEXCEPTION_POINTERS ep)
+{
+    static DWORD blk[3][8] = { { 0 }, { 0, 0, 0, 0x80 }, { 0, 0, 0, 0x140 } };   /* none, STA, MTA */
+    static const BYTE load[] = { 0x8B, 0x80, 0x80, 0x0F, 0x00, 0x00, 0x85, 0xC0 };
+    static LONG hits;
+    PCONTEXT c = ep->ContextRecord; const BYTE *ip = (const BYTE *)c->Eip, *q; int i, k, back, type;
+    if (ep->ExceptionRecord->ExceptionCode != EXCEPTION_ACCESS_VIOLATION || ep->ExceptionRecord->NumberParameters < 2 ||
+        ep->ExceptionRecord->ExceptionInformation[0] != 0 || ep->ExceptionRecord->ExceptionInformation[1] != c->Eax + 0x0C) return EXCEPTION_CONTINUE_SEARCH;
+    for (i = 0; i < g_nbig && i < 4; i++)
+        if (g_big[i] && (DWORD)(ip - (const BYTE *)g_big[i]) - 0x1000 < g_bigsize[i] - 0x2000) break;
+    if (i >= g_nbig || i >= 4) return EXCEPTION_CONTINUE_SEARCH;
+    if ((ip[1] & 0xC7) != 0x40 || ip[2] != 0x0C) return EXCEPTION_CONTINUE_SEARCH;       /* modrm [eax+disp8], disp 0Ch */
+    for (back = 10; back <= 24; back++) {                                                 /* jz short or near, then up to 8 bytes */
+        q = ip - back;
+        for (k = 0; k < (int)sizeof(load) && q[k] == load[k]; k++) ;
+        if (k == (int)sizeof(load) && (q[8] == 0x74 || (q[8] == 0x0F && q[9] == 0x84))) break;
+    }
+    if (back > 24) return EXCEPTION_CONTINUE_SEARCH;
+    type = kex_com_apartment();
+    if (InterlockedIncrement(&hits) <= 5)
+        kex_crashnote("COM apartment read from the NT thread block answered by kexnt (0 none 1 STA 2 MTA, address, value there, thread)", (DWORD)type, c->Eip, c->Eax, GetCurrentThreadId());
+    c->Eax = (DWORD)(ULONG_PTR)blk[type];
+    return EXCEPTION_CONTINUE_EXECUTION;
+}
+static void watch_reads(BYTE *base, DWORD size)
+{
+    static LONG added; int i; LONG n;
+    for (i = 0; i < g_nbig && i < 4; i++) if (g_big[i] == base) return;
+    if (g_nbig >= 4) return;
+    n = g_nbig; g_bigsize[n] = size; g_big[n] = base; g_nbig = n + 1;       /* called under the loader's lock */
+    if (InterlockedExchange(&added, 1) == 0) kex_AddVectoredExceptionHandler(1, teboleread_veh);
+}
+
 /* veh_ext.c, DLL-entry hook: before Windows runs the module's DllMain(PROCESS_ATTACH). */
 void kex_tebole_module(BYTE *base, IMAGE_NT_HEADERS32 *nt, const char *path)
 {
     char name[24]; DWORD rva[TO_MAXSITES], tp, sz = sizeof(rva); HKEY hk; LONG r = ERROR_FILE_NOT_FOUND;
     if (!base || !nt || nt->OptionalHeader.SizeOfImage < TO_MINIMAGE || !path) return;
     if (!switch_on()) return;
+    watch_reads(base, nt->OptionalHeader.SizeOfImage);
     value_name(nt, name);
     if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, TO_KEY, 0, KEY_QUERY_VALUE, &hk) == ERROR_SUCCESS) {
         r = RegQueryValueExA(hk, name, NULL, &tp, (BYTE *)rva, &sz);

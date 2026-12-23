@@ -17,6 +17,7 @@
  *   NtShutdownSystem(action)   0 shut down, 1 restart, 2 power off - through USER32 ExitWindowsEx with EWX_FORCE
  *                              (NtShutdownSystem does not ask programs either). Logged in KEXCRASH. */
 #include "kexnt_common.h"
+WCHAR *kex_wcpyn(WCHAR *d, const WCHAR *s, int n);          /* sysdll_ext.c; lstrcpynW is a stub on Windows 98 */
 
 void kex_crashnote(const char *what, DWORD a, DWORD b, DWORD c, DWORD d);   /* crashlog_ext.c */
 
@@ -115,14 +116,14 @@ UINT KEXAPI kex_MsiEnumProductsExW(LPCWSTR product, LPCWSTR sid, DWORD ctx, DWOR
     if (product) {
         T_QS qs = (T_QS)(void *)kex_sysproc("MSI.DLL", "MsiQueryProductStateW");
         if (index || !qs || qs(product) < 1 /* INSTALLSTATE_ADVERTISED */) return ERROR_NO_MORE_ITEMS;
-        lstrcpynW(buf, product, 39);
+        kex_wcpyn(buf, product, 39);
     } else {
         T_EP ep = (T_EP)(void *)kex_sysproc("MSI.DLL", "MsiEnumProductsW");
         UINT r;
         if (!ep) return ERROR_NO_MORE_ITEMS;
         if ((r = ep(index, buf)) != ERROR_SUCCESS) return r;
     }
-    if (code) lstrcpynW(code, buf, 39);
+    if (code) kex_wcpyn(code, buf, 39);
     if (got_ctx) *got_ctx = MSICTX_MACHINE;
     if (sid_len) { if (got_sid && *sid_len) got_sid[0] = 0; *sid_len = 0; }
     return ERROR_SUCCESS;

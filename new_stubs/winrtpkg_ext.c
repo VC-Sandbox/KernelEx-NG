@@ -8,6 +8,7 @@
  * answer E_NOINTERFACE, as a Windows 10 without them does. The objects hold no state: one static object per interface.
  */
 #include "kexnt_common.h"
+int kex_wcmp(const WCHAR *a, const WCHAR *b, int nocase);   /* sysdll_ext.c; lstrcmpW / lstrcmpiW are stubs on Windows 98 */
 
 #define HR_NOTIMPL_ ((HRESULT)0x80004001L)
 #define HR_NOIF_    ((HRESULT)0x80004002L)
@@ -104,7 +105,7 @@ static const OBJ o_factory = { v_fact }, o_pm = { v_pm }, o_pm2 = { v_pm2 }, o_p
 /* RoGetActivationFactory (activate 0) / RoActivateInstance (1): FALSE when the class is not one of these */
 BOOL kex_winrt_pkg(PCWSTR cls, const GUID *iid, void **out, int activate, HRESULT *hr)
 {
-    if (!cls || lstrcmpW(cls, g_pmname)) return FALSE;
+    if (!cls || kex_wcmp(cls, g_pmname, 0)) return FALSE;
     if (activate) { *out = (void *)&o_pm; *hr = S_OK; }
     else *hr = common_qi(&o_factory, iid, out);
     return TRUE;

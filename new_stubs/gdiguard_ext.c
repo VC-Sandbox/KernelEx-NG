@@ -11,6 +11,7 @@
  * KEXTRACE_<program>.LOG ("gdi guard: <name> ...") whenever the callee had changed them.
  */
 #include "kexnt_common.h"
+int kex_wcmp(const WCHAR *a, const WCHAR *b, int nocase);   /* sysdll_ext.c; lstrcmpW / lstrcmpiW are stubs on Windows 98 */
 int kex_ui_hwnd_ok(HWND w); int kex_ui_limit(DWORD bit, const char *what); DWORD kex_job_ui(void);   /* uilimit_ext.c / job_ext.c (M5 S5b) */
 
 void kex_trace(const char *what, DWORD a, DWORD b, DWORD c, DWORD d);
@@ -1579,7 +1580,7 @@ BOOL KEXAPI kex_SetWindowTextW(HWND w, LPCWSTR s)
     if (r || !w || !s) return r;
     le = GetLastError();
     {   WCHAR buf[256]; int n = lstrlenW(s); DWORD g[4] = { D(w), D(buf), 256 };
-        if (n < 255 && (int)guarded_in("USER32.DLL", "GetWindowTextW", &c_GetWindowTextW, 3, g) == n && !lstrcmpW(buf, s)) return TRUE; }
+        if (n < 255 && (int)guarded_in("USER32.DLL", "GetWindowTextW", &c_GetWindowTextW, 3, g) == n && !kex_wcmp(buf, s, 0)) return TRUE; }
     SetLastError(le);
     return r;
 }

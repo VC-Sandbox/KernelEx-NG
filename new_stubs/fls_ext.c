@@ -107,6 +107,7 @@ BOOL kex_fls_init(void)
     return g_fls_tls != TLS_OUT_OF_INDEXES;
 }
 
+void kex_fls_thread_free(void);
 void kex_fls_thread_detach(void)
 {
     fls_block *b;
@@ -123,6 +124,14 @@ void kex_fls_thread_detach(void)
         LeaveCriticalSection(&g_fls_cs);
         if (v && cb) cb(v);
     }
+    kex_fls_thread_free();
+}
+
+/* The block itself; values stored since the callbacks ran (by a module's TLS callback) are dropped without a callback. */
+void kex_fls_thread_free(void)
+{
+    fls_block *b;
+    if (g_fls_tls == TLS_OUT_OF_INDEXES || !(b = (fls_block *)TlsGetValue(g_fls_tls))) return;
     EnterCriticalSection(&g_fls_cs);
     b->prev->next = b->next; b->next->prev = b->prev;
     LeaveCriticalSection(&g_fls_cs);

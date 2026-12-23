@@ -10,6 +10,7 @@
  * Registry functions go through the ANSI calls: Windows 98's own W registry functions are stubs.
  */
 #include "kexnt_common.h"
+WCHAR *kex_wcpyn(WCHAR *d, const WCHAR *s, int n);          /* sysdll_ext.c; lstrcpynW is a stub on Windows 98 */
 
 typedef struct { USHORT Length, MaximumLength; PWSTR Buffer; } K_USTR;
 
@@ -915,7 +916,7 @@ PVOID KEXAPI kex_ILCreateFromPathW(LPCWSTR path)
     T_GDF gdf = (T_GDF)(void *)kex_sysproc("SHELL32.DLL", "SHGetDesktopFolder"); void *df = NULL; PVOID pidl = NULL; ULONG eaten = 0;
     WCHAR buf[MAX_PATH];
     if (!path || !gdf || gdf(&df) != S_OK || !df) return NULL;
-    lstrcpynW(buf, path, MAX_PATH);
+    kex_wcpyn(buf, path, MAX_PATH);
     ((T_PDN)(*(void ***)df)[3])(df, NULL, NULL, buf, &eaten, &pidl, NULL);
     ((T_REL)(*(void ***)df)[2])(df);
     return pidl;

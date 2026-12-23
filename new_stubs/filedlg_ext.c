@@ -11,6 +11,8 @@
  * Everything else asked of CoCreateInstance goes to the previous implementation unchanged.
  */
 #include "kexnt_common.h"
+WCHAR *kex_wcpyn(WCHAR *d, const WCHAR *s, int n);          /* sysdll_ext.c; lstrcpynW is a stub on Windows 98 */
+int kex_wcmp(const WCHAR *a, const WCHAR *b, int nocase);   /* sysdll_ext.c; lstrcmpW / lstrcmpiW are stubs on Windows 98 */
 
 void kex_crashnote(const char *what, DWORD a, DWORD b, DWORD c, DWORD d);   /* crashlog_ext.c */
 FARPROC kex_prev_impl(const char *dll, const char *name);                   /* gdiguard_ext.c */
@@ -102,7 +104,7 @@ static HRESULT WINAPI si_compare(SItem *t, SItem *o, DWORD hint, int *order)
     if (!o || !order) return E_INVALIDARG_;
     hr = ((HRESULT (WINAPI *)(void *, DWORD, WCHAR **))o->vt[5])(o, 0x80058000, &op);
     if (FAILED(hr)) return hr;
-    *order = lstrcmpiW(t->path, op); co_free_(op);
+    *order = kex_wcmp(t->path, op, 1); co_free_(op);
     return *order ? S_FALSE : S_OK;
 }
 static SItem *item_new(const WCHAR *path)
@@ -343,7 +345,7 @@ static HRESULT WINAPI fd_show(FDlg *t, HWND owner)
     f = (T_GFN)(void *)kex_prev_impl("COMDLG32.DLL", t->save ? "GetSaveFileNameW" : "GetOpenFileNameW");
     if (!f) return E_FAIL_;
     if (!(buf = (WCHAR *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, BUFN * sizeof(WCHAR)))) return E_OUTOFMEMORY_;
-    if (t->name) lstrcpynW(buf, t->name, BUFN);
+    if (t->name) kex_wcpyn(buf, t->name, BUFN);
     init = t->folder ? t->folder : t->deffolder;
     {   /* build 69: the name box came up empty in Chrome - what were we given? */
         char l[3 * MAX_PATH], a[MAX_PATH];
@@ -381,9 +383,9 @@ static HRESULT WINAPI fd_show(FDlg *t, HWND owner)
             if ((a = arr_new(n)) != NULL) {
                 WCHAR full[MAX_PATH * 2];
                 for (p = buf + lstrlenW(buf) + 1, i = 0; *p && i < n; p += lstrlenW(p) + 1, i++) {
-                    lstrcpynW(full, buf, MAX_PATH); k = lstrlenW(full);
+                    kex_wcpyn(full, buf, MAX_PATH); k = lstrlenW(full);
                     if (k && full[k - 1] != '\\') full[k++] = '\\';
-                    lstrcpynW(full + k, p, MAX_PATH);
+                    kex_wcpyn(full + k, p, MAX_PATH);
                     if ((a->it[a->n] = item_new(full)) != NULL) a->n++;
                 }
                 set_results(t, a);

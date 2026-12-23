@@ -10,6 +10,7 @@
  * HSTRINGs, random numbers); otherwise it fails with the code NT returns when the feature is absent.
  */
 #include "kexnt_common.h"
+int kex_wcmp(const WCHAR *a, const WCHAR *b, int nocase);   /* sysdll_ext.c; lstrcmpW / lstrcmpiW are stubs on Windows 98 */
 #include <string.h>
 #include <shlobj.h>
 #ifdef __clang__
@@ -1017,7 +1018,7 @@ DWORD KEXAPI kex_NetServerGetInfo(LPWSTR server, DWORD level, LPBYTE *buf)
         if (!GetComputerNameA(an, &an_len) || !*s) return ERROR_NOT_SUPPORTED;
         {   WCHAR wn[MAX_COMPUTERNAME_LENGTH + 1];
             MultiByteToWideChar(CP_ACP, 0, an, -1, wn, MAX_COMPUTERNAME_LENGTH + 1);
-            if (lstrcmpiW(s, wn)) return ERROR_NOT_SUPPORTED; }
+            if (kex_wcmp(s, wn, 1)) return ERROR_NOT_SUPPORTED; }
         an_len = sizeof(an);
     }
     if (level != 100 && level != 101) return ERROR_INVALID_LEVEL;
@@ -1300,4 +1301,28 @@ VOID KEXAPI kex_DnsFree(PVOID data, int type)
     f = h ? (T_DRLF)(void *)GetProcAddress(h, "DnsRecordListFree") : NULL;
     if (f) f(data, type);
     else LocalFree(data);
+}
+
+/* build 216: Windows 98's lstrcmpW, lstrcmpiW and lstrcpynW are stubs (KERNEL32.DLL 4.10.2222: "xor eax,eax", then the
+ * not-implemented exit), so kexnt compares and copies by itself (measured: RoActivateInstance gave every class the PackageManager object, Edge called it and crashed). Code
+ * unit order; nocase folds ASCII and Latin-1 letters. */
+int kex_wcmp(const WCHAR *a, const WCHAR *b, int nocase)
+{
+    for (;; a++, b++) {
+        unsigned x = *a, y = *b;
+        if (nocase) {
+            if ((x >= 'a' && x <= 'z') || (x >= 0xE0 && x <= 0xFE && x != 0xF7)) x -= 32;
+            if ((y >= 'a' && y <= 'z') || (y >= 0xE0 && y <= 0xFE && y != 0xF7)) y -= 32;
+        }
+        if (x != y) return x < y ? -1 : 1;
+        if (!x) return 0;
+    }
+}
+WCHAR *kex_wcpyn(WCHAR *d, const WCHAR *s, int n)          /* lstrcpynW */
+{
+    int i = 0;
+    if (n <= 0) return d;
+    for (; i < n - 1 && s[i]; i++) d[i] = s[i];
+    d[i] = 0;
+    return d;
 }
