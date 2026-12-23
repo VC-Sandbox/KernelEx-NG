@@ -2581,4 +2581,7 @@ Results: WPFSTEP 14/14 (RenderTargetBitmap pixel FFFF0000), WPF 5/5 (PNG), XPS 3
   looks at the list, refuses with error 5. probes/vqdead.c; a query loop without any pause starves the other process on native
   Windows 98 as well (probes/vqrace.c).
 - Open: one hang where KERNEL32's lock had been released once too often (recursion -2, no owner, 113 waiters). Culprit unknown.
+- token_ext.c kex_tok_on: SandboxEnforce not set (the default) = on for Google Chrome and Microsoft Edge (exe name + folder, short
+  names resolved), off for everything else; 0 = off, 1 = on for every modern program. Both browsers fail without it. All users of the
+  switch go through kex_tok_on. DEFAULTS.REG deletes the value.
 - setup.exe --uninstall of Edge ends with 93 ("Browser/WebView is sticky, uninstall not allowed"): Edge's own rule, not ours.

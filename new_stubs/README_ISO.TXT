@@ -75,13 +75,13 @@ Logs
   KEXCRASH_<program>.LOG (crashes, hangs, notes) and KEXTRACE_<program>.LOG (only with TOOLS\TRACEON.REG) are written next
   to the program. TRACEOFF.REG, PROFOFF.REG and BOOSTOFF.REG switch the diagnostic options off for everyday use.
 
-Experimental Chromium sandbox (off by default)
-  C:\KEXTEST\TOOLS\SANDBOX: SBXON.REG / SBXOFF.REG turn it on and off (then remove / put back --no-sandbox in the
-  browser's shortcut); AUDITON.REG, VXDOFF.REG, ACGOFF.REG, SIGOFF.REG and their ...ON/...OFF partners switch its parts;
-  DEFAULTS.REG puts everything back. README.TXT in that folder explains each switch and SBXVXD.EXE (driver log).
-  Google Chrome and Microsoft Edge need it: with it off (the default) their installers finish, but Chrome closes a few
-  seconds after its shortcut is opened and Edge shows no page. Double-click SBXON.REG, then start the browser. Without
-  SBXON.REG both also work when --no-sandbox is added to the shortcut (they show a warning bar about it).
+Chromium sandbox support (on for Google Chrome and Microsoft Edge, off for everything else)
+  Chrome and Edge do not work without it, so it is on for these two by itself; there is nothing to set.
+  C:\KEXTEST\TOOLS\SANDBOX: SBXON.REG turns it on for every modern program (then remove --no-sandbox from the shortcut
+  of a Chromium), SBXOFF.REG turns it off for every program (Chrome and Edge then need --no-sandbox in their shortcuts);
+  AUDITON.REG, VXDOFF.REG, ACGOFF.REG, SIGOFF.REG and their ...ON/...OFF partners switch its parts; DEFAULTS.REG puts
+  everything back. If you used SBXOFF.REG or DEFAULTS.REG of an earlier build, use the new DEFAULTS.REG once.
+  README.TXT in that folder explains each switch and SBXVXD.EXE (driver log).
 
 Explorer crash diagnosis (EXPLDBG) - independent of KernelEx-NG
   Attaches a debugger to the running Explorer and writes C:\EXPLDBG.LOG with the full state of every crash.
@@ -92,7 +92,7 @@ Explorer crash diagnosis (EXPLDBG) - independent of KernelEx-NG
 
 Build history (most recent first)
   Build 216 (@DATE@): Microsoft Edge 159 (Microsoft's 32-bit MSI for businesses) installs, starts and browses. Google Chrome
-    and Edge need the sandbox support: double-click TOOLS\SANDBOX\SBXON.REG first (see above; it stays off by default).
+    and Edge need the sandbox support; it is now on for these two by itself, SBXON.REG is no longer needed (see above).
     - Edge cannot be uninstalled: its own setup refuses ("Browser/WebView is sticky, uninstall not allowed").
     - Programs made for Windows XP that read Windows NT's process block directly no longer crash (Edge's and Google's
       updaters). KernelEx-NG did this for programs made for Windows Vista and later already.
@@ -101,8 +101,8 @@ Build history (most recent first)
       and Windows 98 does not let a running program's file be replaced. The new version is used after the next restart
       of Windows; until then Chrome goes on with the old one.
     - Google Chrome no longer shows an error at the first start of Windows after it was installed.
-    - Fixed: with the sandbox support on, a browser process that crashed or stopped responding could make every modern
-      program started afterwards hang until Windows was restarted.
+    - Fixed: with the sandbox support on, a browser process that crashed, stopped responding or was ended by the browser
+      could make every modern program started afterwards hang until Windows was restarted.
     - Fixed: Windows could hang when a browser process ended while its crash report was being written (a fault in Windows
       98's own VirtualQueryEx; programs under KernelEx-NG now get an error instead, as on Windows NT).
     - Known problem, cause not known yet: after hours of heavy browser use Windows 98 can freeze or restart by itself, or

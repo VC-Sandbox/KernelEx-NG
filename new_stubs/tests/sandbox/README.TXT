@@ -5,12 +5,16 @@ All switches are DWORD values in HKEY_LOCAL_MACHINE\Software\KernelEx\KexNG. A v
 as its default, so a fresh install shows none of them in the Registry Editor. Double-click a .REG file to set it
 (the Registry Editor asks to confirm). Restart the browser afterwards; no reboot is needed.
 
-  SBXON.REG     SandboxEnforce = 1   sandbox support ON. Then remove --no-sandbox from the browser's shortcut:
-                                     with --no-sandbox Chromium sandboxes nothing and this switch changes nothing.
-  SBXOFF.REG    SandboxEnforce = 0   sandbox support OFF (default) - everything behaves as before. Put
-                                     --no-sandbox back into the shortcut.
+  Default       (no value)           sandbox support ON for Google Chrome and Microsoft Edge, OFF for everything else.
+                                     These two do not work without it. Nothing to do.
+  SBXON.REG     SandboxEnforce = 1   ON for every modern program (plain Chromium, for example). Then remove
+                                     --no-sandbox from the browser's shortcut: with --no-sandbox Chromium
+                                     sandboxes nothing and this switch changes nothing.
+  SBXOFF.REG    SandboxEnforce = 0   OFF for every program. Chrome and Edge then need --no-sandbox in their shortcuts.
+                                     An earlier SBXOFF.REG or DEFAULTS.REG stays in force after an update: use the
+                                     new DEFAULTS.REG once.
 
-Only with SandboxEnforce = 1:
+Only where the sandbox support is on:
   AUDITON.REG   SbxVxdAudit = 1      the ring-0 driver KXSBX.VXD only LOGS what it would refuse (use this when
                                      browser tabs crash, to see what the driver refused)
   AUDITOFF.REG  SbxVxdAudit = 0      the driver refuses (default)
@@ -21,7 +25,7 @@ Only with SandboxEnforce = 1:
   ACGON.REG     SandboxACG = 1       "no dynamic code" policy enforced (default)
   SIGOFF.REG    SandboxSigPolicy = 0 "signed DLLs only" policy refused, as before the sandbox work
   SIGON.REG     SandboxSigPolicy = 1 "signed DLLs only" policy enforced (default)
-  DEFAULTS.REG  all five back to their defaults (sandbox OFF)
+  DEFAULTS.REG  all five back to their defaults (sandbox for Chrome and Edge only)
 
 Logs
   The browser's KEXCRASH log (next to chrome.exe, or in C:\WINDOWS\KEXLOGS for programs under Program Files) has
