@@ -5527,6 +5527,12 @@ static int laa_child(const char *mode, const char *file)
     if (!(f = fopen(file, "w"))) return 15;
     fprintf(f, "%08lx %08lx %08lx %08lx\n", b[0], b[1], b[2], b[3]); fclose(f);
     if (!strcmp(mode, "exit")) { lep(0); return 0; }
+    if (!strcmp(mode, "closes")) {                    /* every handle of this process is closed behind kexnt's back; the memory must stay */
+        DWORD h, k; for (i = 1; i < 4; i++) if (!lva((LPVOID)(ULONG_PTR)b[i], 0x10000, MEM_COMMIT, PAGE_READWRITE)) return 18; else memset((void *)(ULONG_PTR)b[i], 0x77, 0x10000);
+        for (h = 4; h < 0x400; h += 4) { typedef BOOL (WINAPI *T_CLH)(HANDLE); T_CLH c = (T_CLH)(void *)GetProcAddress(kx, "CloseHandle"); if (h & 4) c((HANDLE)(ULONG_PTR)h); else CloseHandle((HANDLE)(ULONG_PTR)h); }
+        for (k = 0; k < 14; k++) { Sleep(500); for (i = 0; i < 4; i++) if (laa_state(b[i]) != MEM_COMMIT || IsBadReadPtr((void *)(ULONG_PTR)b[i], 0x10000) || *(volatile BYTE *)(ULONG_PTR)(b[i] + 0xFFFF) != 0x77) return 20 + i; }
+        return lvf((LPVOID)(ULONG_PTR)b[3], 0, MEM_RELEASE) ? 0 : 19;
+    }
     if (!strcmp(mode, "selfterm")) { ltp(GetCurrentProcess(), 0); return 0; }
     if (!strcmp(mode, "crash")) {
         BYTE *r = (BYTE *)VirtualAlloc(NULL, 65536, MEM_RESERVE, PAGE_NOACCESS);
@@ -5566,6 +5572,7 @@ static void laa_child_run(const char *mode)
     }
     LOG("    child %s (exit code %lu): blocks %08lx.. freed %lu of 4 after %lu ms\n", mode, code, b[0], freed, ms);
     CHECK(freed == 4, "laachild %s: its blocks above 2 GB freed after it ended (%lu of 4)", mode, freed);
+    if (!strcmp(mode, "closes")) CHECK(code == 0, "a program that closes all its handles keeps its memory above 2 GB (%lu; 20-23 = block gone, 19 = not released)", code);
 }
 /* build NEXT: second views (KEXALIAS.VXD) of a program that ends without unmapping them */
 static int alias_child(const char *how, const char *out)
@@ -5578,24 +5585,37 @@ static int alias_child(const char *how, const char *out)
     if (!s || !(a = (BYTE *)mv(s, FILE_MAP_WRITE, 0, 0, 0)) || !(b = (BYTE *)mv(s, FILE_MAP_WRITE, 0, 0, 0)) || !(f = fopen(out, "w"))) return 1;
     b[5] = 77; fprintf(f, "%lx %lx %d\n", (DWORD)(ULONG_PTR)a, (DWORD)(ULONG_PTR)b, a[5]); fclose(f);
     if (!strcmp(how, "wait")) Sleep(60000);
+    if (!strcmp(how, "close")) {                      /* the driver's handle, hit by a stray close: refused, and the second view stays */
+        typedef LONG (WINAPI *T_NTC)(HANDLE); typedef BOOL (WINAPI *T_CLH)(HANDLE); typedef BOOL (WINAPI *T_DUP)(HANDLE, HANDLE, HANDLE, LPHANDLE, DWORD, BOOL, DWORD);
+        T_NTC ntc = (T_NTC)(void *)GetProcAddress(kx, "NtClose"); T_CLH clh = (T_CLH)(void *)GetProcAddress(kx, "CloseHandle"); T_DUP dup = (T_DUP)(void *)GetProcAddress(kx, "DuplicateHandle");
+        DWORD h, ver, got, bad = 0; HANDLE d = NULL;
+        for (h = 4; h < 0x1000; h += 4) { ver = 0; if (DeviceIoControl((HANDLE)(ULONG_PTR)h, 3, NULL, 0, &ver, 4, &got, NULL) && ver >= 6 && ver < 100) break; }
+        if (h == 0x1000) ExitProcess(a == b ? 0 : 64);
+        if (ntc((HANDLE)(ULONG_PTR)h) >= 0) bad |= 1;
+        if (clh((HANDLE)(ULONG_PTR)h)) bad |= 2;
+        if (dup(GetCurrentProcess(), (HANDLE)(ULONG_PTR)h, GetCurrentProcess(), &d, 0, FALSE, DUPLICATE_SAME_ACCESS | DUPLICATE_CLOSE_SOURCE)) { bad |= 4; CloseHandle(d); }
+        Sleep(200); a[6] = 88; if (IsBadReadPtr(b, 0x20000) || b[6] != 88) bad |= 8;
+        ExitProcess(bad);
+    }
     ExitProcess(0);
 }
 static void test_alias_end(void)
 {
-    static const char *const how[2] = { "exit", "wait" }; int k;
+    static const char *const how[3] = { "exit", "wait", "close" }; int k;
     LOG("[second views of an ended program]\n");
-    for (k = 0; k < 2; k++) {
-        char exe[MAX_PATH], cmd[MAX_PATH * 2], tmp[MAX_PATH]; STARTUPINFOA si; PROCESS_INFORMATION pi; DWORD a = 0, b = 0, ms; int v = 0, t, x = 0; FILE *f; MEMORY_BASIC_INFORMATION m;
+    for (k = 0; k < 3; k++) {
+        char exe[MAX_PATH], cmd[MAX_PATH * 2], tmp[MAX_PATH]; STARTUPINFOA si; PROCESS_INFORMATION pi; DWORD a = 0, b = 0, ms, code = 99; int v = 0, t, x = 0; FILE *f; MEMORY_BASIC_INFORMATION m;
         GetModuleFileNameA(NULL, exe, MAX_PATH); GetTempPathA(MAX_PATH, tmp); strcat(tmp, "kxalias.txt"); DeleteFileA(tmp);
         sprintf(cmd, "\"%s\" aliaschild %s %s", exe, how[k], tmp); ZeroMemory(&si, sizeof(si)); si.cb = sizeof(si);
         if (!CreateProcessA(NULL, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) { CHECK(0, "aliaschild: CreateProcess %lu", GetLastError()); return; }
         for (t = 0; t < 100 && v < 3; t++) { DWORD w = WaitForSingleObject(pi.hProcess, 100); if ((f = fopen(tmp, "r"))) { v = fscanf(f, "%lx %lx %d", &a, &b, &x); fclose(f); if (v == 3) break; } if (w == WAIT_OBJECT_0) break; }
-        if (k) TerminateProcess(pi.hProcess, 0);
-        WaitForSingleObject(pi.hProcess, 10000); CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
+        if (k == 1) TerminateProcess(pi.hProcess, 0);
+        WaitForSingleObject(pi.hProcess, 10000); GetExitCodeProcess(pi.hProcess, &code); CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
         CHECK(v == 3 && x == 77 && a && b, "child made a second view (%lx %lx, %d)", a, b, x);
+        if (k == 2) CHECK(code == 0, "the driver's handle cannot be closed by mistake and the second view stays (%lx: 1 NtClose, 2 CloseHandle, 4 DUPLICATE_CLOSE_SOURCE took it, 8 view gone, 64 not found)", code);
         if (a == b) { LOG("    no KEXALIAS.VXD: one address for both\n"); continue; }
         for (ms = 0; ms < 5000; ms += 100) { if (VirtualQuery((LPCVOID)(ULONG_PTR)b, &m, sizeof(m)) == sizeof(m) && m.State == MEM_FREE) break; Sleep(100); }
-        CHECK(ms < 5000, "second view at %lx is gone after its program %s", b, k ? "was killed" : "ended");
+        CHECK(ms < 5000, "second view at %lx is gone after its program %s", b, k == 1 ? "was killed" : "ended");
     }
 }
 /* build NEXT: Windows 98 gives the id of an ended process to the next one; the ended one's blocks must not wait for that one to end */
@@ -5616,6 +5636,50 @@ static void laa_id_reused(void)
     LOG("    %s got the id of the ended child: %lu of 4 blocks freed after %lu ms\n", same ? "a running program" : "no program", freed, ms);
     CHECK(freed == 4, "blocks above 2 GB freed although another program has the id of their ended owner (%lu of 4)", freed);
     while (n) { TerminateProcess(h[--n], 0); CloseHandle(h[n]); }
+}
+/* build NEXT: the table has the layout of builds 123-215 (an older kexnt.dll may run beside this one), and its count is right */
+static void laa_table_check(void)
+{
+    typedef struct { DWORD magic, version, count, bytes; struct { DWORD base, size, pid, state; } e[4096]; } T; DWORD r = laa_fill(), i, used = 0, mine = 0; HANDLE m, x; const T *t; T *c = (T *)malloc(sizeof(T));
+    x = OpenMutexA(MUTEX_ALL_ACCESS, FALSE, "KXLAA_LOCK"); m = OpenFileMappingA(FILE_MAP_READ, FALSE, "KXLAA_TABLE"); t = m ? (const T *)MapViewOfFile(m, FILE_MAP_READ, 0, 0, 0) : NULL;
+    CHECK(r && x && t && c, "the table of blocks above 2 GB (%lx)", r);
+    if (r && x && t && c) {
+        WaitForSingleObject(x, 10000); memcpy(c, t, sizeof(T)); ReleaseMutex(x);
+        for (i = 0; i < 4096; i++) if (c->e[i].state) { used++; if (c->e[i].base == r && c->e[i].size == 0x200000 && c->e[i].state == 1) mine++; }
+        CHECK(c->magic == 0x4141414CUL && c->version == 1 && mine == 1 && c->count == used, "it has the layout of build 215 (version %lu, own entry %lu, count %lu, used %lu)", c->version, mine, c->count, used);
+    }
+    if (t) UnmapViewOfFile(t);
+    if (m) CloseHandle(m);
+    if (x) CloseHandle(x);
+    if (r) lvf((LPVOID)(ULONG_PTR)r, 0, MEM_RELEASE);
+    laa_unfill(); free(c);
+}
+/* build NEXT: functions that look into another process, when it has ended or is just ending: an answer, no fault (mem_ext.c) */
+static void test_ended_process(void)
+{
+    typedef SIZE_T (WINAPI *T_VQE)(HANDLE, LPCVOID, PMEMORY_BASIC_INFORMATION, SIZE_T); typedef BOOL (WINAPI *T_VPE)(HANDLE, LPVOID, SIZE_T, DWORD, PDWORD); typedef LPVOID (WINAPI *T_VAE)(HANDLE, LPVOID, SIZE_T, DWORD, DWORD);
+    typedef LONG (WINAPI *T_NQV)(HANDLE, LPCVOID, int, PVOID, ULONG, ULONG *); typedef BOOL (WINAPI *T_RPM)(HANDLE, LPCVOID, LPVOID, SIZE_T, SIZE_T *);
+    T_VQE vqe = (T_VQE)(void *)GetProcAddress(kx, "VirtualQueryEx"); T_VPE vpe = (T_VPE)(void *)GetProcAddress(kx, "VirtualProtectEx"); T_VAE vae = (T_VAE)(void *)GetProcAddress(kx, "VirtualAllocEx");
+    T_NQV nqv = (T_NQV)(void *)GetProcAddress(kx, "NtQueryVirtualMemory"); T_RPM rpm = (T_RPM)(void *)GetProcAddress(kx, "ReadProcessMemory");
+    char exe[MAX_PATH], cmd[MAX_PATH * 2]; STARTUPINFOA si; PROCESS_INFORMATION pi; MEMORY_BASIC_INFORMATION m; DWORD old, e, n = 0, good = 0, k; SIZE_T got; LONG st; ULONG rl;
+    LOG("[a process that has ended]\n"); CHECK(vqe && vpe && vae && nqv && rpm, "exports"); if (!vqe || !vpe || !vae || !nqv || !rpm) return;
+    GetModuleFileNameA(NULL, exe, MAX_PATH); sprintf(cmd, "\"%s\" laaidle", exe);
+    for (k = 0; k < 20; k++) {
+        sprintf(cmd, "\"%s\" laaidle %lu", exe, 300 + k * 7);
+        ZeroMemory(&si, sizeof(si)); si.cb = sizeof(si); if (!CreateProcessA(NULL, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) { CHECK(0, "child (%lu)", GetLastError()); return; }
+        Sleep(30 + k * 5); if (vqe(pi.hProcess, (LPCVOID)0x400000, &m, sizeof(m)) == sizeof(m) && m.State == MEM_COMMIT) good++;
+        if (k & 1) { Sleep(100); TerminateProcess(pi.hProcess, 7); }
+        e = GetTickCount(); while (vqe(pi.hProcess, (LPCVOID)0x400000, &m, sizeof(m)) && GetTickCount() - e < 20000) n++;       /* asked without a pause until it has ended */
+        CloseHandle(pi.hThread); if (k < 19) CloseHandle(pi.hProcess);
+    }
+    CHECK(good == 20, "VirtualQueryEx of a living process (%lu of 20)", good); LOG("    asked %lu times until 20 processes had ended\n", n);
+    WaitForSingleObject(pi.hProcess, 10000); Sleep(100);
+    SetLastError(0); got = vqe(pi.hProcess, (LPCVOID)0x400000, &m, sizeof(m)); e = GetLastError(); CHECK(!got && e == ERROR_ACCESS_DENIED, "VirtualQueryEx of an ended process (%lu, error %lu)", (DWORD)got, e);
+    SetLastError(0); k = vpe(pi.hProcess, (LPVOID)0x400000, 0x1000, PAGE_READWRITE, &old); e = GetLastError(); CHECK(!k && e == ERROR_ACCESS_DENIED, "VirtualProtectEx of an ended process (%lu, error %lu)", k, e);
+    SetLastError(0); k = (DWORD)(ULONG_PTR)vae(pi.hProcess, NULL, 0x10000, MEM_COMMIT, PAGE_READWRITE); e = GetLastError(); CHECK(!k && e == ERROR_ACCESS_DENIED, "VirtualAllocEx for an ended process (%lx, error %lu)", k, e);
+    st = nqv(pi.hProcess, (LPCVOID)0x400000, 0, &m, sizeof(m), &rl); CHECK(st == (LONG)0xC000010AL, "NtQueryVirtualMemory of an ended process (%lx)", st);
+    CHECK(!rpm(pi.hProcess, (LPCVOID)0x400000, &m, 16, &got), "ReadProcessMemory of an ended process fails"); CloseHandle(pi.hProcess);
+    CHECK(vqe(GetCurrentProcess(), exe, &m, sizeof(m)) == sizeof(m) && m.State == MEM_COMMIT, "VirtualQueryEx of this process");
 }
 static volatile LONG g_laa_churn_bad, g_laa_churn_ok;
 static DWORD WINAPI laa_churn(LPVOID p)
@@ -5710,7 +5774,7 @@ static void test_laa(void)
     laa_child_run("selfterm");
     laa_child_run("wait");
     laa_child_run("crash");
-    laa_id_reused();
+    laa_id_reused(); laa_child_run("closes"); laa_table_check();
     fr1 = laa_shared_free();
     LOG("    shared arena free %lu MB before the children, %lu MB after\n", fr0 >> 20, fr1 >> 20);
     CHECK(fr1 + 0x100000 >= fr0, "no shared arena left behind by the children (%lu -> %lu KB)", fr0 >> 10, fr1 >> 10);
@@ -8257,7 +8321,7 @@ int main(int argc, char **argv)
     }
     if (argc > 3 && !strcmp(argv[1], "laachild")) return laa_child(argv[2], argv[3]);   /* [above 2 GB] */
     if (argc > 3 && !strcmp(argv[1], "aliaschild")) return alias_child(argv[2], argv[3]);
-    if (argc > 1 && !strcmp(argv[1], "laaidle")) { Sleep(20000); return 0; }
+    if (argc > 1 && !strcmp(argv[1], "laaidle")) { Sleep(argc > 2 ? atoi(argv[2]) : 20000); return 0; }
     if (argc > 1 && !strcmp(argv[1], "pipechild")) {      /* child half of the [named pipes] test */
         char dllpath[MAX_PATH], *bs;
         GetModuleFileNameA(NULL, dllpath, MAX_PATH);
@@ -8304,7 +8368,7 @@ int main(int argc, char **argv)
         return finish(g_fail);
     }
     if (argc > 1 && !strcmp(argv[1], "laa")) {          /* build 131: [above 2 GB] alone */
-        test_laa(); test_alias_end();
+        test_laa(); test_alias_end(); test_ended_process();
         LOG("\n%d passed, %d failed\n", g_pass, g_fail);
         return finish(g_fail);
     }
@@ -8376,6 +8440,7 @@ int main(int argc, char **argv)
     test_discard();
     test_laa();
     test_alias_end();
+    test_ended_process();
     test_installer();
     LOG("\n%d passed, %d failed\n", g_pass, g_fail);
     return finish(g_fail);
