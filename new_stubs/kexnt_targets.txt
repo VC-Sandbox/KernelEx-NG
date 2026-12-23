@@ -2753,3 +2753,5 @@ SspiFreeAuthIdentity SECUR32
 SspiLocalFree SECUR32
 InternetGetCookieEx2 WININET
 InternetFreeCookies WININET
+RtlGetDeviceFamilyInfoEnum NTDLL
+RtlIsStateSeparationEnabled NTDLL

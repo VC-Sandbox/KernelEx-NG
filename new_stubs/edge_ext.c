@@ -387,3 +387,17 @@ HRESULT KEXAPI kex_WindowsStringHasEmbeddedNull(PVOID h, BOOL *has)
     for (i = 0; s && i < n; i++) if (!s[i]) { *has = TRUE; break; }
     return S_OK;
 }
+
+/* ---------------------------------------------------------------- device family (Windows 10): Edge's setup and browser stop
+ * with a failed CHECK when ntdll has no RtlGetDeviceFamilyInfoEnum. A desktop PC, with the version of this program's mode. */
+NTSTATUS KEXAPI kex_RtlGetVersion(PVOID vi);
+VOID KEXAPI kex_RtlGetDeviceFamilyInfoEnum(ULONGLONG *uap, DWORD *family, DWORD *form)
+{
+    if (uap) {
+        OSVERSIONINFOW v; ZeroMemory(&v, sizeof(v)); v.dwOSVersionInfoSize = sizeof(v); kex_RtlGetVersion(&v);
+        *uap = (ULONGLONG)(v.dwMajorVersion << 16 | (v.dwMinorVersion & 0xFFFF)) << 32 | (v.dwBuildNumber & 0xFFFF) << 16;
+    }
+    if (family) *family = 3;                                                     /* DEVICEFAMILYINFOENUM_DESKTOP */
+    if (form) *form = 3;                                                         /* DEVICEFAMILYDEVICEFORM_DESKTOP */
+}
+BOOLEAN KEXAPI kex_RtlIsStateSeparationEnabled(void) { return FALSE; }
