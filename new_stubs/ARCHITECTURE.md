@@ -2566,4 +2566,10 @@ Results: WPFSTEP 14/14 (RenderTargetBitmap pixel FFFF0000), WPF 5/5 (PNG), XPS 3
   Crashpad's handler had suspended a thread that owned KXTOKEN_LOCK and then needed it: every modern program hung. Windows 98
   also hands a released mutex to a suspended waiter, so these mutexes are only taken with kex_xlock (try + Sleep, never a queue);
   use it for any new one, and add its name to the list there (probes/susplock.c: 10 hangs in 10 rounds before, 0 in 1000 now).
+- mem_ext.c query_ex / protect_ex: 98 SE's VirtualQueryEx and VirtualProtectEx read the process's first thread (record +50h, list
+  head) without a null check: on an ended process they crash holding KERNEL32's global lock (Crashpad's handler, then the handler's
+  TerminateProcess(self) wants the Win16 lock: deadlock). kexnt takes that lock first (_EnterSysLevel, ordinal 97; re-entrant),
+  looks at the list, refuses with error 5. probes/vqdead.c; a query loop without any pause starves the other process on native
+  Windows 98 as well (probes/vqrace.c).
+- Open: one hang where KERNEL32's lock had been released once too often (recursion -2, no owner, 113 waiters). Culprit unknown.
 - setup.exe --uninstall of Edge ends with 93 ("Browser/WebView is sticky, uninstall not allowed"): Edge's own rule, not ours.

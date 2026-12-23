@@ -103,6 +103,8 @@ Build history (most recent first)
     - Google Chrome no longer shows an error at the first start of Windows after it was installed.
     - Fixed: with the sandbox support on, a browser process that crashed or stopped responding could make every modern
       program started afterwards hang until Windows was restarted.
+    - Fixed: Windows could hang when a browser process ended while its crash report was being written (a fault in Windows
+      98's own VirtualQueryEx; programs under KernelEx-NG now get an error instead, as on Windows NT).
     - Known problem, cause not known yet: after hours of heavy browser use Windows 98 can freeze or restart by itself, or
       hang while shutting down (each seen once in tests). One freeze happened in the driver of Windows 98's Task Monitor;
       switching that off may help: Start, Run, MSCONFIG, Startup, remove the tick at TaskMonitor, restart.
