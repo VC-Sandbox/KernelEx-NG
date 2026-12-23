@@ -7587,6 +7587,25 @@ static void test_gdipic(void)
         } else CHECK(0, "metafile %u loads (%d)", k, st);
         if (im) disp(im);
     }
+    for (k = 0; k < 2; k++) {   /* WMF as Windows records it: 16x16 points in two bands of 8 rows, red below and blue above; the last bytes missing */
+        static const BYTE place[22] = { 0xD7,0xCD,0xC6,0x9A,0,0,0,0,0,0,16,0,16,0,96,0,0,0,0,0 }; static BYTE big[4000]; struct { BITMAPINFOHEADER h; } bi; static BYTE pt[16 * 48];
+        HDC md = CreateMetaFileA(NULL); HMETAFILE mf; void *im = NULL, *bm = NULL, *gr = NULL; int st, dr = -1; DWORD up = 0, down = 0; WORD sum = 0; UINT y;
+        memset(&bi, 0, sizeof(bi)); bi.h.biSize = 40; bi.h.biWidth = bi.h.biHeight = 16; bi.h.biPlanes = 1; bi.h.biBitCount = 24;
+        for (i = 0; i < sizeof(pt); i++) pt[i] = (i < 8 * 48 ? i % 3 == 2 : i % 3 == 0) ? 0xFF : 0;
+        SetMapMode(md, MM_ANISOTROPIC); SetWindowOrgEx(md, 0, 0, NULL); SetWindowExtEx(md, 16, 16, NULL);
+        if (k) StretchDIBits(md, 0, 0, 16, 16, 0, 0, 16, 16, pt, (BITMAPINFO *)&bi, DIB_RGB_COLORS, SRCCOPY);
+        else for (y = 0; y < 16; y += 8) SetDIBitsToDevice(md, 0, 0, 16, 16, 0, 0, y, 8, pt + y * 48, (BITMAPINFO *)&bi, DIB_RGB_COLORS);
+        mf = CloseMetaFile(md); memcpy(big, place, 22); for (i = 0; i < 20; i += 2) sum ^= *(WORD *)(big + i); *(WORD *)(big + 20) = sum;
+        n = GetMetaFileBitsEx(mf, sizeof(big) - 22, big + 22); DeleteMetaFile(mf);
+        if (k && n > 18) {                                                       /* the picture's record gets two bytes less */
+            for (i = 18; i + 6 < n && *(WORD *)(big + 22 + i + 4) != 0xF43; i += *(DWORD *)(big + 22 + i) * 2) if (*(DWORD *)(big + 22 + i) < 3) break;
+            if (i + 6 < n && *(WORD *)(big + 22 + i + 4) == 0xF43) { DWORD z = *(DWORD *)(big + 22 + i) * 2; memmove(big + 22 + i + z - 2, big + 22 + i + z, n - i - z); --*(DWORD *)(big + 22 + i); --*(DWORD *)(big + 28); n -= 2; }
+        }
+        fh = CreateFileA(a, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL); WriteFile(fh, big, n + 22, &i, NULL); CloseHandle(fh);
+        st = load(w, &im);
+        if (!st) { scan(20, 20, 0, 0x26200A, NULL, &bm); gfx(bm, &gr); dr = draw(gr, im, 0, 0, 20, 20); if (gr) delg(gr); pixel(bm, 10, 5, &up); pixel(bm, 10, 14, &down); if (bm) disp(bm); disp(im); }
+        CHECK(!st && !dr && up == 0xFF0000FF && down == 0xFFFF0000, "Windows metafile, %s: blue above red (%d %d %08lx %08lx)", k ? "a picture two bytes short" : "a picture recorded in bands", st, dr, up, down);
+    }
     CHECK(HeapValidate(GetProcessHeap(), 0, NULL), "the heap is in order");
     DeleteFileA(a);
 }

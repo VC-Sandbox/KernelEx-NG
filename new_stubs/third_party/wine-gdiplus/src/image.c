@@ -4389,10 +4389,12 @@ static GpStatus load_wmf(IStream *stream, GpMetafile **metafile)
     seek.QuadPart = 0;
 
     /* KernelEx-NG (build NEXT): the file can be shorter than its header says; Microsoft's GDI+ draws what is there */
+    /* a stream that cannot tell its end is read as long as the header says */
     hr = IStream_Seek(stream, seek, STREAM_SEEK_END, &end);
-    if (SUCCEEDED(hr)) hr = IStream_Seek(stream, start, STREAM_SEEK_SET, NULL);
+    if (FAILED(hr)) end.QuadPart = (ULONGLONG)mh.mtSize * 2;
+    else end.QuadPart -= start.QuadPart;
+    hr = IStream_Seek(stream, start, STREAM_SEEK_SET, NULL);
     if (FAILED(hr)) return hresult_to_status(hr);
-    end.QuadPart -= start.QuadPart;
     length = mh.mtSize > end.QuadPart / 2 ? (UINT)end.QuadPart : mh.mtSize * 2;
 
     buf = malloc(length);

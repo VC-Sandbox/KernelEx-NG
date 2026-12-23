@@ -46,7 +46,8 @@ KernelEx-NG changes and additions
                         ink colours are a model of 36 numbers fitted to what Microsoft's GDI+ shows: up to 2 of 255 off for
                         6561 mixtures, up to 5 in photographs. Embedded colour profiles are not used
   kx/kxwmf.c            checks WMF files before Windows 98 gets them: its player hangs or destroys Windows with damaged ones.
-                        Records with a wrong content are left out, escapes too (but comments); a wrong length ends the file
+                        Pictures and texts with small faults are repaired, other records with a wrong content left out,
+                        escapes too (but comments); a wrong length ends the file
   src/image.c           encode_image_wic: without WIC, kx_encode_fallback; with an old WIC, PNG no longer fails for an unknown
                         option, and the JPEG quality is passed on. GdipLoadImageFromStream: when Wine's WIC decoder fails, kx_decode_fallback (two marked lines)
                         GdipCreateBitmapFromScan0: plain memory where Windows 98 has no row of selectors for a large DIB section

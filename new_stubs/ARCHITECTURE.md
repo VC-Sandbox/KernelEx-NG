@@ -902,6 +902,8 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
   StgCreateStorageEx for STGM_SIMPLE. Windows 98's simple files answer Stat and DestroyElement with 80030001 and report the 0x1000 bytes that
   were set aside as a stream's size, so Office's writer reads zeros and gives up. stgex_ext.c refuses STGM_SIMPLE (STG_E_INVALIDFLAG);
   PowerPoint then makes a normal file itself.
+  Limit: NT accepts STGM_SIMPLE; here a program that does not ask again without it gets no file (none is known; before, Stat failed there).
+  StgCreateDocfile is Windows' own and still accepts it.
 - Not ours: Windows 98 (not the Far East editions) cannot use font collections, so Cambria's upright face (CAMBRIA.TTC) is missing and
   "Cambria" is drawn with the italic file.
 - gdiplus.dll reads BMP files itself (kx/kxdecode.c bmp_decode, probes/gdipbmp.c). LoadImage of Windows 98, used before, ended the
@@ -919,6 +921,12 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
   native programs, too (not ours, not changed), and Microsoft's DLL hangs there. The player also uses a function's number as an index without
   a check: with 0xFFFF a file of 110 bytes, played by a native program, leaves Windows unable to start any program. So gdiplus.dll hands on only
   records it has checked: lengths, functions, counts, pictures, object numbers (kx/kxwmf.c). Files in order stay the same byte for byte.
+  Pictures and texts with small faults are repaired, not left out: missing points become zeros, RLE runs are cut at the edge and get an end
+  mark, a palette too long is cut, a text without all its widths is drawn without them. SetDIBitsToDevice with a band (fewer rows than the
+  bitmap has; Windows records only these) becomes StretchDIBits of the band: Windows 98 made black rows of the rest, one band over the other.
+  With the y axis upwards it keeps the black rows. A stream that cannot seek from its end is read as long as the header says.
+- Open: a WMF with the y axis upwards and more than one StretchDIBits draws nothing in our gdiplus.dll (Windows' own player draws it), and a
+  WMF is enlarged to what it draws instead of its placeable frame. Both are older than these changes.
 - gdiplus.dll, pictures: BMP files whose last bytes are missing load, the missing points are black. JPEG with four inks: OLEAUT32's decoder
   makes black or red of it; own decoder kx/kxjpeg4.c, colors within 5 of Microsoft's. A bitmap can be drawn into plain EMF (metafile.c
   emf_draw_bitmap, probes/gdiprec.c), Office's picture converter needs it.
