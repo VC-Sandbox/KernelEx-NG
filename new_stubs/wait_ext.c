@@ -308,6 +308,54 @@ static BYTE *any_object(HANDLE h)
     return NULL;
 }
 typedef DWORD (WINAPI *T_WFMOEX)(DWORD, const HANDLE *, BOOL, DWORD, BOOL);
+static T_WFMOEX real_wfmoex(void)
+{
+    static T_WFMOEX f;
+    if (!f) f = (T_WFMOEX)(void *)kex_prev_impl("KERNEL32.DLL", "WaitForMultipleObjectsEx");
+    return f;
+}
+
+/* ---- build NEXT: a worker thread with COM and no message loop, at shutdown.
+ * CoInitialize gives every single-threaded apartment a hidden window (class "OleMainThreadWndClass"). Since Windows 2000 it is a
+ * message-only window, which nobody asks before Windows ends; Windows 98's OLE32 makes a top-level one, and Windows 98 sends
+ * WM_QUERYENDSESSION to it. Office 2010's MSOSYNC.EXE (CSI.DLL's worker, CoInitializeEx(APARTMENTTHREADED), then
+ * WaitForMultipleObjects(3, ..., INFINITE) for its next job) never answers: a box with an empty title, "This program is not
+ * responding", and Windows did not restart (probes/endask.c).
+ * So such a thread answers messages other threads SEND to it while it waits; posted ones stay in the queue. Only after 2 s of
+ * waiting, and only if COM's windows are all it has: a program's own window is asked on NT as well. */
+#define WAIT_QUIET 2000
+typedef struct { int com, own; } WNDKINDS;
+static int (WINAPI *g_cls)(HWND, char *, int);
+static BOOL CALLBACK wnd_kind(HWND w, LPARAM l)
+{
+    WNDKINDS *k = (WNDKINDS *)l; char c[24]; int n = g_cls(w, c, sizeof(c));
+    if (n >= 21 && !memcmp(c, "OleMainThreadWndClass", 21)) k->com++;
+    else if (n != 3 || memcmp(c, "IME", 3)) k->own++;
+    return !k->own;
+}
+static DWORD wait_any(DWORD n, const HANDLE *h, DWORD ms, BOOL alert)
+{
+    static BOOL (WINAPI *etw)(DWORD, WNDENUMPROC, LPARAM); static BOOL (WINAPI *peek)(MSG *, HWND, UINT, UINT, UINT);
+    static DWORD (WINAPI *mwx)(DWORD, const HANDLE *, DWORD, DWORD, DWORD);
+    T_WFMOEX f = real_wfmoex(); DWORD t0, r, gone; WNDKINDS k = {0, 0}; MSG m;
+    if (ms <= WAIT_QUIET || !h || !n || n >= MAXIMUM_WAIT_OBJECTS || !GetModuleHandleA("OLE32.DLL")) return f(n, h, FALSE, ms, alert);
+    t0 = GetTickCount();
+    if ((r = f(n, h, FALSE, WAIT_QUIET, alert)) != WAIT_TIMEOUT) return r;
+    if (!mwx) {
+        *(FARPROC *)&g_cls = kex_sysproc("USER32.DLL", "GetClassNameA"); *(FARPROC *)&etw = kex_sysproc("USER32.DLL", "EnumThreadWindows");
+        *(FARPROC *)&peek = kex_sysproc("USER32.DLL", "PeekMessageA"); *(FARPROC *)&mwx = kex_sysproc("USER32.DLL", "MsgWaitForMultipleObjectsEx");
+    }
+    if (mwx && g_cls && etw && peek) etw(GetCurrentThreadId(), wnd_kind, (LPARAM)&k);
+    for (;;) {
+        gone = GetTickCount() - t0;
+        if (ms != INFINITE && gone >= ms) return f(n, h, FALSE, 0, alert);
+        if (!k.com || k.own) return f(n, h, FALSE, ms == INFINITE ? INFINITE : ms - gone, alert);
+        r = mwx(n, h, ms == INFINITE ? INFINITE : ms - gone, 0x0040 /* QS_SENDMESSAGE */, alert ? 2 /* MWMO_ALERTABLE */ : 0);
+        if (r != WAIT_OBJECT_0 + n) return r;
+        peek(&m, NULL, 0xFFFF, 0xFFFF, 0 /* PM_NOREMOVE */);          /* delivers what was sent, takes nothing */
+        k.com = k.own = 0; etw(GetCurrentThreadId(), wnd_kind, (LPARAM)&k);
+    }
+}
 /* each object of h[] once into u[], its first index into first[] (both MAXIMUM_WAIT_OBJECTS); 0 = there is no duplicate */
 DWORD kex_wait_distinct(DWORD n, const HANDLE *h, HANDLE *u, DWORD *first)
 {
@@ -321,35 +369,29 @@ DWORD kex_wait_distinct(DWORD n, const HANDLE *h, HANDLE *u, DWORD *first)
     }
     return nu == n ? 0 : nu;
 }
-static DWORD wait_dedup(T_WFMOEX f, DWORD n, const HANDLE *h, DWORD ms, BOOL alert)
+static DWORD wait_dedup(DWORD n, const HANDLE *h, DWORD ms, BOOL alert)
 {
     HANDLE u[MAXIMUM_WAIT_OBJECTS]; DWORD first[MAXIMUM_WAIT_OBJECTS], r, nu = kex_wait_distinct(n, h, u, first);
     if (!nu) { SetLastError(ERROR_INVALID_PARAMETER); return WAIT_FAILED; }   /* no duplicates: Windows' answer */
     {   static LONG nl; if (InterlockedIncrement(&nl) <= 5) kex_trace("WaitForMultipleObjects: same object twice in a wait-any, waiting on each once (count, distinct)", n, nu, 0, 0); }
-    r = f(nu, u, FALSE, ms, alert);
+    r = wait_any(nu, u, ms, alert);
     if (r < WAIT_OBJECT_0 + nu) return WAIT_OBJECT_0 + first[r - WAIT_OBJECT_0];
     if (r >= WAIT_ABANDONED_0 && r < WAIT_ABANDONED_0 + nu) return WAIT_ABANDONED_0 + first[r - WAIT_ABANDONED_0];
     return r;
-}
-static T_WFMOEX real_wfmoex(void)
-{
-    static T_WFMOEX f;
-    if (!f) f = (T_WFMOEX)(void *)kex_prev_impl("KERNEL32.DLL", "WaitForMultipleObjectsEx");
-    return f;
 }
 DWORD KEXAPI kex_WaitForMultipleObjectsEx(DWORD n, const HANDLE *h, BOOL all, DWORD ms, BOOL alert)
 {
     T_WFMOEX f = real_wfmoex(); DWORD r;
     if (!f) return WaitForMultipleObjectsEx(n, h, all, ms, alert);
-    r = f(n, h, all, ms, alert);
-    if (r == WAIT_FAILED && !all && n > 1 && h && GetLastError() == ERROR_INVALID_PARAMETER) r = wait_dedup(f, n, h, ms, alert);
+    r = all ? f(n, h, all, ms, alert) : wait_any(n, h, ms, alert);
+    if (r == WAIT_FAILED && !all && n > 1 && h && GetLastError() == ERROR_INVALID_PARAMETER) r = wait_dedup(n, h, ms, alert);
     return r;
 }
 DWORD KEXAPI kex_WaitForMultipleObjects(DWORD n, const HANDLE *h, BOOL all, DWORD ms)
 {
     T_WFMOEX f = real_wfmoex(); DWORD r;
     if (!f) return WaitForMultipleObjects(n, h, all, ms);
-    r = f(n, h, all, ms, FALSE);
-    if (r == WAIT_FAILED && !all && n > 1 && h && GetLastError() == ERROR_INVALID_PARAMETER) r = wait_dedup(f, n, h, ms, FALSE);
+    r = all ? f(n, h, all, ms, FALSE) : wait_any(n, h, ms, FALSE);
+    if (r == WAIT_FAILED && !all && n > 1 && h && GetLastError() == ERROR_INVALID_PARAMETER) r = wait_dedup(n, h, ms, FALSE);
     return r;
 }
