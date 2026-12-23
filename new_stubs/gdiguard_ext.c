@@ -664,6 +664,7 @@ static int bo_high(DWORD dc, POINT *o, POINT *hi)
     if (i == 32) return 0;
     if (!f) f = (T)(void *)kex_sysproc("GDI32.DLL", "GetWindowOrgEx");
     if (!f || !f((HDC)(ULONG_PTR)dc, o)) return 0;
+    o->x = (short)o->x; o->y = (short)o->y;                         /* already whole when another kexnt answers below (kextest has its own copy) */
     for (; i < 32; i++) if (g_bo[i].dc == dc && (short)g_bo[i].x == (short)o->x && (short)g_bo[i].y == (short)o->y) { hi->x = g_bo[i].x - o->x; hi->y = g_bo[i].y - o->y; return 1; }
     return 0;
 }
@@ -2253,8 +2254,8 @@ static DWORD bigorg_call(int idx, const char *n, const DWORD *args)
     if (!r) return r;
     le = GetLastError();
     if (idx == g_ix_bo[0] || (idx == g_ix_bo[1] && have)) bo_set(args[0], set.x, set.y);
-    if (have && (idx == g_ix_bo[0] || idx == g_ix_bo[1]) && args[3]) { ((POINT *)(ULONG_PTR)args[3])->x += hi.x; ((POINT *)(ULONG_PTR)args[3])->y += hi.y; }
-    if (have && idx == g_ix_bo[2]) { ((POINT *)(ULONG_PTR)args[1])->x += hi.x; ((POINT *)(ULONG_PTR)args[1])->y += hi.y; }
+    if (have && (idx == g_ix_bo[0] || idx == g_ix_bo[1]) && args[3]) { POINT *p = (POINT *)(ULONG_PTR)args[3]; p->x = bo_near(p->x, o.x, hi.x); p->y = bo_near(p->y, o.y, hi.y); }
+    if (have && idx == g_ix_bo[2]) { POINT *p = (POINT *)(ULONG_PTR)args[1]; p->x = bo_near(p->x, o.x, hi.x); p->y = bo_near(p->y, o.y, hi.y); }
     if (have && idx == g_ix_bo[3]) { RECT *c = (RECT *)(ULONG_PTR)args[1]; if (r != NULLREGION) {
         c->left = bo_near(c->left, o.x, hi.x); c->right = bo_near(c->right, o.x, hi.x); c->top = bo_near(c->top, o.y, hi.y); c->bottom = bo_near(c->bottom, o.y, hi.y); } }
     if (have && idx == g_ix_bo[4]) { POINT *p = (POINT *)(ULONG_PTR)args[1]; for (i = 0; i < (int)args[2]; i++) { p[i].x = bo_near(p[i].x, o.x, hi.x); p[i].y = bo_near(p[i].y, o.y, hi.y); } }

@@ -1,63 +1,73 @@
-/*
- * stgex_ext.c - StgCreateStorageEx and StgOpenStorageEx (Windows 2000; build NEXT).
+/* stgex_ext.c - StgOpenStorageEx and StgCreateStorageEx for modern programs (build NEXT).
  *
- * Windows 98's OLE32 exports both and answers STG_E_UNIMPLEMENTEDFUNCTION to everything (probes/stgex.c). Publisher 2010 makes the
- * scratch file of a new publication with StgCreateStorageEx(no name, STGFMT_DOCFILE), does not look at the error and crashes at the next
- * click (MSPUB+106108). A compound file is what StgCreateDocfile / StgOpenStorage make; the interface asked for (IStorage or
- * IPropertySetStorage) is taken from it. STGFMT_FILE (property sets of a plain file) needs NTFS and stays unimplemented.
- * Sectors: Windows 98 has 512 bytes only; a program that asks for 4096 gets a file with 512, which every Windows reads.
- */
+ * Windows 98's OLE32 (4.71.2900) exports both, but they only return STG_E_UNIMPLEMENTEDFUNCTION, whatever the file, the mode
+ * and the format (probe stgex.c); StgOpenStorage and StgCreateDocfile open and make the same compound files. Office 2010 checks
+ * every 97-2003 file before it opens it (Office File Validation: GKWord.dll, GKExcel.dll, GKPowerPoint.dll). The checker opens
+ * the file itself with StgOpenStorageEx(STGM_PRIORITY, STGFMT_DOCFILE), could not, and Office reported every such file as
+ * damaged: "Word has detected a problem with this file. Opening it may be dangerous." The checker's own error log
+ * names the first level, "Docfile", without a single table read.
+ *
+ * Windows' function runs first; only that refusal is answered here, and only for compound files (STGFMT_STORAGE, STGFMT_DOCFILE,
+ * and STGFMT_ANY on a file that is one). Property sets in NTFS streams (STGFMT_FILE) cannot exist here and compound files
+ * with 4096-byte sectors cannot be made by Windows 98: those requests keep Windows' answer. */
 #include "kexnt_common.h"
-#include <objbase.h>
+FARPROC kex_prev_impl(LPCSTR dll, LPCSTR name);   /* gdiguard_ext.c */
 
-void kex_trace(const char *what, DWORD a, DWORD b, DWORD c, DWORD d);
+#define K_UNIMPL ((HRESULT)0x800300FEL)   /* STG_E_UNIMPLEMENTEDFUNCTION */
+#define K_BADPTR ((HRESULT)0x80030009L)   /* STG_E_INVALIDPOINTER */
+enum { F_STORAGE = 0, F_FILE = 3, F_ANY = 4, F_DOCFILE = 5 };
+typedef struct { USHORT ver, res; ULONG sector; const WCHAR *templ; } K_OPT;      /* STGOPTIONS: templ from version 2 on */
 
-typedef struct { USHORT version, reserved; ULONG sector; const WCHAR *template_file; } STGOPT;
-#define FMT_STORAGE 0
-#define FMT_FILE    3
-#define FMT_ANY     4
-#define FMT_DOCFILE 5
-static const IID iid_storage = { 0x0000000B, 0, 0, { 0xC0, 0, 0, 0, 0, 0, 0, 0x46 } };
-static const IID iid_propset = { 0x0000013A, 0, 0, { 0xC0, 0, 0, 0, 0, 0, 0, 0x46 } };
-static BOOL same(REFIID a, const IID *b) { return !memcmp(a, b, sizeof(IID)); }
+typedef HRESULT (WINAPI *T_EX)(const WCHAR *, DWORD, DWORD, DWORD, K_OPT *, void *, REFIID, void **);
+typedef HRESULT (WINAPI *T_OPEN)(const WCHAR *, void *, DWORD, void *, DWORD, void **);
+typedef HRESULT (WINAPI *T_MAKE)(const WCHAR *, DWORD, DWORD, void **);
+typedef HRESULT (WINAPI *T_QI)(void *, REFIID, void **);
+typedef ULONG (WINAPI *T_REL)(void *);
 
-static HRESULT check(DWORD fmt, const STGOPT *opt, REFIID iid, void **out)
+static const IID g_istorage = { 0x0000000B, 0, 0, { 0xC0, 0, 0, 0, 0, 0, 0, 0x46 } };
+static BOOL is_istorage(REFIID r) { const DWORD *a = (const DWORD *)r, *b = (const DWORD *)&g_istorage; return a[0] == b[0] && a[1] == b[1] && a[2] == b[2] && a[3] == b[3]; }
+
+/* the interface the caller asked for on the storage just opened (IPropertySetStorage is the other documented one) */
+static HRESULT hand_out(void *stg, REFIID iid, void **out)
 {
-    if (!out || !iid) return STG_E_INVALIDPOINTER;
+    HRESULT r;
+    if (is_istorage(iid)) { *out = stg; return S_OK; }
+    r = ((T_QI)(*(void ***)stg)[0])(stg, iid, out);
+    ((T_REL)(*(void ***)stg)[2])(stg);
+    return r;
+}
+/* only what a compound file of Windows 98 can be; attrs: FILE_FLAG_NO_BUFFERING is a speed hint, allowed with DOCFILE */
+static BOOL plain(DWORD fmt, DWORD attrs, const K_OPT *o)
+{
+    if (attrs && !(fmt == F_DOCFILE && attrs == FILE_FLAG_NO_BUFFERING)) return FALSE;
+    return !o || (fmt == F_DOCFILE && o->ver >= 1 && o->ver <= 2 && !o->res);
+}
+
+HRESULT KEXAPI kex_StgOpenStorageEx(const WCHAR *name, DWORD mode, DWORD fmt, DWORD attrs, K_OPT *opt, void *res, REFIID iid, void **out)
+{
+    static T_EX prev; static T_OPEN open; HRESULT r; void *stg = NULL;
+    if (!prev) prev = (T_EX)(void *)kex_prev_impl("OLE32.DLL", "StgOpenStorageEx");
+    if (prev && (r = prev(name, mode, fmt, attrs, opt, res, iid, out)) != K_UNIMPL) return r;
+    if (!open) open = (T_OPEN)(void *)kex_sysproc("OLE32.DLL", "StgOpenStorage");
+    if (!open || (fmt != F_STORAGE && fmt != F_DOCFILE && fmt != F_ANY) || res || !plain(fmt, attrs, opt)) return K_UNIMPL;
+    if (!out || !iid) return K_BADPTR;
     *out = NULL;
-    if (opt && (!opt->version || (opt->sector != 0 && opt->sector != 512 && opt->sector != 4096))) return STG_E_INVALIDPARAMETER;
-    if (fmt == FMT_FILE) return STG_E_UNIMPLEMENTEDFUNCTION;
-    return S_OK;
-}
-static HRESULT give(HRESULT r, IStorage *s, REFIID iid, void **out)
-{
-    typedef HRESULT (WINAPI *T_PSS)(IStorage *, DWORD, void **);
+    r = open(name, NULL, mode, NULL, 0, &stg);
+    if (r == (HRESULT)0x80030050L /* STG_E_FILEALREADYEXISTS: not a compound file */ && fmt == F_ANY) return K_UNIMPL;
     if (FAILED(r)) return r;
-    if (same(iid, &iid_storage)) { *out = s; return r; }
-    if (FAILED(s->lpVtbl->QueryInterface(s, iid, out)) && same(iid, &iid_propset)) {
-        T_PSS f = (T_PSS)(void *)kex_sysproc("OLE32.DLL", "StgCreatePropSetStg"); HRESULT e = f ? f(s, 0, out) : E_NOINTERFACE;
-        if (FAILED(e)) { *out = NULL; r = e; }
-    } else if (!*out) r = E_NOINTERFACE;
-    s->lpVtbl->Release(s);
-    return r;
+    if (opt) opt->sector = 512;                             /* the only size Windows 98 opens */
+    return hand_out(stg, iid, out);
 }
-HRESULT KEXAPI kex_StgCreateStorageEx(const WCHAR *name, DWORD mode, DWORD fmt, DWORD attrs, STGOPT *opt, void *sd, REFIID iid, void **out)
+
+HRESULT KEXAPI kex_StgCreateStorageEx(const WCHAR *name, DWORD mode, DWORD fmt, DWORD attrs, K_OPT *opt, void *sd, REFIID iid, void **out)
 {
-    typedef HRESULT (WINAPI *T)(const WCHAR *, DWORD, DWORD, IStorage **);
-    T f = (T)(void *)kex_sysproc("OLE32.DLL", "StgCreateDocfile"); IStorage *s = NULL; HRESULT r = check(fmt, opt, iid, out);
-    (void)attrs; (void)sd;
-    if (r == S_OK && fmt != FMT_STORAGE && fmt != FMT_DOCFILE) r = STG_E_INVALIDPARAMETER;
-    if (r == S_OK) { r = f ? f(name, mode, 0, &s) : E_NOTIMPL; r = give(r, s, iid, out); }
-    kex_trace("StgCreateStorageEx mode/format/sector/result", mode, fmt, opt && r != STG_E_INVALIDPOINTER ? opt->sector : 0, (DWORD)r);
-    return r;
-}
-HRESULT KEXAPI kex_StgOpenStorageEx(const WCHAR *name, DWORD mode, DWORD fmt, DWORD attrs, STGOPT *opt, void *sd, REFIID iid, void **out)
-{
-    typedef HRESULT (WINAPI *T)(const WCHAR *, IStorage *, DWORD, void *, DWORD, IStorage **);
-    T f = (T)(void *)kex_sysproc("OLE32.DLL", "StgOpenStorage"); IStorage *s = NULL; HRESULT r = check(fmt, opt, iid, out);
-    (void)attrs; (void)sd;
-    if (r == S_OK && fmt != FMT_STORAGE && fmt != FMT_DOCFILE && fmt != FMT_ANY) r = STG_E_INVALIDPARAMETER;
-    if (r == S_OK) { r = f ? f(name, NULL, mode, NULL, 0, &s) : E_NOTIMPL; r = give(r, s, iid, out); }
-    kex_trace("StgOpenStorageEx mode/format/result", mode, fmt, 0, (DWORD)r);
-    return r;
+    static T_EX prev; static T_MAKE make; HRESULT r; void *stg = NULL;
+    if (!prev) prev = (T_EX)(void *)kex_prev_impl("OLE32.DLL", "StgCreateStorageEx");
+    if (prev && (r = prev(name, mode, fmt, attrs, opt, sd, iid, out)) != K_UNIMPL) return r;
+    if (!make) make = (T_MAKE)(void *)kex_sysproc("OLE32.DLL", "StgCreateDocfile");
+    if (!make || (fmt != F_STORAGE && fmt != F_DOCFILE) || !plain(fmt, attrs, opt) || (opt && opt->sector && opt->sector != 512)) return K_UNIMPL;
+    if (!out || !iid) return K_BADPTR;
+    *out = NULL;
+    r = make(name, mode, 0, &stg);                          /* sd: Windows 98 has no file security to set */
+    return FAILED(r) ? r : hand_out(stg, iid, out);
 }

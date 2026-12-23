@@ -6703,7 +6703,7 @@ static void test_publisher(void)
     d = CreateMetaFileA(NULL); CHECK(d && m2(d), "GdiIsMetaFileDC(metafile)"); DeleteMetaFile(CloseMetaFile(d));
     hr = cr(NULL, 0x04000012, 5, 0, NULL, NULL, &istg, &o); CHECK(hr == S_OK && o, "StgCreateStorageEx(scratch file) %08lx", (unsigned long)hr); if (o) (*(ULONG (WINAPI ***)(void *))o)[2](o);
     hr = cr(NULL, 0x04000012, 0, 0, NULL, NULL, &ips, &o); CHECK(hr == S_OK && o, "  as IPropertySetStorage %08lx", (unsigned long)hr); if (o) (*(ULONG (WINAPI ***)(void *))o)[2](o);
-    hr = cr(NULL, 0x04000012, 3, 0, NULL, NULL, &istg, &o); CHECK(hr == (HRESULT)0x800300feL && !o, "  STGFMT_FILE %08lx", (unsigned long)hr);
+    o = NULL; hr = cr(NULL, 0x04000012, 3, 0, NULL, NULL, &istg, &o); CHECK(hr == (HRESULT)0x800300feL && !o, "  STGFMT_FILE %08lx", (unsigned long)hr);
     hr = op(L"C:\\KexNG no such file", 0x20, 4, 0, NULL, NULL, &istg, &o); CHECK(hr == (HRESULT)0x80030002L && !o, "StgOpenStorageEx(missing) %08lx", (unsigned long)hr);
 }
 

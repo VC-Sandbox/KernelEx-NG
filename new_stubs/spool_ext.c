@@ -19,6 +19,7 @@
  *   DocumentPropertiesW, DeviceCapabilitiesW, IsValidDevmodeA/W
  *   HKCU\...\Windows NT\CurrentVersion\Devices, PrinterPorts and Windows: brought up to date when a program opens them
  *   SPOOL(): Windows 98's WINSPOOL refuses (error 87) a call made while another thread of the process is in one: repeated
+ *   dmDeviceName: the printer's name, as on NT, where Windows 98 has the driver's; OpenPrinterW: 1801 for an unknown name
  * Programs built for Windows 9x never reach these (gate_ext.c).
  */
 #include "kexnt_common.h"
