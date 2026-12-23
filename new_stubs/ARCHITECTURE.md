@@ -587,6 +587,10 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
   the VxD now keeps the owner of each alias and removes them then. The section may be gone by that time, so its pages are unlocked
   only while they are still the ones the alias shows. CloseHandle on kexnt's own device handle is refused. probes/aliasend.c;
   kextest [second views of an ended program].
+- "This program is not responding" with an empty title at a restart is SharePoint Workspace 2010 (GROOVE.EXE) with one of its dialogs open:
+  it answers WM_QUERYENDSESSION with a message box of its own ("Please close all SharePoint Workspace windows before exiting") and does not
+  return until that is closed. The program's own doing; Cancel, then close its dialog. MSOSYNC.EXE's hidden COM window does not answer either
+  (probes/endask.c; a thread of CSI.DLL that waits without a message loop), but Windows 98 goes on without a box: 17 of 17.
 - Windows 98's own losses, the same with plain Windows 98 programs: 1 MB of shared arena for every program that is killed after it opened
   or listed printers; one LDT selector for every thread that waits in GetMessage when its process ends. The LDT has 8192 entries for the
   whole system: with about 7565 in use every CreateProcess failed with error 8 (probes/selleak.c).
