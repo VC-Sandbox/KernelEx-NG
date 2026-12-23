@@ -6949,6 +6949,27 @@ static HRESULT WINAPI wb_full(WBTS *s)      /* a buffer of 8 characters: nothing
 static HRESULT WINAPI wb_empty(WBTS *s) { return S_OK; }
 static void test_office2010misc(void)
 {
+    /* a DC's origin is no transform (Outlook's contact cards) */
+    {   typedef BOOL (WINAPI *T_G)(HDC, XFORM *); typedef BOOL (WINAPI *T_S)(HDC, const XFORM *); typedef BOOL (WINAPI *T_M)(HDC, const XFORM *, DWORD); typedef int (WINAPI *T_SD)(HDC); typedef BOOL (WINAPI *T_RD)(HDC, int);
+        T_G g = (T_G)GetProcAddress(kx, "GetWorldTransform"); T_S st = (T_S)GetProcAddress(kx, "SetWorldTransform"); T_M mw = (T_M)GetProcAddress(kx, "ModifyWorldTransform"); T_SD sd = (T_SD)GetProcAddress(kx, "SaveDC"); T_RD rd = (T_RD)GetProcAddress(kx, "RestoreDC");
+        HDC d = CreateCompatibleDC(NULL); HBITMAP bm = CreateBitmap(40, 40, 1, 1, NULL), ob = SelectObject(d, bm); XFORM x, one = { 1, 0, 0, 1, 0, 0 }, mv = { 1, 0, 0, 1, 5, 6 }, two = { 2, 0, 0, 2, 3, 4 }; POINT p, q; int sv;
+        SetViewportOrgEx(d, -8, -10, NULL);
+        #define XF_IS(a, b, c, e) ((int)x.eM11 == (a) && (int)x.eM22 == (b) && (int)x.eDx == (c) && (int)x.eDy == (e))
+        #define ORG_IS(a, b) (GetViewportOrgEx(d, &p) && p.x == (a) && p.y == (b))
+        memset(&x, 0, sizeof x); CHECK(g(d, &x) && XF_IS(1, 1, 0, 0), "GetWorldTransform: a DC with an origin has no transform (%d %d)", (int)x.eDx, (int)x.eDy);
+        CHECK(st(d, &one) && ORG_IS(-8, -10), "SetWorldTransform(identity) leaves the origin (%ld,%ld)", p.x, p.y);
+        CHECK(mw(d, NULL, MWT_IDENTITY) && ORG_IS(-8, -10), "ModifyWorldTransform(identity) too (%ld,%ld)", p.x, p.y);
+        q.x = q.y = 0; CHECK(st(d, &mv) && LPtoDP(d, &q, 1) && q.x == -3 && q.y == -4 && g(d, &x) && XF_IS(1, 1, 5, 6), "an offset adds to the origin (%ld,%ld)", q.x, q.y);
+        q.x = q.y = 1; CHECK(st(d, &two) && LPtoDP(d, &q, 1) && q.x == -3 && q.y == -4 && g(d, &x) && XF_IS(2, 2, 3, 4), "the next transform replaces it (%ld,%ld)", q.x, q.y);
+        q.x = q.y = 1; CHECK(st(d, &one) && ORG_IS(-8, -10) && LPtoDP(d, &q, 1) && q.x == -7 && q.y == -9, "identity gives the origin back (%ld,%ld)", p.x, p.y);
+        sv = sd(d); st(d, &two); rd(d, sv); CHECK(g(d, &x) && XF_IS(1, 1, 0, 0) && ORG_IS(-8, -10), "RestoreDC ends the transform");
+        st(d, &mv); sv = sd(d); st(d, &two); rd(d, sv); CHECK(g(d, &x) && XF_IS(1, 1, 5, 6) && st(d, &one) && ORG_IS(-8, -10), "RestoreDC brings the outer one back (%ld,%ld)", p.x, p.y);
+        CHECK(!g((HDC)0x7FF0, &x) && !g(d, NULL), "GetWorldTransform: no DC, no buffer");
+        SelectObject(d, ob); DeleteObject(bm); DeleteDC(d); }
+    /* the number of a string: its low 16 bits (Outlook's security question) */
+    {   typedef int (WINAPI *T_LSW)(HINSTANCE, UINT, LPWSTR, int); T_LSW ls = (T_LSW)GetProcAddress(kx, "LoadStringW"); HMODULE sh = LoadLibraryA("SHELL32.DLL"); WCHAR a[64], b[64]; UINT i; int n = 0, k;
+        for (i = 1; ls && sh && i < 20000 && n < 5; i++) n = ls(sh, i, a, 64);
+        i--; b[0] = 0; k = n ? ls(sh, i | 0x10000, b, 64) : 0; CHECK(n >= 5 && k == n && !lstrcmpW(a, b), "LoadStringW: string %x and %x are the same (%d, %d)", i, i | 0x10000, n, k); }
     /* metafiles in files with long names (Windows 98: 8.3 names only) */
     {   typedef HMETAFILE (WINAPI *T_GMA)(LPCSTR); typedef HMETAFILE (WINAPI *T_GMW)(LPCWSTR); typedef HMETAFILE (WINAPI *T_CMA)(HMETAFILE, LPCSTR);
         T_GMA ga = (T_GMA)GetProcAddress(kx, "GetMetaFileA"); T_GMW gw = (T_GMW)GetProcAddress(kx, "GetMetaFileW"); T_CMA ca = (T_CMA)GetProcAddress(kx, "CopyMetaFileA");

@@ -602,6 +602,12 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
   documentation) is a neutral one, with its own table of separators (GetStringTypeW is a stub for programs without KernelEx and calls
   vowel signs punctuation); KEXSETUP registers it as "Neutral" unless there is one. No index: Outlook reads the
   messages itself, so big folders take their time, and `subject:report` found nothing (not examined).
+- Outlook's "A program is trying to access..." question had no text: Outlook asks LoadStringW for string 0x1ADB1, and NT uses the low 16
+  bits (0xADB1). KernelEx's LoadStringW did not; office14_ext.c kex_LoadStringW passes them on (LoadStringW left data/user32_guard.txt).
+- Contact cards came out shifted, with black strips, when the folder was shown again: KernelEx's GetWorldTransform reports the DC's viewport
+  origin as a transform, and MSO.DLL adds origin and transform. gdiguard_ext.c now records each transform (swt_call): a DC without one
+  answers identity, an offset is added to the DC's own origin, "identity" gives that origin back (before: 0,0). KEXSETUP routes
+  GDI32.GetWorldTransform to kexnt like the other two. Not done: GetViewportOrgEx still shows origin + offset while a transform is set.
 - KEXSETUP notes under CLSID\{ours}\Made which Interface and ContentIndex keys and values it added; /u removes these and nothing else.
 - Known limits: IRow::GetSourceRowset, or a rowset that exists already in a column, does not cross processes (DB_E_NOAGGREGATION: MSDAPS
   wants an aggregate, only a new rowset can become one). kex_sysproc keeps a DLL it was asked for loaded, also a program's own temporary

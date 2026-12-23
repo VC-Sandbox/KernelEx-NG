@@ -499,6 +499,11 @@ static void edit_core_ini(BOOL add)
             if (add && !stricmp(line, mk)) { fprintf(out, "%s\n", mn); changed++; continue; }
             if (!add && !stricmp(line, mn)) { fprintf(out, "%s\n", mk); changed++; continue; }
         }
+        {   /* build NEXT: and GetWorldTransform (KernelEx's reports the viewport origin as a transform) */
+            static const char gk[] = "GDI32.GetWorldTransform=kexbases.0", gn[] = "GDI32.GetWorldTransform=KEXNT.0";
+            if (add && !stricmp(line, gk)) { fprintf(out, "%s\n", gn); changed++; continue; }
+            if (!add && !stricmp(line, gn)) { fprintf(out, "%s\n", gk); changed++; continue; }
+        }
         if (!strnicmp(line, "contents=", 9)) {
             val = line + 9;
             char up[1024];

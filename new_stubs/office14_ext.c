@@ -393,6 +393,19 @@ static HMETAFILE mf_to(HMETAFILE m, LPCSTR na, LPCWSTR nw)                      
 HMETAFILE KEXAPI kex_CopyMetaFileA(HMETAFILE m, LPCSTR name) { return mf_to(m, name, NULL); }
 HMETAFILE KEXAPI kex_CopyMetaFileW(HMETAFILE m, LPCWSTR name) { return mf_to(m, NULL, name); }
 
+/* ---- LoadStringW ------------------------------------------------------------------------------------------------------
+ * build NEXT: NT looks at the low 16 bits of a string's number. Outlook 2010 passes 0x1ADB1 for the text of its "a program is trying
+ * to access..." question (string 0xADB1 of OUTLLIBR.DLL); KernelEx's LoadStringW looked in block 0x1ADC, which no DLL has, and the
+ * question came up without its text. */
+FARPROC kex_prev_impl(const char *, const char *);
+int KEXAPI kex_LoadStringW(HINSTANCE h, UINT id, LPWSTR b, int n)
+{
+    typedef int (WINAPI *T)(HINSTANCE, UINT, LPWSTR, int); static T p;
+    if (!p) p = (T)(void *)kex_prev_impl("USER32.DLL", "LoadStringW");
+    if (!p) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return 0; }
+    return p(h, id & 0xFFFF, b, n);
+}
+
 /* ---- a dropped or copied list of files with Unicode names (build NEXT) ----
  * DROPFILES.fWide: Windows 98's DragQueryFile takes every list for ANSI, "C:\MIPIC.JPG" in Unicode is a file "C" there. Clip
  * Organizer 2010 copies clips with such a list; pasted into Word: "Word cannot obtain the data for the C link." A Unicode list
