@@ -594,6 +594,15 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
 - Pictures missing on paper: window origins beyond 16 bits. Windows 98 draws rightly modulo 65536 but answers GetWindowOrgEx, GetClipBox
   and DPtoLP without the high part (probes/bigorg.c; bo_*).
 
+## Build NEXT - large pictures to a printer (PowerPoint 2010 notes pages)
+
+- Notes pages were blank on screen and paper. With the font functions below they are drawn, but the slide on them goes to the printer as one
+  StretchBlt of 3006 x 2256 x 24 bits. Above about 15 MB Windows 98's LaserJet driver gives up (EndPage -1) and its PostScript driver writes a
+  picture without data, which spoils the job (probes/prnblt.c). big_print (gdiguard_ext.c) cuts StretchBlt/StretchDIBits from 8 MB on.
+- The strips must not follow each other: the PostScript driver joins strips that touch and loses the earlier ones (probes/prnband.c: seven of
+  nine lost); every second one first, all arrive.
+- Limit: the notes' text and the page number are still missing on paper; the cause is not known.
+
 ## Build NEXT - PDF export of Office 2010 (all programs)
 
 - Never worked before: Publisher and Word ended with 80004005 or crashed. Eight causes in a row, each measured:

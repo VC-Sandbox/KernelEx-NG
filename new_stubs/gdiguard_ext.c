@@ -1710,6 +1710,7 @@ extern FARPROC kexg_cache[];
 #define K_HWND_MESSAGE 0xFFFFFFFDUL
 extern const int kexg_count;
 static int g_ix_setcap = -1, g_ix_relcap = -1, g_ix_gmei = -1;
+static int g_ix_sdib = -1;                                    /* StretchDIBits (big_print) */
 static int g_ix_bblt = -1, g_ix_sblt = -1;
 static int g_ix_enw = -1, g_ix_gqs = -1, g_ix_gsm = -1, g_ix_sb[6] = { -1, -1, -1, -1, -1, -1 }, g_ix_bo[6] = { -1, -1, -1, -1, -1, -1 }, g_ix_otm[2] = { -1, -1 }, g_ix_eem = -1, g_ix_l2d = -1, g_ix_em[6] = { -1, -1, -1, -1, -1, -1 }, g_ix_emi = -1, g_ix_dfa = -1, g_ix_dfw = -1, g_ix_liw = -1, g_ix_lia = -1, g_ix_lbw = -1, g_ix_lba = -1, g_ix_wpos[5], g_ix_gwdc = -1, g_ix_gdc = -1, g_ix_gdcx = -1;
 static int g_ix_anim = -1, g_ix_cwa = -2, g_ix_cww, g_ix_setp, g_ix_fwa, g_ix_fww, g_ix_rcw, g_ix_rcxw, g_ix_rca, g_ix_rcxa, g_ix_eds[4];
@@ -1827,6 +1828,7 @@ static void ix_init(void)
         else if (!lstrcmpA(n, "DefFrameProcW")) g_ix_dfw = i;
         else if (!lstrcmpA(n, "BitBlt")) g_ix_bblt = i;
         else if (!lstrcmpA(n, "StretchBlt")) g_ix_sblt = i;
+        else if (!lstrcmpA(n, "StretchDIBits")) g_ix_sdib = i;
         else if (!lstrcmpA(n, "GetWindowDC")) g_ix_gwdc = i;
         else if (!lstrcmpA(n, "GetDC")) g_ix_gdc = i;
         else if (!lstrcmpA(n, "GetDCEx")) g_ix_gdcx = i;
@@ -2276,6 +2278,53 @@ static DWORD scroll_ctl(int idx, const DWORD *a)
     sm(h, SBM_SETSCROLLINFO, a[4], (LPARAM)&s);
     return TRUE;
 }
+DWORD kexg_dispatch(int idx, const DWORD *args);
+/* build NEXT: a large picture for a printer. Above about 15 MB in one StretchBlt or StretchDIBits (probes/prnblt.c) Windows 98's LaserJet
+ * driver gives the page up (EndPage -1), and its PostScript driver answers success and writes the picture's frame without data - the printer
+ * then takes the rest of the job for it. PowerPoint 2010 prints a notes page's slide so (3006 x 2256, 24 bits). NT has no such limit: given
+ * in strips of about 2 MB, every second one first: the PostScript driver joins strips that touch and loses the earlier ones, and answers 0
+ * for one strip although it prints it (probes/prnband.c), so only a picture of which nothing arrived is an error. Pieces are never large themselves, so the calls below come through here once more and pass. */
+static int big_print(int idx, const DWORD *args, DWORD *ret)
+{
+    typedef int (WINAPI *T_GDC)(HDC, int); typedef HDC (WINAPI *T_CDC)(HDC); typedef HBITMAP (WINAPI *T_CDS)(HDC, const BITMAPINFO *, UINT, void **, HANDLE, DWORD);
+    typedef HGDIOBJ (WINAPI *T_SO)(HDC, HGDIOBJ); typedef BOOL (WINAPI *T_DEL)(HANDLE); typedef DWORD (WINAPI *T_OT)(HGDIOBJ);
+    typedef BOOL (WINAPI *T_BB)(HDC, int, int, int, int, HDC, int, int, DWORD); typedef BOOL (WINAPI *T_GF)(void);
+    static T_GDC gdc; static T_CDC cdc; static T_CDS cds; static T_SO so; static T_DEL ddc, dob; static T_BB bb; static T_GF gf; static T_OT ot;
+    BOOL blt = idx == g_ix_sblt; int sw = (int)args[blt ? 8 : 7], sh = (int)args[blt ? 9 : 8], y = (int)args[2], h = (int)args[4], row, n, ok = 0, i, nb; DWORD st, b[14];
+    BITMAPINFO bi; HDC m = NULL; HBITMAP bm = NULL; HGDIOBJ old = NULL; BYTE *bits = NULL; const BITMAPINFOHEADER *ih = NULL;
+    if (sw <= 0 || sh <= 0 || sw > 32767 || sh > 32767 || args[blt ? 10 : 12] != SRCCOPY) return 0;
+    if ((DWORD)sw * 4 * (DWORD)sh < 0x800000) return 0;             /* cheap: nearly every call ends here */
+    if (!gdc) { gdc = (T_GDC)(void *)kex_sysproc("GDI32.DLL", "GetDeviceCaps"); cdc = (T_CDC)(void *)kex_sysproc("GDI32.DLL", "CreateCompatibleDC");
+        cds = (T_CDS)(void *)kex_sysproc("GDI32.DLL", "CreateDIBSection"); so = (T_SO)(void *)kex_sysproc("GDI32.DLL", "SelectObject");
+        ddc = (T_DEL)(void *)kex_sysproc("GDI32.DLL", "DeleteDC"); dob = (T_DEL)(void *)kex_sysproc("GDI32.DLL", "DeleteObject");
+        bb = (T_BB)(void *)kex_sysproc("GDI32.DLL", "BitBlt"); gf = (T_GF)(void *)kex_sysproc("GDI32.DLL", "GdiFlush"); ot = (T_OT)(void *)kex_sysproc("GDI32.DLL", "GetObjectType"); }
+    if (!gdc || !cdc || !cds || !so || !ddc || !dob || !bb || !gf || !ot || ((st = ot((HGDIOBJ)(ULONG_PTR)args[0])) != OBJ_DC && st != OBJ_ENHMETADC /* a page Windows 98 spools as EMF */) || gdc((HDC)(ULONG_PTR)args[0], TECHNOLOGY) != DT_RASPRINTER) return 0;
+    if (blt) {                                                      /* any kind of bitmap: copied strip by strip into 24 bits */
+        st = ((DWORD)sw * 3 + 3) & ~3U; n = (int)(0x200000 / st); if (n < 1) n = 1;
+        ZeroMemory(&bi, sizeof(bi)); bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER); bi.bmiHeader.biWidth = sw; bi.bmiHeader.biHeight = n; bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 24;
+        if (!(m = cdc(NULL))) return 0;
+        if (!(bm = cds(m, &bi, DIB_RGB_COLORS, (void **)&bits, NULL, 0)) || !(old = so(m, bm))) { if (bm) dob(bm); ddc(m); return 0; }
+    } else {
+        ih = (const BITMAPINFOHEADER *)(ULONG_PTR)args[10];
+        if (IsBadReadPtr(ih, sizeof(*ih)) || ih->biSize < sizeof(*ih) || (ih->biBitCount != 24 && ih->biBitCount != 32) || ih->biCompression != BI_RGB || args[6] || !args[9]
+            || (ih->biHeight != sh && ih->biHeight != -sh) || ih->biWidth <= 0 || ih->biWidth > 32767) return 0;
+        st = (((DWORD)ih->biWidth * ih->biBitCount + 31) >> 5) * 4; n = (int)(0x200000 / st); if (n < 1) n = 1;
+        CopyMemory(&bi, ih, sizeof(*ih)); bi.bmiHeader.biSize = sizeof(*ih); bi.bmiHeader.biSizeImage = 0;
+    }
+    nb = (sh + n - 1) / n;
+    for (i = 0; i < nb; i++) {
+        int k, y0, y1; row = (i * 2 < nb ? i * 2 : (i - (nb + 1) / 2) * 2 + 1) * n; k = sh - row < n ? sh - row : n; y0 = y + MulDiv(h, row, sh); y1 = y + MulDiv(h, row + k, sh);
+        if (y1 == y0) continue;
+        b[0] = args[-1]; b[1] = args[0]; b[2] = args[1]; b[3] = (DWORD)y0; b[4] = args[3]; b[5] = (DWORD)(y1 - y0); b[6] = blt ? 0 : args[5]; b[7] = 0; b[8] = (DWORD)sw; b[9] = (DWORD)k;
+        if (blt) { if (!bb(m, 0, n - k, sw, k, (HDC)(ULONG_PTR)args[5], (int)args[6], (int)args[7] + row, SRCCOPY)) continue; gf(); b[10] = (DWORD)(ULONG_PTR)bits; bi.bmiHeader.biHeight = k; }
+        else { b[10] = args[9] + st * (DWORD)(ih->biHeight > 0 ? sh - row - k : row); bi.bmiHeader.biHeight = ih->biHeight > 0 ? k : -k; }
+        b[11] = (DWORD)(ULONG_PTR)&bi; b[12] = DIB_RGB_COLORS; b[13] = SRCCOPY;
+        if ((int)kexg_dispatch(g_ix_sdib, b + 1) > 0) ok++;
+    }
+    if (m) { so(m, old); dob(bm); ddc(m); }
+    *ret = ok ? (blt ? 1 : (DWORD)sh) : 0;
+    return 1;
+}
 DWORD kexg_dispatch(int idx, const DWORD *args)
 {
     const char *n = kexg_names[idx];
@@ -2386,6 +2435,7 @@ DWORD kexg_dispatch(int idx, const DWORD *args)
     }
     if (args && (idx == g_ix_otm[0] || idx == g_ix_otm[1]) && args[2]) return otm_call(idx, n, args);     /* build NEXT */
     if (args && idx == g_ix_eem && args[0] && args[1] && args[2] && args[4] && !IsBadReadPtr((const void *)(ULONG_PTR)args[4], sizeof(RECT))) return emenum_call(idx, n, args);   /* build NEXT */
+    if (args && idx >= 0 && (idx == g_ix_sblt || idx == g_ix_sdib)) { DWORD br; if (big_print(idx, args, &br)) return br; }   /* build NEXT */
     if (args && (idx == g_ix_l2d || idx == g_ix_bo[4]) && map_wide(args)) return map_call(idx, n, args);  /* build NEXT */
     if (args && (((idx == g_ix_em[0] || idx == g_ix_em[1]) && args[0]) ||
         (g_em_any && (idx == g_ix_em[2] || idx == g_ix_em[3] || idx == g_ix_em[4] || idx == g_ix_em[5]) && em_find(args[0]) >= 0))) return em_call(idx, n, args);   /* build NEXT */

@@ -6716,6 +6716,30 @@ static int CALLBACK pdf_cb(HDC d, HANDLETABLE *t, const ENHMETARECORD *r, int n,
     if (l && !g_pdf.n) { g_pdf.at.x = g_pdf.at.y = 1000; g_pdf.lp(d, &g_pdf.at, 1); }
     g_pdf.n++; return 1;
 }
+/* build NEXT: a picture above 15 MB for a printer, in one call (big_print; probes/prnblt.c, prnband.c) */
+static void test_bigprint(void)
+{
+    typedef int (WINAPI *T_SD)(HDC, int, int, int, int, int, int, int, int, const void *, const BITMAPINFO *, UINT, DWORD); typedef BOOL (WINAPI *T_SB)(HDC, int, int, int, int, HDC, int, int, int, int, DWORD);
+    HMODULE kx = GetModuleHandleA("KEXNT.DLL"); T_SD sd = (T_SD)GetProcAddress(kx, "StretchDIBits"); T_SB sb = (T_SB)GetProcAddress(kx, "StretchBlt");
+    char dev[200], *e, f[MAX_PATH], head[5] = { 0 }; int i, y, r, pg; HDC p, m; HBITMAP b; HGDIOBJ old; BYTE *bits = NULL; BITMAPINFO bi; DOCINFOA di; DWORD k, size;
+    LOG("[large pictures to a printer]\n"); CHECK(sd && sb, "StretchDIBits, StretchBlt exported by kexnt"); if (!sd || !sb) return;
+    GetProfileStringA("windows", "device", "", dev, sizeof(dev)); if ((e = strchr(dev, ',')) != NULL) *e = 0;
+    if (!dev[0]) { LOG("  no default printer: skipped\n"); return; }
+    ZeroMemory(&bi, sizeof(bi)); bi.bmiHeader.biSize = 40; bi.bmiHeader.biWidth = 3006; bi.bmiHeader.biHeight = 2256; bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 24;
+    m = CreateCompatibleDC(NULL); b = CreateDIBSection(m, &bi, DIB_RGB_COLORS, (void **)&bits, NULL, 0); CHECK(b != NULL, "20 MB section"); if (!b) { DeleteDC(m); return; }
+    for (y = 0; y < 2256; y++) memset(bits + 9018 * y, 40 + y % 200, 9018);
+    old = SelectObject(m, b); GetTempPathA(sizeof(f) - 12, f); strcat(f, "KXBIG.PRN");
+    for (i = 0; i < 2; i++) {
+        HANDLE h; DeleteFileA(f); p = CreateDCA(NULL, dev, NULL, NULL); if (!p) { LOG("  no DC for %s\n", dev); break; }
+        ZeroMemory(&di, sizeof(di)); di.cbSize = sizeof(di); di.lpszDocName = "kextest"; di.lpszOutput = f; r = StartDocA(p, &di); if (r <= 0) { LOG("  StartDoc %d: skipped\n", r); DeleteDC(p); break; }
+        StartPage(p); r = i ? sb(p, 100, 100, 3006, 2256, m, 0, 0, 3006, 2256, SRCCOPY) : sd(p, 100, 100, 3006, 2256, 0, 0, 3006, 2256, bits, &bi, DIB_RGB_COLORS, SRCCOPY);
+        pg = EndPage(p); EndDoc(p); DeleteDC(p); CHECK(r == (i ? 1 : 2256) && pg > 0, "%s of 20 MB to %s: %d, EndPage %d", i ? "StretchBlt" : "StretchDIBits", dev, r, pg);
+        h = CreateFileA(f, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL); size = 0; if (h != INVALID_HANDLE_VALUE) { size = GetFileSize(h, NULL); ReadFile(h, head, 4, &k, NULL); CloseHandle(h); }
+        if (!strcmp(head, "%!PS")) CHECK(size > 30000000, "the PostScript holds the whole picture (%lu bytes)", size);
+    }
+    DeleteFileA(f); SelectObject(m, old); DeleteObject(b); DeleteDC(m);
+}
+
 static void test_pdfpages(void)
 {
     typedef BOOL (WINAPI *T_RI)(HDC, DWORD *); typedef DWORD (WINAPI *T_UR)(HDC, LPGLYPHSET); typedef UINT (WINAPI *T_OT)(HDC, UINT, LPOUTLINETEXTMETRICA); typedef BOOL (WINAPI *T_LP)(HDC, POINT *, int);
@@ -7002,7 +7026,7 @@ static const struct { const char *n; void (*f)(void); } g_only[] = {
     { "svcshape", test_svcshape },
     { "ntobj", test_ntobj },
     { "mitig", test_mitig },
-    { "pids", test_pids }, { "aes", test_aes }, { "oddio", test_oddio }, { "printing", test_printing }, { "ndrptrs", test_ndrptrs }, { "publisher", test_publisher }, { "pdfpages", test_pdfpages }, { "queuewait", test_queuewait }, { "blkconnect", test_blkconnect }, { "imgmany", test_imgmany }, { "manyobj", test_manyobj }, { "variant64", test_variant64 },
+    { "pids", test_pids }, { "aes", test_aes }, { "oddio", test_oddio }, { "printing", test_printing }, { "ndrptrs", test_ndrptrs }, { "publisher", test_publisher }, { "pdfpages", test_pdfpages }, { "bigprint", test_bigprint }, { "queuewait", test_queuewait }, { "blkconnect", test_blkconnect }, { "imgmany", test_imgmany }, { "manyobj", test_manyobj }, { "variant64", test_variant64 },
     { "shm", test_shm },
     { "stubs", test_stubs },
     { "spawn", test_spawn },
@@ -7193,7 +7217,7 @@ int main(int argc, char **argv)
     test_ntreg();
     test_svcshape();
     test_ntobj();
-    test_pids(); test_aes(); test_oddio(); test_printing(); test_ndrptrs(); test_publisher(); test_pdfpages(); test_queuewait(); test_blkconnect();
+    test_pids(); test_aes(); test_oddio(); test_printing(); test_ndrptrs(); test_publisher(); test_pdfpages(); test_bigprint(); test_queuewait(); test_blkconnect();
     test_office2010net(); test_imgmany(); test_manyobj(); test_variant64();
     test_shm();
     test_stubs();
