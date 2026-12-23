@@ -6800,6 +6800,13 @@ static DWORD WINAPI wo_thread(LPVOID p)
     }
     return 0;
 }
+static DWORD WINAPI wo_thread2(LPVOID p)     /* each thread: one DC, its own matrix, set and read back within SaveDC / RestoreDC */
+{
+    static const XFORM X[4] = { { 0.27f, 0, 0, 0.27f, 100, 50 }, { 0, 1, -1, 0, 7, 9 }, { 2, 0, 0, 2, 3, 4 }, { 1, 0, 0, 1, 11, 12 } }; const XFORM *f = &X[(INT_PTR)p & 3]; XFORM x; HMODULE kx = GetModuleHandleA("KEXNT.DLL");
+    int (WINAPI *sv)(HDC) = (void *)GetProcAddress(kx, "SaveDC"); BOOL (WINAPI *rs)(HDC, int) = (void *)GetProcAddress(kx, "RestoreDC"); HDC d = CreateCompatibleDC(NULL); SetGraphicsMode(d, GM_ADVANCED);
+    while ((LONG)(GetTickCount() - g_wend) < 0) { sv(d); g_ws(d, f); memset(&x, 0, sizeof x); g_wg(d, &x); if (memcmp(&x, f, sizeof x)) InterlockedIncrement(&g_wbad); rs(d, -1); }
+    g_wd(d); return 0;
+}
 static void test_wxorigin(void)
 {
     HMODULE kx = GetModuleHandleA("KEXNT.DLL"); HDC (WINAPI *gdc)(HWND) = (void *)GetProcAddress(kx, "GetDC"); int (WINAPI *rdc)(HWND, HDC) = (void *)GetProcAddress(kx, "ReleaseDC"); int (WINAPI *sv)(HDC) = (void *)GetProcAddress(kx, "SaveDC"); BOOL (WINAPI *rs)(HDC, int) = (void *)GetProcAddress(kx, "RestoreDC");
@@ -6817,6 +6824,11 @@ static void test_wxorigin(void)
 #undef WO_NEW
     for (i = same = bad = 0, last = NULL; i < 6; i++) { d = gdc(NULL); SetGraphicsMode(d, GM_ADVANCED); same += d == last; last = d; if (!wo_is(d, 1, 0, 0, 0, 0)) bad++; wo_set(d, i & 1 ? 3 : 1, 50, 40); rdc(NULL, d); } CHECK(!bad, "screen DC, taken again after a transform: %d of 6 wrong (same handle %d times)", bad, same);
     d = gdc(NULL); SetGraphicsMode(d, GM_ADVANCED); id.eDx = id.eDy = 5; g_wm(d, &id, MWT_LEFTMULTIPLY); CHECK(wo_is(d, 1, 5, 5, 0, 0) || (g_wg(d, &id) && id.eDx == 5 && id.eDy == 5 && id.eM11 == 1), "  multiplied: only the new offset"); g_wm(d, NULL, MWT_IDENTITY); rdc(NULL, d); id.eDx = id.eDy = 0;
+    for (i = same = bad = 0; i < 4; i++) {   /* a paint DC with a transform, then its handle again from GetDC(NULL) */
+        HDC (WINAPI *bp)(HWND, PAINTSTRUCT *) = (void *)GetProcAddress(kx, "BeginPaint"); BOOL (WINAPI *ep)(HWND, const PAINTSTRUCT *) = (void *)GetProcAddress(kx, "EndPaint"); PAINTSTRUCT ps; HDC s[8]; int k, n;
+        w = CreateWindowA("static", "", WS_POPUP | WS_VISIBLE, 0, 0, 60, 60, NULL, NULL, NULL, NULL); InvalidateRect(w, NULL, FALSE); last = bp(w, &ps); SetGraphicsMode(last, GM_ADVANCED); wo_set(last, 2, 100, 50); if (!wo_is(last, 2, 100, 50, 0, 0)) bad++; ep(w, &ps);
+        for (n = 0; n < 4; n++) { s[n] = gdc(NULL); if (s[n] == last) { same++; SetGraphicsMode(last, GM_ADVANCED); if (!wo_is(last, 1, 0, 0, 0, 0)) bad++; } } for (k = 0; k < n; k++) rdc(NULL, s[k]); DestroyWindow(w);
+    } CHECK(!bad, "a paint DC's handle from GetDC(NULL): %d wrong (same handle %d times)", bad, same);
     memset(&c, 0, sizeof c); c.style = CS_OWNDC; c.lpfnWndProc = DefWindowProcA; c.hInstance = GetModuleHandleA(NULL); c.lpszClassName = "kxwxown"; RegisterClassA(&c);
     for (i = same = bad = 0, last = NULL; i < 6; i++) {
         w = CreateWindowA("kxwxown", "x", WS_POPUP, 0, 0, 50, 50, NULL, NULL, c.hInstance, NULL); d = gdc(w); same += d == last; last = d; SetGraphicsMode(d, GM_ADVANCED); if (!wo_is(d, 1, 0, 0, 0, 0)) bad++;
@@ -6829,6 +6841,7 @@ static void test_wxorigin(void)
     for (i = bad = 0; i < 250; i++) { XFORM x; memset(&x, 0, sizeof x); g_wg(m[i], &x); g_wm(m[i], NULL, MWT_IDENTITY); g_vg(m[i], &o); if (x.eDx != 20 + i || x.eM11 != (i % 3 ? 1 : 2) || o.x || o.y) bad++; g_wd(m[i]); } HeapFree(GetProcessHeap(), 0, m); CHECK(!bad, "250 DCs with a transform at once: %d wrong", bad);
     br = CreateSolidBrush(1); CHECK(!g_ws((HDC)br, &id) && !g_wm((HDC)br, NULL, MWT_IDENTITY) && !g_wg((HDC)br, &id), "a brush is no DC"); DeleteObject(br);
     g_wbad = 0; g_wend = GetTickCount() + 4000; for (i = 0; i < 8; i++) h[i] = CreateThread(NULL, 0, wo_thread, (LPVOID)(INT_PTR)(i + 1), 0, &t); for (i = 0; i < 8; i++) { WaitForSingleObject(h[i], 30000); CloseHandle(h[i]); } CHECK(!g_wbad, "8 threads, 4 seconds: %ld wrong", g_wbad);
+    g_wbad = 0; g_wend = GetTickCount() + 4000; for (i = 0; i < 8; i++) h[i] = CreateThread(NULL, 0, wo_thread2, (LPVOID)(INT_PTR)(i + 1), 0, &t); for (i = 0; i < 8; i++) { WaitForSingleObject(h[i], 30000); CloseHandle(h[i]); } CHECK(!g_wbad, "8 threads, 4 matrices, 4 seconds: %ld wrong", (long)g_wbad);
 }
 /* build NEXT: DrawText with a rectangle beyond 16 bits (.NET's TextRenderer passes 0x7FFFFFFF for "no limit"): USER cut it, and nothing was drawn */
 static void test_drawtextbig(void)

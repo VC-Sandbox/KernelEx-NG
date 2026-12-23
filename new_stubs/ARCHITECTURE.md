@@ -678,6 +678,11 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
   became -1, nothing was drawn and the caller's rectangle was damaged. guarded_at limits a copy to +-32767.
 - Known limits of the transform: a scale that is not whole or 1/n, and rotation, reach only ExtTextOutW, not shapes, clipping or LPtoDP.
   Probe wxorg.c (compare with Wine), kextest wxorigin, drawtextbig.
+- OneNote's title box has pointed corners with our gdiplus.dll since the spline constant became 1/3; that is right: Microsoft's GDI+ gives
+  the same control points and dots for OneNote's four points (compared on Windows 98). The rounder box of build 215 was an error of ours.
+- Not solved: MSOSYNC.EXE's main thread can wait without a message loop. Its hidden OLE window (OleMainThreadWndClass, no title) then does not
+  answer WM_QUERYENDSESSION: Windows shows a "not responding" box without a title and does not shut down (seen on build 215; with MSOSYNC
+  ended it does). On NT this is a message-only window, which a shutdown does not ask. Excel's chart labels after a partial repaint: drawn by none of the traced text calls, not examined.
 - KEXSETUP notes under CLSID\{ours}\Made which Interface and ContentIndex keys and values it added; /u removes these and nothing else.
 - Known limits: IRow::GetSourceRowset, or a rowset that exists already in a column, does not cross processes (DB_E_NOAGGREGATION: MSDAPS
   wants an aggregate, only a new rowset can become one). kex_sysproc keeps a DLL it was asked for loaded, also a program's own temporary
