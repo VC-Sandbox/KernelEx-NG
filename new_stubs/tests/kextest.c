@@ -7172,6 +7172,58 @@ static void test_prnrepair(void)
       hr = px(&x); CHECK(hr == S_OK && x.dwResultAction == PD_RESULT_PRINT && (x.Flags & PD_CURRENTPAGE), "PrintDlgEx, current page: %08lx action %lu flags %lx", (unsigned long)hr, x.dwResultAction, x.Flags); WaitForSingleObject(th, 20000); CloseHandle(th); if (x.hDevMode) GlobalFree(x.hDevMode); if (x.hDevNames) GlobalFree(x.hDevNames); }
     DestroyWindow(w1); ReleaseDC(NULL, s);
 }
+/* build NEXT: the store of large DIB sections inside a print job (gdiguard_ext.c g_bdk), widths of glyph text in a screen metafile */
+static int CALLBACK bdjob_rec(HDC d, HANDLETABLE *t, const ENHMETARECORD *r, int n, LPARAM l)
+{
+    (void)d; (void)t; (void)n;
+    if (r->iType == EMR_EXTTEXTOUTW || r->iType == EMR_EXTTEXTOUTA) { const EMREXTTEXTOUTW *e = (const void *)r; const INT *dx = (const INT *)((const char *)r + e->emrtext.offDx); *(int *)l = e->emrtext.offDx && e->emrtext.nChars == 3 ? dx[0] + dx[1] + dx[2] : -1; }
+    return 1;
+}
+static void test_bdjob(void)
+{
+    HMODULE k = GetModuleHandleA("KEXNT.DLL"); HDC p, m, s = GetDC(NULL); char dev[200] = "", f[MAX_PATH], *c; DOCINFOA di; BITMAPINFO bi, q; HBITMAP b, b2, b3; DWORD *bits, *bits2, x[4]; DIBSECTION ds; HGDIOBJ o; int i, j, z, w, r1, r2, g, t;
+    static const char *const face[] = { "Arial", "Times New Roman", "Courier New", "Tahoma", "Verdana" }; static const WORD gl[3] = { 36, 37, 38 };
+#define KF(ret, v, name, args) ret (WINAPI *v) args = (void *)GetProcAddress(k, name)
+    KF(HDC, cr, "CreateDCA", (LPCSTR, LPCSTR, LPCSTR, const DEVMODEA *)); KF(HBITMAP, cd, "CreateDIBSection", (HDC, const BITMAPINFO *, UINT, void **, HANDLE, DWORD)); KF(BOOL, dob, "DeleteObject", (HGDIOBJ)); KF(int, gb, "GetDIBits", (HDC, HBITMAP, UINT, UINT, void *, BITMAPINFO *, UINT));
+    KF(int, go, "GetObjectA", (HGDIOBJ, int, void *)); KF(HGDIOBJ, so, "SelectObject", (HDC, HGDIOBJ)); KF(DWORD, ot, "GetObjectType", (HGDIOBJ)); KF(int, sd, "StartDocA", (HDC, const DOCINFOA *)); KF(int, ed, "EndDoc", (HDC));
+    KF(HDC, ce, "CreateEnhMetaFileA", (HDC, LPCSTR, const RECT *, LPCSTR)); KF(HENHMETAFILE, cl, "CloseEnhMetaFile", (HDC)); KF(BOOL, tx, "ExtTextOutW", (HDC, int, int, UINT, const RECT *, LPCWSTR, UINT, const INT *)); KF(BOOL, ee, "EnumEnhMetaFile", (HDC, HENHMETAFILE, ENHMFENUMPROC, LPVOID, const RECT *));
+#undef KF
+    LOG("[bitmaps kept in a print job, glyph widths in metafiles]\n");
+    CHECK(cr && cd && dob && gb && go && so && ot && sd && ed && ce && cl && tx && ee, "functions exported by kexnt"); if (!(cr && cd && dob && gb && go && so && ot && sd && ed && ce && cl && tx && ee)) { ReleaseDC(NULL, s); return; }
+    for (i = z = 0; i < 15; i++) {      /* odd sizes: not used before in this session, Windows 98 forgets the widths only then */
+        HFONT h = CreateFontA(-(41 + 13 * (i / 5)), 0, 0, 0, 400, 0, 0, 0, ANSI_CHARSET, 0, 0, 0, 0, face[i % 5]); HENHMETAFILE e; w = 0;
+        p = ce(s, NULL, NULL, NULL); so(p, h); r1 = tx(p, 10, 10, ETO_GLYPH_INDEX, NULL, (LPCWSTR)gl, 3, NULL); e = cl(p); ee(NULL, e, bdjob_rec, &w, NULL); DeleteEnhMetaFile(e); dob(h); if (!r1 || w < 40) { z++; LOG("    %s %d: returned %d, widths %d\n", face[i % 5], 41 + 13 * (i / 5), r1, w); }
+    }
+    CHECK(!z, "glyph text without widths in a screen metafile: %d of 15 wrong", z);
+    {   /* a rectangle past 16 bits with a window origin: as with a viewport origin that moves the same way */
+        RECT fr = { 0, 0, 16000, 16000 }, big = { 0, 0, 40000, 40000 }; HENHMETAFILE e; HBITMAP bm = CreateCompatibleBitmap(s, 400, 400); int at[2]; m = CreateCompatibleDC(s); o = SelectObject(m, bm);
+        p = ce(s, NULL, &fr, NULL); SelectObject(p, GetStockObject(BLACK_BRUSH)); Rectangle(p, 1, 1, 3, 3); e = cl(p);
+        for (i = 0; i < 2; i++) { PatBlt(m, 0, 0, 400, 400, WHITENESS); if (i) SetWindowOrgEx(m, -100, -50, NULL); else SetViewportOrgEx(m, 100, 50, NULL); ee(m, e, prrep_play, NULL, &big);
+            { POINT a, v; GetWindowOrgEx(m, &a); GetViewportOrgEx(m, &v); CHECK(i ? a.x == -100 && a.y == -50 && !v.x && !v.y : v.x == 100 && v.y == 50 && !a.x && !a.y, "origins afterwards: %ld,%ld %ld,%ld", a.x, a.y, v.x, v.y); }
+            SetWindowOrgEx(m, 0, 0, NULL); SetViewportOrgEx(m, 0, 0, NULL); at[i] = -1; for (j = 0; j < 160000 && at[i] < 0; j++) if (!GetPixel(m, j % 400, j / 400)) at[i] = j; }
+        CHECK(at[0] >= 0 && at[0] == at[1], "EnumEnhMetaFile past 16 bits: first ink %d,%d with a viewport origin, %d,%d with a window origin", at[0] % 400, at[0] / 400, at[1] % 400, at[1] / 400); SelectObject(m, o); DeleteObject(bm); DeleteDC(m); DeleteEnhMetaFile(e);
+    }
+    GetProfileStringA("windows", "device", "", dev, sizeof dev); if ((c = strchr(dev, ',')) != NULL) *c = 0;
+    if (!dev[0] || !(p = cr(NULL, dev, NULL, NULL))) { LOG("  no default printer: rest skipped\n"); ReleaseDC(NULL, s); return; }
+    ZeroMemory(&bi, sizeof bi); bi.bmiHeader.biSize = 40; bi.bmiHeader.biWidth = 2048; bi.bmiHeader.biHeight = 1100; bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 32; m = CreateCompatibleDC(NULL);
+    GetTempPathA(sizeof(f) - 12, f); strcat(f, "KXJOB.PRN"); ZeroMemory(&di, sizeof di); di.cbSize = sizeof di; di.lpszDocName = "kextest"; di.lpszOutput = f;
+    for (t = 0; t < 2; t++) {            /* 0: no job, 1: in a job */
+        if (t && sd(p, &di) <= 0) { LOG("  no print job: skipped\n"); break; }
+        b = cd(NULL, &bi, 0, (void **)&bits, NULL, 0); if (!b) { CHECK(0, "9 MB section"); break; } bits[0] = 1; r1 = dob(b); g = go(b, sizeof ds, &ds); i = ot(b); o = so(m, b); if (o) so(m, o); r2 = dob(b);
+        CHECK(r1 && !r2 && !g && !i && !o, "%s: deleted %d, again %d, GetObject %d, type %d, SelectObject %p", t ? "print job" : "no job", r1, r2, g, i, (void *)o);
+        b2 = cd(NULL, &bi, 0, (void **)&bits2, NULL, 0); g = b2 && go(b2, sizeof ds, &ds) == sizeof ds && ds.dsBm.bmBits == bits2 && !IsBadWritePtr(bits2, 2048 * 1100 * 4) && !bits2[0]; if (g) bits2[0] = 5; b3 = cd(NULL, &bi, 0, (void **)&bits, NULL, 0);
+        CHECK(g && b3 && b3 != b2 && bits != bits2, "%s: next section %p, good %d; another one %p", t ? "print job" : "no job", (void *)b2, g, (void *)b3); if (b3) dob(b3);
+        if (b2) {                        /* deleted by Windows itself (as EmptyClipboard does), the number used again */
+            HGDIOBJ sp[200]; HBITMAP n = NULL; DeleteObject(b2);
+            for (i = 0; i < 200; i++) { n = CreateCompatibleBitmap(s, 2048, 1100); if (n == b2) break; if (n) DeleteObject(n); n = NULL; sp[i] = CreateSolidBrush(i); if (sp[i] == (HGDIOBJ)b2) { DeleteObject(sp[i]); sp[i] = NULL; } }
+            while (i-- > 0) if (sp[i]) DeleteObject(sp[i]);
+            if (n) { o = SelectObject(m, n); PatBlt(m, 0, 0, 2048, 1100, WHITENESS); SelectObject(m, o); q = bi; x[0] = 0; i = gb(m, n, 0, 1, bits = calloc(1, 8192), &q, 0); CHECK(i == 1 && (bits[0] & 0xFFFFFF) == 0xFFFFFF, "%s: GetDIBits of a bitmap under a used number: %d, %08lx", t ? "print job" : "no job", i, bits[0]); free(bits); DeleteObject(n); }
+            else LOG("    number not used again\n");
+        }
+    }
+    if (t == 2) { b = cd(NULL, &bi, 0, (void **)&bits, NULL, 0); if (b) dob(b); ed(p); CHECK(!b || !GetObjectType(b), "nothing is kept after EndDoc"); }
+    DeleteDC(p); DeleteDC(m); DeleteFileA(f); ReleaseDC(NULL, s);
+}
 static void test_pdfpages(void)
 {
     typedef BOOL (WINAPI *T_RI)(HDC, DWORD *); typedef DWORD (WINAPI *T_UR)(HDC, LPGLYPHSET); typedef UINT (WINAPI *T_OT)(HDC, UINT, LPOUTLINETEXTMETRICA); typedef BOOL (WINAPI *T_LP)(HDC, POINT *, int);
@@ -8130,7 +8182,7 @@ static const struct { const char *n; void (*f)(void); } g_only[] = {
     { "svcshape", test_svcshape },
     { "ntobj", test_ntobj },
     { "mitig", test_mitig },
-    { "pids", test_pids }, { "aes", test_aes }, { "oddio", test_oddio }, { "emfxform", test_emfxform }, { "wxorigin", test_wxorigin }, { "drawtextbig", test_drawtextbig }, { "enumraster", test_enumraster }, { "rasterglyph", test_rasterglyph }, { "printing", test_printing }, { "ndrptrs", test_ndrptrs }, { "publisher", test_publisher }, { "pdfpages", test_pdfpages }, { "bigprint", test_bigprint }, { "prnrepair", test_prnrepair }, { "queuewait", test_queuewait }, { "blkconnect", test_blkconnect }, { "imgmany", test_imgmany }, { "manyobj", test_manyobj }, { "variant64", test_variant64 },
+    { "pids", test_pids }, { "aes", test_aes }, { "oddio", test_oddio }, { "emfxform", test_emfxform }, { "wxorigin", test_wxorigin }, { "drawtextbig", test_drawtextbig }, { "enumraster", test_enumraster }, { "rasterglyph", test_rasterglyph }, { "printing", test_printing }, { "ndrptrs", test_ndrptrs }, { "publisher", test_publisher }, { "pdfpages", test_pdfpages }, { "bigprint", test_bigprint }, { "prnrepair", test_prnrepair }, { "bdjob", test_bdjob }, { "queuewait", test_queuewait }, { "blkconnect", test_blkconnect }, { "imgmany", test_imgmany }, { "manyobj", test_manyobj }, { "variant64", test_variant64 },
     { "shm", test_shm },
     { "stubs", test_stubs },
     { "spawn", test_spawn },
@@ -8326,7 +8378,7 @@ int main(int argc, char **argv)
     test_ntreg();
     test_svcshape();
     test_ntobj();
-    test_pids(); test_aes(); test_oddio(); test_printing(); test_ndrptrs(); test_publisher(); test_pdfpages(); test_bigprint(); test_prnrepair(); test_emfxform(); test_wxorigin(); test_drawtextbig(); test_enumraster(); test_rasterglyph(); test_queuewait(); test_blkconnect();
+    test_pids(); test_aes(); test_oddio(); test_printing(); test_ndrptrs(); test_publisher(); test_pdfpages(); test_bigprint(); test_prnrepair(); test_bdjob(); test_emfxform(); test_wxorigin(); test_drawtextbig(); test_enumraster(); test_rasterglyph(); test_queuewait(); test_blkconnect();
     test_office2010net(); test_office2010misc(); test_stgex(); test_gdipic(); test_envblock(); test_xwnd(); test_shcrdir(); test_imgmany(); test_manyobj(); test_variant64();
     test_shm();
     test_stubs();

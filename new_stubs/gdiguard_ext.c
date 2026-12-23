@@ -1806,17 +1806,24 @@ static DWORD guarded_at(const char *dll, const char *name, FARPROC *cache, int n
 
 #define guarded(name, cache, n, a) guarded_in("GDI32.DLL", name, cache, n, a)
 static FARPROC c_sel, c_dib, c_flush, c_cdc;
+static BOOL kex_bd_deleted(DWORD b); static volatile LONG g_bd_live;
 HGDIOBJ KEXAPI kex_SelectObject(HDC dc, HGDIOBJ o)
-{ DWORD a[2]; a[0] = (DWORD)(ULONG_PTR)dc; a[1] = (DWORD)(ULONG_PTR)o; return (HGDIOBJ)(ULONG_PTR)guarded("SelectObject", &c_sel, 2, a); }
+{ if (g_bd_live && kex_bd_deleted((DWORD)(ULONG_PTR)o)) { SetLastError(ERROR_INVALID_HANDLE); return NULL; }   /* build NEXT */
+  DWORD a[2]; a[0] = (DWORD)(ULONG_PTR)dc; a[1] = (DWORD)(ULONG_PTR)o; return (HGDIOBJ)(ULONG_PTR)guarded("SelectObject", &c_sel, 2, a); }
 /* build NEXT: large DIB sections are used again. Windows 98 maps the pixels of each with a row of 64 KB selectors, in one table of 8192 for
  * the whole system (probes/dibsel.c). A slide at the resolution of a laser printer takes 412 in a row, and every row such a bitmap gave
  * back lost an entry to the next small object: after two or three prints 5993 entries were free, but no more than 411 in a row, and
- * PowerPoint 2010 left the pictures out of the pages. So of the bitmaps from 8 MB on that a program deletes, up to three are kept (a minute
- * at most, and only while memory is plentiful) and given out, cleared, when it asks for the same size and format. */
+ * PowerPoint 2010 left the pictures out of the pages. So of the bitmaps from 8 MB on that a program deletes while it
+ * has a print job running (StartDoc to EndDoc), up to three are kept and given out again, cleared, for the same size and format. For the
+ * program a kept one is deleted: DeleteObject, SelectObject and GetObject refuse it. Every entry is compared with GetObject before use, for
+ * Windows deletes bitmaps itself, too (EmptyClipboard). Outside a job nothing is written down or kept. */
 #define BD_MIN 0x800000UL
 #define BD_N 3
-static struct { HBITMAP b; void *bits; LONG w, h; DWORD fmt, tick, mask[3]; } g_bdk[BD_N], g_bdl[32];   /* kept, in use */
-static LONG g_bd_lock, g_bd_live;
+typedef struct { HBITMAP b; void *bits; LONG w, h; DWORD fmt, tick, mask[3]; } BDENT;
+static BDENT g_bdk[BD_N], g_bdl[32];   /* kept, in use */
+static volatile LONG g_bd_job;                                      /* print jobs running: only then anything is written down or kept */
+static BOOL bd_is_kept(DWORD b) { int i; for (i = 0; i < BD_N; i++) if (b && (DWORD)(ULONG_PTR)g_bdk[i].b == b) return TRUE; return FALSE; }   /* deleted, as the program sees it */
+static LONG g_bd_lock;
 static ULONGLONG bd_bytes(LONG w, LONG h, DWORD bpp) { return ((((ULONGLONG)w * bpp + 31) >> 5) * 4) * (DWORD)(h < 0 ? -h : h); }
 static DWORD bd_size(const BITMAPINFO *bi, UINT use, HANDLE sec)
 {
@@ -1824,6 +1831,12 @@ static DWORD bd_size(const BITMAPINFO *bi, UINT use, HANDLE sec)
     if (sec || use != DIB_RGB_COLORS || !bi || IsBadReadPtr(bi, sizeof *h) || h->biSize < sizeof *h || (h->biCompression != BI_RGB && (h->biCompression != BI_BITFIELDS || IsBadReadPtr(h + 1, 12))) || h->biBitCount < 16 || h->biWidth <= 0 || !h->biHeight) return 0;
     z = bd_bytes(h->biWidth, h->biHeight, h->biBitCount);
     return z >= BD_MIN && z < 0x7FFFFFFF ? (DWORD)z : 0;
+}
+/* Is it still the bitmap that was written down? Windows deletes one itself (EmptyClipboard), and the number goes to another object. */
+static BOOL bd_same(const BDENT *e)
+{
+    typedef int (WINAPI *T_GO)(HGDIOBJ, int, void *); T_GO go = (T_GO)(void *)kex_sysproc("GDI32.DLL", "GetObjectA"); DIBSECTION ds; LONG h = e->h < 0 ? -e->h : e->h;
+    return e->b && go && go(e->b, sizeof ds, &ds) == sizeof ds && ds.dsBm.bmBits == e->bits && ds.dsBm.bmWidth == e->w && ds.dsBm.bmHeight == h && ds.dsBm.bmBitsPixel == e->fmt;
 }
 static BOOL bd_real(HBITMAP b) { typedef BOOL (WINAPI *T_D)(HGDIOBJ); T_D d = (T_D)(void *)kex_sysproc("GDI32.DLL", "DeleteObject"); return d && d(b); }
 static void bd_mask(const BITMAPINFO *bi, DWORD m[3])              /* 0 0 0: BI_RGB */
@@ -1837,10 +1850,11 @@ static HBITMAP bd_get(const BITMAPINFO *bi, void **bits)
     for (i = 0; InterlockedExchange(&g_bd_lock, 1); i++) { if (i == 100) return NULL; Sleep(1); }   /* not for ever: the other thread may be waiting for GDI, and this one may keep it */
     bd_mask(bi, m);
     for (i = 0; i < BD_N && !r; i++)
-        if (!memcmp(m, g_bdk[i].mask, sizeof m) && g_bdk[i].b && g_bdk[i].w == h->biWidth && g_bdk[i].h == h->biHeight && g_bdk[i].fmt == h->biBitCount) { r = g_bdk[i].b; *bits = g_bdk[i].bits; g_bdk[i].b = NULL; }
+        if (!memcmp(m, g_bdk[i].mask, sizeof m) && g_bdk[i].b && g_bdk[i].w == h->biWidth && g_bdk[i].h == h->biHeight && g_bdk[i].fmt == h->biBitCount) { if (bd_same(&g_bdk[i])) { r = g_bdk[i].b; *bits = g_bdk[i].bits; } g_bdk[i].b = NULL; }
     InterlockedExchange(&g_bd_lock, 0);
     return r;
 }
+static BOOL kex_bd_deleted(DWORD b) { return bd_is_kept(b); }
 static BOOL bd_free(DWORD age)                                     /* deletes the kept ones that old: were there any? */
 {
     int i; BOOL any = FALSE; DWORD now = GetTickCount(), le;
@@ -1849,7 +1863,7 @@ static BOOL bd_free(DWORD age)                                     /* deletes th
     if (i == BD_N) return FALSE;
     le = GetLastError();
     if (InterlockedExchange(&g_bd_lock, 1)) return FALSE;
-    for (i = 0; i < BD_N; i++) if (BD_OLD(i)) { HBITMAP b = g_bdk[i].b; g_bdk[i].b = NULL; bd_real(b); any = TRUE; }
+    for (i = 0; i < BD_N; i++) if (BD_OLD(i)) { BDENT e = g_bdk[i]; g_bdk[i].b = NULL; if (bd_same(&e)) { bd_real(e.b); any = TRUE; } }
     InterlockedExchange(&g_bd_lock, 0); SetLastError(le);
     return any;
 }
@@ -1865,19 +1879,19 @@ static void bd_note(HBITMAP b, const BITMAPINFO *bi, void *bits)
 /* DeleteObject(b): TRUE when the bitmap was kept */
 static BOOL bd_keep(HBITMAP b)
 {
-    typedef HDC (WINAPI *T_CDC)(HDC); typedef HGDIOBJ (WINAPI *T_SO)(HDC, HGDIOBJ); typedef BOOL (WINAPI *T_DDC)(HDC); typedef int (WINAPI *T_GO)(HGDIOBJ, int, void *);
-    T_CDC cdc; T_SO so; T_DDC ddc; T_GO go; HDC d; HGDIOBJ o = NULL; int i, k = 0; DWORD le = GetLastError(); MEMORYSTATUS ms; DIBSECTION ds; BOOL ok = FALSE, full;
+    typedef HDC (WINAPI *T_CDC)(HDC); typedef HGDIOBJ (WINAPI *T_SO)(HDC, HGDIOBJ); typedef BOOL (WINAPI *T_DDC)(HDC); 
+    T_CDC cdc; T_SO so; T_DDC ddc; HDC d; HGDIOBJ o = NULL; int i, k = 0; DWORD le = GetLastError(); MEMORYSTATUS ms; BOOL ok = FALSE, full;
     for (i = 0; i < 32 && g_bdl[i].b != b; i++) ;
     if (i == 32 || InterlockedExchange(&g_bd_lock, 1)) return FALSE;
-    cdc = (T_CDC)(void *)kex_sysproc("GDI32.DLL", "CreateCompatibleDC"); so = (T_SO)(void *)kex_sysproc("GDI32.DLL", "SelectObject"); ddc = (T_DDC)(void *)kex_sysproc("GDI32.DLL", "DeleteDC"); go = (T_GO)(void *)kex_sysproc("GDI32.DLL", "GetObjectA");
+    cdc = (T_CDC)(void *)kex_sysproc("GDI32.DLL", "CreateCompatibleDC"); so = (T_SO)(void *)kex_sysproc("GDI32.DLL", "SelectObject"); ddc = (T_DDC)(void *)kex_sysproc("GDI32.DLL", "DeleteDC");
     ms.dwLength = sizeof ms; GlobalMemoryStatus(&ms);
     /* all kept ones together: not more than a quarter of the RAM. Word 2010 prints a picture through two bitmaps of the whole page, 138 MB each. */
     { ULONGLONG z = bd_bytes(g_bdl[i].w, g_bdl[i].h, g_bdl[i].fmt); int j; for (j = 0; j < BD_N; j++) if (g_bdk[j].b) z += bd_bytes(g_bdk[j].w, g_bdk[j].h, g_bdk[j].fmt); full = z > ms.dwTotalPhys / 4; }
-    if (g_bdl[i].b == b && !full && ms.dwAvailPageFile > 0x6000000 && go && go(b, sizeof ds, &ds) == sizeof ds && ds.dsBm.bmBits == g_bdl[i].bits && cdc && so && ddc && (d = cdc(NULL)) != NULL) {
+    if (g_bdl[i].b == b && !full && ms.dwAvailPageFile > 0x6000000 && bd_same(&g_bdl[i]) && cdc && so && ddc && (d = cdc(NULL)) != NULL) {
         o = so(d, b); if (o) so(d, o); ddc(d);                     /* a bitmap still selected in a DC cannot be selected: not that one */
         if (o) {
             for (k = 0; k < BD_N && g_bdk[k].b; k++) ;
-            if (k == BD_N) { int j; for (k = 0, j = 1; j < BD_N; j++) if ((LONG)(g_bdk[j].tick - g_bdk[k].tick) < 0) k = j; bd_real(g_bdk[k].b); }
+            if (k == BD_N) { int j; for (k = 0, j = 1; j < BD_N; j++) if ((LONG)(g_bdk[j].tick - g_bdk[k].tick) < 0) k = j; if (bd_same(&g_bdk[k])) bd_real(g_bdk[k].b); }
             g_bdk[k] = g_bdl[i]; g_bdk[k].tick = GetTickCount(); ok = TRUE;
         }
     }
@@ -1888,10 +1902,10 @@ HBITMAP KEXAPI kex_CreateDIBSection(HDC dc, const BITMAPINFO *bi, UINT use, VOID
 { VOID *own = NULL; DWORD a[6];
   if (!bits) bits = &own;                            /* build 214: cleared below for a caller that does not want the pointer, too */
    a[0] = (DWORD)(ULONG_PTR)dc; a[1] = (DWORD)(ULONG_PTR)bi; a[2] = use; a[3] = (DWORD)(ULONG_PTR)bits; a[4] = (DWORD)(ULONG_PTR)sec; a[5] = off;
-  { DWORD big = bd_size(bi, use, sec); HBITMAP r = big && g_bd_live ? bd_get(bi, bits) : NULL;   /* build NEXT: see g_bdk */
+  { DWORD big = bd_size(bi, use, sec); HBITMAP r = big && g_bd_live && g_bd_job ? bd_get(bi, bits) : NULL;   /* build NEXT: see g_bdk */
     if (!r) r = (HBITMAP)(ULONG_PTR)guarded("CreateDIBSection", &c_dib, 6, a);
-    if (!r && big && g_bd_live && bd_free(0x80000000UL)) r = (HBITMAP)(ULONG_PTR)guarded("CreateDIBSection", &c_dib, 6, a);
-    if (r && big) bd_note(r, bi, *bits);
+    if (!r && g_bd_live && bi && !IsBadReadPtr(bi, sizeof(BITMAPINFOHEADER)) && bi->bmiHeader.biSize >= sizeof(BITMAPINFOHEADER) && bd_bytes(bi->bmiHeader.biWidth, bi->bmiHeader.biHeight, bi->bmiHeader.biBitCount) >= 0x10000 && bd_free(0x80000000UL)) r = (HBITMAP)(ULONG_PTR)guarded("CreateDIBSection", &c_dib, 6, a);
+    if (r && big && g_bd_job) bd_note(r, bi, *bits);
     void kex_shm_note_dib(HBITMAP b, const BITMAPINFO *bi, void *bits, HANDLE sec);   /* shm_ext.c (build 37) */
     /* build 132: NT hands out a new DIB section's pixels zero-filled; Windows 98 does not for small ones (probe
      * probes/dibz.c: 16x16 and 24x24 32-bit DIBs came back full of old data, 64x64+ zeroed). Gecko/cairo
@@ -2332,7 +2346,7 @@ extern FARPROC kexg_cache[];
 extern const int kexg_count;
 static int g_ix_setcap = -1, g_ix_relcap = -1, g_ix_gmei = -1;
 static int g_ix_sdib = -1;                                    /* StretchDIBits (big_print) */
-static int g_ix_bblt = -1, g_ix_sblt = -1, g_ix_delo = -1, g_ix_gdib = -1;
+static int g_ix_bblt = -1, g_ix_sblt = -1, g_ix_delo = -1, g_ix_gdib = -1, g_ix_gobj[3] = { -1, -1, -1 }, g_ix_sdoc[2] = { -1, -1 }, g_ix_edoc[2] = { -1, -1 };
 static int g_ix_enw = -1, g_ix_gqs = -1, g_ix_gsm = -1, g_ix_sb[6] = { -1, -1, -1, -1, -1, -1 }, g_ix_bo[6] = { -1, -1, -1, -1, -1, -1 }, g_ix_otm[2] = { -1, -1 }, g_ix_eem = -1, g_ix_l2d = -1, g_ix_em[6] = { -1, -1, -1, -1, -1, -1 }, g_ix_emi = -1, g_ix_dfa = -1, g_ix_dfw = -1, g_ix_liw = -1, g_ix_lia = -1, g_ix_lbw = -1, g_ix_lba = -1, g_ix_wpos[5], g_ix_gwdc = -1, g_ix_gdc = -1, g_ix_gdcx = -1;
 static int g_ix_anim = -1, g_ix_cwa = -2, g_ix_cww, g_ix_setp, g_ix_fwa, g_ix_fww, g_ix_rcw, g_ix_rcxw, g_ix_rca, g_ix_rcxa, g_ix_eds[4];
 static int g_ix_ef[6] = { -1, -1, -1, -1, -1, -1 };   /* build 162: EnumFontFamiliesA/W, ExA/ExW, EnumFontsA/W */
@@ -2459,6 +2473,13 @@ static void ix_init(void)
         else if (!lstrcmpA(n, "StretchBlt")) g_ix_sblt = i;
         else if (!lstrcmpA(n, "DeleteObject")) g_ix_delo = i;
         else if (!lstrcmpA(n, "GetDIBits")) g_ix_gdib = i;
+        else if (!lstrcmpA(n, "GetObjectA")) g_ix_gobj[0] = i;
+        else if (!lstrcmpA(n, "GetObjectW")) g_ix_gobj[1] = i;
+        else if (!lstrcmpA(n, "GetObjectType")) g_ix_gobj[2] = i;
+        else if (!lstrcmpA(n, "StartDocA")) g_ix_sdoc[0] = i;
+        else if (!lstrcmpA(n, "StartDocW")) g_ix_sdoc[1] = i;
+        else if (!lstrcmpA(n, "EndDoc")) g_ix_edoc[0] = i;
+        else if (!lstrcmpA(n, "AbortDoc")) g_ix_edoc[1] = i;
         else if (!lstrcmpA(n, "StretchDIBits")) g_ix_sdib = i;
         else if (!lstrcmpA(n, "GetWindowDC")) g_ix_gwdc = i;
         else if (!lstrcmpA(n, "GetDC")) g_ix_gdc = i;
@@ -2786,11 +2807,11 @@ static BOOL em_glyphs(HDC dc, const WCHAR *w, int n, WORD *g, INT *dx)   /* w NU
 static DWORD em_text(const DWORD *a)                                /* a: ExtTextOutW's arguments */
 {
     const WCHAR *w = (const WCHAR *)(ULONG_PTR)a[5]; int n = (int)a[6]; HDC dc = (HDC)(ULONG_PTR)a[0]; WORD sb[256], *b = sb; DWORD r, le, a2[8]; INT *dx = NULL;
-    if (!kex_own_emf(dc)) { static FARPROC cw; return guarded_at("GDI32.DLL", "ExtTextOutW", &cw, 8, a, EM_RAW); }   /* the screen's: Windows 98 stores Unicode */
+    if (!kex_own_emf(dc) && !((a[3] & ETO_GLYPH_INDEX) && !a[7] && n > 0 && n <= 8192)) { static FARPROC cw; return guarded_at("GDI32.DLL", "ExtTextOutW", &cw, 8, a, EM_RAW); }   /* the screen's: Windows 98 stores Unicode, and glyph numbers with the widths below */
     if (n <= 0 || ((a[3] & ETO_GLYPH_INDEX) && (a[7] || n > 8192))) return em_a(a, a[3], w);
     if (n > 8192 || IsBadReadPtr(w, n * sizeof(WCHAR))) { SetLastError(ERROR_INVALID_PARAMETER); return 0; }
     if (n > 256 && !(b = (WORD *)HeapAlloc(GetProcessHeap(), 0, n * sizeof(WORD)))) { SetLastError(ERROR_NOT_ENOUGH_MEMORY); return 0; }
-    if (a[3] & ETO_GLYPH_INDEX) {
+    if (a[3] & ETO_GLYPH_INDEX) {                               /* without lpDx: at a font's first use Windows 98 records widths of 0 */
         memcpy(a2, a, sizeof a2); if ((dx = (INT *)HeapAlloc(GetProcessHeap(), 0, n * sizeof(INT))) && em_glyphs(dc, NULL, n, (WORD *)w, dx)) a2[7] = (DWORD)(ULONG_PTR)dx;
         r = em_a(a2, a[3], w);
     }
@@ -2918,7 +2939,7 @@ static int CALLBACK en_cb(HDC dc, HANDLETABLE *t, const ENHMETARECORD *r, int n,
 }
 static DWORD emenum_call(int idx, const char *n, const DWORD *args)
 {
-    typedef BOOL (WINAPI *T_GX)(HDC, LPSIZE); typedef BOOL (WINAPI *T_SX)(HDC, int, int, LPSIZE); typedef int (WINAPI *T_GM)(HDC); typedef int (WINAPI *T_SM)(HDC, int); T_GX gx, gv; T_SX sx = NULL, sv = NULL; T_GM gm; T_SM sm = NULL; SIZE we, ve, w2, v2; int mode = 0; HDC dc = (HDC)(ULONG_PTR)args[0];
+    typedef BOOL (WINAPI *T_GX)(HDC, LPSIZE); typedef BOOL (WINAPI *T_SX)(HDC, int, int, LPSIZE); typedef int (WINAPI *T_GM)(HDC); typedef int (WINAPI *T_SM)(HDC, int); T_GX gx, gv; T_SX sx = NULL, sv = NULL; T_GM gm; T_SM sm = NULL; SIZE we, ve, w2, v2; int mode = 0; typedef BOOL (WINAPI *T_GO)(HDC, POINT *); typedef BOOL (WINAPI *T_SO)(HDC, int, int, POINT *); typedef BOOL (WINAPI *T_LP)(HDC, POINT *, int); T_SO swo = NULL, svo = NULL; T_GO gwo; T_LP lp; POINT wo = { 0, 0 }, vo = { 0, 0 }, z = { 0, 0 }; BOOL org = FALSE; HDC dc = (HDC)(ULONG_PTR)args[0];
     RECT q = *(const RECT *)(ULONG_PTR)args[4]; DWORD b[5], r, le; ENCTX c; int k = 1, i = 8;
     while (r16_out(q.left / k) || r16_out(q.top / k) || r16_out(q.right / k) || r16_out(q.bottom / k)) k *= 2;
     q.left /= k; q.top /= k; q.right /= k; q.bottom /= k;
@@ -2930,6 +2951,8 @@ static DWORD emenum_call(int idx, const char *n, const DWORD *args)
         w2 = we; v2.cx = ve.cx * k; v2.cy = ve.cy * k;
         while (r16_out(v2.cx) && w2.cx / 2) { v2.cx /= 2; w2.cx /= 2; }
         while (r16_out(v2.cy) && w2.cy / 2) { v2.cy /= 2; w2.cy /= 2; }
+        gwo = (T_GO)(void *)kex_sysproc("GDI32.DLL", "GetWindowOrgEx"); lp = (T_LP)(void *)kex_sysproc("GDI32.DLL", "LPtoDP"); swo = (T_SO)(void *)kex_sysproc("GDI32.DLL", "SetWindowOrgEx"); svo = (T_SO)(void *)kex_sysproc("GDI32.DLL", "SetViewportOrgEx");
+        if (gwo && lp && swo && svo && gwo(dc, &wo) && (wo.x || wo.y) && lp(dc, &z, 1)) { org = TRUE; swo(dc, 0, 0, NULL); svo(dc, z.x, z.y, &vo); }   /* a window origin is in units k times as large: as a viewport origin instead */
         sm(dc, MM_ANISOTROPIC); sx(dc, w2.cx, w2.cy, NULL); sv(dc, v2.cx, v2.cy, NULL);
         for (i = 0; i < 8; i++) if (!InterlockedCompareExchange((LONG *)&g_en[i], (LONG)args[0], 0)) { InterlockedIncrement(&g_en_any); break; }
     }
@@ -2938,6 +2961,7 @@ static DWORD emenum_call(int idx, const char *n, const DWORD *args)
     if (k > 1) {
         le = GetLastError(); if (i < 8) { g_en[i] = 0; InterlockedDecrement(&g_en_any); }
         sm(dc, mode); if (mode == MM_ANISOTROPIC || mode == MM_ISOTROPIC) { sx(dc, we.cx, we.cy, NULL); sv(dc, ve.cx, ve.cy, NULL); }
+        if (org) { swo(dc, wo.x, wo.y, NULL); svo(dc, vo.x, vo.y, NULL); }
         SetLastError(le);
     }
     return r;
@@ -3092,7 +3116,9 @@ static int bd_copy(HBITMAP b, DWORD start, DWORD n, BYTE *out, BITMAPINFOHEADER 
 {
     int i; DWORD m[3], q[3], k, H, src; LONG sh; const BYTE *bits;
     for (i = 0; i < 32 && g_bdl[i].b != b; i++) ;
-    if (i == 32 || g_bdl[i].w != h->biWidth || g_bdl[i].fmt != h->biBitCount) return 0;
+    if (i == 32) return 0;
+    { BDENT e = g_bdl[i]; if (e.b != b) return 0; if (!bd_same(&e)) { g_bdl[i].b = NULL; return 0; } }
+    if (g_bdl[i].w != h->biWidth || g_bdl[i].fmt != h->biBitCount) return 0;
     m[0] = 0; bd_norm(m, h->biBitCount); memcpy(q, g_bdl[i].mask, sizeof q); bd_norm(q, h->biBitCount);
     sh = g_bdl[i].h; bits = (const BYTE *)g_bdl[i].bits; H = sh < 0 ? -sh : sh;
     if ((h->biCompression == BI_RGB && memcmp(m, q, sizeof m)) || g_bdl[i].b != b || start >= H || (h->biHeight != (LONG)H && h->biHeight != -(LONG)H)) return 0;
@@ -3137,7 +3163,21 @@ DWORD kexg_dispatch(int idx, const DWORD *args)
     }
     if (g_ix_cwa == -2) ix_init();
     if (idx == g_ix_gdib && args) { DWORD br; if (big_getdib(idx, args, &br)) return br; }   /* build NEXT */
-    if (idx == g_ix_delo && args && g_bd_live && args[0]) { if (bd_keep((HBITMAP)(ULONG_PTR)args[0])) return TRUE; bd_free(60000); }   /* build NEXT */
+    if (idx == g_ix_sdoc[0] || idx == g_ix_sdoc[1]) {                                      /* build NEXT: see g_bdk */
+        r = guarded_in(kexg_dlls[kexg_dll[idx]], n, &kexg_cache[idx], kexg_nargs[idx], args);
+        if ((int)r > 0) InterlockedExchange(&g_bd_job, 1);
+        return r;
+    }
+    if ((idx == g_ix_edoc[0] || idx == g_ix_edoc[1]) && g_bd_job) {
+        r = guarded_in(kexg_dlls[kexg_dll[idx]], n, &kexg_cache[idx], kexg_nargs[idx], args);
+        InterlockedExchange(&g_bd_job, 0); if (g_bd_live) bd_free(0x80000000UL);
+        return r;
+    }
+    if (g_bd_live && args && (idx == g_ix_delo || idx == g_ix_gobj[0] || idx == g_ix_gobj[1] || idx == g_ix_gobj[2]) && bd_is_kept(args[0])) { SetLastError(ERROR_INVALID_HANDLE); return 0; }
+    if (g_bd_live && args && idx == g_ix_delo && args[0]) {
+        if (g_bd_job) { if (bd_keep((HBITMAP)(ULONG_PTR)args[0])) return TRUE; }
+        else { int i; for (i = 0; i < 32; i++) if ((DWORD)(ULONG_PTR)g_bdl[i].b == args[0]) g_bdl[i].b = NULL; }
+    }
     if (idx == g_ix_swl[0] || idx == g_ix_swl[1]) {      /* build NEXT: a window of another process */
         int kex_xwnd_setlong(const DWORD *args, DWORD *ret);
         if (kex_xwnd_setlong(args, &r)) return r;

@@ -582,8 +582,10 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
 - Notes pages lost their slide pictures after two or three prints: each DIB section needs an unbroken row of 64 KB selectors in Windows 98's
   one LDT of 8192, a 3000 x 2250 slide 412 of them. When it goes away, small allocations settle in the row, and the next one finds 411: nothing
   is used up, the rows are broken (probes/dibsel.c, the LDT read in the failing state). There is no way to give a row back whole, so
-  gdiguard_ext.c keeps up to three deleted DIB sections of 8 MB and more and gives them out again, cleared, for the same size and format
-  (bd_*, g_bdk); when a new one fails, the kept ones go first. Not kept: selected ones, file mappings, more
+  gdiguard_ext.c keeps up to three DIB sections of 8 MB and more that are deleted during a print job (StartDoc to EndDoc) and gives them
+  out again, cleared, for the same size and format
+  (bd_*, g_bdk); when another section fails, the kept ones go first. The program sees a kept one as deleted; each entry is compared with
+  GetObject before use, because Windows deletes bitmaps itself, too (EmptyClipboard). Emptied at EndDoc: 26 of 26 notes prints complete. Not kept: selected ones, file mappings, more
   than a quarter of the RAM together, with less than 96 MB of page file left.
   GetDIBits maps the whole bitmap a second time however few lines are wanted: from such a section the pixels are copied (bd_copy;
   what it answers in the header: probes/gdibmask.c), other bitmaps come in strips (big_getdib, probes/gdib.c). gdiplus.dll blends in
@@ -596,7 +598,8 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
 - bo_*: the entry for a window origin knows how deep the DC was saved; RestoreDC, ReleaseDC and EndPaint drop it, and
   bo_high one left over from a RestoreDC that did not come through kexnt. Before, 0,65536 also matched 0,0.
 - big_print works out its strips in device pixels, uses the printer DC's text and background colours for one-bit pictures and counts their real depth.
-- Metafiles with a screen DC as reference keep Unicode text; one made for a printer's memory DC has the printer's resolution;
+- Metafiles with a screen DC as reference keep Unicode text, and glyph numbers without lpDx get their widths (Windows 98 records 0 at a font's
+  first use); one made for a printer's memory DC has the printer's resolution;
   EnumEnhMetaFile past 16 bits scales the viewport (probes/emfwide.c), so LPtoDP keeps the DC's origin. GdiRealizationInfo numbers fonts by their file data, too.
 - PrintDlgEx has "Current page" as a radio button of its own in Windows 98's dialog (prndlg_ext.c).
 - fontsub.c: sizes that wrap at 32 bits and an empty last table are refused; cmap formats 0, 6, 12 are read (65,000 damaged fonts on the host
@@ -604,7 +607,10 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
 - Limit of Windows 98: Word 2010 prints a picture through two bitmaps of the whole page (5160 x 6689 x 32, 2107 selectors in a row each). From
   the second or third Word since the Windows start on there is no such row (2060 the longest, 6628 free, while it failed): text and shapes print,
   pictures do not, without a message. PDF export has them. Nothing here gives a broken row back; a Windows restart does.
-- kextest "prnrepair".
+- Size of PostScript files: Windows 98's driver writes every 24-bit picture as hexadecimal text, 6 bytes a pixel, at any size and for its own
+  programs, too; only one-bit pictures are run-length coded. Word hands over its picture already scaled to the printer (2351 x 1763 dots,
+  25 MB).
+- kextest "prnrepair", "bdjob".
 
 ## Build NEXT - long sessions: what is lost for good
 
