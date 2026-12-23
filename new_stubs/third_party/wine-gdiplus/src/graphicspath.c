@@ -600,7 +600,7 @@ GpStatus WINGDIPAPI GdipAddPathCurve3(GpPath *path, GDIPCONST GpPointF *points,
     GpStatus stat;
     TRACE("(%p, %p, %d, %d, %d, %.2f)\n", path, points, count, offset, nseg, tension);
 
-    if(!path || !points || offset + 1 >= count || count - offset < nseg + 1 || nseg < 1)
+    if(!path || !points || offset < 0 || offset + 1 >= count || count - offset < nseg + 1 || nseg < 1)
         return InvalidParameter;
 
     pt = calloc(len_pt, sizeof(GpPointF));
@@ -680,7 +680,7 @@ GpStatus WINGDIPAPI GdipAddPathCurve3I(GpPath *path, GDIPCONST GpPoint *points,
 
     TRACE("(%p, %p, %d, %d, %d, %.2f)\n", path, points, count, offset, nseg, tension);
 
-    if(!path || !points || offset + 1 >= count || count - offset < nseg + 1 || nseg < 1)
+    if(!path || !points || offset < 0 || offset + 1 >= count || count - offset < nseg + 1 || nseg < 1)
         return InvalidParameter;
 
     ptf = malloc(sizeof(GpPointF) * count);
@@ -2765,6 +2765,16 @@ GpStatus WINGDIPAPI GdipWidenPath(GpPath *path, GpPen *pen, GpMatrix *matrix,
         return OutOfMemory;
 
     status = GdipClonePath(path, &flat_path);
+
+    /* KernelEx-NG (build NEXT): the tolerance is meant for the result. A path in small units got as many points as units. */
+    if (matrix && pen->unit != UnitPixel)
+    {
+        const REAL *m = matrix->matrix;
+        REAL scale = max(sqrtf(m[0] * m[0] + m[1] * m[1]), sqrtf(m[2] * m[2] + m[3] * m[3]));
+
+        if (scale > 0.0f && scale < 1.0f)
+            flatness /= scale;
+    }
 
     if (status == Ok)
         status = GdipFlattenPath(flat_path, pen->unit == UnitPixel ? matrix : NULL, flatness);

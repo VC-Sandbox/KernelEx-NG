@@ -408,8 +408,9 @@ void calc_curve_bezier_endp(REAL xend, REAL yend, REAL xadj, REAL yadj,
     REAL tension, REAL *x, REAL *y)
 {
     /* tangent at endpoints is the line from the endpoint to the adjacent point */
-    *x = gdip_round(tension * (xadj - xend) + xend);
-    *y = gdip_round(tension * (yadj - yend) + yend);
+    /* KernelEx-NG (build NEXT): it was rounded */
+    *x = tension * (xadj - xend) + xend;
+    *y = tension * (yadj - yend) + yend;
 }
 
 /* make sure path has enough space for len more points */

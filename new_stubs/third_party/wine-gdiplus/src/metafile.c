@@ -675,6 +675,9 @@ static void metafile_free_object_table_entry(GpMetafile *metafile, BYTE id)
     case ObjectTypeImageAttributes:
         GdipDisposeImageAttributes(object->u.image_attributes);
         break;
+    case ObjectTypeStringFormat:
+        GdipDeleteStringFormat(object->u.string_format);
+        break;
     default:
         FIXME("not implemented for object type %u.\n", object->type);
         return;
@@ -689,6 +692,7 @@ void METAFILE_Free(GpMetafile *metafile)
     unsigned int i;
 
     free(metafile->comment_data);
+    free(metafile->partial_object);
     DeleteEnhMetaFile(CloseEnhMetaFile(metafile->record_dc));
     if (!metafile->preserve_hemf)
         DeleteEnhMetaFile(metafile->hemf);
@@ -918,6 +922,32 @@ static void METAFILE_AdjustFrame(GpMetafile* metafile, const GpPointF *points,
     }
 }
 
+/* KernelEx-NG (build NEXT): Microsoft's GDI+ counts everything that is drawn, a line with its whole width on both sides
+ * (measured, probes/gdipemf.c); only filled rectangles were counted, and PowerPoint 2010 measures its shapes this way */
+static void metafile_add_rect(GpMetafile *metafile, const GpRectF *rect, const GpPen *pen)
+{
+    GpPointF corners[4];
+    REAL more = pen ? pen->width : 0.0;
+
+    if (!metafile->auto_frame)
+        return;
+
+    corners[0].X = corners[2].X = rect->X - more;
+    corners[0].Y = corners[1].Y = rect->Y - more;
+    corners[1].X = corners[3].X = rect->X + rect->Width + more;
+    corners[2].Y = corners[3].Y = rect->Y + rect->Height + more;
+    GdipTransformPoints(metafile->record_graphics, CoordinateSpaceDevice, CoordinateSpaceWorld, corners, 4);
+    METAFILE_AdjustFrame(metafile, corners, 4);
+}
+
+static void metafile_add_path(GpMetafile *metafile, GpPath *path, const GpPen *pen)
+{
+    GpRectF rect;
+
+    if (metafile->auto_frame && path->pathdata.Count && GdipGetPathWorldBounds(path, &rect, NULL, NULL) == Ok)
+        metafile_add_rect(metafile, &rect, pen);
+}
+
 GpStatus METAFILE_GetGraphicsContext(GpMetafile* metafile, GpGraphics **result)
 {
     GpStatus stat;
@@ -989,6 +1019,66 @@ static BOOL is_integer_rect(const GpRectF *rect)
     return TRUE;
 }
 
+static void put_data(BYTE **to, UINT *size, const void *data, UINT count)
+{
+    if (*to)
+    {
+        memcpy(*to, data, count);
+        *to += count;
+    }
+    *size += count;
+}
+
+/* KernelEx-NG (build NEXT): shapes with such a fill were missing in a recording, without an error. The layout is the one of
+ * [MS-EMFPLUS] 2.2.2.29 that metafile_deserialize_path_gradient() reads. "to" may be NULL; returns the size. */
+static UINT write_path_gradient(const GpPathGradient *grad, BYTE *to)
+{
+    const BOOL preset = grad->pblendcount > 1 && grad->pblendcolor && grad->pblendpos;
+    const BOOL blend = !preset && grad->blendcount > 1 && grad->blendfac && grad->blendpos;
+    const BOOL focus = grad->focus.X != 0.0 || grad->focus.Y != 0.0;
+    BOOL identity = TRUE;
+    DWORD head[5], value;
+    UINT size = 0;
+
+    GdipIsMatrixIdentity(&grad->transform, &identity);
+    head[0] = BrushDataPath | (identity ? 0 : BrushDataTransform) | (preset ? BrushDataPresetColors : 0) |
+        (blend ? BrushDataBlendFactorsH : 0) | (focus ? BrushDataFocusScales : 0) | (grad->gamma ? BrushDataIsGammaCorrected : 0);
+    head[1] = grad->wrap;
+    head[2] = grad->centercolor;
+    memcpy(&head[3], &grad->center, 2 * sizeof(float));
+    put_data(&to, &size, head, sizeof(head));
+
+    value = grad->surroundcolorcount;
+    put_data(&to, &size, &value, sizeof(value));
+    put_data(&to, &size, grad->surroundcolors, value * sizeof(ARGB));
+
+    value = write_path_data(grad->path, NULL);
+    put_data(&to, &size, &value, sizeof(value));
+    if (to)
+    {
+        write_path_data(grad->path, to);
+        to += value;
+    }
+    size += value;
+
+    if (!identity)
+        put_data(&to, &size, &grad->transform, sizeof(grad->transform));
+    if (preset || blend)
+    {
+        value = preset ? grad->pblendcount : grad->blendcount;
+        put_data(&to, &size, &value, sizeof(value));
+        put_data(&to, &size, preset ? grad->pblendpos : grad->blendpos, value * sizeof(REAL));
+        put_data(&to, &size, preset ? (const void *)grad->pblendcolor : grad->blendfac, value * sizeof(DWORD));
+    }
+    if (focus)
+    {
+        value = 2;
+        put_data(&to, &size, &value, sizeof(value));
+        put_data(&to, &size, &grad->focus, 2 * sizeof(REAL));
+    }
+    return size;
+}
+
 static GpStatus METAFILE_PrepareBrushData(GDIPCONST GpBrush *brush, DWORD *size)
 {
     switch (brush->bt)
@@ -1019,6 +1109,9 @@ static GpStatus METAFILE_PrepareBrushData(GDIPCONST GpBrush *brush, DWORD *size)
 
         break;
     }
+    case BrushTypePathGradient:   /* KernelEx-NG (build NEXT) */
+        *size = FIELD_OFFSET(EmfPlusBrush, BrushData) + write_path_gradient((const GpPathGradient *)brush, NULL);
+        break;
     default:
         FIXME("unsupported brush type: %d\n", brush->bt);
         return NotImplemented;
@@ -1109,6 +1202,9 @@ static void METAFILE_FillBrushData(GDIPCONST GpBrush *brush, EmfPlusBrush *data)
 
         break;
     }
+    case BrushTypePathGradient:   /* KernelEx-NG (build NEXT) */
+        write_path_gradient((const GpPathGradient *)brush, (BYTE *)&data->BrushData);
+        break;
     default:
         FIXME("unsupported brush type: %d\n", brush->bt);
     }
@@ -1672,6 +1768,17 @@ GpStatus METAFILE_ReleaseDC(GpMetafile* metafile, HDC hdc)
     return Ok;
 }
 
+/* KernelEx-NG (build NEXT): the frame in pixels, not rounded; it includes its last pixel */
+static void metafile_set_bounds(GpMetafile *metafile, const MetafileHeader *header)
+{
+    const RECTL *frame = &header->EmfHeader.rclFrame;
+
+    metafile->bounds.X = (REAL)frame->left / 2540.0 * header->DpiX;
+    metafile->bounds.Y = (REAL)frame->top / 2540.0 * header->DpiY;
+    metafile->bounds.Width = (REAL)(frame->right - frame->left) / 2540.0 * header->DpiX + 1.0;
+    metafile->bounds.Height = (REAL)(frame->bottom - frame->top) / 2540.0 * header->DpiY + 1.0;
+}
+
 GpStatus METAFILE_GraphicsDeleted(GpMetafile* metafile)
 {
     GpStatus stat;
@@ -1709,14 +1816,15 @@ GpStatus METAFILE_GraphicsDeleted(GpMetafile* metafile)
 
                 af_min->X = fmin(af_min->X, gdi_bounds_rc.left);
                 af_min->Y = fmin(af_min->Y, gdi_bounds_rc.top);
-                af_max->X = fmax(af_max->X, gdi_bounds_rc.right);
-                af_max->Y = fmax(af_max->Y, gdi_bounds_rc.bottom);
+                af_max->X = fmax(af_max->X, gdi_bounds_rc.right + 1);
+                af_max->Y = fmax(af_max->Y, gdi_bounds_rc.bottom + 1);
             }
 
-            bounds_rc.left = floorf(metafile->auto_frame_min.X * x_scale);
-            bounds_rc.top = floorf(metafile->auto_frame_min.Y * y_scale);
-            bounds_rc.right = ceilf(metafile->auto_frame_max.X * x_scale);
-            bounds_rc.bottom = ceilf(metafile->auto_frame_max.Y * y_scale);
+            /* KernelEx-NG (build NEXT): whole pixels, the last one included */
+            bounds_rc.left = gdip_round(ceilf(metafile->auto_frame_min.X) * x_scale);
+            bounds_rc.top = gdip_round(ceilf(metafile->auto_frame_min.Y) * y_scale);
+            bounds_rc.right = gdip_round((ceilf(metafile->auto_frame_max.X) - 1.0) * x_scale);
+            bounds_rc.bottom = gdip_round((ceilf(metafile->auto_frame_max.Y) - 1.0) * y_scale);
 
             buffer_size = GetEnhMetaFileBits(metafile->hemf, 0, NULL);
             buffer = malloc(buffer_size);
@@ -1748,10 +1856,7 @@ GpStatus METAFILE_GraphicsDeleted(GpMetafile* metafile)
         }
         if (stat == Ok)
         {
-            metafile->bounds.X = header.X;
-            metafile->bounds.Y = header.Y;
-            metafile->bounds.Width = header.Width;
-            metafile->bounds.Height = header.Height;
+            metafile_set_bounds(metafile, &header);
         }
     }
 
@@ -1802,11 +1907,39 @@ GpStatus WINGDIPAPI GdipGetHemfFromMetafile(GpMetafile *metafile, HENHMETAFILE *
     return Ok;
 }
 
+static void metafile_clip_dc(GpMetafile *metafile, int mode)
+{
+    HRGN hrgn = NULL;
+
+    if (get_clip_hrgn(metafile->playback_graphics, &hrgn) == Ok && hrgn)
+    {
+        ExtSelectClipRgn(metafile->playback_dc, hrgn, mode);
+        DeleteObject(hrgn);
+    }
+}
+
 static GpStatus METAFILE_PlaybackGetDC(GpMetafile *metafile)
 {
     GpStatus stat = Ok;
 
     stat = GdipGetDC(metafile->playback_graphics, &metafile->playback_dc);
+
+    /* KernelEx-NG (build NEXT): GDI's records stay inside the destination and the clip of the graphics, too */
+    if (stat == Ok)
+    {
+        metafile->playback_saved = SaveDC(metafile->playback_dc);
+        /* EnumEnhMetaFile gave its mapping to the DC of the beginning only: later records (a program's text after GetDC) were drawn
+         * in the size of the recording at the wrong place */
+        if (metafile->map_mode)
+        {
+            SetMapMode(metafile->playback_dc, metafile->map_mode);
+            SetWindowOrgEx(metafile->playback_dc, metafile->map_window.x, metafile->map_window.y, NULL);
+            SetViewportOrgEx(metafile->playback_dc, metafile->map_viewport.x, metafile->map_viewport.y, NULL);
+            SetWindowExtEx(metafile->playback_dc, metafile->map_window_size.cx, metafile->map_window_size.cy, NULL);
+            SetViewportExtEx(metafile->playback_dc, metafile->map_viewport_size.cx, metafile->map_viewport_size.cy, NULL);
+        }
+        metafile_clip_dc(metafile, RGN_COPY);
+    }
 
     return stat;
 }
@@ -1815,6 +1948,16 @@ static void METAFILE_PlaybackReleaseDC(GpMetafile *metafile)
 {
     if (metafile->playback_dc)
     {
+        if (!metafile->map_mode)
+        {
+            GetWindowOrgEx(metafile->playback_dc, &metafile->map_window);
+            GetViewportOrgEx(metafile->playback_dc, &metafile->map_viewport);
+            GetWindowExtEx(metafile->playback_dc, &metafile->map_window_size);
+            GetViewportExtEx(metafile->playback_dc, &metafile->map_viewport_size);
+            metafile->map_mode = GetMapMode(metafile->playback_dc);
+        }
+        if (metafile->playback_saved)
+            RestoreDC(metafile->playback_dc, metafile->playback_saved);
         GdipReleaseDC(metafile->playback_graphics, metafile->playback_dc);
         metafile->playback_dc = NULL;
     }
@@ -1868,6 +2011,30 @@ static void metafile_set_object_table_entry(GpMetafile *metafile, BYTE id, BYTE 
     metafile->objtable[id].u.object = object;
 }
 
+/* KernelEx-NG (build NEXT) */
+static GpStatus metafile_create_bitmap(const EmfPlusBitmap *data, const BYTE *bits, GpBitmap **bitmap)
+{
+    BitmapData lock;
+    GpStatus status;
+    UINT y;
+
+    status = GdipCreateBitmapFromScan0(data->Width, data->Height, 0, data->PixelFormat, NULL, bitmap);
+    if (status != Ok)
+        return status;
+
+    status = GdipBitmapLockBits(*bitmap, NULL, ImageLockModeWrite, data->PixelFormat, &lock);
+    if (status != Ok)
+    {
+        GdipDisposeImage(&(*bitmap)->image);
+        *bitmap = NULL;
+        return status;
+    }
+    for (y = 0; y < data->Height; y++)
+        memcpy((BYTE *)lock.Scan0 + (INT)y * lock.Stride, bits + y * data->Stride,
+            min((UINT)abs(lock.Stride), data->Stride));
+    return GdipBitmapUnlockBits(*bitmap, &lock);
+}
+
 static GpStatus metafile_deserialize_image(const BYTE *record_data, UINT data_size, GpImage **image)
 {
     EmfPlusImage *data = (EmfPlusImage *)record_data;
@@ -1903,6 +2070,8 @@ static GpStatus metafile_deserialize_image(const BYTE *record_data, UINT data_si
 
                 if (data_size <= palette_size)
                     return InvalidParameter;
+                if (palette_obj->PaletteCount > 256)
+                    return InvalidParameter;
                 palette_size += palette_obj->PaletteCount * sizeof(EmfPlusARGB);
 
                 if (data_size < palette_size)
@@ -1918,11 +2087,11 @@ static GpStatus metafile_deserialize_image(const BYTE *record_data, UINT data_si
                 scan0 = bitmapdata->BitmapData;
             }
 
-            if (data_size < bitmapdata->Height * bitmapdata->Stride)
+            if ((INT)bitmapdata->Stride <= 0 || (ULONGLONG)bitmapdata->Height * bitmapdata->Stride > data_size)
                 return InvalidParameter;
 
-            status = GdipCreateBitmapFromScan0(bitmapdata->Width, bitmapdata->Height, bitmapdata->Stride,
-                bitmapdata->PixelFormat, scan0, (GpBitmap **)image);
+            /* KernelEx-NG (build NEXT): with a copy of the bits - the record is gone when the picture is drawn */
+            status = metafile_create_bitmap(bitmapdata, scan0, (GpBitmap **)image);
             if (status == Ok && palette)
             {
                 status = GdipSetImagePalette(*image, palette);
@@ -1936,24 +2105,25 @@ static GpStatus metafile_deserialize_image(const BYTE *record_data, UINT data_si
         }
         case BitmapDataTypeCompressed:
         {
-            IWICImagingFactory *factory;
-            IWICStream *stream;
-            HRESULT hr;
+            /* KernelEx-NG (build NEXT): a memory stream of OLE's own instead of WIC's, which Windows 98 often lacks */
+            HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, data_size);
+            IStream *stream;
+            void *copy;
 
-            if (WICCreateImagingFactory_Proxy(WINCODEC_SDK_VERSION, &factory) != S_OK)
+            if (!mem || !(copy = GlobalLock(mem)))
+            {
+                GlobalFree(mem);
+                return OutOfMemory;
+            }
+            memcpy(copy, bitmapdata->BitmapData, data_size);
+            GlobalUnlock(mem);
+            if (FAILED(CreateStreamOnHGlobal(mem, TRUE, &stream)))
+            {
+                GlobalFree(mem);
                 return GenericError;
-
-            hr = IWICImagingFactory_CreateStream(factory, &stream);
-            IWICImagingFactory_Release(factory);
-            if (hr != S_OK)
-                return GenericError;
-
-            if (IWICStream_InitializeFromMemory(stream, bitmapdata->BitmapData, data_size) == S_OK)
-                status = GdipCreateBitmapFromStream((IStream *)stream, (GpBitmap **)image);
-            else
-                status = GenericError;
-
-            IWICStream_Release(stream);
+            }
+            status = GdipCreateBitmapFromStream(stream, (GpBitmap **)image);
+            IStream_Release(stream);
             break;
         }
         default:
@@ -2032,7 +2202,7 @@ static GpStatus metafile_deserialize_path(const BYTE *record_data, UINT data_siz
         size *= data->PathPointCount;
     }
 
-    if (data_size < size)
+    if (data->PathPointCount > data_size || data_size < size)
         return InvalidParameter;
 
     status = GdipCreatePath(FillModeAlternate, path);
@@ -2198,6 +2368,146 @@ static GpStatus metafile_deserialize_region(const BYTE *record_data, UINT data_s
     return status;
 }
 
+/* KernelEx-NG (build NEXT), from [MS-EMFPLUS] 2.2.2.29, EmfPlusPathGradientBrushData */
+GpStatus WINGDIPAPI GdipSetPathGradientTransform(GpPathGradient *grad, GpMatrix *matrix);   /* not in the headers */
+static GpStatus metafile_deserialize_path_gradient(const BYTE *record_data, UINT data_size, GpBrush **brush)
+{
+    const struct { DWORD Flags; INT WrapMode; ARGB CenterColor; EmfPlusPointF CenterPoint; } *data;
+    const DWORD *count, *colors;
+    const float *transform;
+    struct memory_buffer mbuf;
+    GpPathGradient *grad = NULL;
+    GpPointF center;
+    GpStatus status;
+    GpPath *path;
+    INT used;
+
+    init_memory_buffer(&mbuf, record_data, data_size);
+
+    if (!(data = buffer_read(&mbuf, sizeof(*data))) || !(count = buffer_read(&mbuf, sizeof(*count))) ||
+            *count > mbuf.size / sizeof(ARGB) || !(colors = buffer_read(&mbuf, *count * sizeof(ARGB))))
+        return InvalidParameter;
+    used = *count;
+
+    if (!(count = buffer_read(&mbuf, sizeof(*count))))
+        return InvalidParameter;
+    if (data->Flags & BrushDataPath)
+    {
+        const BYTE *path_data = buffer_read(&mbuf, *count);
+
+        if (!path_data)
+            return InvalidParameter;
+        if ((status = metafile_deserialize_path(path_data, *count, &path)) != Ok)
+            return status;
+    }
+    else
+    {
+        const GpPointF *points;
+
+        if (*count > mbuf.size / sizeof(*points) || !(points = buffer_read(&mbuf, *count * sizeof(*points))))
+            return InvalidParameter;
+        if ((status = GdipCreatePath(FillModeAlternate, &path)) != Ok)
+            return status;
+        if ((status = GdipAddPathPolygon(path, points, *count)) != Ok)
+        {
+            GdipDeletePath(path);
+            return status;
+        }
+    }
+    status = GdipCreatePathGradientFromPath(path, &grad);
+    GdipDeletePath(path);
+    if (status != Ok)
+        return status;
+
+    center.X = data->CenterPoint.X;
+    center.Y = data->CenterPoint.Y;
+    GdipSetPathGradientWrapMode(grad, data->WrapMode);
+    GdipSetPathGradientCenterColor(grad, data->CenterColor);
+    GdipSetPathGradientCenterPoint(grad, &center);
+    if (used)
+        GdipSetPathGradientSurroundColorsWithCount(grad, (const ARGB *)colors, &used);
+
+    status = InvalidParameter;
+    if (data->Flags & BrushDataTransform)
+    {
+        if (!(transform = buffer_read(&mbuf, 6 * sizeof(float))))
+            goto done;
+        GdipSetPathGradientTransform(grad, (GpMatrix *)transform);
+    }
+    if (data->Flags & (BrushDataPresetColors | BrushDataBlendFactorsH))
+    {
+        const REAL *positions;
+        const DWORD *values;
+
+        if (!(count = buffer_read(&mbuf, sizeof(*count))) || *count > mbuf.size / (sizeof(REAL) + sizeof(DWORD)) ||
+                !(positions = buffer_read(&mbuf, *count * sizeof(REAL))) ||
+                !(values = buffer_read(&mbuf, *count * sizeof(DWORD))))
+            goto done;
+        if (data->Flags & BrushDataPresetColors)
+            GdipSetPathGradientPresetBlend(grad, (const ARGB *)values, positions, *count);
+        else
+            GdipSetPathGradientBlend(grad, (const REAL *)values, positions, *count);
+    }
+    if (data->Flags & BrushDataFocusScales)
+    {
+        const REAL *scales;
+
+        if (!(count = buffer_read(&mbuf, sizeof(*count))) || !(scales = buffer_read(&mbuf, 2 * sizeof(REAL))))
+            goto done;
+        GdipSetPathGradientFocusScales(grad, scales[0], scales[1]);
+    }
+    if (data->Flags & BrushDataIsGammaCorrected)
+        GdipSetPathGradientGammaCorrection(grad, TRUE);
+    status = Ok;
+
+done:
+    if (status == Ok)
+        *brush = (GpBrush *)grad;
+    else
+        GdipDeleteBrush((GpBrush *)grad);
+    return status;
+}
+
+/* KernelEx-NG (build NEXT), from [MS-EMFPLUS] 2.2.1.9 and 2.2.2.44 */
+static GpStatus metafile_deserialize_string_format(const BYTE *record_data, UINT data_size, GpStringFormat **format)
+{
+    const struct
+    {
+        DWORD Version, Flags, Language, Align, LineAlign, DigitSubstitution, DigitLanguage;
+        REAL FirstTab;
+        INT Hotkey;
+        REAL Leading, Trailing, Tracking;
+        DWORD Trimming;
+        INT Tabs, Ranges;
+    } *data;
+    struct memory_buffer mbuf;
+    const void *tabs = NULL, *ranges = NULL;
+    GpStatus status;
+
+    init_memory_buffer(&mbuf, record_data, data_size);
+    if (!(data = buffer_read(&mbuf, sizeof(*data))) || data->Tabs < 0 || data->Ranges < 0 ||
+            (UINT)data->Tabs > mbuf.size / sizeof(REAL) || (UINT)data->Ranges > mbuf.size / sizeof(CharacterRange))
+        return InvalidParameter;
+    if (data->Tabs && !(tabs = buffer_read(&mbuf, data->Tabs * sizeof(REAL))))
+        return InvalidParameter;
+    if (data->Ranges && !(ranges = buffer_read(&mbuf, data->Ranges * sizeof(CharacterRange))))
+        return InvalidParameter;
+
+    status = GdipCreateStringFormat(data->Flags, LOWORD(data->Language), format);
+    if (status != Ok)
+        return status;
+    GdipSetStringFormatAlign(*format, data->Align);
+    GdipSetStringFormatLineAlign(*format, data->LineAlign);
+    GdipSetStringFormatHotkeyPrefix(*format, data->Hotkey);
+    GdipSetStringFormatTrimming(*format, data->Trimming);
+    GdipSetStringFormatDigitSubstitution(*format, LOWORD(data->DigitLanguage), data->DigitSubstitution);
+    if (tabs)
+        GdipSetStringFormatTabStops(*format, data->FirstTab, data->Tabs, tabs);
+    if (ranges)
+        GdipSetStringFormatMeasurableCharacterRanges(*format, data->Ranges, ranges);
+    return Ok;
+}
+
 static GpStatus metafile_deserialize_brush(const BYTE *record_data, UINT data_size, GpBrush **brush)
 {
     static const UINT header_size = FIELD_OFFSET(EmfPlusBrush, BrushData);
@@ -2283,6 +2593,8 @@ static GpStatus metafile_deserialize_brush(const BYTE *record_data, UINT data_si
                 return InvalidParameter;
             position_count = *(DWORD *)(record_data + offset);
             offset += sizeof(DWORD);
+            if (position_count > data_size / sizeof(float))
+                return InvalidParameter;
         }
 
         if (brushflags & BrushDataPresetColors)
@@ -2330,6 +2642,9 @@ static GpStatus metafile_deserialize_brush(const BYTE *record_data, UINT data_si
 
         break;
     }
+    case BrushTypePathGradient:   /* KernelEx-NG (build NEXT) */
+        status = metafile_deserialize_path_gradient(record_data + header_size, data_size - header_size, brush);
+        break;
     default:
         FIXME("brush type %lu is not supported.\n", data->Type);
         return NotImplemented;
@@ -2512,6 +2827,9 @@ static GpStatus metafile_get_pen_brush_data_offset(EmfPlusPen *data, UINT data_s
         if (data_size <= offset)
             return InvalidParameter;
 
+        /* KernelEx-NG (build NEXT): sizes above the record's own made the offset wrap around */
+        if (compoundline->CompoundLineDataSize > data_size / sizeof(float))
+            return InvalidParameter;
         offset += compoundline->CompoundLineDataSize * sizeof(float);
     }
 
@@ -2523,6 +2841,8 @@ static GpStatus metafile_get_pen_brush_data_offset(EmfPlusPen *data, UINT data_s
         if (data_size <= offset)
             return InvalidParameter;
 
+        if (startcap->CustomStartCapSize > data_size)
+            return InvalidParameter;
         offset += startcap->CustomStartCapSize;
     }
 
@@ -2534,16 +2854,35 @@ static GpStatus metafile_get_pen_brush_data_offset(EmfPlusPen *data, UINT data_s
         if (data_size <= offset)
             return InvalidParameter;
 
+        if (endcap->CustomEndCapSize > data_size)
+            return InvalidParameter;
         offset += endcap->CustomEndCapSize;
     }
+
+    if (offset >= data_size)
+        return InvalidParameter;
 
     *ret = offset;
     return Ok;
 }
 
+/* KernelEx-NG (build NEXT) */
+static void play_note_brush(GpMetafile *metafile, const GpBrush *brush)
+{
+    if (brush->bt != BrushTypeSolidColor || ((const GpSolidFill *)brush)->color >> 24 != 0xff)
+        metafile->beyond_gdi = TRUE;
+}
+
+static GpStatus play_solid_fill(GpMetafile *metafile, ARGB color, GpSolidFill **fill)
+{
+    if (color >> 24 != 0xff)
+        metafile->beyond_gdi = TRUE;
+    return GdipCreateSolidFill(color, fill);
+}
+
 static GpStatus METAFILE_PlaybackObject(GpMetafile *metafile, UINT flags, UINT data_size, const BYTE *record_data)
 {
-    BYTE type = (flags >> 8) & 0xff;
+    BYTE type = (flags >> 8) & 0x7f;
     BYTE id = flags & 0xff;
     void *object = NULL;
     GpStatus status;
@@ -2551,10 +2890,47 @@ static GpStatus METAFILE_PlaybackObject(GpMetafile *metafile, UINT flags, UINT d
     if (type > ObjectTypeMax || id >= EmfPlusObjectTableSize)
         return InvalidParameter;
 
+    /* KernelEx-NG (build NEXT): objects of more than about 64 KB come in several records, each with the total size first */
+    if (flags & 0x8000)
+    {
+        DWORD total;
+        BYTE *buffer;
+
+        if (data_size <= sizeof(DWORD))
+            return InvalidParameter;
+        total = *(DWORD *)record_data;
+        data_size -= sizeof(DWORD);
+        if (metafile->partial_flags != flags || metafile->partial_total != total)
+        {
+            metafile->partial_flags = flags;
+            metafile->partial_total = total;
+            metafile->partial_size = 0;
+        }
+        /* grown with the data that is there, not to what a damaged file claims */
+        data_size = min(data_size, total - metafile->partial_size);
+        buffer = realloc(metafile->partial_object, metafile->partial_size + data_size);
+        if (!buffer)
+            return OutOfMemory;
+        metafile->partial_object = buffer;
+        memcpy(buffer + metafile->partial_size, record_data + sizeof(DWORD), data_size);
+        metafile->partial_size += data_size;
+        if (metafile->partial_size < total)
+            return Ok;
+
+        record_data = metafile->partial_object;
+        metafile->partial_object = NULL;
+        metafile->partial_flags = metafile->partial_size = 0;
+        status = METAFILE_PlaybackObject(metafile, flags & 0x7fff, total, record_data);
+        free((BYTE *)record_data);
+        return status;
+    }
+
     switch (type)
     {
     case ObjectTypeBrush:
         status = metafile_deserialize_brush(record_data, data_size, (GpBrush **)&object);
+        if (status == Ok)
+            play_note_brush(metafile, object);
         break;
     case ObjectTypePen:
     {
@@ -2572,6 +2948,7 @@ static GpStatus METAFILE_PlaybackObject(GpMetafile *metafile, UINT flags, UINT d
         status = metafile_deserialize_brush(record_data + offset, data_size - offset, &brush);
         if (status != Ok)
             return status;
+        play_note_brush(metafile, brush);
 
         status = GdipCreatePen2(brush, pendata->PenWidth, pendata->PenUnit, &pen);
         GdipDeleteBrush(brush);
@@ -2582,7 +2959,8 @@ static GpStatus METAFILE_PlaybackObject(GpMetafile *metafile, UINT flags, UINT d
 
         if (pendata->PenDataFlags & PenDataTransform)
         {
-            FIXME("PenDataTransform is not supported.\n");
+            /* KernelEx-NG (build NEXT); a matrix that cannot be inverted is refused and the pen stays as it is */
+            GdipSetPenTransform(pen, (GpMatrix *)((BYTE *)pendata + offset));
             offset += sizeof(EmfPlusTransformMatrix);
         }
 
@@ -2623,7 +3001,7 @@ static GpStatus METAFILE_PlaybackObject(GpMetafile *metafile, UINT flags, UINT d
 
         if (pendata->PenDataFlags & PenDataDashedLineCap)
         {
-            FIXME("PenDataDashedLineCap is not supported.\n");
+            GdipSetPenDashCap197819(pen, *(DWORD *)((BYTE *)pendata + offset));   /* KernelEx-NG (build NEXT) */
             offset += sizeof(DWORD);
         }
 
@@ -2647,21 +3025,22 @@ static GpStatus METAFILE_PlaybackObject(GpMetafile *metafile, UINT flags, UINT d
 
         if (pendata->PenDataFlags & PenDataNonCenter)
         {
-            FIXME("PenDataNonCenter is not supported.\n");
+            GdipSetPenMode(pen, *(DWORD *)((BYTE *)pendata + offset));   /* KernelEx-NG (build NEXT) */
             offset += sizeof(DWORD);
         }
 
         if (pendata->PenDataFlags & PenDataCompoundLine)
         {
             EmfPlusCompoundLineData *compoundline = (EmfPlusCompoundLineData *)((BYTE *)pendata + offset);
-            FIXME("PenDataCompoundLine is not supported.\n");
+            GdipSetPenCompoundArray(pen, (REAL *)compoundline->data, compoundline->CompoundLineDataSize);   /* KernelEx-NG (build NEXT) */
             offset += FIELD_OFFSET(EmfPlusCompoundLineData, data) + compoundline->CompoundLineDataSize * sizeof(float);
         }
 
         if (pendata->PenDataFlags & PenDataCustomStartCap)
         {
             EmfPlusCustomStartCapData *startcap = (EmfPlusCustomStartCapData *)((BYTE *)pendata + offset);
-            if ((status = metafile_deserialize_custom_line_cap((BYTE *)startcap, data_size, &custom_line_cap)) != Ok)
+            if ((status = metafile_deserialize_custom_line_cap((BYTE *)startcap,
+                    data_size - ((BYTE *)startcap - record_data), &custom_line_cap)) != Ok)
                 goto penfailed;
             status = GdipSetPenCustomStartCap(pen, custom_line_cap);
             GdipDeleteCustomLineCap(custom_line_cap);
@@ -2673,7 +3052,8 @@ static GpStatus METAFILE_PlaybackObject(GpMetafile *metafile, UINT flags, UINT d
         if (pendata->PenDataFlags & PenDataCustomEndCap)
         {
             EmfPlusCustomEndCapData *endcap = (EmfPlusCustomEndCapData *)((BYTE *)pendata + offset);
-            if ((status = metafile_deserialize_custom_line_cap((BYTE *)endcap, data_size, &custom_line_cap)) != Ok)
+            if ((status = metafile_deserialize_custom_line_cap((BYTE *)endcap,
+                    data_size - ((BYTE *)endcap - record_data), &custom_line_cap)) != Ok)
                 goto penfailed;
             status = GdipSetPenCustomEndCap(pen, custom_line_cap);
             GdipDeleteCustomLineCap(custom_line_cap);
@@ -2697,6 +3077,7 @@ static GpStatus METAFILE_PlaybackObject(GpMetafile *metafile, UINT flags, UINT d
         break;
     case ObjectTypeImage:
         status = metafile_deserialize_image(record_data, data_size, (GpImage **)&object);
+        metafile->beyond_gdi = TRUE;
         break;
     case ObjectTypeFont:
     {
@@ -2750,6 +3131,9 @@ static GpStatus METAFILE_PlaybackObject(GpMetafile *metafile, UINT flags, UINT d
             GdipDisposeImageAttributes(attributes);
         break;
     }
+    case ObjectTypeStringFormat:   /* KernelEx-NG (build NEXT) */
+        status = metafile_deserialize_string_format(record_data, data_size, (GpStringFormat **)&object);
+        break;
     default:
         FIXME("not implemented for object type %d.\n", type);
         return NotImplemented;
@@ -2758,6 +3142,178 @@ static GpStatus METAFILE_PlaybackObject(GpMetafile *metafile, UINT flags, UINT d
     if (status == Ok)
         metafile_set_object_table_entry(metafile, id, type, object);
 
+    return status;
+}
+
+/* KernelEx-NG (build NEXT): Microsoft's GDI+ writes 0xffffffff for "no attributes" */
+static GpStatus metafile_get_image_attributes(GpMetafile *metafile, DWORD id, GpImageAttributes **attributes)
+{
+    *attributes = NULL;
+    if (id == ~0u)
+        return Ok;
+    if (id >= EmfPlusObjectTableSize || metafile->objtable[id].type != ObjectTypeImageAttributes)
+        return InvalidParameter;
+    *attributes = metafile->objtable[id].u.image_attributes;
+    return Ok;
+}
+
+/* KernelEx-NG (build NEXT): the brush of a record: a color (flag S) or an object. "solid" is to be deleted. */
+static GpStatus metafile_get_brush(GpMetafile *metafile, UINT flags, DWORD id, GpSolidFill **solid, GpBrush **brush)
+{
+    GpStatus status;
+
+    *solid = NULL;
+    if (flags & 0x8000)
+    {
+        status = play_solid_fill(metafile, id, solid);
+        *brush = (GpBrush *)*solid;
+        return status;
+    }
+    if (id >= EmfPlusObjectTableSize || metafile->objtable[id].type != ObjectTypeBrush)
+        return InvalidParameter;
+    *brush = metafile->objtable[id].u.brush;
+    return Ok;
+}
+
+/* KernelEx-NG (build NEXT): the points of a record, as [MS-EMFPLUS] 2.3.4 describes: relative to the point before (flag P,
+ * 2.2.2.21/22: 7 bits in a byte, or 15 bits in two with the highest bit set), as 16-bit integers (flag C) or as floats. */
+static BOOL metafile_read_relative(const BYTE **data, UINT *size, REAL *value)
+{
+    if (!*size)
+        return FALSE;
+    if (**data & 0x80)
+    {
+        if (*size < 2)
+            return FALSE;
+        *value += (SHORT)(((*data)[0] << 9) | ((*data)[1] << 1)) / 2;
+        *data += 2;
+        *size -= 2;
+    }
+    else
+    {
+        *value += (signed char)(**data << 1) / 2;
+        *data += 1;
+        *size -= 1;
+    }
+    return TRUE;
+}
+
+static GpStatus metafile_read_points(UINT flags, DWORD count, const BYTE *data, UINT size, GpPointF **points)
+{
+    REAL x = 0.0, y = 0.0;
+    DWORD i;
+
+    *points = NULL;
+    if (!count || count > size / ((flags & 0x800) ? 2 : (flags & 0x4000) ? sizeof(EmfPlusPoint) : sizeof(EmfPlusPointF)))
+        return InvalidParameter;
+    if (!(*points = malloc(count * sizeof(**points))))
+        return OutOfMemory;
+
+    for (i = 0; i < count; i++)
+    {
+        if (flags & 0x800)
+        {
+            if (!metafile_read_relative(&data, &size, &x) || !metafile_read_relative(&data, &size, &y))
+            {
+                free(*points);
+                *points = NULL;
+                return InvalidParameter;
+            }
+            (*points)[i].X = x;
+            (*points)[i].Y = y;
+        }
+        else if (flags & 0x4000)
+        {
+            (*points)[i].X = ((const EmfPlusPoint *)data)[i].X;
+            (*points)[i].Y = ((const EmfPlusPoint *)data)[i].Y;
+        }
+        else
+        {
+            (*points)[i].X = ((const EmfPlusPointF *)data)[i].X;
+            (*points)[i].Y = ((const EmfPlusPointF *)data)[i].Y;
+        }
+    }
+    return Ok;
+}
+
+/* KernelEx-NG (build NEXT): the records for lines, curves and polygons, which Wine's gdiplus does not write (it makes paths of
+ * them) and did not play: Microsoft's GDI+ writes them, so most of its pictures were missing. */
+static GpStatus metafile_play_points(GpMetafile *metafile, EmfPlusRecordType type, UINT flags, UINT size, const BYTE *data)
+{
+    GpGraphics *graphics = metafile->playback_graphics;
+    UINT header = type == EmfPlusRecordTypeDrawCurve ? 16 : (type == EmfPlusRecordTypeDrawLines ||
+        type == EmfPlusRecordTypeDrawBeziers) ? 4 : 8, id = flags & 0xff;
+    const DWORD *fields = (const DWORD *)data;
+    GpSolidFill *solid = NULL;
+    GpBrush *brush = NULL;
+    GpPen *pen = NULL;
+    GpPointF *points;
+    GpStatus status;
+
+    if (size <= header)
+        return InvalidParameter;
+    if (type == EmfPlusRecordTypeFillPolygon)
+    {
+        if ((status = metafile_get_brush(metafile, flags, fields[0], &solid, &brush)) != Ok)
+            return status;
+    }
+    else
+    {
+        if (id >= EmfPlusObjectTableSize || metafile->objtable[id].type != ObjectTypePen)
+            return InvalidParameter;
+        pen = metafile->objtable[id].u.pen;
+    }
+
+    status = metafile_read_points(flags, fields[header / 4 - 1], data + header, size - header, &points);
+    if (status == Ok)
+    {
+        DWORD count = fields[header / 4 - 1];
+
+        switch (type)
+        {
+        case EmfPlusRecordTypeDrawLines:
+            status = (flags & 0x2000) ? GdipDrawPolygon(graphics, pen, points, count) : GdipDrawLines(graphics, pen, points, count);
+            break;
+        case EmfPlusRecordTypeDrawBeziers:
+            status = GdipDrawBeziers(graphics, pen, points, count);
+            break;
+        case EmfPlusRecordTypeDrawClosedCurve:
+            status = GdipDrawClosedCurve2(graphics, pen, points, count, *(const REAL *)data);
+            break;
+        case EmfPlusRecordTypeDrawCurve:   /* tension, offset, number of segments, count */
+            status = GdipDrawCurve3(graphics, pen, points, count, fields[1], fields[2], *(const REAL *)data);
+            break;
+        default:
+            status = GdipFillPolygon(graphics, brush, points, count, (flags & 0x2000) ? FillModeWinding : FillModeAlternate);
+            break;
+        }
+        free(points);
+    }
+    GdipDeleteBrush((GpBrush *)solid);
+    return status;
+}
+
+/* KernelEx-NG (build NEXT) */
+static GpStatus metafile_play_string(GpMetafile *metafile, UINT flags, UINT size, const BYTE *data)
+{
+    const struct { DWORD Brush, Format, Length; GpRectF Rect; WCHAR Text[1]; } *draw = (const void *)data;
+    static const UINT header = 28;
+    GpStringFormat *format = NULL;
+    BYTE font = flags & 0xff;
+    GpSolidFill *solid;
+    GpBrush *brush;
+    GpStatus status;
+
+    if (size < header || draw->Length > (size - header) / sizeof(WCHAR) || font >= EmfPlusObjectTableSize ||
+            metafile->objtable[font].type != ObjectTypeFont)
+        return InvalidParameter;
+    if (draw->Format < EmfPlusObjectTableSize && metafile->objtable[draw->Format].type == ObjectTypeStringFormat)
+        format = metafile->objtable[draw->Format].u.string_format;
+    if ((status = metafile_get_brush(metafile, flags, draw->Brush, &solid, &brush)) != Ok)
+        return status;
+    status = GdipDrawString(metafile->playback_graphics, draw->Text, draw->Length, metafile->objtable[font].u.font,
+        &draw->Rect, format, brush);
+    GdipDeleteBrush((GpBrush *)solid);
     return status;
 }
 
@@ -2803,6 +3359,9 @@ GpStatus WINGDIPAPI GdipPlayMetafileRecord(GDIPCONST GpMetafile *metafile,
                 if(PlayEnhMetaFileRecord(metafile->playback_dc, metafile->handle_table,
                         record, metafile->handle_count) == 0)
                     ERR("PlayEnhMetaFileRecord failed\n");
+
+                if (recordType == EMR_EXTSELECTCLIPRGN || recordType == EMR_SELECTCLIPPATH)
+                    metafile_clip_dc(real_metafile, RGN_AND);
 
                 free(record);
             }
@@ -2855,7 +3414,7 @@ GpStatus WINGDIPAPI GdipPlayMetafileRecord(GDIPCONST GpMetafile *metafile,
 
             if (flags & 0x8000)
             {
-                stat = GdipCreateSolidFill(record->BrushID, (GpSolidFill **)&temp_brush);
+                stat = play_solid_fill(real_metafile, record->BrushID, (GpSolidFill **)&temp_brush);
                 brush = temp_brush;
             }
             else
@@ -3225,6 +3784,7 @@ GpStatus WINGDIPAPI GdipPlayMetafileRecord(GDIPCONST GpMetafile *metafile,
         case EmfPlusRecordTypeDrawImage:
         {
             EmfPlusDrawImage *draw = (EmfPlusDrawImage *)header;
+            GpImageAttributes *attributes;
             BYTE image = flags & 0xff;
             GpPointF points[3];
 
@@ -3235,8 +3795,7 @@ GpStatus WINGDIPAPI GdipPlayMetafileRecord(GDIPCONST GpMetafile *metafile,
                     (flags & 0x4000 ? sizeof(EmfPlusRect) : sizeof(EmfPlusRectF)))
                 return InvalidParameter;
 
-            if (draw->ImageAttributesID >= EmfPlusObjectTableSize ||
-                    real_metafile->objtable[draw->ImageAttributesID].type != ObjectTypeImageAttributes)
+            if (metafile_get_image_attributes(real_metafile, draw->ImageAttributesID, &attributes) != Ok)
                 return InvalidParameter;
 
             if (flags & 0x4000) /* C */
@@ -3245,7 +3804,7 @@ GpStatus WINGDIPAPI GdipPlayMetafileRecord(GDIPCONST GpMetafile *metafile,
                 points[0].Y = draw->RectData.rect.Y;
                 points[1].X = points[0].X + draw->RectData.rect.Width;
                 points[1].Y = points[0].Y;
-                points[2].X = points[1].X;
+                points[2].X = points[0].X;   /* KernelEx-NG (build NEXT): the lower left corner */
                 points[2].Y = points[1].Y + draw->RectData.rect.Height;
             }
             else
@@ -3254,13 +3813,13 @@ GpStatus WINGDIPAPI GdipPlayMetafileRecord(GDIPCONST GpMetafile *metafile,
                 points[0].Y = draw->RectData.rectF.Y;
                 points[1].X = points[0].X + draw->RectData.rectF.Width;
                 points[1].Y = points[0].Y;
-                points[2].X = points[1].X;
+                points[2].X = points[0].X;   /* KernelEx-NG (build NEXT): the lower left corner */
                 points[2].Y = points[1].Y + draw->RectData.rectF.Height;
             }
 
             return GdipDrawImagePointsRect(real_metafile->playback_graphics, real_metafile->objtable[image].u.image,
                 points, 3, draw->SrcRect.X, draw->SrcRect.Y, draw->SrcRect.Width, draw->SrcRect.Height, draw->SrcUnit,
-                real_metafile->objtable[draw->ImageAttributesID].u.image_attributes, NULL, NULL);
+                attributes, NULL, NULL);
         }
         case EmfPlusRecordTypeDrawImagePoints:
         {
@@ -3268,6 +3827,7 @@ GpStatus WINGDIPAPI GdipPlayMetafileRecord(GDIPCONST GpMetafile *metafile,
             static const UINT fixed_part_size = FIELD_OFFSET(EmfPlusDrawImagePoints, PointData) -
                 FIELD_OFFSET(EmfPlusDrawImagePoints, ImageAttributesID);
             BYTE image = flags & 0xff;
+            GpImageAttributes *attributes;
             GpPointF points[3];
             unsigned int i;
             UINT size;
@@ -3279,8 +3839,7 @@ GpStatus WINGDIPAPI GdipPlayMetafileRecord(GDIPCONST GpMetafile *metafile,
                 return InvalidParameter;
             dataSize -= fixed_part_size;
 
-            if (draw->ImageAttributesID >= EmfPlusObjectTableSize ||
-                    real_metafile->objtable[draw->ImageAttributesID].type != ObjectTypeImageAttributes)
+            if (metafile_get_image_attributes(real_metafile, draw->ImageAttributesID, &attributes) != Ok)
                 return InvalidParameter;
 
             if (draw->count != 3)
@@ -3322,7 +3881,7 @@ GpStatus WINGDIPAPI GdipPlayMetafileRecord(GDIPCONST GpMetafile *metafile,
 
             return GdipDrawImagePointsRect(real_metafile->playback_graphics, real_metafile->objtable[image].u.image,
                 points, 3, draw->SrcRect.X, draw->SrcRect.Y, draw->SrcRect.Width, draw->SrcRect.Height, draw->SrcUnit,
-                real_metafile->objtable[draw->ImageAttributesID].u.image_attributes, NULL, NULL);
+                attributes, NULL, NULL);
         }
         case EmfPlusRecordTypeFillPath:
         {
@@ -3339,7 +3898,7 @@ GpStatus WINGDIPAPI GdipPlayMetafileRecord(GDIPCONST GpMetafile *metafile,
 
             if (flags & 0x8000)
             {
-                stat = GdipCreateSolidFill(fill->data.Color, &solidfill);
+                stat = play_solid_fill(real_metafile, fill->data.Color, &solidfill);
                 if (stat != Ok)
                     return stat;
                 brush = (GpBrush *)solidfill;
@@ -3365,7 +3924,7 @@ GpStatus WINGDIPAPI GdipPlayMetafileRecord(GDIPCONST GpMetafile *metafile,
             GpSolidFill *solidfill = NULL;
             GpFillMode mode;
             GpBrush *brush;
-            UINT size, i;
+            GpPointF *points;
 
             if (dataSize <= fixed_part_size)
                 return InvalidParameter;
@@ -3373,21 +3932,11 @@ GpStatus WINGDIPAPI GdipPlayMetafileRecord(GDIPCONST GpMetafile *metafile,
             if (fill->Count == 0)
                 return InvalidParameter;
 
-            if (flags & 0x800) /* P */
-                size = (fixed_part_size + sizeof(EmfPlusPointR7) * fill->Count + 3) & ~3;
-            else if (flags & 0x4000) /* C */
-                size = fixed_part_size + sizeof(EmfPlusPoint) * fill->Count;
-            else
-                size = fixed_part_size + sizeof(EmfPlusPointF) * fill->Count;
-
-            if (dataSize != size)
-                return InvalidParameter;
-
-            mode = flags & 0x200 ? FillModeWinding : FillModeAlternate; /* W */
+            mode = flags & 0x2000 ? FillModeWinding : FillModeAlternate; /* W; KernelEx-NG (build NEXT): it was bit 9 */
 
             if (flags & 0x8000) /* S */
             {
-                stat = GdipCreateSolidFill(fill->BrushId, &solidfill);
+                stat = play_solid_fill(real_metafile, fill->BrushId, &solidfill);
                 if (stat != Ok)
                     return stat;
                 brush = (GpBrush *)solidfill;
@@ -3401,40 +3950,13 @@ GpStatus WINGDIPAPI GdipPlayMetafileRecord(GDIPCONST GpMetafile *metafile,
                 brush = real_metafile->objtable[fill->BrushId].u.brush;
             }
 
-            if (flags & (0x800 | 0x4000))
+            /* KernelEx-NG (build NEXT) */
+            stat = metafile_read_points(flags, fill->Count, (const BYTE *)&fill->PointData, dataSize - fixed_part_size, &points);
+            if (stat == Ok)
             {
-                GpPointF *points = malloc(fill->Count * sizeof(*points));
-                if (points)
-                {
-                    if (flags & 0x800) /* P */
-                    {
-                        points[0].X = 0;
-                        points[0].Y = 0;
-                        for (i = 1; i < fill->Count; i++)
-                        {
-                            points[i].X = points[i - 1].X + fill->PointData.pointsR[i].X;
-                            points[i].Y = points[i - 1].Y + fill->PointData.pointsR[i].Y;
-                        }
-                    }
-                    else
-                    {
-                        for (i = 0; i < fill->Count; i++)
-                        {
-                            points[i].X = fill->PointData.points[i].X;
-                            points[i].Y = fill->PointData.points[i].Y;
-                        }
-                    }
-
-                    stat = GdipFillClosedCurve2(real_metafile->playback_graphics, brush,
-                        points, fill->Count, fill->Tension, mode);
-                    free(points);
-                }
-                else
-                    stat = OutOfMemory;
+                stat = GdipFillClosedCurve2(real_metafile->playback_graphics, brush, points, fill->Count, fill->Tension, mode);
+                free(points);
             }
-            else
-                stat = GdipFillClosedCurve2(real_metafile->playback_graphics, brush,
-                    (const GpPointF *)fill->PointData.pointsF, fill->Count, fill->Tension, mode);
 
             GdipDeleteBrush((GpBrush *)solidfill);
             return stat;
@@ -3449,12 +3971,12 @@ GpStatus WINGDIPAPI GdipPlayMetafileRecord(GDIPCONST GpMetafile *metafile,
                 return InvalidParameter;
             dataSize -= FIELD_OFFSET(EmfPlusFillEllipse, RectData) - sizeof(EmfPlusRecordHeader);
 
-            if (dataSize != (flags & 0x4000 ? sizeof(EmfPlusRect) : sizeof(EmfPlusRectF)))
+            if (dataSize < (flags & 0x4000 ? sizeof(EmfPlusRect) : sizeof(EmfPlusRectF)))  /* earlier builds wrote too much */
                 return InvalidParameter;
 
             if (flags & 0x8000)
             {
-                stat = GdipCreateSolidFill(fill->BrushId, &solidfill);
+                stat = play_solid_fill(real_metafile, fill->BrushId, &solidfill);
                 if (stat != Ok)
                     return stat;
                 brush = (GpBrush *)solidfill;
@@ -3488,12 +4010,12 @@ GpStatus WINGDIPAPI GdipPlayMetafileRecord(GDIPCONST GpMetafile *metafile,
                 return InvalidParameter;
             dataSize -= FIELD_OFFSET(EmfPlusFillPie, RectData) - sizeof(EmfPlusRecordHeader);
 
-            if (dataSize != (flags & 0x4000 ? sizeof(EmfPlusRect) : sizeof(EmfPlusRectF)))
+            if (dataSize < (flags & 0x4000 ? sizeof(EmfPlusRect) : sizeof(EmfPlusRectF)))  /* earlier builds wrote too much */
                 return InvalidParameter;
 
             if (flags & 0x8000) /* S */
             {
-                stat = GdipCreateSolidFill(fill->BrushId, &solidfill);
+                stat = play_solid_fill(real_metafile, fill->BrushId, &solidfill);
                 if (stat != Ok)
                     return stat;
                 brush = (GpBrush *)solidfill;
@@ -3566,7 +4088,7 @@ GpStatus WINGDIPAPI GdipPlayMetafileRecord(GDIPCONST GpMetafile *metafile,
             if (pen >= EmfPlusObjectTableSize || real_metafile->objtable[pen].type != ObjectTypePen)
                 return InvalidParameter;
 
-            if (dataSize != (flags & 0x4000 ? sizeof(EmfPlusRect) : sizeof(EmfPlusRectF)))
+            if (dataSize < (flags & 0x4000 ? sizeof(EmfPlusRect) : sizeof(EmfPlusRectF)))  /* earlier builds wrote too much */
                 return InvalidParameter;
 
             if (flags & 0x4000) /* C */
@@ -3612,7 +4134,7 @@ GpStatus WINGDIPAPI GdipPlayMetafileRecord(GDIPCONST GpMetafile *metafile,
                 return InvalidParameter;
             dataSize -= FIELD_OFFSET(EmfPlusDrawRects, RectData) - sizeof(EmfPlusRecordHeader);
 
-            if (dataSize != draw->Count * (flags & 0x4000 ? sizeof(EmfPlusRect) : sizeof(EmfPlusRectF)))
+            if (draw->Count > dataSize / sizeof(EmfPlusRect) || dataSize != draw->Count * (flags & 0x4000 ? sizeof(EmfPlusRect) : sizeof(EmfPlusRectF)))
                 return InvalidParameter;
 
             if (flags & 0x4000)
@@ -3670,7 +4192,7 @@ GpStatus WINGDIPAPI GdipPlayMetafileRecord(GDIPCONST GpMetafile *metafile,
 
             if (flags & 0x8000)
             {
-                stat = GdipCreateSolidFill(draw->brush.Color, &solidfill);
+                stat = play_solid_fill(real_metafile, draw->brush.Color, &solidfill);
 
                 if (stat != Ok)
                     return InvalidParameter;
@@ -3738,7 +4260,7 @@ GpStatus WINGDIPAPI GdipPlayMetafileRecord(GDIPCONST GpMetafile *metafile,
 
             if (flags & 0x8000)
             {
-                stat = GdipCreateSolidFill(fill->data.Color, &solidfill);
+                stat = play_solid_fill(real_metafile, fill->data.Color, &solidfill);
                 if (stat != Ok)
                     return stat;
                 brush = (GpBrush*)solidfill;
@@ -3757,6 +4279,30 @@ GpStatus WINGDIPAPI GdipPlayMetafileRecord(GDIPCONST GpMetafile *metafile,
             GdipDeleteBrush((GpBrush*)solidfill);
 
             return stat;
+        }
+        case EmfPlusRecordTypeDrawLines:
+        case EmfPlusRecordTypeFillPolygon:
+        case EmfPlusRecordTypeDrawBeziers:
+        case EmfPlusRecordTypeDrawCurve:
+        case EmfPlusRecordTypeDrawClosedCurve:
+            return metafile_play_points(real_metafile, recordType, flags, dataSize, data);
+        case EmfPlusRecordTypeDrawString:
+            return metafile_play_string(real_metafile, flags, dataSize, data);
+        case EmfPlusRecordTypeResetClip:   /* KernelEx-NG (build NEXT) */
+            GdipSetInfinite(real_metafile->clip);
+            return METAFILE_PlaybackUpdateClip(real_metafile);
+        case EmfPlusRecordTypeOffsetClip:   /* KernelEx-NG (build NEXT): the clip is kept in device units */
+        {
+            const REAL *offset = (const REAL *)data;
+            GpPointF pt[2] = {{0.0, 0.0}, {0.0, 0.0}};
+
+            if (dataSize < 2 * sizeof(REAL))
+                return InvalidParameter;
+            pt[1].X = offset[0];
+            pt[1].Y = offset[1];
+            GdipTransformPoints(real_metafile->playback_graphics, CoordinateSpaceDevice, CoordinateSpaceWorld, pt, 2);
+            GdipTranslateRegion(real_metafile->clip, pt[1].X - pt[0].X, pt[1].Y - pt[0].Y);
+            return METAFILE_PlaybackUpdateClip(real_metafile);
         }
         default:
             FIXME("Not implemented for record type %x\n", recordType);
@@ -3796,6 +4342,11 @@ static int CALLBACK enum_metafile_proc(HDC hDC, HANDLETABLE *lpHTable, const ENH
             while (offset + sizeof(EmfPlusRecordHeader) <= comment->cbData)
             {
                 const EmfPlusRecordHeader *record = (const EmfPlusRecordHeader*)&comment->Data[offset];
+
+                /* KernelEx-NG (build NEXT): a size of 0 made this loop endless, a large one read behind the comment */
+                if (record->Size < sizeof(*record) || record->Size > comment->cbData - offset ||
+                        record->DataSize > record->Size - sizeof(*record))
+                    break;
 
                 if (record->DataSize)
                     pStr = (const BYTE*)(record+1);
@@ -3859,6 +4410,7 @@ GpStatus WINGDIPAPI GdipEnumerateMetafileSrcRectDestPoints(GpGraphics *graphics,
 
     real_metafile->playback_graphics = graphics;
     real_metafile->playback_dc = NULL;
+    real_metafile->map_mode = 0;
     real_metafile->src_rect = *srcRect;
 
     memcpy(real_metafile->playback_points, destPoints, sizeof(PointF) * 3);
@@ -3928,10 +4480,21 @@ GpStatus WINGDIPAPI GdipEnumerateMetafileSrcRectDestPoints(GpGraphics *graphics,
         {
             stat = METAFILE_PlaybackGetDC(real_metafile);
 
-            dst_bounds.left = real_metafile->playback_points[0].X;
-            dst_bounds.right = real_metafile->playback_points[1].X;
-            dst_bounds.top = real_metafile->playback_points[0].Y;
-            dst_bounds.bottom = real_metafile->playback_points[2].Y;
+            /* KernelEx-NG (build NEXT): GDI maps the whole frame, whose last pixel belongs to it, to this rectangle: where the
+             * frame lies when srcRect covers the destination. It was the destination itself, so a cropped picture was drawn whole. */
+            if (srcRect->Width && srcRect->Height)
+            {
+                const GpPointF *pt = real_metafile->playback_points;
+                REAL sx = (pt[1].X - pt[0].X) / srcRect->Width, sy = (pt[2].Y - pt[0].Y) / srcRect->Height;
+                REAL x = pt[0].X + (metafile->bounds.X - srcRect->X) * sx, y = pt[0].Y + (metafile->bounds.Y - srcRect->Y) * sy;
+
+                dst_bounds.left = ceilf(x - 0.1);
+                dst_bounds.top = ceilf(y - 0.1);
+                dst_bounds.right = ceilf(x + metafile->bounds.Width * sx - 0.1) - 1.0;
+                dst_bounds.bottom = ceilf(y + metafile->bounds.Height * sy - 0.1) - 1.0;
+            }
+            else
+                SetRectEmpty(&dst_bounds);
         }
 
         if (stat == Ok)
@@ -4158,8 +4721,9 @@ GpStatus WINGDIPAPI GdipGetMetafileHeaderFromEmf(HENHMETAFILE hemf,
     header->DpiY = (REAL)emfheader.szlDevice.cy * 25.4 / emfheader.szlMillimeters.cy;
     header->X = gdip_round((REAL)emfheader.rclFrame.left / 2540.0 * header->DpiX);
     header->Y = gdip_round((REAL)emfheader.rclFrame.top / 2540.0 * header->DpiY);
-    header->Width = gdip_round((REAL)(emfheader.rclFrame.right - emfheader.rclFrame.left) / 2540.0 * header->DpiX);
-    header->Height = gdip_round((REAL)(emfheader.rclFrame.bottom - emfheader.rclFrame.top) / 2540.0 * header->DpiY);
+    /* KernelEx-NG (build NEXT): the frame includes its last pixel (measured, probes/gdipemf.c) */
+    header->Width = gdip_round((REAL)(emfheader.rclFrame.right - emfheader.rclFrame.left) / 2540.0 * header->DpiX + 1.0);
+    header->Height = gdip_round((REAL)(emfheader.rclFrame.bottom - emfheader.rclFrame.top) / 2540.0 * header->DpiY + 1.0);
     header->EmfHeader = emfheader;
 
     if (metafile_type == MetafileTypeEmfPlusDual || metafile_type == MetafileTypeEmfPlusOnly)
@@ -4263,19 +4827,16 @@ GpStatus WINGDIPAPI GdipCreateMetafileFromEmf(HENHMETAFILE hemf, BOOL delete,
     (*metafile)->image.frame_count = 1;
     (*metafile)->image.xres = header.DpiX;
     (*metafile)->image.yres = header.DpiY;
-    (*metafile)->bounds.X = (REAL)header.EmfHeader.rclFrame.left / 2540.0 * header.DpiX;
-    (*metafile)->bounds.Y = (REAL)header.EmfHeader.rclFrame.top / 2540.0 * header.DpiY;
-    (*metafile)->bounds.Width = (REAL)(header.EmfHeader.rclFrame.right - header.EmfHeader.rclFrame.left)
-                                / 2540.0 * header.DpiX;
-    (*metafile)->bounds.Height = (REAL)(header.EmfHeader.rclFrame.bottom - header.EmfHeader.rclFrame.top)
-                                 / 2540.0 * header.DpiY;
+    metafile_set_bounds(*metafile, &header);
     (*metafile)->unit = UnitPixel;
     (*metafile)->metafile_type = header.Type;
     (*metafile)->hemf = hemf;
     (*metafile)->preserve_hemf = !delete;
-    /* If the 31th bit of EmfPlusFlags was set, metafile was recorded with a DC for a video display.
-     * If clear, metafile was recorded with a DC for a printer */
-    (*metafile)->printer_display = !(header.EmfPlusFlags & (1u << 31));
+    /* If bit 0 of EmfPlusFlags is set, metafile was recorded with a DC for a video display.
+     * If clear, metafile was recorded with a DC for a printer.
+     * KernelEx-NG (build NEXT): bit 31 was tested here (the diagram in [MS-EMFPLUS] counts from the left), so every EMF+ picture
+     * was drawn at 96/100 of its size. */
+    (*metafile)->printer_display = !(header.EmfPlusFlags & 1);
     (*metafile)->logical_dpix = header.LogicalDpiX;
     (*metafile)->logical_dpiy = header.LogicalDpiY;
     list_init(&(*metafile)->containers);
@@ -4453,11 +5014,251 @@ GpStatus WINGDIPAPI GdipConvertToEmfPlus(const GpGraphics* ref,
     return NotImplemented;
 }
 
-GpStatus WINGDIPAPI GdipEmfToWmfBits(HENHMETAFILE hemf, UINT cbData16,
+/* GDI puts the whole EMF into comments of the WMF, always */
+static UINT wmf_drop_emf(BYTE *bits, UINT size)
+{
+    METAHEADER *header = (METAHEADER *)bits;
+    UINT from = sizeof(*header), to = from, most = 0;
+
+    if (size < from || (header->mtHeaderSize * 2u) != from)
+        return size;
+    while (from + 6 <= size)
+    {
+        const METARECORD *rec = (const METARECORD *)(bits + from);
+        UINT len = rec->rdSize * 2;
+
+        if (rec->rdSize < 3 || rec->rdSize > (size - from) / 2)
+            break;
+        if (rec->rdFunction != META_ESCAPE || rec->rdSize < 7 || rec->rdParm[0] != MFCOMMENT ||
+            memcmp(&rec->rdParm[2], "WMFC", 4))
+        {
+            most = max(most, rec->rdSize);
+            memmove(bits + to, rec, len);
+            to += len;
+        }
+        from += len;
+    }
+    header->mtSize = to / 2;
+    header->mtMaxRecord = most;
+    return to;
+}
+
+struct wmf_scan
+{
+    BOOL plus, gdi;     /* EMF+ records; drawing by GDI that is there for programs without EMF+ */
+    BOOL dc;            /* after EMF+'s GetDC: this drawing belongs to the EMF+ part */
+};
+
+static int CALLBACK wmf_scan_proc(HDC hdc, HANDLETABLE *table, const ENHMETARECORD *rec, int count, LPARAM param)
+{
+    struct wmf_scan *scan = (struct wmf_scan *)param;
+
+    if (rec->iType == EMR_GDICOMMENT && rec->nSize >= 16 && rec->dParm[0] >= 4 && rec->dParm[1] == 0x2b464d45)
+    {
+        const BYTE *data = (const BYTE *)&rec->dParm[2];
+        UINT left = min(rec->nSize - 16, rec->dParm[0] - 4);
+
+        while (left >= sizeof(EmfPlusRecordHeader))
+        {
+            const EmfPlusRecordHeader *plus = (const EmfPlusRecordHeader *)data;
+
+            scan->plus = TRUE;
+            scan->dc = plus->Type == EmfPlusRecordTypeGetDC;
+            if (plus->Size < sizeof(*plus) || plus->Size > left)
+                break;
+            data += plus->Size;
+            left -= plus->Size;
+        }
+    }
+    else if (scan->dc)
+        return TRUE;
+    else if ((rec->iType >= EMR_POLYBEZIER && rec->iType <= EMR_POLYPOLYGON) || rec->iType == EMR_SETPIXELV ||
+             (rec->iType >= EMR_ANGLEARC && rec->iType <= EMR_PIE) || (rec->iType >= EMR_LINETO && rec->iType <= EMR_ARCTO) ||
+             rec->iType == EMR_POLYDRAW || (rec->iType >= EMR_FILLPATH && rec->iType <= EMR_STROKEPATH) ||
+             (rec->iType >= EMR_FILLRGN && rec->iType <= EMR_POLYTEXTOUTW) || rec->iType >= 108 /* EMR_SMALLTEXTOUT */)
+        scan->gdi = TRUE;
+    return rec->nSize >= 8;
+}
+
+/* A drawing with gradients, see-through colours or pictures: GDI's records have no place for them, so all of it becomes one picture.
+ * It has up to twice the pixels of the screen in each direction, so that it stays usable when it is enlarged or printed. */
+static BYTE *metafile_as_picture(GpMetafile *metafile, const GpRectF *bounds, INT map_mode, UINT *size)
+{
+    INT w = ceilf(bounds->Width) - 1, h = ceilf(bounds->Height) - 1, pw, ph, y;
+    BYTE *result = NULL;
+    GpGraphics *graphics;
+    GpBitmap *bitmap;
+    BitmapData data;
+    GpStatus stat;
+    REAL scale;
+
+    if (w <= 0 || h <= 0 || w > 32000 || h > 32000)
+        return NULL;
+    scale = sqrtf(1500000.0f / ((REAL)w * h));
+    scale = scale > 2.0f ? 2.0f : scale < 1.0f && (REAL)w * h <= 4000000.0f ? 1.0f : scale;
+    pw = max(1, gdip_round(w * scale));
+    ph = max(1, gdip_round(h * scale));
+    if (GdipCreateBitmapFromScan0(pw, ph, 0, PixelFormat24bppRGB, NULL, &bitmap) != Ok)
+        return NULL;
+    stat = GdipGetImageGraphicsContext(&bitmap->image, &graphics);
+    if (stat == Ok)
+    {
+        GdipGraphicsClear(graphics, 0xffffffff);
+        stat = GdipDrawImageRect(graphics, &metafile->image, 0, 0, pw, ph);
+        GdipDeleteGraphics(graphics);
+    }
+    if (stat == Ok && GdipBitmapLockBits(bitmap, NULL, ImageLockModeRead, PixelFormat24bppRGB, &data) == Ok)
+    {
+        /* Written here record by record: Windows 98's GetWinMetaFileBits puts 260 bytes that belong to nothing before the pixels
+         * of a picture with 24 bits, which moves it and exchanges its colors. */
+        const UINT stride = (pw * 3 + 3) & ~3, picture = 28 + sizeof(BITMAPINFOHEADER) + stride * ph;
+        const UINT total = sizeof(METAHEADER) + 8 + 10 + 10 + 8 + picture + 6;
+
+        if ((result = malloc(total)))
+        {
+            METAHEADER *head = (METAHEADER *)result;
+            WORD *rec = (WORD *)(result + sizeof(*head));
+            BITMAPINFOHEADER bi;
+
+            memset(head, 0, sizeof(*head));
+            head->mtType = 1;
+            head->mtHeaderSize = sizeof(*head) / 2;
+            head->mtVersion = 0x300;
+            head->mtSize = total / 2;
+            head->mtMaxRecord = picture / 2;
+
+            rec[0] = 4; rec[1] = 0; rec[2] = META_SETMAPMODE; rec[3] = map_mode; rec += 4;
+            rec[0] = 5; rec[1] = 0; rec[2] = META_SETWINDOWORG; rec[3] = rec[4] = 0; rec += 5;
+            rec[0] = 5; rec[1] = 0; rec[2] = META_SETWINDOWEXT; rec[3] = h; rec[4] = w; rec += 5;
+            rec[0] = 4; rec[1] = 0; rec[2] = META_SETSTRETCHBLTMODE; rec[3] = COLORONCOLOR; rec += 4;
+            rec[0] = LOWORD(picture / 2); rec[1] = HIWORD(picture / 2); rec[2] = META_STRETCHDIB;
+            rec[3] = LOWORD(SRCCOPY); rec[4] = HIWORD(SRCCOPY); rec[5] = DIB_RGB_COLORS;
+            rec[6] = ph; rec[7] = pw; rec[8] = rec[9] = 0;      /* source: height, width, y, x; then the destination */
+            rec[10] = h; rec[11] = w; rec[12] = rec[13] = 0; rec += 14;
+
+            memset(&bi, 0, sizeof(bi));
+            bi.biSize = sizeof(bi);
+            bi.biWidth = pw;
+            bi.biHeight = ph;
+            bi.biPlanes = 1;
+            bi.biBitCount = 24;
+            bi.biSizeImage = stride * ph;
+            memcpy(rec, &bi, sizeof(bi)); rec += sizeof(bi) / 2;
+            for (y = ph - 1; y >= 0; y--, rec += stride / 2)
+            {
+                memset((BYTE *)rec + stride - 4, 0, 4);
+                memcpy(rec, (const BYTE *)data.Scan0 + y * data.Stride, pw * 3);
+            }
+            rec[0] = 3; rec[1] = 0; rec[2] = 0;
+            *size = total;
+        }
+        GdipBitmapUnlockBits(bitmap, &data);
+    }
+    GdipDisposeImage(&bitmap->image);
+    return result;
+}
+
+/* the drawing of a file that has it only as EMF+ records, as records of GDI; or a WMF with a picture of it */
+static HENHMETAFILE metafile_as_gdi(HENHMETAFILE hemf, const MetafileHeader *header, INT map_mode, BYTE **picture, UINT *size)
+{
+    HENHMETAFILE result = NULL;
+    GpMetafile *metafile;
+    GpGraphics *graphics;
+    GpRectF bounds = { 0 };
+    GpStatus stat;
+    GpUnit unit;
+    RECT frame;
+    HDC ref, hdc;
+
+    memcpy(&frame, &header->EmfHeader.rclFrame, sizeof(frame));
+    if (GdipCreateMetafileFromEmf(hemf, FALSE, &metafile) != Ok)
+        return NULL;
+    ref = GetDC(NULL);
+    if ((hdc = CreateEnhMetaFileW(ref, NULL, &frame, NULL)))
+    {
+        stat = GdipCreateFromHDC(hdc, &graphics);
+        if (stat == Ok)
+        {
+            graphics->pens_as_shapes = TRUE;
+            GdipSetPageUnit(graphics, UnitPixel);
+            GdipGetImageBounds(&metafile->image, &bounds, &unit);
+            stat = GdipDrawImageRect(graphics, &metafile->image, bounds.X, bounds.Y, bounds.Width, bounds.Height);
+            GdipDeleteGraphics(graphics);
+        }
+        result = CloseEnhMetaFile(hdc);
+        if (stat != Ok && result)
+        {
+            DeleteEnhMetaFile(result);
+            result = NULL;
+        }
+        if (metafile->beyond_gdi && (map_mode == MM_ISOTROPIC || map_mode == MM_ANISOTROPIC))
+            *picture = metafile_as_picture(metafile, &bounds, map_mode, size);
+    }
+    ReleaseDC(NULL, ref);
+    GdipDisposeImage(&metafile->image);
+    return result;
+}
+
+/* KernelEx-NG (build NEXT): PowerPoint 2010 writes WMF files with it; it was not implemented and there was no file. Sizes, results
+ * and the placeable header are as measured with Microsoft's GDI+ (probes/gdipemf.c). That one turns a file with EMF+ records only
+ * into an empty WMF; here its drawing is kept, because the "dual" files of this DLL have no records of GDI. */
+UINT WINGDIPAPI GdipEmfToWmfBits(HENHMETAFILE hemf, UINT cbData16,
     LPBYTE pData16, INT iMapMode, INT eFlags)
 {
-    FIXME("(%p, %d, %p, %d, %d): stub\n", hemf, cbData16, pData16, iMapMode, eFlags);
-    return NotImplemented;
+    struct wmf_scan scan = { FALSE, FALSE, FALSE };
+    HENHMETAFILE gdi = NULL;
+    BYTE *bits = NULL;
+    MetafileHeader header;
+    UINT size = 0, extra = eFlags & 2 /* EmfToWmfBitsFlagsIncludePlaceable */ ? 22 : 0;
+    HDC hdc;
+
+    TRACE("(%p, %d, %p, %d, %d)\n", hemf, cbData16, pData16, iMapMode, eFlags);
+
+    if (!hemf || GdipGetMetafileHeaderFromEmf(hemf, &header) != Ok)
+        return 0;
+
+    EnumEnhMetaFile(NULL, hemf, (ENHMFENUMPROC)wmf_scan_proc, &scan, NULL);
+    if (header.Type == MetafileTypeEmfPlusOnly || (scan.plus && !scan.gdi))
+        gdi = metafile_as_gdi(hemf, &header, iMapMode, &bits, &size);
+
+    hdc = GetDC(NULL);
+    if (!bits)
+    {
+        size = GetWinMetaFileBits(gdi ? gdi : hemf, 0, NULL, iMapMode, hdc);
+        if (size && (bits = malloc(size)))
+            size = GetWinMetaFileBits(gdi ? gdi : hemf, size, bits, iMapMode, hdc);
+        if (!bits)
+            size = 0;
+        if (size && !(eFlags & 1 /* EmfToWmfBitsFlagsEmbedEmf */))
+            size = wmf_drop_emf(bits, size);
+    }
+    if (size && pData16 && cbData16 >= size + extra)
+    {
+        memcpy(pData16 + extra, bits, size);
+        if (extra)
+        {
+            const RECTL *frame = &header.EmfHeader.rclFrame;
+            WORD *w = (WORD *)pData16;
+            int i;
+
+            w[0] = 0xcdd7;
+            w[1] = 0x9ac6;
+            w[2] = 0;
+            w[3] = (SHORT)(frame->left * 48 / 2540);
+            w[4] = (SHORT)(frame->top * 48 / 2540);
+            w[5] = (SHORT)(frame->right * 48 / 2540);
+            w[6] = (SHORT)(frame->bottom * 48 / 2540);
+            w[7] = 48;
+            w[8] = w[9] = w[10] = 0;
+            for (i = 0; i < 10; i++)
+                w[10] ^= w[i];
+        }
+    }
+    ReleaseDC(NULL, hdc);
+    free(bits);
+    if (gdi)
+        DeleteEnhMetaFile(gdi);
+    return size ? size + extra : 0;
 }
 
 GpStatus WINGDIPAPI GdipRecordMetafileFileName(GDIPCONST WCHAR* fileName,
@@ -4507,10 +5308,14 @@ GpStatus WINGDIPAPI GdipRecordMetafileFileName(GDIPCONST WCHAR* fileName,
             return InvalidParameter;
         }
 
-        rc.left = framerect_factor_x * pFrameRect->X;
-        rc.top = framerect_factor_y * pFrameRect->Y;
-        rc.right = rc.left + framerect_factor_x * pFrameRect->Width;
-        rc.bottom = rc.top + framerect_factor_y * pFrameRect->Height;
+        /* KernelEx-NG (build NEXT): rounded, and the frame's last pixel belongs to it, except in GDI's own unit (measured,
+         * probes/gdipemf.c) */
+        rc.left = gdip_round(framerect_factor_x * pFrameRect->X);
+        rc.top = gdip_round(framerect_factor_y * pFrameRect->Y);
+        rc.right = gdip_round(framerect_factor_x * (pFrameRect->X + pFrameRect->Width) -
+            (frameUnit == MetafileFrameUnitGdi ? 0.0 : 2540.0 / dpix));
+        rc.bottom = gdip_round(framerect_factor_y * (pFrameRect->Y + pFrameRect->Height) -
+            (frameUnit == MetafileFrameUnitGdi ? 0.0 : 2540.0 / dpiy));
 
         lprc = &rc;
     }
@@ -4831,6 +5636,16 @@ GpStatus METAFILE_DrawImagePointsRect(GpMetafile *metafile, GpImage *image,
     draw_image_record->count = 3;
     memcpy(draw_image_record->PointData.pointsF, points, 3 * sizeof(*points));
     METAFILE_WriteRecords(metafile);
+    if (metafile->auto_frame)
+    {
+        GpPointF corners[4];
+
+        memcpy(corners, points, 3 * sizeof(*points));
+        corners[3].X = points[1].X + points[2].X - points[0].X;
+        corners[3].Y = points[1].Y + points[2].Y - points[0].Y;
+        GdipTransformPoints(metafile->record_graphics, CoordinateSpaceDevice, CoordinateSpaceWorld, corners, 4);
+        METAFILE_AdjustFrame(metafile, corners, 4);
+    }
     return Ok;
 }
 
@@ -5087,6 +5902,7 @@ GpStatus METAFILE_DrawPath(GpMetafile *metafile, GpPen *pen, GpPath *path)
     draw_path_record->PenId = pen_id;
 
     METAFILE_WriteRecords(metafile);
+    metafile_add_path(metafile, path, pen);
     return Ok;
 }
 
@@ -5106,7 +5922,8 @@ GpStatus METAFILE_DrawEllipse(GpMetafile *metafile, GpPen *pen, GpRectF *rect)
     if (stat != Ok) return stat;
 
     stat = METAFILE_AllocateRecord(metafile, EmfPlusRecordTypeDrawEllipse,
-        sizeof(EmfPlusDrawEllipse), (void **)&record);
+        FIELD_OFFSET(EmfPlusDrawEllipse, RectData) +
+        (is_integer_rect(rect) ? sizeof(EmfPlusRect) : sizeof(EmfPlusRectF)), (void **)&record);
     if (stat != Ok) return stat;
     record->Header.Type = EmfPlusRecordTypeDrawEllipse;
     record->Header.Flags = pen_id;
@@ -5122,6 +5939,7 @@ GpStatus METAFILE_DrawEllipse(GpMetafile *metafile, GpPen *pen, GpRectF *rect)
         memcpy(&record->RectData.rectF, rect, sizeof(*rect));
 
     METAFILE_WriteRecords(metafile);
+    metafile_add_rect(metafile, rect, pen);
     return Ok;
 }
 
@@ -5163,6 +5981,7 @@ GpStatus METAFILE_FillPath(GpMetafile *metafile, GpBrush *brush, GpPath *path)
     }
 
     METAFILE_WriteRecords(metafile);
+    metafile_add_path(metafile, path, NULL);
     return Ok;
 }
 
@@ -5186,7 +6005,8 @@ GpStatus METAFILE_FillEllipse(GpMetafile *metafile, GpBrush *brush, GpRectF *rec
         if (stat != Ok) return stat;
     }
 
-    stat = METAFILE_AllocateRecord(metafile, EmfPlusRecordTypeFillEllipse, sizeof(EmfPlusFillEllipse), (void **)&record);
+    stat = METAFILE_AllocateRecord(metafile, EmfPlusRecordTypeFillEllipse, FIELD_OFFSET(EmfPlusFillEllipse, RectData) +
+        (is_integer_rect(rect) ? sizeof(EmfPlusRect) : sizeof(EmfPlusRectF)), (void **)&record);
     if (stat != Ok) return stat;
     if (inline_color)
     {
@@ -5208,6 +6028,7 @@ GpStatus METAFILE_FillEllipse(GpMetafile *metafile, GpBrush *brush, GpRectF *rec
         memcpy(&record->RectData.rectF, rect, sizeof(*rect));
 
     METAFILE_WriteRecords(metafile);
+    metafile_add_rect(metafile, rect, NULL);
     return Ok;
 }
 
@@ -5235,7 +6056,7 @@ GpStatus METAFILE_FillPie(GpMetafile *metafile, GpBrush *brush, const GpRectF *r
     is_int_rect = is_integer_rect(rect);
 
     stat = METAFILE_AllocateRecord(metafile, EmfPlusRecordTypeFillPie,
-            FIELD_OFFSET(EmfPlusFillPie, RectData) + is_int_rect ? sizeof(EmfPlusRect) : sizeof(EmfPlusRectF),
+            FIELD_OFFSET(EmfPlusFillPie, RectData) + (is_int_rect ? sizeof(EmfPlusRect) : sizeof(EmfPlusRectF)),
             (void **)&record);
     if (stat != Ok) return stat;
     if (inline_color)
@@ -5261,6 +6082,7 @@ GpStatus METAFILE_FillPie(GpMetafile *metafile, GpBrush *brush, const GpRectF *r
         memcpy(&record->RectData.rectF, rect, sizeof(*rect));
 
     METAFILE_WriteRecords(metafile);
+    metafile_add_rect(metafile, rect, NULL);
     return Ok;
 }
 
@@ -5519,6 +6341,8 @@ GpStatus METAFILE_DrawRectangles(GpMetafile *metafile, GpPen *pen, const GpRectF
         memcpy(record->RectData.rectF, rects, sizeof(*rects) * count);
 
     METAFILE_WriteRecords(metafile);
+    for (i = 0; i < count; i++)
+        metafile_add_rect(metafile, &rects[i], pen);
 
     return Ok;
 }
@@ -5542,7 +6366,7 @@ GpStatus METAFILE_DrawArc(GpMetafile *metafile, GpPen *pen, const GpRectF *rect,
     integer_rect = is_integer_rect(rect);
 
     stat = METAFILE_AllocateRecord(metafile, EmfPlusRecordTypeDrawArc, FIELD_OFFSET(EmfPlusDrawArc, RectData) +
-        integer_rect ? sizeof(record->RectData.rect) : sizeof(record->RectData.rectF),
+        (integer_rect ? sizeof(record->RectData.rect) : sizeof(record->RectData.rectF)),
         (void **)&record);
     if (stat != Ok)
         return stat;
@@ -5564,6 +6388,7 @@ GpStatus METAFILE_DrawArc(GpMetafile *metafile, GpPen *pen, const GpRectF *rect,
         memcpy(&record->RectData.rectF, rect, sizeof(*rect));
 
     METAFILE_WriteRecords(metafile);
+    metafile_add_rect(metafile, rect, pen);
 
     return Ok;
 }

@@ -346,7 +346,7 @@ $(SB)/winhttp.dll: winhttp/winhttp.c winhttp/winhttp.def schannel/kexschan.h | $
 # no gdiplus.dll is, or over an earlier KernelEx-NG one; Microsoft's GDI+ (the user's own install) is never replaced.
 WG      := third_party/wine-gdiplus
 WGB     := $(B)/wine-gdiplus
-WG_SRCS := $(wildcard $(WG)/src/*.c) $(WG)/kx/kxcompat.c $(WG)/kx/kxdecode.c $(WG)/kx/kxencode.c
+WG_SRCS := $(wildcard $(WG)/src/*.c) $(WG)/kx/kxcompat.c $(WG)/kx/kxdecode.c $(WG)/kx/kxencode.c $(WG)/kx/kxstream.c $(WG)/kx/kxtiff.c
 WG_OBJS := $(addprefix $(WGB)/,$(notdir $(WG_SRCS:.c=.o))) $(WGB)/stubs_gen.o
 $(WGB)/%.o: $(WG)/src/%.c $(wildcard $(WG)/include/*.h $(WG)/include/wine/*.h $(WG)/kx/*.h $(WG)/src/*.h) | $(SB)/stub_dlls.txt
 	mkdir -p $(WGB); $(CC) -O2 -march=i686 -mno-sse -std=gnu11 -w -include $(WG)/kx/kxwine.h -I$(WG)/include -c $< -o $@
