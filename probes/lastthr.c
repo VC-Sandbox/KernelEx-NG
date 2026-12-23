@@ -44,6 +44,8 @@ int main(int argc, char **argv)
         GetModuleFileNameA(NULL, me, MAX_PATH); wsprintfA(c, "\"%s\" x %d", me, k); if (!CreateProcessA(NULL, c, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) return 98;
         WaitForSingleObject(pi.hProcess, 11000); GetExitCodeProcess(pi.hProcess, &code); t = GetTickCount() - t; if (code == 259) TerminateProcess(pi.hProcess, 0); CloseHandle(pi.hProcess); CloseHandle(pi.hThread);
         ok = (k == 8 ? code != 259 : code == W[k].code) && t <= W[k].max && t >= W[k].min; if (!ok) bad++;
+        if (k == 6) {   /* Windows 98's WINMM (shared data) keeps the timer worker of a process that ends inside its timer callback; the next process with the same id waits 5 s for it */
+            wsprintfA(c, "\"%s\" x 0", me); if (CreateProcessA(NULL, c, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) { WaitForSingleObject(pi.hProcess, 11000); CloseHandle(pi.hProcess); CloseHandle(pi.hThread); } }
         fprintf(f, "%s %-38s code %lu after %lu ms\n", ok ? "ok " : "BAD", W[k].t, code, t); fflush(f);
     }
     fprintf(f, "wrong %d\n", bad); fclose(f); return bad;

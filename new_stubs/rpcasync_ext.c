@@ -10,27 +10,34 @@
  *   - NdrAsyncClientCall, on the caller's thread: the [in] parameters are marshalled into a buffer of ours (the caller may free them after
  *     the call returns) and the call is queued. Bad parameters raise an exception, as on NT. Nothing here waits for the network: connecting and
  *     binding (45 s for an address that does not answer, for ever with a server that accepts and stays silent) is the worker's business, and its errors
- *     arrive as the call's status.
+ *     arrive as the call's status. (But see context handles below.)
  *   - a worker thread: I_RpcGetBuffer (connects), I_RpcSendReceive, the reply copied into our memory and RPCRT4's buffer - and with it the
  *     connection - given back at once, then the notification the program asked for (event, APC, completion port, window message, callback).
  *   - RpcAsyncCompleteCall: the reply is unmarshalled into the program's [out] parameters. The arguments are kept in a copy.
- * The call has its own copy of the binding (RpcBindingCopy), so the program may free its handle meanwhile; the copies share the server
- * association, so connections are used again and context handles work.
- * At most RUN_MAX calls are at work, the rest waits its turn: a thread takes 2 MB of address space here, and Windows 98 has about 100 TCP
- * connections for all programs together. Calls on one binding reach the server in the order they were made, as NT's causal order wants: the next one
- * is sent when the one before is answered, but at the latest ORDER_MS after that was sent, so slow and parked calls do not
+ * The worker uses the program's own binding handle, so object UUID, authentication, connection and end point are the ones of a synchronous call.
+ * The program may free or change the handle as soon as NdrAsyncClientCall has returned: RpcBindingFree waits in the record until the last call
+ * that uses the handle is given back (kex_RpcBindingFree), and the functions that change a handle first let the calls made before be
+ * sent (handle_settled), as if NdrAsyncClientCall had connected and sent itself. (Not RpcBindingCopy: Windows 98's loses the object UUID of
+ * a local binding and reads the authentication identity again, which the program may have freed.) A call on a context handle gets its buffer in
+ * NdrAsyncClientCall: the binding belongs to the context, which can go away without our seeing it, and the connection is there already.
+ * Not more than YOUNG_MAX calls are started at once; a call stops counting YOUNG_MS after its start, so calls the server holds back (Exchange's and
+ * other servers' long waits) never keep others from starting. Each running call has a thread; at THREADS_MAX, or when Windows has no thread
+ * left, a call ends with RPC_S_OUT_OF_RESOURCES (1721). Calls on one binding reach the server in the order they were made, as NT's causal order
+ * wants: the next one is sent when the one before is answered, but at the latest ORDER_MS after that was sent, so slow and parked calls do not
  * hold the others up (they start ORDER_MS apart). The order of calls that take longer than that is as good as the network's.
  * RpcAsyncCancelCall(abort) completes the call at once with RPC_S_CALL_CANCELLED (1818); what comes later is thrown away. Windows 98's
  * RpcCancelThread always fails (1764), but RPCRT4's TCP transport waits in Winsock 1.1's blocking calls, and those can be ended with
  * the documented means: the worker sets a blocking hook of its own (WSASetBlockingHook, per thread), and for a cancelled call the hook calls
- * WSACancelBlockingCall. RPCRT4 then closes that connection and the worker is free again (later when context handles are in use: ctx_host). A local (ncalrpc) call cannot be
- * ended: its worker stays until the server answers or ends. Such workers do not count for RUN_MAX; at THREADS_MAX new calls end
- * with RPC_S_OUT_OF_RESOURCES (1721). Without abort a call that was sent completes when the server answers, as on NT.
+ * WSACancelBlockingCall; RPCRT4 then closes that connection and the worker is free again. While the call still connects or binds that is done
+ * at once. A call that was sent keeps its connection for CUT_MS: the server drops the program's context handles with the last connection (measured:
+ * error 6 afterwards), and whether the program has any cannot be known here. A local (ncalrpc) call cannot be ended: its worker stays until
+ * the server answers or ends. Without abort a call that was sent completes when the server answers, as on NT.
  * Who owns what: a call is finished once, by whoever sets `claim` first (the worker or a cancel); only that one writes the status and sends
  * the notification. The worker never reads the program's RPC_ASYNC_STATE, which may be gone after a cancel: what the notification
  * needs is copied when the call starts. The record is counted: one reference for the program's state, one for the queue and the worker,
- * one for each API call at work; its buffer and binding go with it.
- * The workers are kexnt's own threads (svcthread_ext.c): they do not keep the program alive.
+ * one for each API call at work; its buffer and its claim on the binding go with it.
+ * The workers are kexnt's own threads (svcthread_ext.c). An unfinished call keeps the process alive until its notification is done
+ * (kex_svc_hold), a worker without one does not.
  * The bytes on the wire are the same as a synchronous call's. The parameters are walked as the public documentation of MIDL's
  * -Oif procedure format strings describes; the types themselves are handled by RPCRT4's own exported Ndr... functions, with the NT 5
  * formats translated as for synchronous calls (ndr5_ext.c). Not supported: pipes, implicit handles, full pointers (the call
@@ -44,7 +51,7 @@
 FARPROC kex_prev_impl(const char *dll, const char *name);   /* gdiguard_ext.c */
 void kex_crashnote(const char *what, DWORD a, DWORD b, DWORD c, DWORD d);
 BOOL kex_ndr_client_formats(const void *stub, const void *fmt, const void **nstub, const void **nfmt);   /* ndr5_ext.c */
-void kex_svc_busy(BOOL on);     /* svcthread_ext.c */
+void kex_svc_busy(BOOL on); void kex_svc_hold(BOOL on);     /* svcthread_ext.c */
 BOOL KEXAPI kex_PostQueuedCompletionStatus(HANDLE, DWORD, ULONG_PTR, LPOVERLAPPED);                       /* iocp_ext.c */
 
 typedef unsigned char u8;
@@ -64,10 +71,11 @@ typedef struct {                            /* RPC_ASYNC_STATE (x86) */
     } u;
 } ASTATE;
 
-#define RUN_MAX     32
-#define THREADS_MAX 64
+#define YOUNG_MAX   32
+#define YOUNG_MS    250
+#define THREADS_MAX 256
 #define ORDER_MS    15
-#define CTX_MS      120000
+#define CUT_MS      120000
 enum { Q_NEW, Q_WAIT, Q_START, Q_SENT, Q_OFF };             /* where a call is: not queued, queued, a worker connects, sent, gone (g_qlock) */
 
 typedef struct acall {
@@ -78,8 +86,10 @@ typedef struct acall {
     void *mem;                              /* the allocation behind it */
     union { MIDL_STUB_MESSAGE m; u8 room[512]; } s;
     const u8 *params; unsigned nparams; const u8 *types;
-    handle_t binding, key;                  /* our copy; the program's handle, for the order only */
-    struct acall *next; int where; volatile LONG cut; BOOL tcp; DWORD cut_tick, sent_tick, host;
+    handle_t key;                           /* the program's binding handle */
+    struct acall *live; BOOL ctx, freed; volatile LONG got, busy;     /* list of all records (g_live_lock); key belongs to a context handle; the program has freed key; w is valid; I_RpcSendReceive has it */
+    RPC_MESSAGE w; long early;              /* RPCRT4's own buffer of the call; error of a buffer asked for by the caller */
+    struct acall *next; int where; volatile LONG cut, sent; BOOL tcp; DWORD cut_tick, start_tick, sent_tick;
     char ep[80];                            /* "ncalrpc:[name]" */
     HANDLE apc;                             /* our handle of the calling thread */
     u8 args[4];                             /* the program's arguments (StackTop) */
@@ -179,15 +189,54 @@ static void clear_out(u8 *mem, const u8 *f)
 
 /* ---------------------------------------------------------------------------------------------- the worker */
 static LONG g_state_lock;                   /* RuntimeInfo -> record and its count, against a completion on another thread */
+static LONG g_live_lock; static ACALL *g_live;                                  /* all records with a binding */
 static void call_release(ACALL *c)
 {
-    typedef long (WINAPI *T)(handle_t *); RP(T, "RpcBindingFree");
+    typedef long (WINAPI *T)(handle_t *); RP(T, "RpcBindingFree"); typedef long (WINAPI *T_FB)(RPC_MESSAGE *); static T_FB freeb; ACALL **e, *x; BOOL last;
     if (InterlockedDecrement(&c->refs)) return;
-    if (c->binding && f) f(&c->binding);
+    if (c->got) { if (!freeb) freeb = (T_FB)(void *)rp("I_RpcFreeBuffer"); if (freeb) freeb(&c->w); }
+    kex_spin_acquire(&g_live_lock);
+    for (e = &g_live; *e && *e != c; e = &(*e)->live) ;
+    if (*e) *e = c->live;
+    last = c->freed;
+    for (x = g_live; x && last; x = x->live) if (x->freed && x->key == c->key) last = FALSE;
+    InterlockedExchange(&g_live_lock, 0);
+    if (last && f) f(&c->key);
     if (c->apc) CloseHandle(c->apc);
     if (c->mem) HeapFree(GetProcessHeap(), 0, c->mem);
     HeapFree(GetProcessHeap(), 0, c);
 }
+/* The program frees a binding handle: later, when calls still use it */
+long KEXAPI kex_RpcBindingFree(handle_t *b)
+{
+    typedef long (WINAPI *T)(handle_t *); static T f; ACALL *x; BOOL used = FALSE;
+    if (!f && !(f = (T)(void *)kex_prev_impl("RPCRT4.DLL", "RpcBindingFree"))) return 1764;
+    if (g_live && b && *b) {
+        kex_spin_acquire(&g_live_lock);
+        for (x = g_live; x; x = x->live) if (x->key == *b && !x->ctx) x->freed = used = TRUE;
+        InterlockedExchange(&g_live_lock, 0);
+        if (used) { *b = NULL; return 0; }
+    }
+    return f(b);
+}
+/* The program changes a binding handle: the calls made before must not see it, so they are sent first (over TCP RPCRT4 reads the object UUID
+ * only while it sends) */
+void kex_rpc_handle_settled(void *b)
+{
+    ACALL *x; BOOL wait;
+    while (g_live) {
+        kex_spin_acquire(&g_live_lock);
+        for (wait = FALSE, x = g_live; x && !wait; x = x->live) wait = x->key == b && !x->ctx && !x->claim && (!x->sent || (x->busy && GetTickCount() - x->sent_tick < ORDER_MS));
+        InterlockedExchange(&g_live_lock, 0);
+        if (!wait) return;
+        Sleep(1);
+    }
+}
+#define SETTLED(name, decl, args) long KEXAPI kex_##name decl { typedef long (WINAPI *T) decl; static T f; \
+    if (!f && !(f = (T)(void *)kex_prev_impl("RPCRT4.DLL", #name))) return 1764; kex_rpc_handle_settled(b); return f args; }
+SETTLED(RpcBindingSetObject, (handle_t b, void *uuid), (b, uuid))
+SETTLED(RpcBindingReset, (handle_t b), (b))
+SETTLED(RpcMgmtSetComTimeout, (handle_t b, unsigned int t), (b, t))
 /* the call's message buffer: 8-byte aligned, the types are aligned by address */
 static BOOL buf_new(ACALL *c, unsigned n)
 {
@@ -221,6 +270,31 @@ static __inline void cleanup_push(CLEANUP *g)
 }
 static __inline void cleanup_pop(CLEANUP *g) { __asm__ volatile("movl %0, %%fs:0" : : "r"(g->next) : "memory"); }
 
+/* build NEXT: Windows 98's RPCRT4 raises some errors instead of returning them, where NT's functions of the same name return a status: error 6
+ * for a local end point whose server was ended while another client was still connected to it. In a worker nobody could catch that, and the
+ * whole program ended. rpc_guarded calls f(m) and returns such a status (a code below 0x10000); real faults go on as before. */
+long __cdecl rpc_guarded(void *f, void *m);
+void *rpc_unwind;                           /* KERNEL32's RtlUnwind; none: nothing is caught */
+__asm__(".text\n.globl _rpc_guarded\n_rpc_guarded:\n"
+    "pushl %ebp\nmovl %esp,%ebp\npushl %ebx\npushl %esi\npushl %edi\npushl $_rpc_guard_eh\npushl %fs:0\nmovl %esp,%fs:0\n"
+    "pushl 12(%ebp)\ncall *8(%ebp)\n"
+    "1: movl -20(%ebp),%ecx\nmovl %ecx,%fs:0\nleal -12(%ebp),%esp\npopl %edi\npopl %esi\npopl %ebx\npopl %ebp\nret\n"
+    "_rpc_guard_eh:\n"                      /* cdecl (record, frame, context, dispatcher) */
+    "movl 4(%esp),%eax\ntestl $6,4(%eax)\njnz 3f\ncmpl $0,(%eax)\nje 3f\ncmpl $0xffff,(%eax)\nja 3f\ncmpl $0,_rpc_unwind\nje 3f\n"
+    "movl 8(%esp),%ebx\nmovl (%eax),%esi\npushl %esi\npushl %ebx\n"
+    "pushl $0\npushl %eax\npushl $2f\npushl %ebx\ncall *_rpc_unwind\n"
+    "2: popl %ebx\npopl %eax\norl $0x10000,%eax\nleal 20(%ebx),%ebp\njmp 1b\n"
+    "3: movl $1,%eax\nret\n");               /* a raised status comes back with bit 16 set */
+static long rpc_call(void *f, void *m, BOOL connecting)
+{
+    long r;
+    if (!rpc_unwind) rpc_unwind = (void *)kex_sysproc("KERNEL32.DLL", "RtlUnwind");
+    r = rpc_guarded(f, m);
+    if ((r & 0xFFFF0000) != 0x10000) return r;
+    r &= 0xFFFF;
+    return r == 6 && connecting ? 1722 : r;     /* nothing sent yet, so not a server's "unknown context handle": that server is gone, RPC_S_SERVER_UNAVAILABLE as on NT */
+}
+
 /* The call is finished: FALSE when it was already. Once `done` is set another thread may complete the call and free the RPC_ASYNC_STATE and
  * the event or port; RpcAsyncCompleteCall waits for `told` first. A callback completes the call itself, so nothing waits for it. */
 static BOOL call_finish(ACALL *c, long status)
@@ -242,9 +316,10 @@ static BOOL call_finish(ACALL *c, long status)
         typedef BOOL (WINAPI *T)(HWND, UINT, WPARAM, LPARAM); T f = (T)(void *)kex_sysproc("USER32.DLL", "PostMessageA");
         if (f) f(n->u.hwnd.wnd, n->u.hwnd.msg, 0, (LPARAM)as);
         break; }
-    case 5: if (n->u.routine) { kex_svc_busy(TRUE); ((T_NOTIFY)n->u.routine)(as, NULL, 0); kex_svc_busy(FALSE); } break;
+    case 5: if (n->u.routine) { kex_svc_busy(TRUE); kex_svc_hold(FALSE); ((T_NOTIFY)n->u.routine)(as, NULL, 0); kex_svc_busy(FALSE); return TRUE; } break;
     }
     InterlockedExchange((LONG *)&c->told, 1);
+    kex_svc_hold(FALSE);                                        /* taken by NdrAsyncClientCall; for a callback the thread itself took over */
     return TRUE;
 }
 /* ---------------------------------------------------------------------------------------------- a local server that is not there */
@@ -277,17 +352,17 @@ static void lq_release(LISTENQ *q)
 static DWORD WINAPI lq_thread(LPVOID a)
 {
     typedef long (WINAPI *T)(handle_t); RP(T, "RpcMgmtIsServerListening"); LISTENQ *q = (LISTENQ *)a;
-    q->r = f ? f(q->h) : 0;
+    q->r = f ? rpc_call((void *)f, q->h, TRUE) : 0;
     q->done = 1; SetEvent(q->ev);
     lq_release(q);
     return 0;
 }
-static BOOL still_gone(handle_t h)
+static BOOL still_gone(const char *ep)
 {
-    typedef long (WINAPI *T)(handle_t, handle_t *); RP(T, "RpcBindingCopy"); LISTENQ *q; HANDLE th; BOOL r;
+    typedef long (WINAPI *T)(const char *, handle_t *); RP(T, "RpcBindingFromStringBindingA"); LISTENQ *q; HANDLE th; BOOL r;
     if (!f || !(q = (LISTENQ *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*q)))) return FALSE;
     q->refs = 2;
-    if (f(h, &q->h)) q->h = NULL;
+    if (f(ep, &q->h)) q->h = NULL;
     if (!q->h || !(q->ev = CreateEventA(NULL, TRUE, FALSE, NULL)) || !(th = kex_service_thread(0x10000, lq_thread, q, 0, NULL))) { q->refs = 1; lq_release(q); return FALSE; }
     CloseHandle(th);
     WaitForSingleObject(q->ev, 1500);
@@ -299,12 +374,19 @@ static BOOL still_gone(handle_t h)
 /* ---------------------------------------------------------------------------------------------- the queue and the workers */
 static LONG g_qlock;
 static ACALL *g_q, *g_run;                  /* waiting, in order of the calls; at work */
-static int g_running, g_threads, g_idle, g_coming;          /* calls at work that count; workers, those that wait, those on their way to the queue */
+static int g_threads, g_idle, g_coming, g_poll;             /* workers; those that wait, those on their way to the queue; those of the waiting that look again by themselves */
 static HANDLE g_work;                       /* semaphore: wakes one that waits */
 static struct { DWORD tid; ACALL *c; } g_me[THREADS_MAX];   /* a worker's call: written by that worker only, once it has its place */
 static BOOL (WINAPI *g_ws_cancel)(void);
 static void pump(void);
 
+/* under g_qlock: is there room for one more start? */
+static BOOL room(int coming)
+{
+    const ACALL *x; int n = coming; DWORD now = GetTickCount();
+    for (x = g_run; x && n < YOUNG_MAX; x = x->next) if (x->where != Q_OFF && now - x->start_tick < YOUNG_MS) n++;
+    return n < YOUNG_MAX;
+}
 /* under g_qlock: may this one start? Not while one made before it on the same binding waits or is not sent yet */
 static BOOL may_start(const ACALL *c)
 {
@@ -330,19 +412,10 @@ static void set_sent(ACALL *c)
 {
     kex_spin_acquire(&g_qlock);
     c->sent_tick = GetTickCount();
+    c->sent = 1;
     if (c->where == Q_START) c->where = Q_SENT;
     InterlockedExchange(&g_qlock, 0);
     pump();
-}
-/* The server drops its context handles when the last connection of the client is closed (measured: error 6 afterwards). So a cancelled call to a
- * host with which this program has used context handles in asynchronous calls keeps its connection for CTX_MS; servers mostly answer by then. */
-static volatile DWORD g_ctx_host[16];
-static BOOL ctx_host(DWORD host, BOOL add)
-{
-    int i;
-    for (i = 0; i < 16; i++) if (g_ctx_host[i] == host) return TRUE;
-    if (add) for (i = 0; i < 16; i++) if (!InterlockedCompareExchange((LONG *)&g_ctx_host[i], (LONG)host, 0)) break;
-    return add || g_ctx_host[15];                              /* the table is full: rather wait */
 }
 /* Winsock 1.1 calls this every 5 ms while a blocking call of this thread waits, the first time after half a second (measured) */
 static BOOL WINAPI ws_hook(void)
@@ -350,7 +423,7 @@ static BOOL WINAPI ws_hook(void)
     DWORD me = GetCurrentThreadId(); int i; ACALL *c;
     for (i = 0; i < THREADS_MAX; i++) if (g_me[i].tid == me) {
         if (!(c = g_me[i].c)) break;
-        if (c->cut) { if (GetTickCount() - c->cut_tick >= (ctx_host(c->host, FALSE) ? CTX_MS : 0)) g_ws_cancel(); }
+        if (c->cut && GetTickCount() - c->cut_tick >= (c->sent ? CUT_MS : 0)) g_ws_cancel();
         break;
     }
     return FALSE;
@@ -372,25 +445,40 @@ static void ws_hook_set(void)
     if (ok) set((FARPROC)(void *)ws_hook);
 }
 
+/* RPCRT4's buffer for the request: this connects and binds */
+static long get_buffer(ACALL *c)
+{
+    typedef long (WINAPI *T)(RPC_MESSAGE *); RP(T, "I_RpcGetBuffer"); long r;
+    if (!f) return 1764;
+    c->w = c->rpc; c->w.Handle = c->key; c->w.Buffer = NULL; c->w.ReservedForRuntime = NULL;
+    if ((r = rpc_call((void *)f, &c->w, TRUE)) != 0) return r;
+    memcpy(c->w.Buffer, c->rpc.Buffer, c->rpc.BufferLength); c->w.BufferLength = c->rpc.BufferLength;
+    InterlockedExchange((LONG *)&c->got, 1);
+    return 0;
+}
 static long call_run(ACALL *c)
 {
-    typedef long (WINAPI *T)(RPC_MESSAGE *); static T getb, freeb; RPC_MESSAGE w; long r; RP(T, "I_RpcSendReceive");
-    if (!getb) { freeb = (T)(void *)rp("I_RpcFreeBuffer"); getb = (T)(void *)rp("I_RpcGetBuffer"); }
-    if (!f || !freeb || !getb) return 1764;
-    if (gone(c->ep, -1)) { if (still_gone(c->binding)) return 1722; gone(c->ep, 0); }
-    if (c->claim) return A_CANCELLED;
-    w = c->rpc; w.Handle = c->binding; w.Buffer = NULL; w.ReservedForRuntime = NULL;
-    if (!(r = getb(&w))) {
-        memcpy(w.Buffer, c->rpc.Buffer, c->rpc.BufferLength); w.BufferLength = c->rpc.BufferLength;
-        if (c->claim) { freeb(&w); return A_CANCELLED; }
+    typedef long (WINAPI *T)(RPC_MESSAGE *); static T freeb; long r; RP(T, "I_RpcSendReceive");
+    if (!freeb) freeb = (T)(void *)rp("I_RpcFreeBuffer");
+    if (!f || !freeb) return 1764;
+    if (c->early) return c->early;
+    if (!c->got) {
+        if (gone(c->ep, -1)) { if (still_gone(c->ep)) return 1722; gone(c->ep, 0); }
+        if (c->claim) return A_CANCELLED;
+        r = get_buffer(c);
+    } else r = 0;
+    if (!r) {
+        if (c->claim) return A_CANCELLED;                       /* call_release gives the buffer back */
         while (before_us(c)) Sleep(1);
-        set_sent(c);
-        if (!(r = f(&w))) {
+        c->busy = 1; set_sent(c);
+        c->got = 0;                                             /* I_RpcSendReceive gives it back itself when it fails */
+        r = rpc_call((void *)f, &c->w, FALSE); c->busy = 0;
+        if (!r) {
             if (!c->claim) {
-                if (buf_new(c, w.BufferLength)) { memcpy(c->rpc.Buffer, w.Buffer, w.BufferLength); c->rpc.DataRepresentation = w.DataRepresentation; }
+                if (buf_new(c, c->w.BufferLength)) { memcpy(c->rpc.Buffer, c->w.Buffer, c->w.BufferLength); c->rpc.DataRepresentation = c->w.DataRepresentation; }
                 else r = 14;
             }
-            freeb(&w);
+            freeb(&c->w);
         }
     }
     if (r == 1722) gone(c->ep, 1);
@@ -398,7 +486,7 @@ static long call_run(ACALL *c)
 }
 static DWORD WINAPI worker(LPVOID arg)
 {
-    DWORD me = GetCurrentThreadId(); int i, at = -1; ACALL *c; long r; BOOL hook = FALSE;
+    DWORD me = GetCurrentThreadId(), since = 0; int i, at = -1, more; ACALL *c; long r; BOOL hook = FALSE, polls = FALSE;
     (void)arg;
     kex_spin_acquire(&g_qlock);
     for (i = 0; i < THREADS_MAX && at < 0; i++) if (!g_me[i].tid) { at = i; g_me[i].c = NULL; g_me[i].tid = me; }
@@ -406,27 +494,41 @@ static DWORD WINAPI worker(LPVOID arg)
     for (;;) {
         kex_spin_acquire(&g_qlock);
         g_coming--;
-        for (c = g_running < RUN_MAX ? g_q : NULL; c && !may_start(c); c = c->next) ;
-        if (c) { unlink_call(&g_q, c); c->next = g_run; g_run = c; c->where = Q_START; g_running++; }
-        else g_idle++;
+        more = polls;
+        if (polls) { polls = FALSE; g_poll--; }
+        i = room(0);
+        for (c = i ? g_q : NULL; c && !may_start(c); c = c->next) ;
+        if (c) { unlink_call(&g_q, c); c->next = g_run; g_run = c; c->where = Q_START; c->start_tick = GetTickCount(); }
+        else { g_idle++; if (g_q && !i) { polls = TRUE; g_poll++; } }           /* no room now: there is when the calls at work have become old */
         InterlockedExchange(&g_qlock, 0);
         if (!c) {
-            if (WaitForSingleObject(g_work, 5000) == WAIT_OBJECT_0) continue;
+            if (!since) since = GetTickCount() | 1;
+            if (WaitForSingleObject(g_work, polls ? 30 : 5000) == WAIT_OBJECT_0) continue;
             kex_spin_acquire(&g_qlock);
-            i = g_idle > 0;
-            if (i) { g_idle--; g_threads--; if (at >= 0) g_me[at].tid = 0; }
+            if (g_idle <= 0) {                                   /* somebody has just counted on us */
+                InterlockedExchange(&g_qlock, 0);
+                WaitForSingleObject(g_work, INFINITE);
+                continue;
+            }
+            g_idle--;
+            if (GetTickCount() - since >= 5000 && !g_q) {
+                if (polls) g_poll--;
+                g_threads--; if (at >= 0) g_me[at].tid = 0;
+                InterlockedExchange(&g_qlock, 0);
+                return 0;
+            }
+            g_coming++;
             InterlockedExchange(&g_qlock, 0);
-            if (i) return 0;
-            WaitForSingleObject(g_work, INFINITE);               /* somebody has just counted on us */
             continue;
         }
+        since = 0;
+        if (more) pump();                                        /* the next one that has waited for room */
         if (at >= 0) g_me[at].c = c;
         if (c->tcp && !hook) { ws_hook_set(); hook = TRUE; }
         r = call_run(c);
         if (at >= 0) g_me[at].c = NULL;
         kex_spin_acquire(&g_qlock);
-        unlink_call(&g_run, c);
-        if (c->where != Q_OFF) { c->where = Q_OFF; g_running--; }
+        unlink_call(&g_run, c); c->where = Q_OFF;
         InterlockedExchange(&g_qlock, 0);
         if (c->n.NotificationType == 5) pump();                  /* its routine may take long: another worker for the next call */
         call_finish(c, r);
@@ -436,18 +538,18 @@ static DWORD WINAPI worker(LPVOID arg)
         InterlockedExchange(&g_qlock, 0);
     }
 }
-/* enough workers for the calls that may start */
+/* enough workers for the calls that may start, and one that looks again when there is no room for them now */
 static void pump(void)
 {
-    ACALL *c; int n, make; HANDLE t;
+    ACALL *c, *first; int n, make; HANDLE t;
     for (;;) {
         kex_spin_acquire(&g_qlock);
-        for (n = 0, make = 0, c = g_q; c && n <= g_coming; c = c->next) if (may_start(c)) n++;
+        for (n = 0, make = 0, first = NULL, c = g_q; c && n <= g_coming; c = c->next) if (may_start(c)) { n++; if (!first) first = c; }
         c = NULL;
-        if (n > g_coming && g_running + g_coming < RUN_MAX) {
+        if (n > g_coming && (room(g_coming) || (!g_poll && !g_coming))) {
             if (g_idle) { g_idle--; g_coming++; make = 1; }
             else if (g_threads < THREADS_MAX) { g_threads++; g_coming++; make = 2; }
-            else if (g_threads - g_coming - g_running >= THREADS_MAX) { c = g_q; g_q = c->next; c->next = NULL; c->where = Q_OFF; }   /* every worker is stuck */
+            else if (!g_coming && room(YOUNG_MAX - 1)) { c = first; unlink_call(&g_q, c); c->where = Q_OFF; }     /* every worker has long been waiting for a server */
         }
         InterlockedExchange(&g_qlock, 0);
         if (c) { call_finish(c, 1721); call_release(c); continue; }
@@ -456,7 +558,7 @@ static void pump(void)
         if ((t = kex_service_thread(0x10000, worker, NULL, 0, NULL)) != NULL) { CloseHandle(t); continue; }
         kex_spin_acquire(&g_qlock);
         g_threads--; g_coming--;
-        if (!g_threads && (c = g_q) != NULL) { g_q = c->next; c->next = NULL; c->where = Q_OFF; }       /* nobody is left who could take it later */
+        if (!g_idle && !g_coming && (c = g_q) != NULL) { g_q = c->next; c->next = NULL; c->where = Q_OFF; }       /* no more threads: this call fails, not the program */
         InterlockedExchange(&g_qlock, 0);
         if (!c) return;
         call_finish(c, 1721); call_release(c);
@@ -469,7 +571,7 @@ static void call_off(ACALL *c)
     kex_spin_acquire(&g_qlock);
     waited = c->where == Q_WAIT;
     if (waited) { unlink_call(&g_q, c); c->where = Q_OFF; }
-    else if (c->where == Q_START || c->where == Q_SENT) { c->where = Q_OFF; g_running--; c->cut_tick = GetTickCount(); c->cut = 1; }
+    else if (c->where == Q_START || c->where == Q_SENT) { c->where = Q_OFF; c->cut_tick = GetTickCount(); c->cut = 1; }
     InterlockedExchange(&g_qlock, 0);
     if (waited) call_release(c);
     pump();
@@ -538,22 +640,23 @@ static void *ifc_copy(void *info)
     HeapFree(GetProcessHeap(), 0, n);
     return &x->i;
 }
-/* our own copy of the program's binding, and what kind it is */
-static long bind_copy(ACALL *c)
+/* what kind of binding it is; from now on the record holds it */
+static long bind_take(ACALL *c)
 {
-    typedef long (WINAPI *T_TS)(handle_t, unsigned char **); typedef long (WINAPI *T_FS)(unsigned char **); typedef long (WINAPI *T_CP)(handle_t, handle_t *);
-    unsigned char *s = NULL; const char *at; long r; RP(T_CP, "RpcBindingCopy"); static T_TS ts; static T_FS fs;
+    typedef long (WINAPI *T_TS)(handle_t, unsigned char **); typedef long (WINAPI *T_FS)(unsigned char **);
+    unsigned char *s = NULL; const char *at; long r; static T_TS ts; static T_FS fs;
     if (!ts) { fs = (T_FS)(void *)rp("RpcStringFreeA"); ts = (T_TS)(void *)rp("RpcBindingToStringBindingA"); }
-    if (!f || !ts || !fs) return 1764;
-    if ((r = f(c->key, &c->binding)) != 0) { c->binding = NULL; return r; }
-    if (ts(c->binding, &s) || !s) return 0;
+    if (!ts || !fs) return 1764;
+    if ((r = ts(c->key, &s)) != 0) return r;                    /* 1702: not a binding handle */
+    kex_spin_acquire(&g_live_lock);
+    c->live = g_live; g_live = c;
+    InterlockedExchange(&g_live_lock, 0);
+    if (!s) return 0;
     for (at = (const char *)s; *at && *at != '@' && *at != ':'; at++) ;
     at = *at == '@' ? at + 1 : (const char *)s;                                /* an object UUID may come first */
     lstrcpynA(c->ep, at, 9);
     if (!lstrcmpiA(c->ep, "ncalrpc:") && at[8] == '[' && lstrlenA(at) < (int)sizeof(c->ep)) lstrcpyA(c->ep, at); else c->ep[0] = 0;   /* no end point yet: not remembered */
     c->tcp = (at[0] | 32) == 'n' && (at[1] | 32) == 'c' && (at[2] | 32) == 'a' && (at[3] | 32) == 'c' && (at[4] | 32) == 'n' && at[5] == '_' && (at[6] | 32) == 'i';
-    for (c->host = 5381; *at && *at != '['; at++) c->host = c->host * 33 + (u8)(*at | 32);
-    c->host |= 1;
     fs(&s);
     return 0;
 }
@@ -590,9 +693,9 @@ void *__cdecl kex_c_NdrAsyncClientCall(void *stub, void *format, void *args)
     /* the binding: a handle, or a context handle that carries one */
     h = c->args + *(const unsigned short *)(bind + 2);
     if (bind[1] & 0x80) h = *(const u8 **)h;
-    c->key = bind[0] == 0x30 ? cbind(*(NDR_CCONTEXT *)h) : *(handle_t *)h;
-    if ((r = bind_copy(c)) != 0) { a_raise((DWORD)r); return NULL; }
-    if (bind[0] == 0x30) ctx_host(c->host, TRUE);
+    c->ctx = bind[0] == 0x30;
+    c->key = c->ctx ? cbind(*(NDR_CCONTEXT *)h) : *(handle_t *)h;
+    if ((r = bind_take(c)) != 0) { a_raise((DWORD)r); return NULL; }
     /* sizes */
     m->BufferLength = 0;
     for (k = 0; k < c->nparams; k++) {
@@ -601,14 +704,13 @@ void *__cdecl kex_c_NdrAsyncClientCall(void *stub, void *format, void *args)
         if (q.attr & P_RET) continue;
         if (q.attr & P_BASE) { if (q.attr & P_IN) m->BufferLength = ((m->BufferLength + 7) & ~7u) + 8; continue; }
         t = c->types + q.type; mem = param_mem(c, &q);
-        if (t[0] == 0x30) ctx_host(c->host, TRUE);
         if (!(q.attr & P_IN)) { if (!(q.attr & P_BYVAL)) clear_out(mem, t); continue; }
         if (t[0] == 0x30) m->BufferLength = ((m->BufferLength + 3) & ~3u) + 20;
         else ((T_SIZE)(void *)fc_fn(t[0], "BufferSize"))(m, mem, t);
     }
     if (!buf_new(c, (unsigned)m->BufferLength)) { a_raise(14); return NULL; }
     m->Buffer = m->BufferStart = (u8 *)c->rpc.Buffer; m->BufferEnd = m->Buffer + m->BufferLength; m->fBufferValid = TRUE;   /* as NdrGetBuffer */
-    m->SavedHandle = c->binding; memset(m->Buffer, 0, m->BufferLength);
+    m->SavedHandle = c->key; memset(m->Buffer, 0, m->BufferLength);
     /* the [in] parameters */
     for (k = 0; k < c->nparams; k++) {
         const u8 *t; u8 *mem; unsigned n;
@@ -630,7 +732,9 @@ void *__cdecl kex_c_NdrAsyncClientCall(void *stub, void *format, void *args)
         if (!(sem = CreateSemaphoreA(NULL, 0, 0x7fffffff, NULL))) { a_raise(14); return NULL; }
         if (InterlockedCompareExchangePointer((PVOID *)&g_work, sem, NULL)) CloseHandle(sem);
     }
+    if (c->ctx) c->early = get_buffer(c);
     cleanup_pop(&g);
+    kex_svc_hold(TRUE);
     c->refs = 2;                                               /* the state, the queue */
     as->RuntimeInfo = c;                                       /* the call may be over before pump() returns: nothing after it touches c or as */
     kex_spin_acquire(&g_qlock);
@@ -670,7 +774,7 @@ long KEXAPI kex_RpcAsyncCompleteCall(void *async, void *reply)
         t = c->types + q.type; mem = param_mem(c, &q);
         if (t[0] == 0x30) {
             if (!cunm) cunm = (T_CU)(void *)rp("NdrClientContextUnmarshall");
-            if (cunm) cunm(m, (NDR_CCONTEXT *)mem, c->binding);
+            if (cunm) cunm(m, (NDR_CCONTEXT *)mem, c->key);
         } else ((T_UNM)(void *)fc_fn(t[0], "Unmarshall"))(m, &mem, t, 0);
     }
     cleanup_pop(&g);
