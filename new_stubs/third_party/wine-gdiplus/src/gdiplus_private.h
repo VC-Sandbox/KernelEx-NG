@@ -75,6 +75,7 @@ extern GpStatus graphics_from_image(GpImage *image, GpGraphics **graphics);
 extern GpStatus encode_image_png(GpImage *image, IStream* stream, GDIPCONST EncoderParameters* params);
 extern GpStatus terminate_encoder_wic(GpImage *image);
 
+extern BYTE *kx_wmf(const BYTE *data, UINT size, UINT *length);   /* KernelEx-NG: kx/kxwmf.c */
 extern GpStatus METAFILE_GetGraphicsContext(GpMetafile* metafile, GpGraphics **result);
 extern GpStatus METAFILE_GetDC(GpMetafile* metafile, HDC *hdc);
 extern GpStatus METAFILE_ReleaseDC(GpMetafile* metafile, HDC hdc);

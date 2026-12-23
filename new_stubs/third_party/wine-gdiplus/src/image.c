@@ -4360,7 +4360,10 @@ static GpStatus load_wmf(IStream *stream, GpMetafile **metafile)
     HMETAFILE hmf;
     HRESULT hr;
     ULONG size;
-    void *buf;
+    LARGE_INTEGER start;
+    ULARGE_INTEGER end;
+    UINT length;
+    void *buf, *checked;
 
     hr = IStream_Read(stream, &mh, sizeof(mh), &size);
     if (hr != S_OK || size != sizeof(mh))
@@ -4384,22 +4387,31 @@ static GpStatus load_wmf(IStream *stream, GpMetafile **metafile)
         is_placeable = TRUE;
     }
 
-    seek.QuadPart = is_placeable ? sizeof(pfh) : 0;
-    hr = IStream_Seek(stream, seek, STREAM_SEEK_SET, NULL);
-    if (FAILED(hr)) return hresult_to_status(hr);
+    start.QuadPart = is_placeable ? sizeof(pfh) : 0;
+    seek.QuadPart = 0;
 
-    buf = malloc(mh.mtSize * 2);
+    /* KernelEx-NG (build NEXT): the file can be shorter than its header says; Microsoft's GDI+ draws what is there */
+    hr = IStream_Seek(stream, seek, STREAM_SEEK_END, &end);
+    if (SUCCEEDED(hr)) hr = IStream_Seek(stream, start, STREAM_SEEK_SET, NULL);
+    if (FAILED(hr)) return hresult_to_status(hr);
+    end.QuadPart -= start.QuadPart;
+    length = mh.mtSize > end.QuadPart / 2 ? (UINT)end.QuadPart : mh.mtSize * 2;
+
+    buf = malloc(length);
     if (!buf) return OutOfMemory;
 
-    hr = IStream_Read(stream, buf, mh.mtSize * 2, &size);
-    if (hr != S_OK || size != mh.mtSize * 2)
+    hr = IStream_Read(stream, buf, length, &size);
+    if (FAILED(hr) || size != length)
     {
         free(buf);
         return GenericError;
     }
 
-    hmf = SetMetaFileBitsEx(mh.mtSize * 2, buf);
+    checked = kx_wmf(buf, length, &length);
     free(buf);
+    if (!checked) return OutOfMemory;
+    hmf = SetMetaFileBitsEx(length, checked);
+    free(checked);
     if (!hmf)
         return GenericError;
 
@@ -4449,6 +4461,8 @@ static GpStatus load_emf(IStream *stream, GpMetafile **metafile)
     seek.QuadPart = 0;
     hr = IStream_Seek(stream, seek, STREAM_SEEK_SET, NULL);
     if (FAILED(hr)) return hresult_to_status(hr);
+
+    if (emh.nBytes & 3) return OutOfMemory;     /* KernelEx-NG (build NEXT): as Microsoft's */
 
     buf = malloc(emh.nBytes);
     if (!buf) return OutOfMemory;

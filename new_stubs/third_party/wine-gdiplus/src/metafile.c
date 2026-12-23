@@ -3421,7 +3421,7 @@ GpStatus WINGDIPAPI GdipPlayMetafileRecord(GDIPCONST GpMetafile *metafile,
 
     TRACE("(%p,%x,%x,%d,%p)\n", metafile, recordType, flags, dataSize, data);
 
-    if (!metafile || (dataSize && !data) || !metafile->playback_graphics)
+    if (!metafile || (dataSize && !data) || dataSize > 0x7ffffff0 || !metafile->playback_graphics)
         return InvalidParameter;
 
     if (recordType >= 1 && recordType <= 0x7a)
@@ -4420,6 +4420,8 @@ struct enum_metafile_data
     EnumerateMetafileProc callback;
     void *callback_data;
     GpMetafile *metafile;
+    UINT left;          /* KernelEx-NG (build NEXT): bytes of the file from this record on */
+    BOOL damaged;
 };
 
 static BOOL header_fits(const ENHMETAHEADER3 *header);
@@ -4430,6 +4432,15 @@ static int CALLBACK enum_metafile_proc(HDC hDC, HANDLETABLE *lpHTable, const ENH
     BOOL ret;
     struct enum_metafile_data *data = (struct enum_metafile_data*)lpData;
     const BYTE* pStr;
+
+    /* KernelEx-NG (build NEXT): a length that is no length (0 to 7 became 4 GB below, and the rest was read from the middle of a
+     * record) or reaches behind the file ends the picture. As in Microsoft's GDI+, what came before is drawn, and drawing fails. */
+    if (lpEMFR->nSize < 8 || (lpEMFR->nSize & 3) || lpEMFR->nSize > data->left)
+    {
+        data->damaged = TRUE;
+        return 0;
+    }
+    data->left -= lpEMFR->nSize;
 
     data->metafile->handle_table = lpHTable;
     data->metafile->handle_count = nObj;
@@ -4473,6 +4484,10 @@ static int CALLBACK enum_metafile_proc(HDC hDC, HANDLETABLE *lpHTable, const ENH
             return 1;
         }
     }
+
+    /* KernelEx-NG (build NEXT): types that do not exist are passed over; the numbers of EMF+ records belong into comments only */
+    if (lpEMFR->iType < EMR_MIN || lpEMFR->iType > EMR_MAX)
+        return 1;
 
     if (lpEMFR->nSize != 8)
         pStr = (const BYTE*)lpEMFR->dParm;
@@ -4519,6 +4534,7 @@ GpStatus WINGDIPAPI GdipEnumerateMetafileSrcRectDestPoints(GpGraphics *graphics,
 
     data.callback = callback;
     data.callback_data = callbackData;
+    data.damaged = FALSE;
     data.metafile = real_metafile;
 
     real_metafile->playback_graphics = graphics;
@@ -4615,8 +4631,11 @@ GpStatus WINGDIPAPI GdipEnumerateMetafileSrcRectDestPoints(GpGraphics *graphics,
         }
 
         if (stat == Ok)
+        {
+            data.left = GetEnhMetaFileBits(metafile->hemf, 0, NULL);
             EnumEnhMetaFile(real_metafile->playback_dc, metafile->hemf, enum_metafile_proc,
                 &data, &dst_bounds);
+        }
 
         METAFILE_PlaybackReleaseDC(real_metafile);
         if (level)
@@ -4644,7 +4663,7 @@ GpStatus WINGDIPAPI GdipEnumerateMetafileSrcRectDestPoints(GpGraphics *graphics,
 
     real_metafile->playback_graphics = NULL;
 
-    return stat;
+    return stat == Ok && data.damaged ? GenericError : stat;
 }
 
 GpStatus WINGDIPAPI GdipEnumerateMetafileSrcRectDestRect( GpGraphics *graphics,
@@ -4979,7 +4998,7 @@ GpStatus WINGDIPAPI GdipCreateMetafileFromWmf(HMETAFILE hwmf, BOOL delete,
     GDIPCONST WmfPlaceableFileHeader * placeable, GpMetafile **metafile)
 {
     UINT read;
-    BYTE *copy;
+    BYTE *copy, *checked;
     HENHMETAFILE hemf;
     GpStatus retval = Ok;
 
@@ -4993,7 +5012,14 @@ GpStatus WINGDIPAPI GdipCreateMetafileFromWmf(HMETAFILE hwmf, BOOL delete,
     if(!read)
         return GenericError;
     copy = malloc(read);
+    if (!copy)
+        return OutOfMemory;
     GetMetaFileBitsEx(hwmf, read, copy);
+    /* KernelEx-NG (build NEXT): only records that Windows 98 can take */
+    checked = kx_wmf(copy, read, &read);
+    free(copy);
+    if (!(copy = checked))
+        return OutOfMemory;
 
     hemf = SetWinMetaFileBits(read, copy, NULL, NULL);
     free(copy);
@@ -5690,6 +5716,102 @@ static GpStatus METAFILE_AddImageAttributesObject(GpMetafile *metafile, const Gp
     return Ok;
 }
 
+/* KernelEx-NG (build NEXT): a bitmap in a metafile that is recorded as plain EMF: FLTLDR.EXE, Office's picture converter, does it
+ * and got nothing. The records are Microsoft's: StretchDIBits, for a picture that is not opaque a mask
+ * (OR) and the colors (AND), half-transparent parts as a pattern of points. Not turned or slanted ones. probes/gdiprec.c */
+static GpStatus emf_draw_bitmap(GpMetafile *metafile, GpBitmap *bitmap, GDIPCONST GpPointF *points,
+    REAL srcx, REAL srcy, REAL srcwidth, REAL srcheight)
+{
+    static const BYTE order[4][4] = { { 0, 8, 2, 10 }, { 12, 4, 14, 6 }, { 3, 11, 1, 9 }, { 15, 7, 13, 5 } };
+    struct { BITMAPINFOHEADER h; DWORD colors[2]; } bi;
+    GpGraphics *graphics = metafile->record_graphics;
+    HDC hdc = metafile->record_dc;
+    BOOL clear = FALSE, infinite = TRUE;
+    INT x, y, x0, y0, x1, y1, stride, mstride;
+    BYTE *bits, *mask = NULL;
+    GpPointF pt[3];
+    BitmapData data;
+    HRGN hrgn = NULL;
+    GpRect area;
+    GpStatus stat;
+
+    if (!graphics || !hdc) return InvalidParameter;
+
+    memcpy(pt, points, sizeof(pt));
+    gdip_transform_points(graphics, WineCoordinateSpaceGdiDevice, CoordinateSpaceWorld, pt, 3);
+    if (fabsf(pt[1].Y - pt[0].Y) > 0.5 || fabsf(pt[2].X - pt[0].X) > 0.5)
+    {
+        FIXME("turned pictures in plain EMF not supported\n");
+        return NotImplemented;
+    }
+
+    /* the part of the picture that is there, and its place */
+    if (srcwidth < 0) { srcx += srcwidth; srcwidth = -srcwidth; pt[0].X += pt[1].X; pt[1].X = pt[0].X - pt[1].X; pt[0].X -= pt[1].X; }
+    if (srcheight < 0) { srcy += srcheight; srcheight = -srcheight; pt[0].Y += pt[2].Y; pt[2].Y = pt[0].Y - pt[2].Y; pt[0].Y -= pt[2].Y; }
+    x0 = max(0, gdip_round(srcx)); y0 = max(0, gdip_round(srcy));
+    x1 = min((INT)bitmap->width, gdip_round(srcx + srcwidth)); y1 = min((INT)bitmap->height, gdip_round(srcy + srcheight));
+    if (x1 <= x0 || y1 <= y0) return Ok;
+    area.X = x0; area.Y = y0; area.Width = x1 - x0; area.Height = y1 - y0;
+    pt[1].X = (pt[1].X - pt[0].X) / srcwidth; pt[2].Y = (pt[2].Y - pt[0].Y) / srcheight;
+    x1 = gdip_round(pt[0].X + (x1 - srcx) * pt[1].X); y1 = gdip_round(pt[0].Y + (y1 - srcy) * pt[2].Y);
+    x0 = gdip_round(pt[0].X + (x0 - srcx) * pt[1].X); y0 = gdip_round(pt[0].Y + (y0 - srcy) * pt[2].Y);
+    if (x0 == x1 || y0 == y1) return Ok;
+
+    if ((stat = GdipIsInfiniteRegion(graphics->clip, graphics, &infinite)) != Ok) return stat;
+    if (!infinite && (stat = GdipGetRegionHRgn(graphics->clip, graphics, &hrgn)) != Ok) return stat;
+
+    stat = GdipBitmapLockBits(bitmap, &area, ImageLockModeRead, PixelFormat32bppARGB, &data);
+    if (stat != Ok)
+    {
+        if (hrgn) DeleteObject(hrgn);
+        return stat;
+    }
+    stride = (area.Width * 3 + 3) & ~3;
+    mstride = (area.Width + 31) / 32 * 4;
+    bits = calloc(area.Height, stride);
+    mask = calloc(area.Height, mstride);
+    if (bits && mask)
+    {
+        for (y = 0; y < area.Height; y++)
+        {
+            const ARGB *src = (const ARGB *)((const BYTE *)data.Scan0 + y * data.Stride);
+            BYTE *dst = bits + (area.Height - 1 - y) * stride, *m = mask + (area.Height - 1 - y) * mstride;
+
+            for (x = 0; x < area.Width; x++)
+            {
+                ARGB c = src[x];
+
+                if ((c >> 24) * 16 >= order[y & 3][x & 3] * 255 + 128) m[x >> 3] |= 0x80 >> (x & 7);
+                else { c = 0xffffff; clear = TRUE; }
+                dst[3 * x] = c; dst[3 * x + 1] = c >> 8; dst[3 * x + 2] = c >> 16;
+            }
+        }
+        memset(&bi, 0, sizeof(bi));
+        bi.h.biSize = sizeof(bi.h); bi.h.biWidth = area.Width; bi.h.biHeight = area.Height; bi.h.biPlanes = 1;
+        bi.colors[1] = 0xffffff;
+
+        SaveDC(hdc);
+        if (!infinite) ExtSelectClipRgn(hdc, hrgn, RGN_COPY);
+        SetStretchBltMode(hdc, HALFTONE);
+        if (clear)
+        {
+            bi.h.biBitCount = 1;
+            StretchDIBits(hdc, x0, y0, x1 - x0, y1 - y0, 0, 0, area.Width, area.Height, mask, (BITMAPINFO *)&bi, DIB_RGB_COLORS, SRCPAINT);
+        }
+        bi.h.biBitCount = 24;
+        if (!StretchDIBits(hdc, x0, y0, x1 - x0, y1 - y0, 0, 0, area.Width, area.Height, bits, (BITMAPINFO *)&bi, DIB_RGB_COLORS, clear ? SRCAND : SRCCOPY))
+            stat = GenericError;
+        RestoreDC(hdc, -1);
+    }
+    else
+        stat = OutOfMemory;
+    free(bits);
+    free(mask);
+    GdipBitmapUnlockBits(bitmap, &data);
+    if (hrgn) DeleteObject(hrgn);
+    return stat;
+}
+
 GpStatus METAFILE_DrawImagePointsRect(GpMetafile *metafile, GpImage *image,
      GDIPCONST GpPointF *points, INT count, REAL srcx, REAL srcy, REAL srcwidth,
      REAL srcheight, GpUnit srcUnit, GDIPCONST GpImageAttributes* imageAttributes,
@@ -5703,13 +5825,24 @@ GpStatus METAFILE_DrawImagePointsRect(GpMetafile *metafile, GpImage *image,
 
     if (metafile->metafile_type == MetafileTypeEmf)
     {
-        FIXME("MetafileTypeEmf metafiles not supported\n");
-        return NotImplemented;
+        if (image->type != ImageTypeBitmap)
+        {
+            FIXME("metafiles in plain EMF not supported\n");
+            return NotImplemented;
+        }
     }
     else
         FIXME("semi-stub\n");
 
-    if (!imageAttributes)
+    if (!imageAttributes && metafile->metafile_type == MetafileTypeEmf)
+    {
+        stat = emf_draw_bitmap(metafile, (GpBitmap *)image, points,
+            units_to_pixels(srcx, srcUnit, image->xres, metafile->printer_display), units_to_pixels(srcy, srcUnit, image->yres, metafile->printer_display),
+            units_to_pixels(srcwidth, srcUnit, image->xres, metafile->printer_display), units_to_pixels(srcheight, srcUnit, image->yres, metafile->printer_display));
+        if (stat != Ok) return stat;
+        goto drawn;
+    }
+    else if (!imageAttributes)
     {
         stat = METAFILE_AddImageObject(metafile, image, &image_id);
     }
@@ -5740,6 +5873,13 @@ GpStatus METAFILE_DrawImagePointsRect(GpMetafile *metafile, GpImage *image,
             return stat;
         }
 
+        if (metafile->metafile_type == MetafileTypeEmf)
+        {
+            stat = METAFILE_DrawImagePointsRect(metafile, (GpImage*)bitmap, points, count, srcx, srcy, srcwidth, srcheight,
+                srcUnit, NULL, NULL, NULL);
+            GdipDisposeImage((GpImage*)bitmap);
+            return stat;
+        }
         stat = METAFILE_AddImageObject(metafile, (GpImage*)bitmap, &image_id);
         GdipDisposeImage((GpImage*)bitmap);
     }
@@ -5767,6 +5907,7 @@ GpStatus METAFILE_DrawImagePointsRect(GpMetafile *metafile, GpImage *image,
     draw_image_record->count = 3;
     memcpy(draw_image_record->PointData.pointsF, points, 3 * sizeof(*points));
     METAFILE_WriteRecords(metafile);
+drawn:
     if (metafile->auto_frame)
     {
         GpPointF corners[4];

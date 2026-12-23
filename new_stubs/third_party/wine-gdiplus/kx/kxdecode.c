@@ -205,7 +205,8 @@ static DWORD le32(const BYTE *p) { return le16(p) | le16(p + 2) << 16; }
 /* Build NEXT: BMP, read here. Windows 98's LoadImage, which did it before, ended the program at files that store their rows from the
  * top down and at damaged headers, and knew no color masks (probes/gdipbmp.c). Colors as Microsoft's GDI+ has them: always opaque,
  * indexes behind the palette are black, 5 bits become 8 by repeating them, or by repeating the last bit in files with color masks.
- * Pixels that an RLE file leaves out get the first color (Microsoft's show whatever was in the memory). */
+ * Pixels that an RLE file leaves out get the first color (Microsoft's show whatever was in the memory). Pixels behind the file's end are
+ * black. */
 static DWORD mask_part(DWORD v, DWORD m, BOOL last)
 {
     int low = 0, bits = 0; DWORD c, r;
@@ -221,16 +222,16 @@ static DWORD mask_part(DWORD v, DWORD m, BOOL last)
 static BOOL mask_ok(DWORD m) { if (!m) return FALSE; while (!(m & 1)) m >>= 1; return !(m & (m + 1)); }
 static KIMG *bmp_decode(const BYTE *d, SIZE_T n)
 {
-    DWORD at, head, bits, planes, how = 0, used = 0, colors = 0, stride, x, y, i, pal[256], mr = 0, mg = 0, mb = 0; LONG w, h; UINT rows; KIMG *img;
+    DWORD at, head, bits, how = 0, used = 0, colors = 0, stride, x, y, i, pal[256], mr = 0, mg = 0, mb = 0; LONG w, h; UINT rows; KIMG *img;
     const BYTE *p; DWORD *row; BOOL down;
     if (n < 26 || d[0] != 'B' || d[1] != 'M') return NULL;
     at = le32(d + 10); head = le32(d + 14);
-    if (head == 12) { w = (LONG)le16(d + 18); h = (LONG)le16(d + 20); planes = le16(d + 22); bits = le16(d + 24); }
+    if (head == 12) { w = (LONG)le16(d + 18); h = (LONG)le16(d + 20); bits = le16(d + 24); }
     else {
         if (head < 40 || head > 1024 || n < 54) return NULL;
-        w = (LONG)le32(d + 18); h = (LONG)le32(d + 22); planes = le16(d + 26); bits = le16(d + 28); how = le32(d + 30); used = le32(d + 46);
+        w = (LONG)le32(d + 18); h = (LONG)le32(d + 22); bits = le16(d + 28); how = le32(d + 30); used = le32(d + 46);
     }
-    if (w <= 0 || w > 32767 || !h || h > 32767 || h < -32767 || planes != 1) return NULL;
+    if (w <= 0 || w > 32767 || !h || h > 32767 || h < -32767) return NULL;
     down = h < 0; rows = (UINT)(down ? -h : h);
     if (bits != 1 && bits != 4 && bits != 8 && bits != 16 && bits != 24 && bits != 32) return NULL;
     if (how == 1 ? bits != 8 || down : how == 2 ? bits != 4 || down : how == 3 ? bits != 16 && bits != 32 : how) return NULL;
@@ -247,7 +248,7 @@ static KIMG *bmp_decode(const BYTE *d, SIZE_T n)
         if (!mask_ok(mr) || !mask_ok(mg) || !mask_ok(mb)) return NULL;
     } else if (bits == 16) { mr = 0x7C00; mg = 0x3E0; mb = 0x1F; }
     stride = ((DWORD)w * bits + 31) / 32 * 4;
-    if (how != 1 && how != 2 && (ULONGLONG)stride * rows > n - at) return NULL;
+    if (how != 1 && how != 2 && (DWORD)w * rows > 0x400000 && (ULONGLONG)stride * rows / 64 > n - at) return NULL;   /* a small file that claims a giant picture */
     if (!(img = (KIMG *)zalloc(sizeof(KIMG)))) return NULL;
     if (!(img->px = (DWORD *)zalloc((SIZE_T)w * rows * 4))) { zfree(img); return NULL; }
     img->magic = IMG_MAGIC; img->w = (UINT)w; img->h = rows;
@@ -274,8 +275,11 @@ static KIMG *bmp_decode(const BYTE *d, SIZE_T n)
         return img;
     }
     for (y = 0; y < rows; y++) {
-        p = d + at + (SIZE_T)stride * y; row = img->px + (SIZE_T)(down ? y : rows - 1 - y) * w;
-        for (x = 0; x < (DWORD)w; x++) switch (bits) {
+        ULONGLONG off = (ULONGLONG)stride * y, left = off < n - at ? n - at - off : 0;
+        DWORD have = left >= stride ? (DWORD)w : min((DWORD)w, (DWORD)(left * 8 / bits));    /* files are often a few bytes short */
+        p = d + at + (SIZE_T)(left ? off : 0); row = img->px + (SIZE_T)(down ? y : rows - 1 - y) * w;
+        for (x = have; x < (DWORD)w; x++) row[x] = 0xFF000000UL;
+        for (x = 0; x < have; x++) switch (bits) {
             case 1: row[x] = pal[p[x >> 3] >> (7 - (x & 7)) & 1]; break;
             case 4: row[x] = pal[p[x >> 1] >> (x & 1 ? 0 : 4) & 15]; break;
             case 8: row[x] = pal[p[x]]; break;
@@ -315,7 +319,7 @@ static BOOL jpeg_huffman(const BYTE *d, DWORD len, BYTE *have)
     return TRUE;
 }
 /* how many bytes of the file can be given to OleLoadPicture; 0: none */
-static SIZE_T jpeg_sane(const BYTE *d, SIZE_T n)
+static SIZE_T jpeg_sane(const BYTE *d, SIZE_T n, UINT *inks)
 {
     SIZE_T at = 2, good = 0; const BYTE *frame = NULL; BYTE have = 0; BOOL tables = FALSE; DWORD i, k;
     for (;;) {
@@ -344,7 +348,7 @@ static SIZE_T jpeg_sane(const BYTE *d, SIZE_T n)
             }
             i = (DWORD)q[3] << 8 | q[4]; k = (DWORD)q[5] << 8 | q[6];
             if (i > 32767 || k > 32767 || (ULONGLONG)i * k > 0x4000000) return good;   /* no memory for 7 bytes a pixel */
-            frame = q;
+            frame = q; *inks = q[7];
         } else if (m == 0xDA) {
             BOOL progressive = frame && frame[-1] == 0xC2;
             if (!frame || !tables || len < 8 || !q[2] || q[2] > 4 || len != 6u + 2 * q[2] || len >= n - at) return good;
@@ -363,11 +367,17 @@ static SIZE_T jpeg_sane(const BYTE *d, SIZE_T n)
         at += len;
     }
 }
+BOOL kx_jpeg4(const BYTE *d, SIZE_T n, UINT *width, UINT *height, DWORD **px);                  /* kxjpeg4.c: four inks */
 static KIMG *ole_decode(const BYTE *d, SIZE_T n)
 {
     HGLOBAL hg; void *p; IStream *st = NULL; IPicture *pic = NULL; KIMG *img = NULL; OLE_HANDLE h = 0; SHORT type = 0;
-    BITMAP bm; BITMAPINFOHEADER bi; HDC dc; UINT i;
-    if (n < 4 || d[0] != 0xFF || d[1] != 0xD8 || d[2] != 0xFF || !(n = jpeg_sane(d, n))) return NULL;
+    BITMAP bm; BITMAPINFOHEADER bi; HDC dc; UINT i, inks = 0;
+    if (n < 4 || d[0] != 0xFF || d[1] != 0xD8 || d[2] != 0xFF || !(n = jpeg_sane(d, n, &inks))) return NULL;
+    if (inks == 4) {
+        if (!(img = (KIMG *)zalloc(sizeof(KIMG)))) return NULL;
+        if (kx_jpeg4(d, n, &img->w, &img->h, &img->px)) return img;
+        zfree(img); return NULL;
+    }
     if (!(hg = GlobalAlloc(GMEM_MOVEABLE, n + JPEG_TAIL))) return NULL;
     if (!(p = GlobalLock(hg))) { GlobalFree(hg); return NULL; }
     cpy(p, d, n);

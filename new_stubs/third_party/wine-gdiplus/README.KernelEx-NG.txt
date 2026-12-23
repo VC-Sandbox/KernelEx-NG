@@ -42,6 +42,11 @@ KernelEx-NG changes and additions
   kx/kxtiff.c           TIFF and GIF decoders, used when Wine's WIC decoder fails or there is no WIC. TIFF: 1 to 16 bits,
                         grey, palette, RGB, CMYK; no compression, LZW, PackBits, Deflate; strips, tiles, planes, several
                         pictures. Not read: fax (Microsoft's does), JPEG in TIFF, YCbCr
+  kx/kxjpeg4.c          JPEG with four inks (CMYK, YCCK; baseline and progressive), which OleLoadPicture shows black or red. The
+                        ink colours are a model of 36 numbers fitted to what Microsoft's GDI+ shows: up to 2 of 255 off for
+                        6561 mixtures, up to 5 in photographs. Embedded colour profiles are not used
+  kx/kxwmf.c            checks WMF files before Windows 98 gets them: its player hangs or destroys Windows with damaged ones.
+                        Records with a wrong content are left out, escapes too (but comments); a wrong length ends the file
   src/image.c           encode_image_wic: without WIC, kx_encode_fallback; with an old WIC, PNG no longer fails for an unknown
                         option, and the JPEG quality is passed on. GdipLoadImageFromStream: when Wine's WIC decoder fails, kx_decode_fallback (two marked lines)
   src/graphics.c        Pens in bitmaps and display DCs follow the rule measured on Microsoft's GDI+, with and without
@@ -69,8 +74,11 @@ KernelEx-NG changes and additions
                         as Microsoft's; GDI drawing after GetDC in the size of the picture; path gradients are recorded.
                         GdipEmfToWmfBits (PowerPoint 2010's WMF files): a drawing with see-through colours, gradients or
                         pictures becomes one 24-bit picture, wide or dashed lines become filled shapes.
-                        Not there: EmfTypeEmfOnly; "dual" files have only the EMF+ half, so a program without GDI+ shows
+                        Not there: EmfTypeEmfOnly (but for bitmaps); "dual" files have only the EMF+ half, so a program without GDI+ shows
                         almost nothing of an EMF that PowerPoint exported; text does not count for a missing frame
+                        A bitmap can be drawn into EmfTypeEmfOnly, upright only; records as Microsoft's (probes/gdiprec.c)
+  probes/gdipmeta.c     metafiles with damaged records: status, colours, memory lost, heap
+  probes/gdiprec.c      a picture recorded as plain EMF: status and list of records
   probes/gdipbad.c      runs the cases that hung, each with a time limit
   probes/gdipstate.c    GDI state between the GetDC sections of a metafile; the SaveDC levels of the caller
   probes/gdipbmp.c      BMP files: rows top down, color masks, RLE, damaged headers
@@ -80,4 +88,4 @@ KernelEx-NG changes and additions
 
 Not available without WIC
   Loading ICO, fax TIFF and the fixed halftone palettes need Microsoft's WIC package (KEXSETUP can install it). JPEG is
-  read through OleLoadPicture (Internet Explorer).
+  read through OleLoadPicture (Internet Explorer), but for files with four inks.
