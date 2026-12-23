@@ -703,6 +703,8 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
   switched on for 13 fonts: same pairs and amounts (Windows lacks 8E / 9E of 1252); +-1 when lfWidth is set. probes/kernpair.c.
 - Not ours: Windows 98 (not the Far East editions) cannot use font collections, so Cambria's upright face (CAMBRIA.TTC) is missing and
   "Cambria" is drawn with the italic file.
+- gdiplus.dll reads BMP files itself (kx/kxdecode.c bmp_decode, probes/gdipbmp.c). LoadImage of Windows 98, used before, ended the
+  program at files that store their rows from the top down (a normal kind of BMP) and at damaged headers, and refused color masks.
 - gdiplus.dll with damaged files (probes/gdipcut.c, gdipstate.c): metafile records are checked against their size, regions and paths for missing
   parts and depth, pictures for sizes that overflow. JPEG goes to OLEAUT32's decoder only after jpeg_sane has checked markers, Huffman
   tables, frame and scans: the decoder never comes back from a wrong one. TIFF strips: total work bounded. A GIF cut short: the missing
