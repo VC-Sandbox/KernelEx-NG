@@ -618,6 +618,8 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
   only are not seen). A cancelled LOCAL (ncalrpc) call cannot be ended: its thread stays until the server answers; with 64 such threads new
   calls end with 1721. A local end point without a server costs 6 s the first time (Windows 98 looks 15 times), 1.5 s after that; a server started
   meanwhile is used at once. A fault 0xC0000005 of the server is reported as 998, as for synchronous calls.
+  Outlook's "Check Name" with a server that takes the connection and never answers still stands for about 200 s: Outlook makes four attempts of its
+  own (at 0, 40, 92 and 142 s) and waits for each itself; it does not cancel them.
   Probes ndrasync.c / .idl, sspiw.c.
 - svcthread_ext.c: kexnt's own threads (LAA sweeper, hang/crash watchers, RPC, pipe, socket and job workers) no longer keep a program alive.
   kex_service_thread() registers them; when DLL_THREAD_DETACH says that the program's last thread has left, the process ends with that thread's
