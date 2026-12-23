@@ -48,7 +48,8 @@ enum { P_IDLE, P_POSTED, P_TAKEN, P_DONE, P_LEFT };
 typedef struct { volatile LONG st, caller; DWORD owner, hwnd; LONG index, value, old; DWORD err; } XREQ;   /* shared by all processes */
 static XREQ *volatile g_x; static UINT g_xmsg; static volatile LONG g_served;
 
-static void give_back(XREQ *q) { LONG c = q->caller; if (c) InterlockedCompareExchange((LONG *)&q->caller, 0, c); }
+/* c = whose slot it was, known before the phase went back to IDLE: read afterwards it could already be the next claimer's */
+static void give_back(XREQ *q, LONG c) { InterlockedCompareExchange((LONG *)&q->caller, 0, c); }
 static BOOL swap(XREQ *q, LONG from, LONG to) { return InterlockedCompareExchange((LONG *)&q->st, to, from) == from; }
 static UINT x_msg(void)
 {
@@ -101,7 +102,7 @@ int kex_xwnd_defproc(HWND w, UINT m, WPARAM wp, LPARAM lp)
     if (!kex_tok_window_ok(caller, GetCurrentProcessId())) err = ERROR_ACCESS_DENIED;
     else old = swl(w, index, value);                     /* its own window: this does not fail (an old value of 0 is no error, whatever GetLastError says) */
     q->old = old; q->err = err;                          /* TAKEN or LEFT: the slot is still this request's */
-    if (!swap(q, WITH(s, P_TAKEN), WITH(s, P_DONE))) { if (swap(q, WITH(s, P_LEFT), WITH(s, P_IDLE))) give_back(q); }
+    if (!swap(q, WITH(s, P_TAKEN), WITH(s, P_DONE))) { if (swap(q, WITH(s, P_LEFT), WITH(s, P_IDLE))) give_back(q, (LONG)caller); }
     return 1;
 }
 
@@ -123,7 +124,7 @@ static XREQ *claim(XREQ *t, LONG *st)
             if (c) {
                 if (!pass) continue;
                 s = q->st;
-                if (PHASE(s) == P_LEFT && ended(q->owner)) { if (swap(q, s, WITH(s, P_IDLE))) give_back(q); if ((c = q->caller) != 0) continue; }   /* what the owner would have done */
+                if (PHASE(s) == P_LEFT && ended(q->owner)) { if (swap(q, s, WITH(s, P_IDLE))) give_back(q, c); if ((c = q->caller) != 0) continue; }   /* what the owner would have done */
                 else if (!ended((DWORD)c) || (PHASE(s) == P_TAKEN && !ended(q->owner)) || PHASE(s) == P_LEFT) continue;
             }
             if (InterlockedCompareExchange((LONG *)&q->caller, me, c) != c || c == me) continue;
@@ -158,10 +159,10 @@ int kex_xwnd_setlong(const DWORD *args, DWORD *ret)
     t0 = GetTickCount();
     smt(hw, g_xmsg, (WPARAM)(q - t), (LPARAM)s, SMTO_NORMAL | SMTO_ABORTIFHUNG, XLIMIT, &res);     /* NORMAL: messages sent to this thread are served meanwhile */
     t0 = GetTickCount() - t0;
-    if (swap(q, s, WITH(s, P_IDLE))) give_back(q);       /* withdrawn */
+    if (swap(q, s, WITH(s, P_IDLE))) give_back(q, (LONG)me);       /* withdrawn */
     else if (!swap(q, WITH(s, P_TAKEN), WITH(s, P_LEFT))) {                                        /* not left to the owner either: answered */
         old = q->old; err = q->err; done = 1;
-        swap(q, WITH(s, P_DONE), WITH(s, P_IDLE)); give_back(q);
+        swap(q, WITH(s, P_DONE), WITH(s, P_IDLE)); give_back(q, (LONG)me);
     }
     { static LONG n; if (InterlockedIncrement(&n) <= 20) kex_crashnote(done ? "SetWindowLong on another process' window: done by its owner, as on NT (window, index, value, ms)"
                                                                             : "SetWindowLong on another process' window: its owner did not take it, Windows 98's answer (window, index, value, ms)", args[0], args[1], args[2], t0); }
