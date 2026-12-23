@@ -583,7 +583,8 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
   one LDT of 8192, a 3000 x 2250 slide 412 of them. When it goes away, small allocations settle in the row, and the next one finds 411: nothing
   is used up, the rows are broken (probes/dibsel.c, the LDT read in the failing state). There is no way to give a row back whole, so
   gdiguard_ext.c keeps up to three deleted DIB sections of 8 MB and more and gives them out again, cleared, for the same size and format
-  (bd_*, g_bdk); when a new one fails, the kept ones go first. Not kept: selected ones, file mappings, with less than 96 MB of page file left.
+  (bd_*, g_bdk); when a new one fails, the kept ones go first. Not kept: selected ones, file mappings, more
+  than a quarter of the RAM together, with less than 96 MB of page file left.
   GetDIBits maps the whole bitmap a second time however few lines are wanted: from such a section the pixels are copied (bd_copy;
   what it answers in the header: probes/gdibmask.c), other bitmaps come in strips (big_getdib, probes/gdib.c). gdiplus.dll blends in
   strips too, and GdipCreateBitmapFromScan0 falls back to plain memory. On a printer every second strip goes
@@ -600,6 +601,9 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
 - PrintDlgEx has "Current page" as a radio button of its own in Windows 98's dialog (prndlg_ext.c).
 - fontsub.c: sizes that wrap at 32 bits and an empty last table are refused; cmap formats 0, 6, 12 are read (65,000 damaged fonts on the host
   with AddressSanitizer).
+- Limit of Windows 98: Word 2010 prints a picture through two bitmaps of the whole page (5160 x 6689 x 32, 2107 selectors in a row each). From
+  the second or third Word since the Windows start on there is no such row (2060 the longest, 6628 free, while it failed): text and shapes print,
+  pictures do not, without a message. PDF export has them. Nothing here gives a broken row back; a Windows restart does.
 - Limit of Windows 98, not of these functions: with 1 GB of RAM only about 25 more threads can be made system-wide, with 512 MB over 400.
 - kextest "prnrepair".
 

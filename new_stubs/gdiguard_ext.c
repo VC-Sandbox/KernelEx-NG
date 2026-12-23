@@ -1678,11 +1678,12 @@ HGDIOBJ KEXAPI kex_SelectObject(HDC dc, HGDIOBJ o)
 #define BD_N 3
 static struct { HBITMAP b; void *bits; LONG w, h; DWORD fmt, tick, mask[3]; } g_bdk[BD_N], g_bdl[32];   /* kept, in use */
 static LONG g_bd_lock, g_bd_live;
+static ULONGLONG bd_bytes(LONG w, LONG h, DWORD bpp) { return ((((ULONGLONG)w * bpp + 31) >> 5) * 4) * (DWORD)(h < 0 ? -h : h); }
 static DWORD bd_size(const BITMAPINFO *bi, UINT use, HANDLE sec)
 {
     const BITMAPINFOHEADER *h = &bi->bmiHeader; ULONGLONG z;
     if (sec || use != DIB_RGB_COLORS || !bi || IsBadReadPtr(bi, sizeof *h) || h->biSize < sizeof *h || (h->biCompression != BI_RGB && (h->biCompression != BI_BITFIELDS || IsBadReadPtr(h + 1, 12))) || h->biBitCount < 16 || h->biWidth <= 0 || !h->biHeight) return 0;
-    z = (((ULONGLONG)h->biWidth * h->biBitCount + 31) >> 5) * 4 * (DWORD)(h->biHeight < 0 ? -h->biHeight : h->biHeight);
+    z = bd_bytes(h->biWidth, h->biHeight, h->biBitCount);
     return z >= BD_MIN && z < 0x7FFFFFFF ? (DWORD)z : 0;
 }
 static BOOL bd_real(HBITMAP b) { typedef BOOL (WINAPI *T_D)(HGDIOBJ); T_D d = (T_D)(void *)kex_sysproc("GDI32.DLL", "DeleteObject"); return d && d(b); }
@@ -1726,12 +1727,14 @@ static void bd_note(HBITMAP b, const BITMAPINFO *bi, void *bits)
 static BOOL bd_keep(HBITMAP b)
 {
     typedef HDC (WINAPI *T_CDC)(HDC); typedef HGDIOBJ (WINAPI *T_SO)(HDC, HGDIOBJ); typedef BOOL (WINAPI *T_DDC)(HDC); typedef int (WINAPI *T_GO)(HGDIOBJ, int, void *);
-    T_CDC cdc; T_SO so; T_DDC ddc; T_GO go; HDC d; HGDIOBJ o = NULL; int i, k = 0; DWORD le = GetLastError(); MEMORYSTATUS ms; DIBSECTION ds; BOOL ok = FALSE;
+    T_CDC cdc; T_SO so; T_DDC ddc; T_GO go; HDC d; HGDIOBJ o = NULL; int i, k = 0; DWORD le = GetLastError(); MEMORYSTATUS ms; DIBSECTION ds; BOOL ok = FALSE, full;
     for (i = 0; i < 32 && g_bdl[i].b != b; i++) ;
     if (i == 32 || InterlockedExchange(&g_bd_lock, 1)) return FALSE;
     cdc = (T_CDC)(void *)kex_sysproc("GDI32.DLL", "CreateCompatibleDC"); so = (T_SO)(void *)kex_sysproc("GDI32.DLL", "SelectObject"); ddc = (T_DDC)(void *)kex_sysproc("GDI32.DLL", "DeleteDC"); go = (T_GO)(void *)kex_sysproc("GDI32.DLL", "GetObjectA");
     ms.dwLength = sizeof ms; GlobalMemoryStatus(&ms);
-    if (g_bdl[i].b == b && ms.dwAvailPageFile > 0x6000000 && go && go(b, sizeof ds, &ds) == sizeof ds && ds.dsBm.bmBits == g_bdl[i].bits && cdc && so && ddc && (d = cdc(NULL)) != NULL) {
+    /* all kept ones together: not more than a quarter of the RAM. Word 2010 prints a picture through two bitmaps of the whole page, 138 MB each. */
+    { ULONGLONG z = bd_bytes(g_bdl[i].w, g_bdl[i].h, g_bdl[i].fmt); int j; for (j = 0; j < BD_N; j++) if (g_bdk[j].b) z += bd_bytes(g_bdk[j].w, g_bdk[j].h, g_bdk[j].fmt); full = z > ms.dwTotalPhys / 4; }
+    if (g_bdl[i].b == b && !full && ms.dwAvailPageFile > 0x6000000 && go && go(b, sizeof ds, &ds) == sizeof ds && ds.dsBm.bmBits == g_bdl[i].bits && cdc && so && ddc && (d = cdc(NULL)) != NULL) {
         o = so(d, b); if (o) so(d, o); ddc(d);                     /* a bitmap still selected in a DC cannot be selected: not that one */
         if (o) {
             for (k = 0; k < BD_N && g_bdk[k].b; k++) ;
