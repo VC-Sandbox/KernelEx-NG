@@ -574,6 +574,63 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
 - prof_ext.c: Gecko child processes ("-contentproc ... <type>") write KEXPROF_<exe>_<type>_<pid>.LOG; before, every
   Firefox/Mypal/Basilisk child overwrote KEXPROF_<exe>.LOG.
 
+## Build NEXT - printing, second part: names, print dialogs, keys
+
+- spool_ext.c: dmDeviceName is the printer's name for a modern program (Windows 98 has the driver's there; the common print dialog then
+  chose the wrong one of two printers with one driver; probes/prndm.c) in DocumentPropertiesA/W, GetPrinterA/W, EnumPrintersA/W, and
+  goes back to the driver's name on the way down. OpenPrinterW answers 1801 for an unknown name (Windows 98: 87 or 2).
+- The NT printer keys are brought up to date through RegOpenKey(Ex)A/W and RegCreateKey(Ex)A/W, also below an open parent key; only
+  values that begin with "winspool," are ever removed (token_ext.c, kex_prn_regkeys).
+- prndlg_ext.c: PrintDlgA/W, PageSetupDlgA/W, PrintDlgExA/W for NT programs. PrintDlgEx, which Windows 98 does not have, shows PrintDlg.
+- ndr5_ext.c: a NULL element inside existing array memory is allocated; a sender's count is checked against the data that is there
+  also when BufferEnd is not set; RPCRT4 unloaded and loaded again is patched again.
+- sysdll_ext.c: GdiIsMetaPrintDC, GdiIsMetaFileDC, GdiIsPlayMetafileDC. Office 2007's OGL.DLL calls the first without a check: Word, Excel and
+  PowerPoint 2007 hung when they printed a chart or shape to a LaserJet. The answer matters: Windows 98 records a LaserJet page as an EMF
+  (probes/metaprn.c), so it is TRUE there; with a plain FALSE the frame was printed and the bars were not.
+- reloc_pad.py keeps the PE checksum right.
+
+## Build NEXT - Publisher 2010
+
+- Crash after "Blank A4": StgCreateStorageEx (stgex_ext.c). Page out of sight and not to be scrolled to: SetScrollInfo & co. with SB_CTL on
+  a scroll bar of the program's own window class; NT sends such a window the SBM_ messages (probes/sbctl.c; gdiguard_ext.c own_scrollbar).
+- Pictures missing on paper: window origins beyond 16 bits. Windows 98 draws rightly modulo 65536 but answers GetWindowOrgEx, GetClipBox
+  and DPtoLP without the high part (probes/bigorg.c; bo_*).
+
+## Build NEXT - large pictures to a printer (PowerPoint 2010 notes pages)
+
+- Notes pages were blank on screen and paper. With the font functions below they are drawn, but the slide on them goes to the printer as one
+  StretchBlt of 3006 x 2256 x 24 bits. Above about 15 MB Windows 98's LaserJet driver gives up (EndPage -1) and its PostScript driver writes a
+  picture without data, which spoils the job (probes/prnblt.c). big_print (gdiguard_ext.c) cuts StretchBlt/StretchDIBits from 8 MB on.
+- The strips must not follow each other: the PostScript driver joins strips that touch and loses the earlier ones (probes/prnband.c: seven of
+  nine lost); every second one first, all arrive. StretchDIBits is cut with any raster operation: PowerPoint also prints the slide as a
+  mask and a picture, and the second one made EndPage fail on the LaserJet.
+- The notes' text and page number were lost through the missing transform, see point 9 below.
+
+## Build NEXT - PDF export of Office 2010 (all programs)
+
+- Never worked before: Publisher and Word ended with 80004005 or crashed. Eight causes in a row, each measured:
+  1. ExtTextOutW/TextOutW into an enhanced metafile made for a printer: GDI.EXE faults (probes/emftext.c). Recorded as characters of the
+     font's code page, else as glyph indices; for these Windows 98 writes the record but answers FALSE, and zero widths without lpDx (em_*).
+  2. EnumEnhMetaFile with a rectangle beyond 16 bits: ERROR_INVALID_DATA (probes/emfenum.c); given divided, LPtoDP counts it in.
+  3. EnumEnhMetaFile puts the scale into the DC only when a drawing record is played (probes/emfmap.c): Word's text was a fifth of its size.
+  4. LPtoDP keeps 16 bits of its input: Word's clip region of +-4194304 became empty (map_call).
+  5. GetOutlineTextMetrics leaves offsets past the end of a buffer without room for the names; NT answers NULL (otm_call).
+  6. GdiRealizationInfo is missing: Office's own USP10.DLL failed every Script* call with ERROR_PROC_NOT_FOUND, and KernelEx's glyph
+     functions, which use the loaded USP10, with it (probes/glyphi.c). GetCharABCWidthsI asked by such a USP10 comes from the outlines:
+     KernelEx's version asks USP10 again, without end.
+  7. GetFontUnicodeRanges answered 0; MSO.DLL then read behind an allocation of 0 bytes. From the font's cmap (fontinfo_ext.c).
+  8. No FONTSUB.DLL: CreateFontPackage is written anew (stubs/fontsub.c), installed like a stub DLL.
+  9. Text under a world transform (ModifyWorldTransform) came out at the untransformed place: the replacement for point 1 has to go through
+     wx_text (em_out), and in such a metafile wx_text also serves text at the current position (TA_UPDATECP, Uniscribe's later pieces).
+     Without it the labels of Excel's charts were missing on a LaserJet and lay on one point in the PDF.
+     A plain transform (WXREC.plain) stays in the metafile's own mapping, which its records carry. KernelEx's SetWorldTransform_NT writes the
+     map mode straight into the DC object, so no SETMAPMODE record was made and a scale was lost: swt_call sets the mode through Windows
+     first. CloseEnhMetaFile ends the DC's record; the next metafile got the same handle and with it the old transform.
+     kextest "emfxform" works out the places from the metafile's records (24 ways to set a transform, SaveDC/RestoreDC).
+- Limits: Publisher's PDFs lack pictures, shapes, table lines and WordArt (their places stand in comment records in full 32 bits,
+  while Windows 98 keeps 16 in the others, probes/emfbig.c; taking the comments' places modulo 65536 did not bring them back, the
+  cause is open). Word, Excel and PowerPoint: complete.
+
 ## Build NEXT - Office 2010: Clip Organizer, Outlook's search box, MSOSYNC
 
 - Clip Organizer (MSTORE.EXE + its database server MSTORDB.EXE) "cannot complete the operation, 0x80004002" at every start: it uses OLE DB 2.5

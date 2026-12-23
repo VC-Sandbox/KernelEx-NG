@@ -19,6 +19,7 @@
  *   DocumentPropertiesW, DeviceCapabilitiesW, IsValidDevmodeA/W
  *   HKCU\...\Windows NT\CurrentVersion\Devices, PrinterPorts and Windows: brought up to date when a program opens them
  *   SPOOL(): Windows 98's WINSPOOL refuses (error 87) a call made while another thread of the process is in one: repeated
+ *   dmDeviceName: the printer's name, as on NT, where Windows 98 has the driver's; OpenPrinterW: 1801 for an unknown name
  * Programs built for Windows 9x never reach these (gate_ext.c).
  */
 #include "kexnt_common.h"
@@ -67,6 +68,20 @@ static BOOL again(int *tries)
 }
 #define SPOOL(r, call, failed) do { int t_ = 0; do { SetLastError(ERROR_SUCCESS); r = call; } while ((failed) && again(&t_)); } while (0)
 
+/* Windows 98 says ERROR_INVALID_PARAMETER for a name it does not know, too: look the name up instead of repeating the call.
+ * Names with a backslash or comma (a network path, "name,job") are left to Windows. */
+static BOOL list5(DWORD flags, BYTE **b, DWORD *k);
+static BOOL unknown_printer(LPCWSTR name)
+{
+    char a[MAX_PATH]; BYTE *b; DWORD k, i; int j; BOOL found = FALSE;
+    if (!WideCharToMultiByte(CP_ACP, 0, name, -1, a, sizeof a, NULL, NULL)) return FALSE;
+    for (j = 0; name[j]; j++) if (name[j] == '\\' || name[j] == ',') return FALSE;
+    if (!list5(PRINTER_ENUM_LOCAL, &b, &k)) return FALSE;
+    for (i = 0; i < k && !found; i++) found = !lstrcmpiA(((LPSTR *)(b + i * 20))[0], a);
+    if (b) HeapFree(GetProcessHeap(), 0, b);
+    return !found;
+}
+
 BOOL KEXAPI kex_OpenPrinterW(LPWSTR name, LPHANDLE ph, LPVOID defaults)
 {
     T_OPW f;
@@ -79,7 +94,16 @@ BOOL KEXAPI kex_OpenPrinterW(LPWSTR name, LPHANDLE ph, LPVOID defaults)
     }
     f = (T_OPW)(void *)prev("OpenPrinterW");
     if (!f || (void *)f == (void *)kex_OpenPrinterW) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
-    { BOOL r; SPOOL(r, f(name, ph, defaults), !r); return r; }
+    {
+        BOOL r; int t = 0;
+        do {
+            SetLastError(ERROR_SUCCESS);
+            r = f(name, ph, defaults);
+            if (!r && !t && GetLastError() == ERROR_INVALID_PARAMETER && unknown_printer(name)) { SetLastError(ERROR_INVALID_PRINTER_NAME); return FALSE; }
+        } while (!r && again(&t));
+        if (!r && ph && GetLastError() == ERROR_INVALID_PARAMETER) SetLastError(ERROR_INVALID_PRINTER_NAME);   /* NT's error */
+        return r;
+    }
 }
 
 BOOL KEXAPI kex_ClosePrinter(HANDLE h)
@@ -133,6 +157,24 @@ static void dm_a_to_w(const BYTE *dm, BYTE *w)
     memcpy(w + wsize, dm + size, a->dmDriverExtra);
 }
 
+/* dmDeviceName: NT has the printer's name there (31 characters), Windows 98 the driver's. The common print dialog looks the
+ * printer up by it: with a printer that is not called like its driver, OneNote's dialog chose another printer or said "The
+ * printer could not be found". The way back needs nothing: Windows 98's drivers (UNIDRV, PSCRIPT) do not look at the name
+ * (probes/prndm.c: landscape and every private byte answered alike with the driver's, the printer's and a foreign name, in
+ * DocumentProperties, CreateDC, CreateIC, ResetDC), so DEVMODEs saved in documents work too, whoever's name they carry. */
+void kex_dm_name(void *dm, const void *printer, BOOL wide)
+{
+    if (!dm || !printer) return;
+    ZeroMemory(dm, wide ? CCHDEVICENAME * 2 : CCHDEVICENAME);
+    if (!wide) lstrcpynA((LPSTR)dm, (LPCSTR)printer, CCHDEVICENAME);
+    else { int i; for (i = 0; i < CCHDEVICENAME - 1 && ((LPCWSTR)printer)[i]; i++) ((LPWSTR)dm)[i] = ((LPCWSTR)printer)[i]; }   /* lstrcpynW does nothing on 98 */
+}
+static void dm_name_w(void *dm, LPCSTR printer)
+{
+    WCHAR w[MAX_PATH];
+    if (printer && MultiByteToWideChar(CP_ACP, 0, printer, -1, w, MAX_PATH)) kex_dm_name(dm, w, TRUE);
+}
+
 static DWORD a_wlen(const char *a) { return a ? (DWORD)MultiByteToWideChar(CP_ACP, 0, a, -1, NULL, 0) : 0; }
 
 /* Converts n structures of layout l from A to W into out (NULL: size only). Returns the bytes needed. */
@@ -165,7 +207,7 @@ static DWORD conv_l(const LAYOUT *l, const BYTE *in, DWORD n, BYTE *out)
             const BYTE *dm = (const BYTE *)ai[l->dm];
             tail = (tail + 3) & ~3UL;
             if (wi) wi[l->dm] = dm ? (DWORD)(out + tail) : 0;
-            if (dm) { if (out) dm_a_to_w(dm, out + tail); tail += (dm_w_size(dm) + 3) & ~3UL; }
+            if (dm) { if (out) { dm_a_to_w(dm, out + tail); if (l->str[0] != NO) dm_name_w(out + tail, (const char *)ai[1]); } tail += (dm_w_size(dm) + 3) & ~3UL; }
         }
         if (l->sd != NO && wi) wi[l->sd] = 0;                           /* no security descriptor on 98 */
     }
@@ -313,6 +355,7 @@ static BOOL get_printer_w(HANDLE h, DWORD level, LPBYTE buf, DWORD cb, LPDWORD n
         if (!(one = alloc(4))) { release(b); SetLastError(ERROR_NOT_ENOUGH_MEMORY); return FALSE; }
         *(DWORD *)one = ((DWORD *)b)[7];
         ok = deliver(&l_dm, one, 1, buf, cb, need, NULL);
+        if (ok) dm_name_w(*(void **)buf, (LPCSTR)((DWORD *)b)[1]);
         release(b);
         return ok;
     }
@@ -582,8 +625,43 @@ LONG KEXAPI kex_DocumentPropertiesW(HWND wnd, HANDLE h, LPWSTR name, PDEVMODEW o
     if (!f || (void *)f == (void *)kex_DocumentPropertiesW) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return -1; }
     SPOOL(r, f(wnd, h, name, out, in, mode), r < 0);
     le = GetLastError();
+    if (r > 0 && out && (mode & DM_OUT_BUFFER)) { BYTE *b = get_printer_a(h, 5); if (b) dm_name_w(out, *(LPCSTR *)b); else if (name) kex_dm_name(out, name, TRUE); release(b); }
     kex_trace("spool DocumentPropertiesW out/in/mode/result", (DWORD)out, (DWORD)in, mode, (DWORD)r);
     SetLastError(le);
+    return r;
+}
+
+/* The ANSI forms for modern programs: Windows 98's own, with the printer's name in the DEVMODE as above. */
+LONG KEXAPI kex_DocumentPropertiesA(HWND wnd, HANDLE h, LPSTR name, PDEVMODEA out, PDEVMODEA in, DWORD mode)
+{
+    typedef LONG (WINAPI *T)(HWND, HANDLE, LPSTR, PDEVMODEA, PDEVMODEA, DWORD);
+    T f = (T)(void *)kex_sysproc("WINSPOOL.DRV", "DocumentPropertiesA"); LONG r; DWORD le;
+    if (!f) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return -1; }
+    SPOOL(r, f(wnd, h, name, out, in, mode), r < 0);
+    le = GetLastError();
+    if (r > 0 && out && (mode & DM_OUT_BUFFER)) { BYTE *b = get_printer_a(h, 5); kex_dm_name(out, b ? *(LPCSTR *)b : name, FALSE); release(b); }
+    SetLastError(le);
+    return r;
+}
+static void info2a_names(LPBYTE buf, DWORD n)
+{
+    DWORD i;
+    for (i = 0; i < n; i++) kex_dm_name(((void **)(buf + i * 84))[7], ((LPCSTR *)(buf + i * 84))[1], FALSE);
+}
+BOOL KEXAPI kex_GetPrinterA(HANDLE h, DWORD level, LPBYTE buf, DWORD cb, LPDWORD need)
+{
+    T_GPA f = (T_GPA)(void *)kex_sysproc("WINSPOOL.DRV", "GetPrinterA"); BOOL r;
+    if (!f) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
+    SPOOL(r, f(h, level, buf, cb, need), !r);
+    if (r && buf && level == 2) info2a_names(buf, 1);
+    return r;
+}
+BOOL KEXAPI kex_EnumPrintersA(DWORD flags, LPSTR name, DWORD level, LPBYTE buf, DWORD cb, LPDWORD need, LPDWORD ret)
+{
+    T_EPA f = (T_EPA)(void *)kex_sysproc("WINSPOOL.DRV", "EnumPrintersA"); BOOL r;
+    if (!f) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
+    SPOOL(r, f(flags, name, level, buf, cb, need, ret), !r);
+    if (r && buf && cb && ret && level == 2) info2a_names(buf, *ret);
     return r;
 }
 
@@ -593,10 +671,9 @@ LONG KEXAPI kex_DocumentPropertiesW(HWND wnd, HANDLE h, LPWSTR name, PDEVMODEW o
  * port from Devices: without it Application.ActivePrinter was "unknown printer (check your Control Panel)" (measured: with
  * the value written by hand it is "name on FILE:"). When a modern program opens one of the three keys, it is brought up to
  * date from the installed printers first. Windows 98's own programs do not use these keys. */
-static BOOL tail_is(LPCWSTR s, LPCWSTR t)
+static BOOL tail_is(LPCWSTR s, int a, LPCWSTR t)
 {
-    int a = lstrlenW(s), b = lstrlenW(t);
-    while (a && s[a - 1] == L'\\') a--;
+    int b = lstrlenW(t);
     if (a < b || (a > b && s[a - b - 1] != L'\\')) return FALSE;
     for (s += a - b; *t; s++, t++) {
         WCHAR x = *s, y = *t;
@@ -614,21 +691,36 @@ static void set_if_other(HKEY k, LPCSTR name, LPCSTR val)
     RegSetValueExA(k, name, 0, REG_SZ, (const BYTE *)val, lstrlenA(val) + 1);
 }
 
+static void regkey(DWORD which, BYTE *b, DWORD k);
+/* Called before any of RegOpenKey(Ex)A/W and RegCreateKey(Ex)A/W: one of the three keys by its path below any key that is not
+ * HKEY_LOCAL_MACHINE itself, or, from HKEY_CURRENT_USER / HKEY_USERS, a parent through which a program may go on to them. */
 void kex_prn_regkeys(HKEY root, LPCWSTR sub)
+{
+    BYTE *b; DWORD k, le, which; BOOL user = root == HKEY_CURRENT_USER || root == HKEY_USERS; int n;
+    if (!sub || !root || root == HKEY_LOCAL_MACHINE || root == HKEY_CLASSES_ROOT || (!user && (LONG)(LONG_PTR)root < 0 && (DWORD)(ULONG_PTR)root < 0x80000010UL)) return;
+    n = lstrlenW(sub);
+    while (n && sub[n - 1] == L'\\') n--;
+    if (n < 20 || (sub[n - 8] != L'\\' && sub[n - 11] != L'\\' && sub[n - 13] != L'\\' && sub[n - 15] != L'\\')) return;   /* most calls end here */
+    if (tail_is(sub, n, L"Windows NT\\CurrentVersion\\Devices")) which = 1;
+    else if (tail_is(sub, n, L"Windows NT\\CurrentVersion\\PrinterPorts")) which = 2;
+    else if (tail_is(sub, n, L"Windows NT\\CurrentVersion\\Windows")) which = 4;
+    else if (user && (tail_is(sub, n, L"Windows NT\\CurrentVersion") || tail_is(sub, n, L"Microsoft\\Windows NT"))) which = 7;
+    else return;
+    le = GetLastError();
+    if (list5(PRINTER_ENUM_LOCAL, &b, &k)) {                            /* 98: network printers too */
+        for (n = 0; n < 3; n++) if (which & (1u << n)) regkey((DWORD)n, b, k);
+        release(b);
+    }
+    SetLastError(le);
+}
+static void regkey(DWORD which, BYTE *b, DWORD k)
 {
     static const char base[] = "Software\\Microsoft\\Windows NT\\CurrentVersion\\";
     static const char *const key[] = { "Devices", "PrinterPorts", "Windows" };
-    BYTE *b; DWORD k, i, le, which; char path[96], val[2 * MAX_PATH], nm[MAX_PATH]; HKEY hk;
-    if (root != HKEY_CURRENT_USER || !sub) return;
-    if (tail_is(sub, L"Windows NT\\CurrentVersion\\Devices")) which = 0;
-    else if (tail_is(sub, L"Windows NT\\CurrentVersion\\PrinterPorts")) which = 1;
-    else if (tail_is(sub, L"Windows NT\\CurrentVersion\\Windows")) which = 2;
-    else return;
-    le = GetLastError();
-    if (!list5(PRINTER_ENUM_LOCAL, &b, &k)) { SetLastError(le); return; }   /* 98: network printers too */
+    DWORD i; char path[96], val[2 * MAX_PATH], nm[MAX_PATH]; HKEY hk;
     lstrcpyA(path, base); lstrcatA(path, key[which]);
-    if (!k && RegOpenKeyExA(HKEY_CURRENT_USER, path, 0, KEY_READ | KEY_WRITE, &hk) != ERROR_SUCCESS) { release(b); SetLastError(le); return; }
-    if (k && RegCreateKeyExA(HKEY_CURRENT_USER, path, 0, NULL, 0, KEY_READ | KEY_WRITE, NULL, &hk, &i) != ERROR_SUCCESS) { release(b); SetLastError(le); return; }
+    if (!k && RegOpenKeyExA(HKEY_CURRENT_USER, path, 0, KEY_READ | KEY_WRITE, &hk) != ERROR_SUCCESS) return;
+    if (k && RegCreateKeyExA(HKEY_CURRENT_USER, path, 0, NULL, 0, KEY_READ | KEY_WRITE, NULL, &hk, &i) != ERROR_SUCCESS) return;
     if (which == 2) {
         char *port = NULL;
         if (default_printer(nm, sizeof nm)) {
@@ -637,8 +729,11 @@ void kex_prn_regkeys(HKEY root, LPCWSTR sub)
         } else RegDeleteValueA(hk, "Device");
     } else {
         for (i = 0; ; ) {                                               /* printers that are gone */
-            DWORD l = sizeof nm, j;
-            if (RegEnumValueA(hk, i, nm, &l, NULL, NULL, NULL, NULL) != ERROR_SUCCESS) break;
+            DWORD l = sizeof nm, l2 = sizeof val - 1, j; LONG e = RegEnumValueA(hk, i, nm, &l, NULL, NULL, (BYTE *)val, &l2);
+            if (e == ERROR_MORE_DATA) { i++; continue; }
+            if (e != ERROR_SUCCESS) break;
+            val[l2] = 0; val[9] = 0;
+            if (lstrcmpA(val, "winspool,")) { i++; continue; }          /* not ours */
             for (j = 0; j < k; j++) if (!lstrcmpiA(((LPSTR *)(b + j * 20))[0], nm)) break;
             if (j < k || RegDeleteValueA(hk, nm) != ERROR_SUCCESS) i++;
         }
@@ -651,6 +746,4 @@ void kex_prn_regkeys(HKEY root, LPCWSTR sub)
         }
     }
     RegCloseKey(hk);
-    release(b);
-    SetLastError(le);
 }

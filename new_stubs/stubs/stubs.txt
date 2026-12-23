@@ -377,3 +377,6 @@ rasdlg.dll RasDialDlgA bool:120
 rasdlg.dll RasDialDlgW bool:120
 rasdlg.dll RasEntryDlgA bool:120
 rasdlg.dll RasEntryDlgW bool:120
+# build NEXT: the font subsetter of Windows 2000 (Office 2010's PDF export); @c = cdecl
+fontsub.dll CreateFontPackage@c custom
+fontsub.dll MergeFontPackage@c custom

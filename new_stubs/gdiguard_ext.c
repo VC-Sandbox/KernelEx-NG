@@ -639,6 +639,42 @@ static void gct_note(const char *name, const DWORD *a, int nargs, DWORD r, DWORD
 /* build 164: 16-bit coordinate clamp (see guarded_at) */
 static int r16_out(int v) { return v > 32767 || v < -32767; }
 static int r16(int v) { return v > 32767 ? 32767 : v < -32767 ? -32767 : v; }
+
+/* build NEXT: a window origin beyond 16 bits. Windows 98 keeps the low 16 bits and draws rightly all the same, because it takes the
+ * program's coordinates modulo 65536 too (probes/bigorg.c); only what it answers is short of the high part: GetWindowOrgEx, GetClipBox,
+ * DPtoLP. Publisher 2010 prints pictures after SetWindowOrgEx(69900, 69150); its GDI+ asked for the origin, got (4364, 3614), found
+ * the picture outside the clip box and drew nothing. kexnt remembers the origins it was given and completes the answers. An entry
+ * counts only while its low words are what Windows 98 has for the DC, so SaveDC/RestoreDC and reused handles need no care. */
+typedef struct { volatile DWORD dc; int x, y; } BIGORG;
+static BIGORG g_bo[32]; static volatile LONG g_bo_any, g_bo_next;
+static void bo_set(DWORD dc, int x, int y)
+{
+    int i, big = x != (short)x || y != (short)y;
+    for (i = 0; i < 32; i++) if (g_bo[i].dc == dc && (short)g_bo[i].x == (short)x && (short)g_bo[i].y == (short)y) { if (big) { g_bo[i].x = x; g_bo[i].y = y; } else g_bo[i].dc = 0; return; }
+    if (!big) return;
+    i = (int)(InterlockedIncrement(&g_bo_next) & 31);
+    g_bo[i].dc = 0; g_bo[i].x = x; g_bo[i].y = y; g_bo[i].dc = dc; g_bo_any = 1;
+}
+static void bo_gone(DWORD dc) { int i; for (i = 0; i < 32; i++) if (g_bo[i].dc == dc) g_bo[i].dc = 0; }
+/* the origin Windows 98 has (o) and the high part that is missing from it (hi, multiples of 65536) */
+static int bo_high(DWORD dc, POINT *o, POINT *hi)
+{
+    typedef BOOL (WINAPI *T)(HDC, LPPOINT); static T f; int i;
+    for (i = 0; i < 32; i++) if (g_bo[i].dc == dc && dc) break;
+    if (i == 32) return 0;
+    if (!f) f = (T)(void *)kex_sysproc("GDI32.DLL", "GetWindowOrgEx");
+    if (!f || !f((HDC)(ULONG_PTR)dc, o)) return 0;
+    o->x = (short)o->x; o->y = (short)o->y;                         /* already whole when another kexnt answers below (kextest has its own copy) */
+    for (; i < 32; i++) if (g_bo[i].dc == dc && (short)g_bo[i].x == (short)o->x && (short)g_bo[i].y == (short)o->y) { hi->x = g_bo[i].x - o->x; hi->y = g_bo[i].y - o->y; return 1; }
+    return 0;
+}
+static int bo_near(int v, int o, int hi) { return o + hi + (short)(v - o); }          /* the value of v modulo 65536 that is closest to the full origin */
+static int bo_cut(int v, int o, int hi)                                                /* a coordinate for Windows 98, not farther than 32767 from the origin */
+{
+    int lo = o - 32767 < -32767 ? -32767 : o - 32767, up = o + 32767 > 32767 ? 32767 : o + 32767;
+    v -= hi;
+    return v < lo ? lo : v > up ? up : v;
+}
 /* 1 = 4 ints at args[0], 2 = 4 ints at args[1], 3 = RECT * at args[0], 4 = RECT * at args[1], 5 = ExtCreateRegion */
 static int rect16_kind(const char *name, int nargs)
 {
@@ -809,6 +845,7 @@ static void wx_gone(DWORD dc) { int i; wx_forget(dc); for (i = 0; i < NWXS; i++)
 static double x87_atan2(double y, double x) { double r; __asm__("fpatan" : "=t"(r) : "0"(x), "u"(y) : "st(1)"); return r; }
 static double x87_sqrt(double v);
 static int wx_round(double v) { return (int)(v < 0 ? v - 0.5 : v + 0.5); }
+int kex_own_emf(HDC dc); static DWORD em_text(const DWORD *a);
 static int wx_text(const WXREC *w, const DWORD *a, DWORD *r)   /* ExtTextOutW(dc, x, y, opt, rect, str, n, dx) */
 {
     typedef HGDIOBJ (WINAPI *T_GCO)(HDC, UINT); typedef int (WINAPI *T_GOA)(HGDIOBJ, int, LPVOID); typedef HFONT (WINAPI *T_CFI)(const LOGFONTA *);
@@ -818,7 +855,7 @@ static int wx_text(const WXREC *w, const DWORD *a, DWORD *r)   /* ExtTextOutW(dc
     static LONG nn;
     HDC dc = (HDC)(ULONG_PTR)a[0]; UINT opt = (UINT)a[3], n = (UINT)a[6]; const INT *dx = (const INT *)(ULONG_PTR)a[7];
     double x = (double)(int)a[1], y = (double)(int)a[2], sx, sy, ang, X, Y; LOGFONTA lf; HFONT f, of; INT *ndx = NULL, sdx[64]; UINT i;
-    RECT wrc; const RECT *prc = NULL; int ox = 0, oy = 0;
+    RECT wrc; const RECT *prc = NULL; int ox = 0, oy = 0, upd = 0; UINT al = 0; POINT cp = { 0, 0 };
     if (!gco) { smm = (T_SMM)(void *)kex_sysproc("GDI32.DLL", "SetMapMode"); gco = (T_GCO)(void *)kex_sysproc("GDI32.DLL", "GetCurrentObject"); goa = (T_GOA)(void *)kex_sysproc("GDI32.DLL", "GetObjectA");
                 cfi = (T_CFI)(void *)kex_sysproc("GDI32.DLL", "CreateFontIndirectA"); so = (T_SO)(void *)kex_sysproc("GDI32.DLL", "SelectObject");
                 dlo = (T_DO)(void *)kex_sysproc("GDI32.DLL", "DeleteObject"); sdc = (T_SDC)(void *)kex_sysproc("GDI32.DLL", "SaveDC");
@@ -828,7 +865,11 @@ static int wx_text(const WXREC *w, const DWORD *a, DWORD *r)   /* ExtTextOutW(dc
     if (n == 0 || n > 4096) return 0;
     {   typedef UINT (WINAPI *T_GTA)(HDC); static T_GTA gta; int vx, vy, wx, wy;         /* build 215 */
         if (!gta) gta = (T_GTA)(void *)kex_sysproc("GDI32.DLL", "GetTextAlign");
-        if (gta && (gta(dc) & TA_UPDATECP)) return 0;                     /* drawn at the current position: Windows' way */
+        if (gta && ((al = gta(dc)) & TA_UPDATECP)) {                      /* drawn at the current position: Windows' way ... */
+            typedef BOOL (WINAPI *T_GCP)(HDC, POINT *); T_GCP gcp = (T_GCP)(void *)kex_sysproc("GDI32.DLL", "GetCurrentPositionEx");
+            if (!kex_own_emf(dc) || !dx || !gcp || !gcp(dc, &cp)) return 0;   /* ... but a metafile does not carry the transform (build NEXT; Uniscribe's second and later pieces) */
+            x = cp.x; y = cp.y; upd = 1;
+        }
         wx_origins(a[0], &vx, &vy, &wx, &wy); ox = (vx - w->vx) - (wx - w->wx); oy = (vy - w->vy) - (wy - w->wy);   /* a scrolled page moves its text, too */
     }
     if (opt & (ETO_OPAQUE | ETO_CLIPPED)) {            /* build 208: a rect only matters with these; map it when unrotated */
@@ -862,8 +903,17 @@ static int wx_text(const WXREC *w, const DWORD *a, DWORD *r)   /* ExtTextOutW(dc
     if ((f = cfi(&lf)) == NULL) { if (ndx && ndx != sdx) HeapFree(GetProcessHeap(), 0, ndx); return 0; }
     sdc(dc); smm(dc, MM_TEXT); vorg(dc, 0, 0, NULL); worg(dc, 0, 0, NULL);                         /* device coordinates for this call */
     of = (HFONT)so(dc, f);
+    if (kex_own_emf(dc)) {                                       /* build NEXT: a metafile for a printer: Windows 98 dies on ExtTextOutW there */
+        DWORD b[8]; b[0] = a[0]; b[1] = (DWORD)wx_round(X); b[2] = (DWORD)wx_round(Y); b[3] = opt & ~0x2000u; b[4] = (DWORD)(ULONG_PTR)prc; b[5] = a[5]; b[6] = n; b[7] = (DWORD)(ULONG_PTR)ndx;
+        if (upd) { typedef UINT (WINAPI *T_STA)(HDC, UINT); T_STA sta = (T_STA)(void *)kex_sysproc("GDI32.DLL", "SetTextAlign"); if (sta) sta(dc, al & ~TA_UPDATECP); }   /* until RestoreDC below */
+        *r = em_text(b);
+    } else
     *r = (DWORD)eto(dc, wx_round(X), wx_round(Y), opt & ~0x2000u, prc, (LPCWSTR)(ULONG_PTR)a[5], n, ndx);
     so(dc, of); rdc(dc, -1); dlo(f);
+    if (upd) {                                                  /* the position moves on by the widths, as Windows does it */
+        T_ORG mv = (T_ORG)(void *)kex_sysproc("GDI32.DLL", "MoveToEx"); int w1 = 0, st = (opt & 0x2000) ? 2 : 1; for (i = 0; i < n; i++) w1 += dx[i * st];
+        if (mv) mv(dc, cp.x + ((al & TA_CENTER) == TA_RIGHT ? -w1 : (al & TA_CENTER) == TA_CENTER ? 0 : w1), cp.y, NULL);
+    }
     if (ndx && ndx != sdx) HeapFree(GetProcessHeap(), 0, ndx);
     if (InterlockedIncrement(&nn) <= 12) {
         typedef HGDIOBJ (WINAPI *T_GCO2)(HDC, UINT); BITMAP bm; HGDIOBJ b = gco(dc, OBJ_BITMAP); memset(&bm, 0, sizeof(bm)); if (b) goa(b, sizeof(bm), &bm);
@@ -987,7 +1037,7 @@ static int wx_ext_plain(DWORD dc)                             /* nobody has scal
     if (gw) gw((HDC)(ULONG_PTR)dc, &w);
     return v.cx == w.cx && v.cy == w.cy;
 }
-static DWORD swt_nt(const DWORD *args);
+static DWORD swt_nt(const DWORD *args); int kex_own_emf(HDC dc);
 static DWORD swt_call(const DWORD *args)
 {
     const XFORM *x = (const XFORM *)(ULONG_PTR)args[1]; XFORM y; DWORD a[2], dc = args[0], r; WXREC *w = wx_rec(dc); int bx, by;
@@ -1002,6 +1052,11 @@ static DWORD swt_call(const DWORD *args)
     wx_base(dc, w, &bx, &by);
     y = *x; y.eDx = (FLOAT)((int)x->eDx + bx); y.eDy = (FLOAT)((int)x->eDy + by);
     a[0] = dc; a[1] = (DWORD)(ULONG_PTR)&y;
+    if (kex_own_emf((HDC)(ULONG_PTR)dc)) {   /* KernelEx sets the map mode behind Windows' back: the metafile had the extents without it, and a scale was lost */
+        typedef int (WINAPI *T_SMM)(HDC, int); static T_SMM smm;
+        if (!smm) smm = (T_SMM)(void *)kex_sysproc("GDI32.DLL", "SetMapMode");
+        if (smm) smm((HDC)(ULONG_PTR)dc, MM_ANISOTROPIC);
+    }
     if (!(r = swt_nt(a)) || wx_is_identity(x)) return r;
     if (!(w = wx_find(dc))) { wx_remember(dc, x); if ((w = wx_rec(dc)) != NULL) w->plain = 1; }
     if (w) { w->m[4] = x->eDx; w->m[5] = x->eDy; w->vx = (int)x->eDx; w->vy = (int)x->eDy; w->wx = w->wy = 0; w->bx = bx; w->by = by; w->in = 1; }
@@ -1146,7 +1201,8 @@ static DWORD guarded_at(const char *dll, const char *name, FARPROC *cache, int n
         if (g_gct_on > 0) { DWORD le = GetLastError(); gct_note(name, args, nargs, TRUE, caller); SetLastError(le); }
         return TRUE;
     }
-    if (g_wx_any && args && nargs == 1 && !lstrcmpA(name, "DeleteDC")) wx_gone(args[0]);   /* build 167 */
+    if (g_wx_any && args && nargs == 1 && (!lstrcmpA(name, "DeleteDC") ||             /* build 167 */
+        !lstrcmpA(name, "CloseEnhMetaFile") || !lstrcmpA(name, "CloseMetaFile"))) wx_gone(args[0]);   /* NEXT: the next metafile often gets the same handle */
     if (g_wx_any && args && nargs == 8 && name[0] == 'E' && !lstrcmpA(name, "ExtTextOutW")) {
         WXREC *w = wx_find(args[0]); DWORD le = GetLastError();
         if (w && wx_text(w, args, &r)) return r;
@@ -1201,6 +1257,17 @@ static DWORD guarded_at(const char *dll, const char *name, FARPROC *cache, int n
      * regions from page-sized rects it does not cut to the surface -> on long pages elements vanished, were cut off at
      * straight edges or landed at wrapped positions. The coordinates are clamped to +-32767 in a copy: the same result as
      * NT on every surface Windows 98 can have (all smaller than 32767 pixels). */
+    if (g_bo_any && args && nargs >= 1 && name[0] != 'G' && (rect16_kind(name, nargs) == 2 || rect16_kind(name, nargs) == 4)) {   /* build NEXT */
+        DWORD a2[8], le = GetLastError(); RECT rc; POINT o, hi; int k4 = rect16_kind(name, nargs) == 4, i; const int *v = k4 ? (const int *)(ULONG_PTR)args[1] : (const int *)&args[1];
+        if (nargs <= 8 && bo_high(args[0], &o, &hi) && v && !(k4 && IsBadReadPtr(v, sizeof rc)) && (r16_out(v[0]) || r16_out(v[1]) || r16_out(v[2]) || r16_out(v[3]))) {
+            memcpy(a2, args, nargs * sizeof(DWORD));
+            for (i = 0; i < 4; i++) { int c = i & 1 ? bo_cut(v[i], o.y, hi.y) : bo_cut(v[i], o.x, hi.x); if (k4) ((int *)&rc)[i] = c; else a2[1 + i] = (DWORD)c; }
+            if (k4) a2[1] = (DWORD)(ULONG_PTR)&rc;
+            SetLastError(le);
+            return guarded_at(dll, name, cache, nargs, a2, caller);
+        }
+        SetLastError(le);
+    }
     if (args && nargs >= 1 && name[0] != 'G' && (rect16_kind(name, nargs) > 0)) {
         int kind = rect16_kind(name, nargs); DWORD a2[8]; RECT rc; char *copy = NULL; int need = 0, i;
         DWORD le = GetLastError();
@@ -1785,8 +1852,9 @@ extern FARPROC kexg_cache[];
 #define K_HWND_MESSAGE 0xFFFFFFFDUL
 extern const int kexg_count;
 static int g_ix_setcap = -1, g_ix_relcap = -1, g_ix_gmei = -1;
+static int g_ix_sdib = -1;                                    /* StretchDIBits (big_print) */
 static int g_ix_bblt = -1, g_ix_sblt = -1;
-static int g_ix_enw = -1, g_ix_gqs = -1, g_ix_gsm = -1, g_ix_emi = -1, g_ix_dfa = -1, g_ix_dfw = -1, g_ix_liw = -1, g_ix_lia = -1, g_ix_lbw = -1, g_ix_lba = -1, g_ix_wpos[5], g_ix_gwdc = -1, g_ix_gdc = -1, g_ix_gdcx = -1;
+static int g_ix_enw = -1, g_ix_gqs = -1, g_ix_gsm = -1, g_ix_sb[6] = { -1, -1, -1, -1, -1, -1 }, g_ix_bo[6] = { -1, -1, -1, -1, -1, -1 }, g_ix_otm[2] = { -1, -1 }, g_ix_eem = -1, g_ix_l2d = -1, g_ix_em[6] = { -1, -1, -1, -1, -1, -1 }, g_ix_emi = -1, g_ix_dfa = -1, g_ix_dfw = -1, g_ix_liw = -1, g_ix_lia = -1, g_ix_lbw = -1, g_ix_lba = -1, g_ix_wpos[5], g_ix_gwdc = -1, g_ix_gdc = -1, g_ix_gdcx = -1;
 static int g_ix_anim = -1, g_ix_cwa = -2, g_ix_cww, g_ix_setp, g_ix_fwa, g_ix_fww, g_ix_rcw, g_ix_rcxw, g_ix_rca, g_ix_rcxa, g_ix_eds[4];
 static int g_ix_ef[6] = { -1, -1, -1, -1, -1, -1 };   /* build 162: EnumFontFamiliesA/W, ExA/ExW, EnumFontsA/W */
 static int g_ix_swha = -1, g_ix_swhw = -1, g_ix_uwh = -1;   /* build 191: low-level hooks (below) */
@@ -1876,11 +1944,34 @@ static void ix_init(void)
         else if (!lstrcmpA(n, "EnableWindow")) g_ix_enw = i;
         else if (!lstrcmpA(n, "GetQueueStatus")) g_ix_gqs = i;
         else if (!lstrcmpA(n, "GetSystemMenu")) g_ix_gsm = i;
+        else if (!lstrcmpA(n, "CreateEnhMetaFileA")) g_ix_em[0] = i;
+        else if (!lstrcmpA(n, "CreateEnhMetaFileW")) g_ix_em[1] = i;
+        else if (!lstrcmpA(n, "GetOutlineTextMetricsA")) g_ix_otm[0] = i;
+        else if (!lstrcmpA(n, "GetOutlineTextMetricsW")) g_ix_otm[1] = i;
+        else if (!lstrcmpA(n, "EnumEnhMetaFile")) g_ix_eem = i;
+        else if (!lstrcmpA(n, "LPtoDP")) g_ix_l2d = i;
+        else if (!lstrcmpA(n, "CloseEnhMetaFile")) g_ix_em[2] = i;
+        else if (!lstrcmpA(n, "ExtTextOutW")) g_ix_em[3] = i;
+        else if (!lstrcmpA(n, "TextOutW")) g_ix_em[4] = i;
+        else if (!lstrcmpA(n, "PolyTextOutW")) g_ix_em[5] = i;
+        else if (!lstrcmpA(n, "SetWindowOrgEx")) g_ix_bo[0] = i;
+        else if (!lstrcmpA(n, "OffsetWindowOrgEx")) g_ix_bo[1] = i;
+        else if (!lstrcmpA(n, "GetWindowOrgEx")) g_ix_bo[2] = i;
+        else if (!lstrcmpA(n, "GetClipBox")) g_ix_bo[3] = i;
+        else if (!lstrcmpA(n, "DPtoLP")) g_ix_bo[4] = i;
+        else if (!lstrcmpA(n, "DeleteDC")) g_ix_bo[5] = i;
+        else if (!lstrcmpA(n, "SetScrollInfo")) g_ix_sb[0] = i;
+        else if (!lstrcmpA(n, "GetScrollInfo")) g_ix_sb[1] = i;
+        else if (!lstrcmpA(n, "SetScrollPos")) g_ix_sb[2] = i;
+        else if (!lstrcmpA(n, "GetScrollPos")) g_ix_sb[3] = i;
+        else if (!lstrcmpA(n, "SetScrollRange")) g_ix_sb[4] = i;
+        else if (!lstrcmpA(n, "GetScrollRange")) g_ix_sb[5] = i;
         else if (!lstrcmpA(n, "EnableMenuItem")) g_ix_emi = i;
         else if (!lstrcmpA(n, "DefFrameProcA")) g_ix_dfa = i;
         else if (!lstrcmpA(n, "DefFrameProcW")) g_ix_dfw = i;
         else if (!lstrcmpA(n, "BitBlt")) g_ix_bblt = i;
         else if (!lstrcmpA(n, "StretchBlt")) g_ix_sblt = i;
+        else if (!lstrcmpA(n, "StretchDIBits")) g_ix_sdib = i;
         else if (!lstrcmpA(n, "GetWindowDC")) g_ix_gwdc = i;
         else if (!lstrcmpA(n, "GetDC")) g_ix_gdc = i;
         else if (!lstrcmpA(n, "GetDCEx")) g_ix_gdcx = i;
@@ -2135,6 +2226,253 @@ static int font_fallback_off(void)
     }
     return (int)off;
 }
+/* build NEXT: a scroll bar control of a program's own window class. For SB_CTL Windows NT sends the control the SBM_ messages, whoever
+ * wrote it (documented under SBM_SETSCROLLINFO); Windows 98 does that for its own SCROLLBAR class only and answers for every other window
+ * itself: range 0..0, position 0 (probes/sbctl.c). Publisher 2010 draws its scroll bars with such a class (NUIScrollbar): the page lay
+ * out of sight, a hundred inches away, and nothing could scroll to it. Windows of other processes are left to Windows 98. */
+static BOOL own_scrollbar(HWND h)
+{
+    typedef int (WINAPI *T_GCN)(HWND, LPSTR, int); typedef DWORD (WINAPI *T_PID)(HWND, LPDWORD); static T_GCN gcn; static T_PID pidf; char c[16]; DWORD pid = 0;
+    if (!gcn) { pidf = (T_PID)(void *)kex_sysproc("USER32.DLL", "GetWindowThreadProcessId"); gcn = (T_GCN)(void *)kex_sysproc("USER32.DLL", "GetClassNameA"); }
+    return h && gcn && pidf && pidf(h, &pid) && pid == GetCurrentProcessId() && gcn(h, c, sizeof c) && lstrcmpiA(c, "ScrollBar");
+}
+/* build NEXT: wide text recorded into an enhanced metafile. Windows 98's GDI.EXE dies (a fault in 16-bit code, which takes the program
+ * and often the session along) when ExtTextOutW or TextOutW is recorded into a metafile whose reference is a printer or a memory DC;
+ * with the screen as reference, with ExtTextOutA and with glyph indices all is well, and the record is EMR_EXTTEXTOUTW every time
+ * (probes/emftext.c). Publisher 2010 writes its PDF pages that way. Such metafiles are remembered, and their wide text is handed on as
+ * characters of the font's code page where nothing is lost by that, else as glyph indices. */
+DWORD KEXAPI kex_GetGlyphIndicesW(HDC, LPCWSTR, int, LPWORD, DWORD);
+BOOL KEXAPI kex_GetCharWidthI(HDC, UINT, UINT, LPWORD, LPINT);
+static DWORD g_em_dc[16]; static volatile LONG g_em_any, g_em_next;
+                                                                 /* g_ix_em: CreateEnhMetaFileA, W, CloseEnhMetaFile, ExtTextOutW, TextOutW, PolyTextOutW */
+static int em_find(DWORD dc) { int i; for (i = 0; i < 16; i++) if (dc && g_em_dc[i] == dc) return i; return -1; }
+int kex_own_emf(HDC dc) { return em_find((DWORD)(ULONG_PTR)dc) >= 0; }                 /* a metafile this program made for a printer (GdiIsMetaPrintDC) */
+static DWORD em_a(const DWORD *a, DWORD opt, const void *str)
+{
+    static FARPROC ca, cw; DWORD b[8]; int g = (opt & ETO_GLYPH_INDEX) != 0; memcpy(b, a, sizeof b); b[3] = opt; b[5] = (DWORD)(ULONG_PTR)str;
+    if (!g) return guarded_in("GDI32.DLL", "ExtTextOutA", &ca, 8, b);
+    if ((int)b[6] <= 0 || IsBadReadPtr(str, b[6] * sizeof(WORD))) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    guarded_in("GDI32.DLL", "ExtTextOutW", &cw, 8, b);           /* ExtTextOutA leaves glyph indices out of the metafile */
+    return TRUE;                                                 /* the record is written, yet Windows 98 answers FALSE: Word took that for a failed PDF export */
+}
+/* the string in the code page of the DC's font, one byte for each character; FALSE when a character is not in it */
+static BOOL em_bytes(HDC dc, const WCHAR *w, int n, char *o)
+{
+    typedef int (WINAPI *T_CS)(HDC); typedef BOOL (WINAPI *T_TI)(DWORD *, CHARSETINFO *, DWORD); static T_CS cs; static T_TI ti; CHARSETINFO ci; int i, c; UINT cp = CP_ACP; WCHAR back[256];
+    if (!cs) { ti = (T_TI)(void *)kex_sysproc("GDI32.DLL", "TranslateCharsetInfo"); cs = (T_CS)(void *)kex_sysproc("GDI32.DLL", "GetTextCharset"); }
+    c = cs ? cs(dc) : DEFAULT_CHARSET;
+    if (c == SYMBOL_CHARSET) { for (i = 0; i < n; i++) { if (w[i] > 0xFF && (w[i] & 0xFF00) != 0xF000) return FALSE; o[i] = (char)w[i]; } return TRUE; }
+    if (ti && c != DEFAULT_CHARSET && ti((DWORD *)(ULONG_PTR)c, &ci, 1 /* TCI_SRCCHARSET */)) cp = ci.ciACP;
+    for (i = 0; i < n; i += c) {
+        c = n - i > 256 ? 256 : n - i;
+        if (WideCharToMultiByte(cp, 0, w + i, c, o + i, c, NULL, NULL) != c || MultiByteToWideChar(cp, 0, o + i, c, back, 256) != c || memcmp(back, w + i, c * sizeof(WCHAR))) return FALSE;
+    }
+    return TRUE;
+}
+static BOOL em_glyphs(HDC dc, const WCHAR *w, int n, WORD *g, INT *dx)   /* w NULL: the glyphs are there, only the widths are asked for */
+{
+    typedef HDC (WINAPI *T_CD)(HDC); typedef BOOL (WINAPI *T_DD)(HDC); typedef HGDIOBJ (WINAPI *T_CO)(HDC, UINT); typedef HGDIOBJ (WINAPI *T_SO)(HDC, HGDIOBJ); static T_CD cd; static T_DD dd; static T_CO co; static T_SO so;
+    HDC m; HGDIOBJ f, old; BOOL ok = FALSE;
+    if (!cd) { dd = (T_DD)(void *)kex_sysproc("GDI32.DLL", "DeleteDC"); co = (T_CO)(void *)kex_sysproc("GDI32.DLL", "GetCurrentObject"); so = (T_SO)(void *)kex_sysproc("GDI32.DLL", "SelectObject"); cd = (T_CD)(void *)kex_sysproc("GDI32.DLL", "CreateCompatibleDC"); }
+    if (!cd || !dd || !co || !so || !(f = co(dc, OBJ_FONT)) || !(m = cd(NULL))) return FALSE;     /* in a memory DC: the metafile DC cannot be asked */
+    old = so(m, f); if (old) { ok = (!w || kex_GetGlyphIndicesW(m, w, n, g, 0) != GDI_ERROR) && (!dx || kex_GetCharWidthI(m, 0, n, g, dx)); so(m, old); }
+    dd(m);
+    return ok;
+}
+static DWORD em_text(const DWORD *a)                                /* a: ExtTextOutW's arguments */
+{
+    const WCHAR *w = (const WCHAR *)(ULONG_PTR)a[5]; int n = (int)a[6]; HDC dc = (HDC)(ULONG_PTR)a[0]; WORD sb[256], *b = sb; DWORD r, le, a2[8]; INT *dx = NULL;
+    if (n <= 0 || ((a[3] & ETO_GLYPH_INDEX) && (a[7] || n > 8192))) return em_a(a, a[3], w);
+    if (n > 8192 || IsBadReadPtr(w, n * sizeof(WCHAR))) { SetLastError(ERROR_INVALID_PARAMETER); return 0; }
+    if (n > 256 && !(b = (WORD *)HeapAlloc(GetProcessHeap(), 0, n * sizeof(WORD)))) { SetLastError(ERROR_NOT_ENOUGH_MEMORY); return 0; }
+    if (a[3] & ETO_GLYPH_INDEX) {
+        memcpy(a2, a, sizeof a2); if ((dx = (INT *)HeapAlloc(GetProcessHeap(), 0, n * sizeof(INT))) && em_glyphs(dc, NULL, n, (WORD *)w, dx)) a2[7] = (DWORD)(ULONG_PTR)dx;
+        r = em_a(a2, a[3], w);
+    }
+    else if (em_bytes(dc, w, n, (char *)b)) r = em_a(a, a[3], b);
+    else if ((a[7] || (dx = (INT *)HeapAlloc(GetProcessHeap(), 0, n * sizeof(INT)))) && em_glyphs(dc, w, n, b, dx)) {
+        memcpy(a2, a, sizeof a2); if (dx) a2[7] = (DWORD)(ULONG_PTR)dx;                        /* Windows 98 records widths of 0 for glyph indices */
+        r = em_a(a2, a[3] | ETO_GLYPH_INDEX, b);
+    }
+    else { WideCharToMultiByte(CP_ACP, 0, w, n, (char *)b, n * sizeof(WORD), NULL, NULL); r = em_a(a, a[3], b); }   /* a bitmap font without the characters */
+    le = GetLastError(); if (b != sb) HeapFree(GetProcessHeap(), 0, b); if (dx) HeapFree(GetProcessHeap(), 0, dx); SetLastError(le);
+    return r;
+}
+/* the metafile has a world transform (Excel 2010 draws a chart's labels so): it reaches the text through wx_text, which comes back to em_text */
+static DWORD em_out(const DWORD *a) { WXREC *w = wx_find(a[0]); DWORD r; return w && wx_text(w, a, &r) ? r : em_text(a); }
+static DWORD em_call(int idx, const char *n, const DWORD *args)
+{
+    DWORD r, le, b[8]; int i;
+    if (idx == g_ix_em[3]) return em_out(args);
+    memset(b, 0, sizeof b); b[0] = args[0];
+    if (idx == g_ix_em[4]) { b[1] = args[1]; b[2] = args[2]; b[5] = args[3]; b[6] = args[4]; return em_out(b); }
+    if (idx == g_ix_em[5]) {
+        const POLYTEXTW *p = (const POLYTEXTW *)(ULONG_PTR)args[1];
+        for (i = 0, r = 1; r && i < (int)args[2]; i++, p++) { b[1] = (DWORD)p->x; b[2] = (DWORD)p->y; b[3] = p->uiFlags; b[4] = (DWORD)(ULONG_PTR)&p->rcl; b[5] = (DWORD)(ULONG_PTR)p->lpstr; b[6] = p->n; b[7] = (DWORD)(ULONG_PTR)p->pdx; r = em_out(b); }
+        return r;
+    }
+    if (idx == g_ix_em[2]) { i = em_find(args[0]); if (i >= 0) g_em_dc[i] = 0; }
+    memcpy(b, args, kexg_nargs[idx] * sizeof(DWORD));
+    if (idx != g_ix_em[2]) {                                       /* a memory DC as reference: there every text call faults, the screen (which it is made for) works */
+        typedef DWORD (WINAPI *T_OT)(HGDIOBJ); static T_OT ot; if (!ot) ot = (T_OT)(void *)kex_sysproc("GDI32.DLL", "GetObjectType");
+        if (ot && ot((HGDIOBJ)(ULONG_PTR)args[0]) == OBJ_MEMDC) b[0] = 0;
+    }
+    r = guarded_in(kexg_dlls[kexg_dll[idx]], n, &kexg_cache[idx], kexg_nargs[idx], b);
+    if (r && b[0] && idx != g_ix_em[2]) {
+        le = GetLastError();
+        for (i = 0; i < 16; i++) if (!InterlockedCompareExchange((LONG *)&g_em_dc[i], (LONG)r, 0)) break;
+        if (i == 16) g_em_dc[InterlockedIncrement(&g_em_next) & 15] = r;
+        g_em_any = 1; SetLastError(le);
+    }
+    return r;
+}
+/* build NEXT: EnumEnhMetaFile. Two things a callback sees on Windows NT and not on Windows 98 (probes/emfenum.c, emfmap.c):
+ * - from the first record on LPtoDP answers with the scale from the metafile's frame to the rectangle; Windows 98 puts it into the DC only
+ *   when a DRAWING record is played. Office 2010's PDF writer plays the mapping records, writes the text itself and asks LPtoDP: Word's
+ *   text came out at a fifth of its size. The pen position, played as a record before the program's callback after each change of the
+ *   mapping, makes Windows 98 apply it and changes nothing else.
+ * - a rectangle beyond 16 bits: Windows 98 answers ERROR_INVALID_DATA without one callback (a Letter page of that writer is
+ *   25495 x 32995). It gets the rectangle divided by k, and LPtoDP / DPtoLP on that DC count k in (map_call). What the callback itself
+ *   draws with PlayEnhMetaFileRecord is smaller by k. PlayEnhMetaFile keeps its error. */
+static struct { DWORD dc; int k; } g_en[8]; static volatile LONG g_en_any;
+typedef struct { int (CALLBACK *cb)(HDC, HANDLETABLE *, const ENHMETARECORD *, int, LPARAM); LPARAM lp; int dirty; } ENCTX;
+static int en_scale(DWORD dc) { int i; if (g_en_any) for (i = 0; i < 8; i++) if (g_en[i].dc == dc && g_en[i].k > 1) return g_en[i].k; return 1; }
+static int CALLBACK en_cb(HDC dc, HANDLETABLE *t, const ENHMETARECORD *r, int n, LPARAM l)
+{
+    typedef BOOL (WINAPI *T_PR)(HDC, HANDLETABLE *, const ENHMETARECORD *, UINT); typedef BOOL (WINAPI *T_GP)(HDC, POINT *); static T_PR pr; static T_GP gp; ENCTX *c = (ENCTX *)l; EMRMOVETOEX m; POINT p; DWORD ty = r->iType;
+    if (c->dirty) {
+        if (!pr) { gp = (T_GP)(void *)kex_sysproc("GDI32.DLL", "GetCurrentPositionEx"); pr = (T_PR)(void *)kex_sysproc("GDI32.DLL", "PlayEnhMetaFileRecord"); }
+        if (pr && gp && gp(dc, &p)) { m.emr.iType = EMR_MOVETOEX; m.emr.nSize = sizeof m; m.ptl.x = p.x; m.ptl.y = p.y; pr(dc, t, (const ENHMETARECORD *)&m, (UINT)n); }
+    }
+    c->dirty = (ty >= EMR_SETWINDOWEXTEX && ty <= EMR_SETVIEWPORTORGEX) || ty == EMR_SETMAPMODE || ty == EMR_SCALEVIEWPORTEXTEX || ty == EMR_SCALEWINDOWEXTEX || ty == EMR_RESTOREDC;
+    return c->cb(dc, t, r, n, c->lp);
+}
+static DWORD emenum_call(int idx, const char *n, const DWORD *args)
+{
+    RECT q = *(const RECT *)(ULONG_PTR)args[4]; DWORD b[5], r, le; ENCTX c; int k = 1, i = 8;
+    while (r16_out(q.left / k) || r16_out(q.top / k) || r16_out(q.right / k) || r16_out(q.bottom / k)) k *= 2;
+    q.left /= k; q.top /= k; q.right /= k; q.bottom /= k;
+    c.cb = (int (CALLBACK *)(HDC, HANDLETABLE *, const ENHMETARECORD *, int, LPARAM))(ULONG_PTR)args[2]; c.lp = (LPARAM)args[3]; c.dirty = 1;
+    if (k > 1) for (i = 0; i < 8; i++) if (!InterlockedCompareExchange((LONG *)&g_en[i].dc, (LONG)args[0], 0)) { g_en[i].k = k; InterlockedIncrement(&g_en_any); break; }
+    memcpy(b, args, sizeof b); b[2] = (DWORD)(ULONG_PTR)en_cb; b[3] = (DWORD)(ULONG_PTR)&c; b[4] = (DWORD)(ULONG_PTR)&q;
+    r = guarded_in(kexg_dlls[kexg_dll[idx]], n, &kexg_cache[idx], kexg_nargs[idx], b);
+    if (i < 8) { le = GetLastError(); g_en[i].k = 0; g_en[i].dc = 0; InterlockedDecrement(&g_en_any); SetLastError(le); }
+    return r;
+}
+/* build NEXT: LPtoDP and DPtoLP beyond 16 bits. Windows 98 uses the low 16 bits of each coordinate; Word 2010 opens the clip region of a
+ * PDF page with LPtoDP(+-4194304), got 0, 0, 0, 0 and the page showed nothing. Computed here from the DC's extents. */
+static int map1(int v, int from, int num, int den, int to) { __int64 x; if (!den) return v; x = ((__int64)v - from) * num; x = x < 0 ? (x * 2 - (den < 0 ? -den : den)) / (2 * (__int64)den) : (x * 2 + (den < 0 ? -den : den)) / (2 * (__int64)den); x += to; return x > 0x7FFFFFFF ? 0x7FFFFFFF : x < -0x7FFFFFFF ? -0x7FFFFFFF : (int)x; }
+static int map_wide(const DWORD *a)
+{
+    const POINT *p = (const POINT *)(ULONG_PTR)a[1]; int i, n = (int)a[2];
+    if (!a[0] || !p || n <= 0 || n > 0x100000 || IsBadWritePtr((void *)p, (UINT)n * sizeof(POINT))) return 0;
+    if (en_scale(a[0]) > 1) return 1;
+    for (i = 0; i < n; i++) if (p[i].x != (short)p[i].x || p[i].y != (short)p[i].y) return 1;
+    return 0;
+}
+static DWORD map_call(int idx, const char *n, const DWORD *args)
+{
+    typedef BOOL (WINAPI *T_G)(HDC, void *); static T_G wo, we, vo, ve; HDC dc = (HDC)(ULONG_PTR)args[0]; POINT *p = (POINT *)(ULONG_PTR)args[1], w, v, o, hi = { 0, 0 }; SIZE x, y; int i, k = en_scale(args[0]);
+    if (!wo) { ve = (T_G)(void *)kex_sysproc("GDI32.DLL", "GetViewportExtEx"); vo = (T_G)(void *)kex_sysproc("GDI32.DLL", "GetViewportOrgEx"); we = (T_G)(void *)kex_sysproc("GDI32.DLL", "GetWindowExtEx"); wo = (T_G)(void *)kex_sysproc("GDI32.DLL", "GetWindowOrgEx"); }
+    if (!wo || !we || !vo || !ve || !we(dc, &x) || !ve(dc, &y) || !vo(dc, &v) || !wo(dc, &w)) return guarded_in(kexg_dlls[kexg_dll[idx]], n, &kexg_cache[idx], kexg_nargs[idx], args);
+    if (g_bo_any && bo_high(args[0], &o, &hi)) { w.x += hi.x; w.y += hi.y; }
+    for (i = 0; i < (int)args[2]; i++) {
+        if (idx == g_ix_l2d) { p[i].x = map1(p[i].x, w.x, y.cx * k, x.cx, v.x * k); p[i].y = map1(p[i].y, w.y, y.cy * k, x.cy, v.y * k); }
+        else { p[i].x = map1(p[i].x, v.x * k, x.cx, y.cx * k, w.x); p[i].y = map1(p[i].y, v.y * k, x.cy, y.cy * k, w.y); }
+    }
+    return TRUE;
+}
+/* build NEXT: GetOutlineTextMetrics into a buffer without room for the four names: Windows NT answers NULL for a name that does not
+ * fit, Windows 98 the offset past the buffer's end where it would stand. Office 2010's PDF writer (EXP_PDF.DLL) passes the bare
+ * structure and uses every name that is not NULL: each PDF export with a TrueType font crashed or failed. */
+static DWORD otm_call(int idx, const char *n, const DWORD *args)
+{
+    DWORD r = guarded_in(kexg_dlls[kexg_dll[idx]], n, &kexg_cache[idx], kexg_nargs[idx], args), at = idx == g_ix_otm[1] ? sizeof(OUTLINETEXTMETRICW) - 16 : sizeof(OUTLINETEXTMETRICA) - 16, i;
+    if (r && args[1] >= at + 16) for (i = 0; i < 4; i++) { DWORD *q = (DWORD *)(ULONG_PTR)(args[2] + at + 4 * i); if (*q >= args[1]) *q = 0; }
+    return r;
+}
+/* the calls that set or answer logical coordinates, for a DC with a big window origin (see bo_high) */
+static DWORD bigorg_call(int idx, const char *n, const DWORD *args)
+{
+    POINT o = { 0, 0 }, hi = { 0, 0 }, set; DWORD a2[4], r, le; int i, have = g_bo_any && bo_high(args[0], &o, &hi);
+    memcpy(a2, args, (kexg_nargs[idx] > 4 ? 4 : kexg_nargs[idx]) * sizeof(DWORD));
+    if (idx == g_ix_bo[5]) { bo_gone(args[0]); have = 0; }
+    if (idx == g_ix_bo[1] && have) {                                                                  /* OffsetWindowOrgEx */
+        set.x = o.x + hi.x + (int)args[1]; set.y = o.y + hi.y + (int)args[2]; a2[1] = (DWORD)(int)(short)set.x - (DWORD)o.x; a2[2] = (DWORD)(int)(short)set.y - (DWORD)o.y;
+    } else { set.x = (int)args[1]; set.y = (int)args[2]; }
+    r = guarded_in(kexg_dlls[kexg_dll[idx]], n, &kexg_cache[idx], kexg_nargs[idx], a2);
+    if (!r) return r;
+    le = GetLastError();
+    if (idx == g_ix_bo[0] || (idx == g_ix_bo[1] && have)) bo_set(args[0], set.x, set.y);
+    if (have && (idx == g_ix_bo[0] || idx == g_ix_bo[1]) && args[3]) { POINT *p = (POINT *)(ULONG_PTR)args[3]; p->x = bo_near(p->x, o.x, hi.x); p->y = bo_near(p->y, o.y, hi.y); }
+    if (have && idx == g_ix_bo[2]) { POINT *p = (POINT *)(ULONG_PTR)args[1]; p->x = bo_near(p->x, o.x, hi.x); p->y = bo_near(p->y, o.y, hi.y); }
+    if (have && idx == g_ix_bo[3]) { RECT *c = (RECT *)(ULONG_PTR)args[1]; if (r != NULLREGION) {
+        c->left = bo_near(c->left, o.x, hi.x); c->right = bo_near(c->right, o.x, hi.x); c->top = bo_near(c->top, o.y, hi.y); c->bottom = bo_near(c->bottom, o.y, hi.y); } }
+    if (have && idx == g_ix_bo[4]) { POINT *p = (POINT *)(ULONG_PTR)args[1]; for (i = 0; i < (int)args[2]; i++) { p[i].x = bo_near(p[i].x, o.x, hi.x); p[i].y = bo_near(p[i].y, o.y, hi.y); } }
+    SetLastError(le);
+    return r;
+}
+static DWORD scroll_ctl(int idx, const DWORD *a)
+{
+    typedef LRESULT (WINAPI *T_SM)(HWND, UINT, WPARAM, LPARAM); static T_SM sm; HWND h = (HWND)(ULONG_PTR)a[0]; SCROLLINFO s;
+    if (!sm && !(sm = (T_SM)(void *)kex_sysproc("USER32.DLL", "SendMessageA"))) return 0;
+    if (idx == g_ix_sb[0]) return (DWORD)sm(h, SBM_SETSCROLLINFO, a[3], (LPARAM)a[2]);
+    if (idx == g_ix_sb[1]) return (DWORD)sm(h, SBM_GETSCROLLINFO, 0, (LPARAM)a[2]);
+    if (idx == g_ix_sb[3]) return (DWORD)sm(h, SBM_GETPOS, 0, 0);
+    if (idx == g_ix_sb[5]) { sm(h, SBM_GETRANGE, (WPARAM)a[2], (LPARAM)a[3]); return TRUE; }
+    ZeroMemory(&s, sizeof s); s.cbSize = sizeof s;
+    if (idx == g_ix_sb[2]) { s.fMask = SIF_POS | 0x1000; s.nPos = (int)a[2]; return (DWORD)sm(h, SBM_SETSCROLLINFO, a[3], (LPARAM)&s); }   /* 0x1000: answer the old position */
+    s.fMask = SIF_RANGE; s.nMin = (int)a[2]; s.nMax = (int)a[3];
+    sm(h, SBM_SETSCROLLINFO, a[4], (LPARAM)&s);
+    return TRUE;
+}
+DWORD kexg_dispatch(int idx, const DWORD *args);
+/* build NEXT: a large picture for a printer. Above about 15 MB in one StretchBlt or StretchDIBits (probes/prnblt.c) Windows 98's LaserJet
+ * driver gives the page up (EndPage -1), and its PostScript driver answers success and writes the picture's frame without data - the printer
+ * then takes the rest of the job for it. PowerPoint 2010 prints a notes page's slide so (3006 x 2256, 24 bits). NT has no such limit: given
+ * in strips of about 2 MB, every second one first: the PostScript driver joins strips that touch and loses the earlier ones, and answers 0
+ * for one strip although it prints it (probes/prnband.c), so only a picture of which nothing arrived is an error. Pieces are never large themselves, so the calls below come through here once more and pass. */
+static int big_print(int idx, const DWORD *args, DWORD *ret)
+{
+    typedef int (WINAPI *T_GDC)(HDC, int); typedef HDC (WINAPI *T_CDC)(HDC); typedef HBITMAP (WINAPI *T_CDS)(HDC, const BITMAPINFO *, UINT, void **, HANDLE, DWORD);
+    typedef HGDIOBJ (WINAPI *T_SO)(HDC, HGDIOBJ); typedef BOOL (WINAPI *T_DEL)(HANDLE); typedef DWORD (WINAPI *T_OT)(HGDIOBJ);
+    typedef BOOL (WINAPI *T_BB)(HDC, int, int, int, int, HDC, int, int, DWORD); typedef BOOL (WINAPI *T_GF)(void);
+    static T_GDC gdc; static T_CDC cdc; static T_CDS cds; static T_SO so; static T_DEL ddc, dob; static T_BB bb; static T_GF gf; static T_OT ot;
+    BOOL blt = idx == g_ix_sblt; int sw = (int)args[blt ? 8 : 7], sh = (int)args[blt ? 9 : 8], y = (int)args[2], h = (int)args[4], row, n, ok = 0, i, nb; DWORD st, b[14];
+    BITMAPINFO bi; HDC m = NULL; HBITMAP bm = NULL; HGDIOBJ old = NULL; BYTE *bits = NULL; const BITMAPINFOHEADER *ih = NULL;
+    if (sw <= 0 || sh <= 0 || sw > 32767 || sh > 32767 || (blt && args[10] != SRCCOPY)) return 0;
+    if ((DWORD)sw * 4 * (DWORD)sh < 0x800000) return 0;             /* cheap: nearly every call ends here */
+    if (!gdc) { gdc = (T_GDC)(void *)kex_sysproc("GDI32.DLL", "GetDeviceCaps"); cdc = (T_CDC)(void *)kex_sysproc("GDI32.DLL", "CreateCompatibleDC");
+        cds = (T_CDS)(void *)kex_sysproc("GDI32.DLL", "CreateDIBSection"); so = (T_SO)(void *)kex_sysproc("GDI32.DLL", "SelectObject");
+        ddc = (T_DEL)(void *)kex_sysproc("GDI32.DLL", "DeleteDC"); dob = (T_DEL)(void *)kex_sysproc("GDI32.DLL", "DeleteObject");
+        bb = (T_BB)(void *)kex_sysproc("GDI32.DLL", "BitBlt"); gf = (T_GF)(void *)kex_sysproc("GDI32.DLL", "GdiFlush"); ot = (T_OT)(void *)kex_sysproc("GDI32.DLL", "GetObjectType"); }
+    if (!gdc || !cdc || !cds || !so || !ddc || !dob || !bb || !gf || !ot || ((st = ot((HGDIOBJ)(ULONG_PTR)args[0])) != OBJ_DC && st != OBJ_ENHMETADC /* a page Windows 98 spools as EMF */) || gdc((HDC)(ULONG_PTR)args[0], TECHNOLOGY) != DT_RASPRINTER) return 0;
+    if (blt) {                                                      /* any kind of bitmap: copied strip by strip into 24 bits */
+        st = ((DWORD)sw * 3 + 3) & ~3U; n = (int)(0x200000 / st); if (n < 1) n = 1;
+        ZeroMemory(&bi, sizeof(bi)); bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER); bi.bmiHeader.biWidth = sw; bi.bmiHeader.biHeight = n; bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 24;
+        if (!(m = cdc(NULL))) return 0;
+        if (!(bm = cds(m, &bi, DIB_RGB_COLORS, (void **)&bits, NULL, 0)) || !(old = so(m, bm))) { if (bm) dob(bm); ddc(m); return 0; }
+    } else {
+        ih = (const BITMAPINFOHEADER *)(ULONG_PTR)args[10];
+        if (IsBadReadPtr(ih, sizeof(*ih)) || ih->biSize < sizeof(*ih) || (ih->biBitCount != 24 && ih->biBitCount != 32) || ih->biCompression != BI_RGB || args[6] || !args[9]
+            || (ih->biHeight != sh && ih->biHeight != -sh) || ih->biWidth <= 0 || ih->biWidth > 32767) return 0;
+        st = (((DWORD)ih->biWidth * ih->biBitCount + 31) >> 5) * 4; n = (int)(0x200000 / st); if (n < 1) n = 1;
+        CopyMemory(&bi, ih, sizeof(*ih)); bi.bmiHeader.biSize = sizeof(*ih); bi.bmiHeader.biSizeImage = 0;
+    }
+    nb = (sh + n - 1) / n;
+    for (i = 0; i < nb; i++) {
+        int k, y0, y1; row = (i * 2 < nb ? i * 2 : (i - (nb + 1) / 2) * 2 + 1) * n; k = sh - row < n ? sh - row : n; y0 = y + MulDiv(h, row, sh); y1 = y + MulDiv(h, row + k, sh);
+        if (y1 == y0) continue;
+        b[0] = args[-1]; b[1] = args[0]; b[2] = args[1]; b[3] = (DWORD)y0; b[4] = args[3]; b[5] = (DWORD)(y1 - y0); b[6] = blt ? 0 : args[5]; b[7] = 0; b[8] = (DWORD)sw; b[9] = (DWORD)k;
+        if (blt) { if (!bb(m, 0, n - k, sw, k, (HDC)(ULONG_PTR)args[5], (int)args[6], (int)args[7] + row, SRCCOPY)) continue; gf(); b[10] = (DWORD)(ULONG_PTR)bits; bi.bmiHeader.biHeight = k; }
+        else { b[10] = args[9] + st * (DWORD)(ih->biHeight > 0 ? sh - row - k : row); bi.bmiHeader.biHeight = ih->biHeight > 0 ? k : -k; }
+        b[11] = (DWORD)(ULONG_PTR)&bi; b[12] = DIB_RGB_COLORS; b[13] = blt ? SRCCOPY : args[12];      /* also the second half of a masked picture: the strips do not overlap */
+        if ((int)kexg_dispatch(g_ix_sdib, b + 1) > 0) ok++;
+    }
+    if (m) { so(m, old); dob(bm); ddc(m); }
+    *ret = ok ? (blt ? 1 : (DWORD)sh) : 0;
+    return 1;
+}
 DWORD kexg_dispatch(int idx, const DWORD *args)
 {
     const char *n = kexg_names[idx];
@@ -2247,6 +2585,16 @@ DWORD kexg_dispatch(int idx, const DWORD *args)
         if (args[2] == WM_SETCURSOR && size_cursor((HWND)(ULONG_PTR)args[0], args[3], (LPARAM)args[4])) return TRUE;
         if (args[2] == WM_NCLBUTTONDOWN && size_start((HWND)(ULONG_PTR)args[0], args[3], (LPARAM)args[4])) return 0;
     }
+    if (args && (idx == g_ix_otm[0] || idx == g_ix_otm[1]) && args[2]) return otm_call(idx, n, args);     /* build NEXT */
+    if (args && idx == g_ix_eem && args[0] && args[1] && args[2] && args[4] && !IsBadReadPtr((const void *)(ULONG_PTR)args[4], sizeof(RECT))) return emenum_call(idx, n, args);   /* build NEXT */
+    if (args && idx >= 0 && (idx == g_ix_sblt || idx == g_ix_sdib)) { DWORD br; if (big_print(idx, args, &br)) return br; }   /* build NEXT */
+    if (args && (idx == g_ix_l2d || idx == g_ix_bo[4]) && map_wide(args)) return map_call(idx, n, args);  /* build NEXT */
+    if (args && (((idx == g_ix_em[0] || idx == g_ix_em[1]) && args[0]) ||
+        (g_em_any && (idx == g_ix_em[2] || idx == g_ix_em[3] || idx == g_ix_em[4] || idx == g_ix_em[5]) && em_find(args[0]) >= 0))) return em_call(idx, n, args);   /* build NEXT */
+    if (args && ((idx == g_ix_bo[0] && (g_bo_any || (int)args[1] != (short)args[1] || (int)args[2] != (short)args[2])) ||
+        (g_bo_any && (idx == g_ix_bo[1] || idx == g_ix_bo[2] || idx == g_ix_bo[3] || idx == g_ix_bo[4] || idx == g_ix_bo[5])))) return bigorg_call(idx, n, args);   /* build NEXT */
+    if (args && args[1] == SB_CTL && (idx == g_ix_sb[0] || idx == g_ix_sb[1] || idx == g_ix_sb[2] || idx == g_ix_sb[3] || idx == g_ix_sb[4] || idx == g_ix_sb[5])
+        && own_scrollbar((HWND)(ULONG_PTR)args[0])) return scroll_ctl(idx, args);                /* build NEXT */
     if ((idx == g_ix_gsm || idx == g_ix_emi) && args) return sysmenu_call(n, &kexg_cache[idx], kexg_nargs[idx], args);   /* build 215 */
     if (idx == g_ix_gqs && args) {                               /* build 63: 98 wake bits only; build 214: qs_stale */
         fixed[0] = args[0] & 0xFFu;
@@ -2682,6 +3030,27 @@ DWORD KEXAPI kex_GetGlyphIndicesW(HDC dc, LPCWSTR s, int n, LPWORD gi, DWORD fl)
     if (g_txt_on < 0) txt_init();
     if (g_txt_on == 1 && s && n > 0) { DWORD le = GetLastError(); txt_note("text: GetGlyphIndicesW (count, result, flags, first index)", s, n, FALSE, r, fl, gi ? gi[0] : 0); SetLastError(le); }
     return r;
+}
+/* build NEXT: GetCharABCWidthsI asked by a USP10.DLL that KernelEx is switched on for (Office 2007's and 2010's own): KernelEx's version asks
+ * USP10 in turn, without end. Such a caller gets the widths from the font's outlines, which is what Uniscribe does by itself on a
+ * Windows without the function. */
+BOOL KEXAPI kex_GetCharABCWidthsI(HDC dc, UINT first, UINT cnt, LPWORD gi, LPABC w)
+{
+    static T_GCABCI prev; typedef DWORD (WINAPI *T_GO)(HDC, UINT, UINT, LPGLYPHMETRICS, DWORD, LPVOID, const MAT2 *); static T_GO go; MEMORY_BASIC_INFORMATION mi; HMODULE u = GetModuleHandleA("USP10.DLL"); UINT i;
+    MAT2 one = { { 0, 1 }, { 0, 0 }, { 0, 0 }, { 0, 1 } }; GLYPHMETRICS m;                          /* Windows 98 refuses a matrix in read-only memory */
+    if (u && VirtualQuery(__builtin_return_address(0), &mi, sizeof mi) && mi.AllocationBase == (void *)u) {
+        if (!go) go = (T_GO)(void *)kex_sysproc("GDI32.DLL", "GetGlyphOutlineA");
+        if (!go || !dc || !w || !cnt) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+        if (go(dc, 0, GGO_METRICS | GGO_GLYPH_INDEX, &m, 0, NULL, &one) == GDI_ERROR) return FALSE;                 /* no outlines: a bitmap font */
+        for (i = 0; i < cnt; i++) {
+            if (go(dc, gi ? gi[i] : first + i, GGO_METRICS | GGO_GLYPH_INDEX, &m, 0, NULL, &one) == GDI_ERROR) { w[i].abcA = w[i].abcC = 0; w[i].abcB = 0; continue; }   /* past the font's end: it asks for blocks of 64 */
+            w[i].abcA = m.gmptGlyphOrigin.x; w[i].abcB = m.gmBlackBoxX; w[i].abcC = m.gmCellIncX - m.gmptGlyphOrigin.x - (int)m.gmBlackBoxX;
+        }
+        return TRUE;
+    }
+    if (!prev) prev = (T_GCABCI)(void *)kex_prev_impl("GDI32.DLL", "GetCharABCWidthsI");
+    if (!prev || (void *)prev == (void *)kex_GetCharABCWidthsI) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
+    return prev(dc, first, cnt, gi, w);
 }
 BOOL KEXAPI kex_GetCharWidthI(HDC dc, UINT first, UINT cnt, LPWORD gi, LPINT w)
 {
