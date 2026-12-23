@@ -1725,10 +1725,12 @@ static void meas_end(MEASFIX *f, MEASFIX *prev)
     SetLastError(le);
 }
 static FARPROC c_SendMessageW;
+int kex_rich_text(HWND w, UINT m, WPARAM wp, LPARAM lp, BOOL wide, void *caller, DWORD *out);     /* richtext_ext.c */
 LRESULT KEXAPI kex_SendMessageW(HWND w, UINT m, WPARAM wp, LPARAM lp)
 {
     DWORD a[5] = { D(w), m, wp, lp }; MEASFIX f, *prev; LRESULT r;
     if (kex_job_ui() && !kex_ui_hwnd_ok(w)) return 0;                  /* M5 S5b */
+    {   DWORD out; if (kex_rich_text(w, m, wp, lp, TRUE, __builtin_return_address(0), &out)) return (LRESULT)out; }
     if (!meas_needed(w, m, lp)) return (LRESULT)guarded_in("USER32.DLL", "SendMessageW", &c_SendMessageW, 4, a);
     meas_begin(&f, &prev, lp);
     r = (LRESULT)guarded_in("USER32.DLL", "SendMessageW", &c_SendMessageW, 4, a);
@@ -1904,6 +1906,7 @@ BOOL KEXAPI kex_SetWindowTextW(HWND w, LPCWSTR s)
 {
     DWORD a[3] = { D(w), D(s) }; BOOL r; DWORD le;
     UI_HWND_OR(w, FALSE);
+    if (kex_rich_text(w, WM_SETTEXT, 0, (LPARAM)s, TRUE, __builtin_return_address(0), &le)) return TRUE;
     r = (BOOL)guarded_in("USER32.DLL", "SetWindowTextW", &c_SetWindowTextW, 2, a);
     if (r || !w || !s) return r;
     le = GetLastError();
@@ -1948,6 +1951,9 @@ static int g_ix_enw = -1, g_ix_gqs = -1, g_ix_gsm = -1, g_ix_sb[6] = { -1, -1, -
 static int g_ix_anim = -1, g_ix_cwa = -2, g_ix_cww, g_ix_setp, g_ix_fwa, g_ix_fww, g_ix_rcw, g_ix_rcxw, g_ix_rca, g_ix_rcxa, g_ix_eds[4];
 static int g_ix_ef[6] = { -1, -1, -1, -1, -1, -1 };   /* build 162: EnumFontFamiliesA/W, ExA/ExW, EnumFontsA/W */
 static int g_ix_swha = -1, g_ix_swhw = -1, g_ix_uwh = -1;   /* build 191: low-level hooks (below) */
+#define RICH_MAX 1200
+static BYTE g_rich[RICH_MAX];        /* build NEXT: 1 + kind of kex_rich_text_call, 16: the Unicode function */
+int kex_rich_text_call(int kind, const DWORD *a, BOOL wide, void *caller, DWORD *out);     /* richtext_ext.c */
 static int g_ix_sma = -1, g_ix_sdma = -1, g_ix_sdmw = -1;    /* build 195: WM_MEASUREITEM item data (above) */
 static volatile LONG g_ll_used[16];
 static int g_ix_cii = -1, g_ix_ccb = -1;                       /* build 214: CreateIconIndirect, CreateCompatibleBitmap (below) */
@@ -2021,6 +2027,10 @@ static void ix_init(void)
     g_ix_eds[0] = g_ix_eds[1] = g_ix_eds[2] = g_ix_eds[3] = -1;
     for (i = 0; i < kexg_count; i++) {
         const char *n = kexg_names[i];
+        if (i < RICH_MAX && (n[0] == 'S' || n[0] == 'G')) {
+            static const char *const rt[7] = { "SendMessage", "SendDlgItemMessage", "SetWindowText", "GetWindowText", "GetWindowTextLength", "SetDlgItemText", "GetDlgItemText" }; int k, l = lstrlenA(n) - 1;
+            for (k = 0; k < 7; k++) if (l == lstrlenA(rt[k]) && !memcmp(n, rt[k], l) && (n[l] == 'A' || n[l] == 'W')) g_rich[i] = (BYTE)(k + 1 + (n[l] == 'W' ? 16 : 0));
+        }
         if (!lstrcmpA(n, "CreateWindowExA")) g_ix_cwa = i;
         else if (!lstrcmpA(n, "AnimateWindow")) g_ix_anim = i;
         else if (!lstrcmpA(n, "SetWindowsHookExA")) g_ix_swha = i;
@@ -2617,6 +2627,10 @@ DWORD kexg_dispatch(int idx, const DWORD *args)
             SetLastError(ERROR_INVALID_WINDOW_HANDLE);
             return 0;
         }
+    }
+    if (idx < RICH_MAX && g_rich[idx] && args) {   /* build NEXT: text of a Unicode rich edit control (richtext_ext.c) */
+        DWORD out;
+        if (kex_rich_text_call((g_rich[idx] & 15) - 1, args, g_rich[idx] >> 4, (void *)(ULONG_PTR)caller, &out)) return out;
     }
     if ((idx == g_ix_sma || idx == g_ix_sdma || idx == g_ix_sdmw) && args) {   /* build 195: WM_MEASUREITEM item data */
         typedef HWND (WINAPI *T_GDI)(HWND, int); static T_GDI gdi;

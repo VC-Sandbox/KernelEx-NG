@@ -276,10 +276,12 @@ static void lrpc_note(unsigned long svc, unsigned long lvl)
 #define NEGO_RETRY(r, b, svc, lvl, call_ntlm) \
     if ((r) == 1747 && (svc) == 9) { static volatile LONG kn; r = (call_ntlm); \
         if (InterlockedIncrement(&kn) <= 3) kex_crashnote("RPC: Negotiate asked for, NTLM used (level, result, -, -)", lvl, (DWORD)(r), 0, 0); }
+void kex_rpc_handle_settled(void *b);   /* rpcasync_ext.c: asynchronous calls made before the change go out with the old values */
 long KEXAPI kex_RpcBindingSetAuthInfoExW(void *b, void *spn, unsigned long lvl, unsigned long svc, void *id, unsigned long az, void *qos)
 {
     typedef long (WINAPI *T)(void *, void *, unsigned long, unsigned long, void *, unsigned long, void *); static T p; long r;
     if (!p && !(p = (T)(void *)kex_prev_impl("RPCRT4.DLL", "RpcBindingSetAuthInfoExW"))) return 1764;
+    kex_rpc_handle_settled(b);
     LRPC_NOAUTH(b, svc, lvl, p(b, NULL, 1 /* RPC_C_AUTHN_LEVEL_NONE */, 0 /* RPC_C_AUTHN_NONE */, NULL, 0, NULL))
     r = p(b, spn, lvl, svc, id, az, qos);
     NEGO_RETRY(r, b, svc, lvl, p(b, SPN_OR(WORD, spn, L"server"), lvl, 10, id, az, qos))
@@ -289,6 +291,7 @@ long KEXAPI kex_RpcBindingSetAuthInfoExA(void *b, void *spn, unsigned long lvl, 
 {
     typedef long (WINAPI *T)(void *, void *, unsigned long, unsigned long, void *, unsigned long, void *); static T p; long r;
     if (!p && !(p = (T)(void *)kex_prev_impl("RPCRT4.DLL", "RpcBindingSetAuthInfoExA"))) return 1764;
+    kex_rpc_handle_settled(b);
     LRPC_NOAUTH(b, svc, lvl, p(b, NULL, 1, 0, NULL, 0, NULL))
     r = p(b, spn, lvl, svc, id, az, qos);
     NEGO_RETRY(r, b, svc, lvl, p(b, SPN_OR(char, spn, "server"), lvl, 10, id, az, qos))
@@ -298,6 +301,7 @@ long KEXAPI kex_RpcBindingSetAuthInfoW(void *b, void *spn, unsigned long lvl, un
 {
     typedef long (WINAPI *T)(void *, void *, unsigned long, unsigned long, void *, unsigned long); static T p; long r;
     if (!p && !(p = (T)(void *)kex_prev_impl("RPCRT4.DLL", "RpcBindingSetAuthInfoW"))) return 1764;
+    kex_rpc_handle_settled(b);
     LRPC_NOAUTH(b, svc, lvl, p(b, NULL, 1, 0, NULL, 0))
     r = p(b, spn, lvl, svc, id, az);
     NEGO_RETRY(r, b, svc, lvl, p(b, SPN_OR(WORD, spn, L"server"), lvl, 10, id, az))
@@ -307,6 +311,7 @@ long KEXAPI kex_RpcBindingSetAuthInfoA(void *b, void *spn, unsigned long lvl, un
 {
     typedef long (WINAPI *T)(void *, void *, unsigned long, unsigned long, void *, unsigned long); static T p; long r;
     if (!p && !(p = (T)(void *)kex_prev_impl("RPCRT4.DLL", "RpcBindingSetAuthInfoA"))) return 1764;
+    kex_rpc_handle_settled(b);
     LRPC_NOAUTH(b, svc, lvl, p(b, NULL, 1, 0, NULL, 0))
     r = p(b, spn, lvl, svc, id, az);
     NEGO_RETRY(r, b, svc, lvl, p(b, SPN_OR(char, spn, "server"), lvl, 10, id, az))
