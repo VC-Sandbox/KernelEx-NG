@@ -84,6 +84,7 @@ BOOL KEXAPI kex_CloseHandle_0(HANDLE h)
     void kex_section_forget(HANDLE h);
     void kex_iocp_close(HANDLE h);
     if (h == KEX_TOKEN_PLACEHOLDER) return TRUE;
+    { BOOL kex_alias_is_dev(HANDLE h); if (kex_alias_is_dev(h)) { SetLastError(ERROR_INVALID_HANDLE); return FALSE; } }   /* build NEXT, shm_ext.c */
     /* build 131: CloseHandle(NULL) (Firefox 115's mozglue closes a handle it never created) - Windows answers it
      * (ERROR_INVALID_HANDLE, as NT); kexnt's tables use 0 for empty slots, so the bookkeeping below must not see it
      * (kex_dir_close took every empty slot for a pending ReadDirectoryChangesW and dereferenced NULL: page fault) */

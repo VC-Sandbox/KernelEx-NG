@@ -581,6 +581,12 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
   when the only large-address-aware program ends; 8 MB as long as a program with the same id runs (probes/laapid.c). Now KERNEL32.DLL's
   process holds the table, each lender holds an event KXLAA_OWNER_<id>, and every kexnt program sweeps once when it starts. What the last
   one leaves is given back when the next kexnt program starts.
+- KEXALIAS.VXD 7: a program that ended without unmapping its second views (killed, crashed, or simply not unmapping) left them for
+  ever, 60 KB more than their size each. Measured: SharePoint Workspace 2010 lost about 4 MB of shared arena per end by force
+  (KexNG\FileTrace shows the same addresses). Windows closes the device handle of every process that ends and sends DIOC_CLOSEHANDLE;
+  the VxD now keeps the owner of each alias and removes them then. The section may be gone by that time, so its pages are unlocked
+  only while they are still the ones the alias shows. CloseHandle on kexnt's own device handle is refused. probes/aliasend.c;
+  kextest [second views of an ended program].
 - Windows 98's own losses, the same with plain Windows 98 programs: 1 MB of shared arena for every program that is killed after it opened
   or listed printers; one LDT selector for every thread that waits in GetMessage when its process ends. The LDT has 8192 entries for the
   whole system: with about 7565 in use every CreateProcess failed with error 8 (probes/selleak.c).

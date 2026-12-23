@@ -19,6 +19,8 @@
  *   IOCTL 6  FINDPTR  in: {range lo, range hi, scan start, scan end, RAM top}  out: {pages read, hits, then up to
  *                     64 pairs (address, value)} - DWORDs in [lo, hi) stored in present RAM pages of [start, end)
  *                     (system arena: tells WHICH driver keeps a pointer to a block; version 6, read only)
+ *   IOCTL 7  STATS    out: {aliases alive, removed at the end of their owner, of them with the section still there}
+ *                     (version 7)
  *
  * Only documented VMM services (_LinPageLock, _CopyPageTable, _PageReserve, _PageCommitPhys, _PageDecommit,
  * _PageFree, _LinPageUnLock). Built with Open Watcom like JHRobotics' vmdisp9x VxDs (MIT), whose vmm.h is used.
@@ -26,7 +28,7 @@
 #include "winhack.h"
 #include "vmm.h"
 
-#define KEXALIAS_VERSION 6
+#define KEXALIAS_VERSION 7
 #define KEXALIAS_MAX_PAGES 65536         /* 256 MB per alias (Chromium mapped 24 MB, build 19) */
 
 void KEXALIAS_control(void);
@@ -77,6 +79,40 @@ DWORD __declspec(naked) __cdecl k_PageDecommit(ULONG page, ULONG npages, ULONG f
 ULONG __declspec(naked) __cdecl k_PageFree(PVOID hMem, DWORD flags)
 {
 	VMMJmp(_PageFree);
+}
+
+PVOID __declspec(naked) __cdecl k_HeapAllocate(ULONG nbytes, ULONG flags)
+{
+	VMMJmp(_HeapAllocate);
+}
+ULONG __declspec(naked) __cdecl k_HeapFree(PVOID p, ULONG flags)
+{
+	VMMJmp(_HeapFree);
+}
+
+/* Version 7 (build NEXT): the owner of each alias. A program that is killed, crashes or ends without unmapping never sends
+ * IOCTL 2, and the pages of an alias belong to no process: they stayed for ever (SharePoint Workspace 2010: 4 MB of
+ * shared arena each time it was ended by force). Windows closes the device handle of every process that ends and tells the
+ * VxD (DIOC_CLOSEHANDLE): what was made through that handle goes then. */
+typedef struct ALIAS { struct ALIAS *next; DWORD hdev, tag, alias, src, bytes, reserved; } ALIAS;
+static ALIAS *g_list;
+static DWORD g_alive, g_ended, g_ended_src;
+static DWORD __declspec(naked) irq_off(void) { _asm { pushfd } _asm { pop eax } _asm { cli } _asm { ret } }
+static void __declspec(naked) __cdecl irq_back(DWORD f) { _asm { push dword ptr [esp+4] } _asm { popfd } _asm { ret } }
+/* alias = 0: any of this handle; else exactly this alias. Unlinked, or NULL */
+static ALIAS *take(DWORD hdev, DWORD tag, DWORD alias)
+{
+	ALIAS **pp, *a; DWORD f = irq_off();
+	for (pp = &g_list; (a = *pp) != 0; pp = &a->next)
+		if (alias ? a->alias == alias : (a->hdev == hdev && a->tag == tag)) { *pp = a->next; g_alive--; break; }
+	irq_back(f);
+	return a;
+}
+static void put(ALIAS *a)
+{
+	DWORD f = irq_off();
+	a->next = g_list; g_list = a; g_alive++;
+	irq_back(f);
 }
 
 /* Version 2: the alias starts on a 64 KB boundary. Chromium assumes NT's allocation granularity for views and
@@ -152,6 +188,23 @@ static DWORD do_unalias(DWORD alias, DWORD src, DWORD bytes, DWORD reserved)
 	return 1;
 }
 
+/* The owner has ended. Its section may be gone already and the addresses may belong to somebody else: they are touched and
+ * unlocked only while every page there still is the page the alias shows. */
+static void owner_ended(ALIAS *a)
+{
+	DWORD n = (a->bytes + 0xFFF) >> 12, i, pa, ps;
+	for (i = 0; i < n; i++) {
+		pa = 0; ps = 0;
+		k_CopyPageTable((a->alias >> 12) + i, 1, &pa, 0);
+		k_CopyPageTable((a->src >> 12) + i, 1, &ps, 0);
+		if (!(pa & 1) || !(ps & 1) || ((pa ^ ps) & 0xFFFFF000UL)) break;
+	}
+	g_ended++;
+	if (i == n) { g_ended_src++; do_unalias(a->alias, a->src, a->bytes, a->reserved); return; }
+	k_PageDecommit(a->alias >> 12, n, 0);
+	k_PageFree((PVOID)a->reserved, 0);
+}
+
 /* VMM's DDB (Get_DDB by device id 1); the loaded VxDs follow through DDB_Next */
 static DWORD vmm_ddb(void)
 {
@@ -213,20 +266,30 @@ static DWORD find_ptr(DWORD *in, DWORD *out, DWORD cb)
 
 DWORD __stdcall KEXALIAS_ioctl(DWORD vm, struct DIOCParams *p)
 {
-	DWORD *in = (DWORD *)p->lpInBuffer, *out = (DWORD *)p->lpOutBuffer;
+	DWORD *in = (DWORD *)p->lpInBuffer, *out = (DWORD *)p->lpOutBuffer; ALIAS *a;
 	switch (p->dwIoControlCode) {
 	case DIOC_OPEN:
+		return 0;
 	case DIOC_CLOSEHANDLE:
+		while ((a = take(p->hDevice, p->tagProcess, 0)) != 0) { owner_ended(a); k_HeapFree(a, 0); }
 		return 0;
 	case 1:
 		if (!in || p->cbInBuffer < 8 || !out || p->cbOutBuffer < 8) return 87;
+		out[0] = 0;
+		if (!(a = (ALIAS *)k_HeapAllocate(sizeof(ALIAS), 0))) return 8;
+		a->src = in[0]; a->bytes = in[1];                            /* in and out may be one buffer */
 		out[1] = 0;
-		out[0] = do_alias(in[0], in[1], &out[1]);
+		out[0] = do_alias(a->src, a->bytes, &out[1]);
+		if (out[0]) { a->hdev = p->hDevice; a->tag = p->tagProcess; a->alias = out[0]; a->reserved = out[1]; put(a); }
+		else k_HeapFree(a, 0);
 		if (p->lpcbBytesReturned) *(DWORD *)p->lpcbBytesReturned = 8;
 		return out[0] ? 0 : 8;                                       /* ERROR_NOT_ENOUGH_MEMORY */
 	case 2:
 		if (!in || p->cbInBuffer < 16) return 87;
-		if (!do_unalias(in[0], in[1], in[2], in[3])) return 87;
+		if (!in[0] || !(a = take(0, 0, in[0]))) return 87;
+		in = (DWORD *)do_unalias(a->alias, a->src, a->bytes, a->reserved);
+		k_HeapFree(a, 0);
+		if (!in) return 87;
 		if (out && p->cbOutBuffer >= 8) {
 			out[0] = g_last_dirty; out[1] = g_last_fixed;
 			if (p->lpcbBytesReturned) *(DWORD *)p->lpcbBytesReturned = 8;
@@ -244,6 +307,11 @@ DWORD __stdcall KEXALIAS_ioctl(DWORD vm, struct DIOCParams *p)
 	case 6:
 		if (!in || p->cbInBuffer < 20 || !out || p->cbOutBuffer < 16 || in[1] <= in[0] || in[3] <= in[2]) return 87;
 		{ DWORD n = find_ptr(in, out, p->cbOutBuffer); if (p->lpcbBytesReturned) *(DWORD *)p->lpcbBytesReturned = n; }
+		return 0;
+	case 7:
+		if (!out || p->cbOutBuffer < 12) return 87;
+		out[0] = g_alive; out[1] = g_ended; out[2] = g_ended_src;
+		if (p->lpcbBytesReturned) *(DWORD *)p->lpcbBytesReturned = 12;
 		return 0;
 	case 3:
 		if (!out || p->cbOutBuffer < 4) return 87;
