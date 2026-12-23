@@ -702,18 +702,33 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
   (ReleaseDC of the screen DC, a destroyed CS_OWNDC window, CloseEnhMetaFile): wx_live drops a record whose window is another one or whose
   DC has the untouched mapping of a new DC; the functions that hand out a DC, and DestroyWindow, drop it too. Get/Set/OffsetViewportOrgEx
   speak of the program's own origin, without the transform's offset, as on NT (before, a program that moved the origin under a transform
-  made it drift further with each round). Records come in blocks of 64, as many as needed (up to 4096), handed out under a lock.
+  made it drift further with each round). A CS_CLASSDC window's DC keeps its record when it moves to another window of the class, also when
+  the first window is gone. A program's own 1:1 mapping under a scale is no new DC: calls that pass through kexnt refresh the record
+  (wx_mapped); SetMapMode goes to kexbases directly, there the unchanged origin tells (a new DC has 0,0).
+- Records come in blocks of 64, as many as needed (up to 4096). Slots are taken with one compare-exchange, there is no lock: the search for dead
+  DCs asks GetObjectType, which waits for the Win16 lock, and with a lock of ours around it a thread that held the Win16 lock (GetDC of a
+  DirectDraw surface) and then needed a record stopped all of Windows. Never call GDI or USER while holding a lock that another thread
+  may want while it holds the Win16 lock.
+- StartPage (wx_page): a printer whose pages Windows 98 records itself (HP LaserJet) begins each page with an untouched DC; the transform and
+  the program's origin are set again, as on NT they stay. PostScript keeps them by itself.
 - Many DCs: from about 200 on GDI moves idle DCs to its upper heap (local heap entry flag 0x40; wBlock is then a handle of that heap).
   KernelEx's GetGDIObjectPtr compares wBlock with the local heap's address first and takes a tenth of them for invalid: GetObjectType 0,
   SetWorldTransform error 87. kexbases.dll is not rebuilt, so kexnt asks Windows when GetObjectType says 0, and calls PtVisible before
   KernelEx's SetWorldTransform (that brings the DC back; SetTextColor and SetMapMode with an unchanged value do not).
-- DrawTextA/W/ExA/ExW with a rectangle beyond 16 bits: USER cuts it, 0x7FFFFFFF ("no limit", .NET's TextRenderer.DrawText at a point)
-  became -1, nothing was drawn and the caller's rectangle was damaged. guarded_at limits a copy to +-32767.
+- DrawTextA/W/ExA/ExW: USER takes the rectangle modulo 65536. For coordinates near a scrolled origin (39910 with the origin at 39900) that is
+  right, and they are passed on. A rectangle wider than 16 bits (0x7FFFFFFF as "no limit", .NET's TextRenderer.DrawText at a point) became
+  nonsense and nothing was drawn: a copy is cut to what lies around the DC's origin (dt_axis); word break, ellipsis and centring get at
+  most 32767, USER's own sums are 16-bit too. DT_CALCRECT is asked at 0,0 and moved to the caller's place, so the size is right anywhere.
 - Known limits of the transform: a scale that is not whole or 1/n, and rotation, reach only ExtTextOutW, not shapes, clipping or LPtoDP.
   Probe wxorg.c (compare with Wine), kextest wxorigin, drawtextbig.
-- Font enumeration (ef_filter): for a raster font Windows 98 gives the callback only the LOGFONT; KernelEx copied whatever followed as full name
+- Font enumeration (ef_filter): for a raster font, or a printer's own font, Windows 98 gives the callback only the LOGFONT; KernelEx copied whatever followed as full name
   and style. Mypal asked for the font "\x0Cj" instead of MS Sans Serif, so its menus came up in Tahoma or Times New Roman depending on what lay
   on the stack. Now full name = face name, style empty, as on NT. Probe enumraster.c, kextest enumraster.
+- Characters missing in raster fonts (fontinfo_ext.c): MS Sans Serif, System ... claim 0x20-0xFF, but curly quotes, dashes, ellipsis, bullet and
+  trade mark hold the picture of the default character, a bar. ScriptGetCMap (now routed: USP10) and GetGlyphIndicesW said "there", so Mypal
+  drew bars in its title and menus. A character with the default character's picture is missing (S_FALSE / FFFF); Gecko then takes it from
+  another font. The caller's own copy of USP10.DLL is asked (usp_of). What Windows draws itself (taskbar buttons) keeps the bars.
+  Probe rasterglyph.c, kextest rasterglyph.
 - OneNote's title box has pointed corners with our gdiplus.dll since the spline constant became 1/3; that is right: Microsoft's GDI+ gives
   the same control points and dots for OneNote's four points (compared on Windows 98). The rounder box of build 215 was an error of ours.
 - Not solved: MSOSYNC.EXE's main thread can wait without a message loop. Its hidden OLE window (OleMainThreadWndClass, no title) then does not

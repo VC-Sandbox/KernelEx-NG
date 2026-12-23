@@ -6840,6 +6840,18 @@ static void test_wxorigin(void)
     m = (HDC *)HeapAlloc(GetProcessHeap(), 0, 250 * sizeof(HDC)); for (i = 0; i < 250; i++) { m[i] = CreateCompatibleDC(NULL); SetGraphicsMode(m[i], GM_ADVANCED); wo_set(m[i], i % 3 ? 1 : 2, 20 + i, 10); }
     for (i = bad = 0; i < 250; i++) if (((DWORD (WINAPI *)(HGDIOBJ))GetProcAddress(kx, "GetObjectType"))(m[i]) != OBJ_MEMDC) bad++; CHECK(!bad, "GetObjectType for 250 DCs: %d wrong", bad);   /* KernelEx took DCs that GDI had moved to its upper heap for invalid */
     for (i = bad = 0; i < 250; i++) { XFORM x; memset(&x, 0, sizeof x); g_wg(m[i], &x); g_wm(m[i], NULL, MWT_IDENTITY); g_vg(m[i], &o); if (x.eDx != 20 + i || x.eM11 != (i % 3 ? 1 : 2) || o.x || o.y) bad++; g_wd(m[i]); } HeapFree(GetProcessHeap(), 0, m); CHECK(!bad, "250 DCs with a transform at once: %d wrong", bad);
+    /* a CS_CLASSDC window's DC goes from window to window with its transform; a program's own 1:1 mapping under a scale is no new DC */
+    memset(&c, 0, sizeof c); c.style = CS_CLASSDC; c.lpfnWndProc = DefWindowProcA; c.hInstance = GetModuleHandleA(NULL); c.lpszClassName = "kxwxcls"; RegisterClassA(&c);
+    {   HWND wa[2]; for (i = 0; i < 2; i++) wa[i] = CreateWindowA("kxwxcls", "x", WS_POPUP, 0, 0, 50, 50, NULL, NULL, c.hInstance, NULL);
+        for (i = bad = 0; i < 6; i++) { d = gdc(wa[i & 1]); SetGraphicsMode(d, GM_ADVANCED); wo_set(d, i < 3 ? 1 : 2, 50, 40); rdc(wa[i & 1], d); d = gdc(wa[!(i & 1)]); if (!wo_is(d, i < 3 ? 1 : 2, 50, 40, 0, 0)) bad++; g_wm(d, NULL, MWT_IDENTITY); if (!wo_is(d, 1, 0, 0, 0, 0)) bad++; rdc(wa[!(i & 1)], d); }
+        CHECK(!bad, "one DC for a class: %d of 12 wrong", bad);
+        d = gdc(wa[0]); wo_set(d, 1, 50, 40); rdc(wa[0], d); ((BOOL (WINAPI *)(HWND))GetProcAddress(kx, "DestroyWindow"))(wa[0]); d = gdc(wa[1]); CHECK(wo_is(d, 1, 50, 40, 0, 0), "  the window that set it is gone"); g_wm(d, NULL, MWT_IDENTITY); CHECK(wo_is(d, 1, 0, 0, 0, 0), "  and identity"); rdc(wa[1], d); DestroyWindow(wa[1]); }
+    UnregisterClassA("kxwxcls", c.hInstance);
+    for (i = 0; i < 3; i++) {
+        d = CreateCompatibleDC(NULL); SetGraphicsMode(d, GM_ADVANCED); g_vs(d, 3, 4, NULL); SetMapMode(d, MM_ANISOTROPIC); wo_set(d, 2, 20, 10);
+        if (!i) SetMapMode(d, MM_TEXT); else if (i == 1) { ((BOOL (WINAPI *)(HDC, int, int, SIZE *))GetProcAddress(kx, "SetWindowExtEx"))(d, 100, 100, NULL); ((BOOL (WINAPI *)(HDC, int, int, SIZE *))GetProcAddress(kx, "SetViewportExtEx"))(d, 100, 100, NULL); } else { int q = sv(d); SetMapMode(d, MM_TEXT); rs(d, q); }
+        g_wm(d, NULL, MWT_IDENTITY); CHECK(wo_is(d, 1, 0, 0, 3, 4), "scale 2 with an offset, then %s, then identity", i ? i == 1 ? "equal extents" : "MM_TEXT within SaveDC" : "MM_TEXT"); g_wd(d);
+    }
     br = CreateSolidBrush(1); CHECK(!g_ws((HDC)br, &id) && !g_wm((HDC)br, NULL, MWT_IDENTITY) && !g_wg((HDC)br, &id), "a brush is no DC"); DeleteObject(br);
     g_wbad = 0; g_wend = GetTickCount() + 4000; for (i = 0; i < 8; i++) h[i] = CreateThread(NULL, 0, wo_thread, (LPVOID)(INT_PTR)(i + 1), 0, &t); for (i = 0; i < 8; i++) { WaitForSingleObject(h[i], 30000); CloseHandle(h[i]); } CHECK(!g_wbad, "8 threads, 4 seconds: %ld wrong", g_wbad);
     g_wbad = 0; g_wend = GetTickCount() + 4000; for (i = 0; i < 8; i++) h[i] = CreateThread(NULL, 0, wo_thread2, (LPVOID)(INT_PTR)(i + 1), 0, &t); for (i = 0; i < 8; i++) { WaitForSingleObject(h[i], 30000); CloseHandle(h[i]); } CHECK(!g_wbad, "8 threads, 4 matrices, 4 seconds: %ld wrong", (long)g_wbad);
@@ -6888,7 +6900,33 @@ static void test_drawtextbig(void)
         GdiFlush(); for (k = ink = 0; k < 12000; k++) ink += (b[k] & 0xFFFFFF) != 0xFFFFFF;
         CHECK(!ink == !T[i].drawn && !memcmp(&q, T[i].after.right ? &T[i].after : &m, sizeof q), "%s, %s: %d dots, rectangle %ld,%ld,%ld,%ld", w == 2 ? "ExW" : w ? "W" : "A", T[i].n, ink, q.left, q.top, q.right, q.bottom);
     }
+    /* near an origin beyond 16 bits: modulo 65536, as Windows 98 has always drawn it; and the size of a text at any place */
+    for (i = 0; i < 16; i++) {
+        int big = i & 1 ? 39900 : -39900, x = i & 2 ? big : 0, y = i & 2 ? 0 : big; RECT z = { x + 5, y + 10, x + 105, y + 50 }; if (i & 8) { z.right = z.bottom = 0x7FFFFFFF; }
+        SetViewportOrgEx(d, i & 4 ? -x : 0, i & 4 ? -y : 0, NULL); SetWindowOrgEx(d, i & 4 ? 0 : x, i & 4 ? 0 : y, NULL);
+        for (k = 0; k < 12000; k++) b[k] = 0xFFFFFF;
+        q = z; dw(d, L"Hello", 5, &q, i & 4 ? DT_WORDBREAK : DT_SINGLELINE); GdiFlush(); for (k = ink = 0; k < 12000; k++) if ((b[k] & 0xFFFFFF) != 0xFFFFFF && k % 200 < 60 && k / 200 >= 8 && k / 200 < 32) ink++;
+        CHECK(ink > 20 && !memcmp(&q, &z, sizeof q), "%s origin %d,%d%s: %d dots", i & 4 ? "viewport" : "window", x, y, i & 8 ? ", no limit" : "", ink);
+    }
+    SetViewportOrgEx(d, 0, 0, NULL); SetWindowOrgEx(d, 0, 0, NULL);
+    {   static const LONG P[] = { 30000, 32760, 40000, 65530, 1000000, -40000, -70000 }; RECT z = { 0, 0, 300, 300 }; dw(d, L"Hello", 5, &z, DT_CALCRECT);
+        for (w = 0; w < 4; w++) for (i = 0; i < 7; i++) { int x = w & 1 ? P[i] : 5, y = w & 1 ? 5 : P[i]; q.left = x; q.top = y; q.right = x + 300; q.bottom = y + 300; dw(d, L"Hello", 5, &q, DT_CALCRECT | (w & 2 ? DT_WORDBREAK : 0));
+            CHECK(q.left == x && q.top == y && q.right == x + z.right && q.bottom == y + z.bottom, "size at %d,%d%s: %ld,%ld,%ld,%ld (%ld x %ld)", x, y, w & 2 ? ", word break" : "", q.left, q.top, q.right, q.bottom, z.right, z.bottom); } }
     DeleteDC(d); DeleteObject(h);
+}
+/* build NEXT: characters that a raster font shows as its bar are missing (fontinfo_ext.c) */
+static void test_rasterglyph(void)
+{
+    static const WCHAR S[] = { 0x201C, 0x2019, 0x2013, 0x2026, 0x2022, 0x2122, 'A', 0xE9 };   /* MS Sans Serif has an apostrophe */ static const char *const F[] = { "MS Sans Serif", "Arial" }; HMODULE kx = GetModuleHandleA("KEXNT.DLL"), u = LoadLibraryA("USP10.DLL");
+    DWORD (WINAPI *gi)(HDC, LPCWSTR, int, LPWORD, DWORD) = (void *)GetProcAddress(kx, "GetGlyphIndicesW"); LONG (WINAPI *cm)(HDC, void **, const WCHAR *, int, DWORD, WORD *) = (void *)GetProcAddress(kx, "ScriptGetCMap"); HRESULT (WINAPI *fc)(void **) = (void *)GetProcAddress(u, "ScriptFreeCache"); HDC d = CreateCompatibleDC(NULL); int i, k, r;
+    LOG("[characters missing in raster fonts]\n"); CHECK(gi && cm, "functions exported by kexnt"); if (!gi || !cm || !u || !fc) return;
+    for (i = 0; i < 4; i++) {
+        HFONT f = CreateFontA(-11, 0, 0, 0, i & 2 ? 700 : 400, 0, 0, 0, 0, 0, 0, 0, 0, F[i & 1]); HGDIOBJ o = SelectObject(d, f); void *sc = NULL; WORD g[8]; char m[9], c[9]; memset(g, 0, sizeof g); memset(m, 0, 9); memset(c, 0, 9);
+        r = (int)gi(d, S, 8, g, 1); for (k = 0; k < 8; k++) { WORD x = 0; LONG h = cm(d, &sc, S + k, 1, 0, &x); m[k] = g[k] == 0xFFFF ? '-' : 'x'; c[k] = h == 1 ? '-' : h ? '?' : 'x'; }
+        CHECK(r == 8 && !lstrcmpA(m, i & 1 ? "xxxxxxxx" : "-x----xx") && !lstrcmpA(c, m), "%s %d: GetGlyphIndicesW %s, ScriptGetCMap %s", F[i & 1], i & 2 ? 700 : 400, m, c);
+        k = (int)gi(d, S, 8, g, 0); CHECK(k == 8 && g[0] != 0xFFFF, "  without the flag: a glyph"); fc(&sc); SelectObject(d, o); DeleteObject(f);
+    }
+    DeleteDC(d);
 }
 static int g_txn;
 static int CALLBACK text_rec(HDC d, HANDLETABLE *t, const ENHMETARECORD *r, int n, LPARAM l)
@@ -8014,7 +8052,7 @@ static const struct { const char *n; void (*f)(void); } g_only[] = {
     { "svcshape", test_svcshape },
     { "ntobj", test_ntobj },
     { "mitig", test_mitig },
-    { "pids", test_pids }, { "aes", test_aes }, { "oddio", test_oddio }, { "emfxform", test_emfxform }, { "wxorigin", test_wxorigin }, { "drawtextbig", test_drawtextbig }, { "enumraster", test_enumraster }, { "printing", test_printing }, { "ndrptrs", test_ndrptrs }, { "publisher", test_publisher }, { "pdfpages", test_pdfpages }, { "bigprint", test_bigprint }, { "prnrepair", test_prnrepair }, { "queuewait", test_queuewait }, { "blkconnect", test_blkconnect }, { "imgmany", test_imgmany }, { "manyobj", test_manyobj }, { "variant64", test_variant64 },
+    { "pids", test_pids }, { "aes", test_aes }, { "oddio", test_oddio }, { "emfxform", test_emfxform }, { "wxorigin", test_wxorigin }, { "drawtextbig", test_drawtextbig }, { "enumraster", test_enumraster }, { "rasterglyph", test_rasterglyph }, { "printing", test_printing }, { "ndrptrs", test_ndrptrs }, { "publisher", test_publisher }, { "pdfpages", test_pdfpages }, { "bigprint", test_bigprint }, { "prnrepair", test_prnrepair }, { "queuewait", test_queuewait }, { "blkconnect", test_blkconnect }, { "imgmany", test_imgmany }, { "manyobj", test_manyobj }, { "variant64", test_variant64 },
     { "shm", test_shm },
     { "stubs", test_stubs },
     { "spawn", test_spawn },
@@ -8208,7 +8246,7 @@ int main(int argc, char **argv)
     test_ntreg();
     test_svcshape();
     test_ntobj();
-    test_pids(); test_aes(); test_oddio(); test_printing(); test_ndrptrs(); test_publisher(); test_pdfpages(); test_bigprint(); test_prnrepair(); test_emfxform(); test_wxorigin(); test_drawtextbig(); test_enumraster(); test_queuewait(); test_blkconnect();
+    test_pids(); test_aes(); test_oddio(); test_printing(); test_ndrptrs(); test_publisher(); test_pdfpages(); test_bigprint(); test_prnrepair(); test_emfxform(); test_wxorigin(); test_drawtextbig(); test_enumraster(); test_rasterglyph(); test_queuewait(); test_blkconnect();
     test_office2010net(); test_office2010misc(); test_stgex(); test_gdipic(); test_envblock(); test_xwnd(); test_shcrdir(); test_imgmany(); test_manyobj(); test_variant64();
     test_shm();
     test_stubs();

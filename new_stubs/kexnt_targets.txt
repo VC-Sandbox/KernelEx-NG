@@ -2750,3 +2750,5 @@ RpcBindingSetObject RPCRT4
 RpcBindingReset RPCRT4
 RpcMgmtSetComTimeout RPCRT4
 TerminateThread KERNEL32
+# build NEXT: characters missing in raster fonts (fontinfo_ext.c)
+ScriptGetCMap USP10

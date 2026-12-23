@@ -102,3 +102,96 @@ DWORD KEXAPI kex_GetFontUnicodeRanges(HDC dc, LPGLYPHSET out)
     HeapFree(heap, 0, map);
     return size;
 }
+
+/* build NEXT: characters a raster font does not have. Windows 98's MS Sans Serif, System, Courier ... name 0x20-0xFF as their range, but most of
+ * 0x80-0x9F (the typographic characters of code page 1252: curly quotes, dashes, ellipsis, bullet, trade mark) hold the picture of the font's
+ * default character, a bar. Uniscribe's ScriptGetCMap and GetGlyphIndicesW looked at the range only and said "there", so a program that
+ * would take such a character from another font (Mypal, any Gecko) drew the bar (probes/rasterglyph.c). Such a character is missing: S_FALSE,
+ * and FFFF from GetGlyphIndicesW with GGI_MARK_NONEXISTING_GLYPHS, as for a character outside the font. The picture decides, so a font
+ * that has the characters keeps them. */
+static int ras_look(HDC dc, HGDIOBJ font, BYTE def, DWORD *miss)    /* miss: a bit for each of 80..FF */
+{
+    typedef HDC (WINAPI *T_CD)(HDC); typedef HBITMAP (WINAPI *T_CB)(HDC, const BITMAPINFO *, UINT, void **, HANDLE, DWORD); typedef HGDIOBJ (WINAPI *T_SO)(HDC, HGDIOBJ); typedef BOOL (WINAPI *T_TO)(HDC, int, int, LPCSTR, int);
+    typedef BOOL (WINAPI *T_EX)(HDC, LPCSTR, int, LPSIZE); typedef BOOL (WINAPI *T_1)(HGDIOBJ); typedef BOOL (WINAPI *T_FL)(void);
+    static T_CD cd; static T_CB cb; static T_SO so; static T_TO to; static T_EX ex; static T_1 dd, dob; static T_FL fl;
+    struct { BITMAPINFOHEADER h; DWORD c[2]; } bi; BYTE *px = NULL, one[512]; HDC m; HBITMAP b; HGDIOBJ ob, of; SIZE zd, z; int c, i, ink = 0; BYTE ch; (void)dc;
+    if (!fl) {
+        cd = (T_CD)(void *)kex_sysproc("GDI32.DLL", "CreateCompatibleDC"); cb = (T_CB)(void *)kex_sysproc("GDI32.DLL", "CreateDIBSection"); so = (T_SO)(void *)kex_sysproc("GDI32.DLL", "SelectObject");
+        to = (T_TO)(void *)kex_sysproc("GDI32.DLL", "TextOutA"); ex = (T_EX)(void *)kex_sysproc("GDI32.DLL", "GetTextExtentPoint32A"); dd = (T_1)(void *)kex_sysproc("GDI32.DLL", "DeleteDC");
+        dob = (T_1)(void *)kex_sysproc("GDI32.DLL", "DeleteObject"); if (cd && cb && so && to && ex && dd && dob) fl = (T_FL)(void *)kex_sysproc("GDI32.DLL", "GdiFlush");
+        if (!fl) return 0;
+    }
+    miss[0] = miss[1] = miss[2] = miss[3] = 0;
+    memset(&bi, 0, sizeof bi); bi.h.biSize = 40; bi.h.biWidth = 64; bi.h.biHeight = -64; bi.h.biPlanes = 1; bi.h.biBitCount = 1; bi.c[1] = 0xFFFFFF;
+    if (!(m = cd(NULL))) return 0;
+    if (!(b = cb(m, (const BITMAPINFO *)&bi, DIB_RGB_COLORS, (void **)&px, NULL, 0)) || !px) { if (b) dob(b); dd(m); return 0; }
+    ob = so(m, b); of = so(m, font);
+    if (of) {
+        memset(px, 0xFF, 512); to(m, 0, 0, (LPCSTR)&def, 1); fl(); memcpy(one, px, 512); ex(m, (LPCSTR)&def, 1, &zd);
+        for (i = 0; i < 512 && !ink; i++) ink = one[i] != 0xFF;
+        for (c = 0x80; ink && c < 0x100; c++) {
+            ch = (BYTE)c; if (!ex(m, (LPCSTR)&ch, 1, &z) || z.cx != zd.cx) continue;
+            memset(px, 0xFF, 512); to(m, 0, 0, (LPCSTR)&ch, 1); fl(); if (!memcmp(px, one, 512)) miss[(c - 0x80) >> 5] |= 1u << (c & 31);
+        }
+        so(m, of);
+    }
+    so(m, ob); dob(b); dd(m); return of != NULL;
+}
+/* the bits for the font in dc; 0: not a raster font, or none missing */
+static int ras_missing(HDC dc, DWORD *miss, UINT *cp)
+{
+    static struct { LOGFONTA lf; DWORD miss[4]; char ok; } tab[16]; static DWORD n; static volatile LONG lock;       /* the lock is only tried: without it the font is looked at again */
+    typedef HGDIOBJ (WINAPI *T_CO)(HDC, UINT); typedef int (WINAPI *T_GO)(HGDIOBJ, int, LPVOID); typedef BOOL (WINAPI *T_TM)(HDC, LPTEXTMETRICA); typedef BOOL (WINAPI *T_CI)(DWORD *, CHARSETINFO *, DWORD);
+    static T_CO co; static T_GO go; static T_TM tm; static T_CI ci; TEXTMETRICA t; LOGFONTA lf; HGDIOBJ f; CHARSETINFO cs; int i, hit = 0;
+    if (!tm) { co = (T_CO)(void *)kex_sysproc("GDI32.DLL", "GetCurrentObject"); go = (T_GO)(void *)kex_sysproc("GDI32.DLL", "GetObjectA"); ci = (T_CI)(void *)kex_sysproc("GDI32.DLL", "TranslateCharsetInfo");
+               if (co && go && ci) tm = (T_TM)(void *)kex_sysproc("GDI32.DLL", "GetTextMetricsA"); if (!tm) return 0; }
+    if (!dc || !tm(dc, &t) || (t.tmPitchAndFamily & (TMPF_TRUETYPE | TMPF_VECTOR | TMPF_DEVICE)) || !(f = co(dc, OBJ_FONT)) || !go(f, sizeof lf, &lf)) return 0;
+    *cp = ci((DWORD *)(ULONG_PTR)t.tmCharSet, &cs, TCI_SRCCHARSET) ? cs.ciACP : CP_ACP;
+    for (i = 0; i < LF_FACESIZE && lf.lfFaceName[i]; i++) ; for (; i < LF_FACESIZE; i++) lf.lfFaceName[i] = 0;
+    if (!InterlockedExchange(&lock, 1)) {
+        for (i = 0; i < 16 && !hit; i++) if (tab[i].ok && !memcmp(&tab[i].lf, &lf, sizeof lf)) { memcpy(miss, tab[i].miss, 16); hit = 1; }
+        InterlockedExchange(&lock, 0);
+    }
+    if (!hit) {
+        if (!ras_look(dc, f, (BYTE)t.tmDefaultChar, miss)) return 0;
+        if (!InterlockedExchange(&lock, 1)) { i = n++ & 15; tab[i].lf = lf; memcpy(tab[i].miss, miss, 16); tab[i].ok = 1; InterlockedExchange(&lock, 0); }
+    }
+    return (miss[0] | miss[1] | miss[2] | miss[3]) != 0;
+}
+/* mark: glyphs of missing characters become FFFF. Returns how many of the n characters are missing though their code is in the font's range. */
+int kex_raster_missing(HDC dc, const WCHAR *s, int n, WORD *g, int mark)
+{
+    DWORD miss[4], le = GetLastError(); UINT cp; int i, k = 0, have = -1; char a[4];
+    for (i = 0; i < n; i++) {
+        if (s[i] < 0x80) continue;
+        if (have < 0 && !(have = ras_missing(dc, miss, &cp))) break;
+        if (WideCharToMultiByte(cp, 0, s + i, 1, a, sizeof a, NULL, NULL) != 1 || (BYTE)a[0] < 0x80) continue;
+        if (miss[((BYTE)a[0] - 0x80) >> 5] >> (a[0] & 31) & 1) { k++; if (mark && g) g[i] = 0xFFFF; }
+    }
+    SetLastError(le); return k;
+}
+/* A program may bring its own Uniscribe, and a script cache belongs to the copy that made it: the caller's other imports from USP10 say which
+ * copy it uses; a caller without any (GetProcAddress, delay load) gets the one Windows finds by name. */
+static HMODULE usp_of(DWORD caller)
+{
+    static DWORD last; static HMODULE lastu; MEMORY_BASIC_INFORMATION mi; const BYTE *b; const IMAGE_NT_HEADERS32 *nt; const IMAGE_IMPORT_DESCRIPTOR *d; HMODULE u = NULL; DWORD base, own;
+    if (!VirtualQuery((LPCVOID)(ULONG_PTR)caller, &mi, sizeof mi)) return GetModuleHandleA("USP10.DLL");
+    base = (DWORD)(ULONG_PTR)mi.AllocationBase; if (last == base && (u = lastu) != NULL && last == base) return u;
+    VirtualQuery((LPCVOID)usp_of, &mi, sizeof mi); own = (DWORD)(ULONG_PTR)mi.AllocationBase; b = (const BYTE *)(ULONG_PTR)base; u = NULL;
+    if (!IsBadReadPtr(b, 0x1000) && b[0] == 'M' && b[1] == 'Z' && !IsBadReadPtr(nt = (const IMAGE_NT_HEADERS32 *)(b + *(const LONG *)(b + 0x3C)), sizeof *nt) && nt->Signature == IMAGE_NT_SIGNATURE && nt->OptionalHeader.DataDirectory[1].VirtualAddress)
+        for (d = (const IMAGE_IMPORT_DESCRIPTOR *)(b + nt->OptionalHeader.DataDirectory[1].VirtualAddress); !u && !IsBadReadPtr(d, sizeof *d) && d->Name && d->FirstThunk; d++) {
+            const DWORD *t = (const DWORD *)(b + d->FirstThunk); const char *nm = (const char *)b + d->Name;
+            if (IsBadStringPtrA(nm, 64) || (lstrcmpiA(nm, "USP10.DLL") && lstrcmpiA(nm, "USP10"))) continue;
+            for (; !u && !IsBadReadPtr(t, 4) && *t; t++) if (VirtualQuery((LPCVOID)(ULONG_PTR)*t, &mi, sizeof mi) && mi.AllocationBase && (DWORD)(ULONG_PTR)mi.AllocationBase != own && GetProcAddress((HMODULE)mi.AllocationBase, "ScriptGetCMap")) u = (HMODULE)mi.AllocationBase;
+        }
+    if (!u) return GetModuleHandleA("USP10.DLL");
+    last = 0; lastu = u; last = base; return u;
+}
+LONG KEXAPI kex_ScriptGetCMap(HDC dc, void *cache, const WCHAR *s, int n, DWORD flags, WORD *g)
+{
+    typedef LONG (WINAPI *T_CM)(HDC, void *, const WCHAR *, int, DWORD, WORD *); HMODULE u = usp_of((DWORD)(ULONG_PTR)__builtin_return_address(0)); T_CM f = u ? (T_CM)(void *)GetProcAddress(u, "ScriptGetCMap") : NULL; LONG r;
+    if (!f || f == (T_CM)kex_ScriptGetCMap) return 0x80004001;                          /* E_NOTIMPL */
+    r = f(dc, cache, s, n, flags, g);
+    if (r == 0 && dc && s && n > 0 && kex_raster_missing(dc, s, n, NULL, 0)) r = 1;      /* S_FALSE; the glyph stays the bar's */
+    return r;
+}
