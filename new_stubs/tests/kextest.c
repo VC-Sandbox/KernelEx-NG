@@ -5564,6 +5564,25 @@ static void laa_child_run(const char *mode)
     LOG("    child %s (exit code %lu): blocks %08lx.. freed %lu of 4 after %lu ms\n", mode, code, b[0], freed, ms);
     CHECK(freed == 4, "laachild %s: its blocks above 2 GB freed after it ended (%lu of 4)", mode, freed);
 }
+/* build NEXT: Windows 98 gives the id of an ended process to the next one; the ended one's blocks must not wait for that one to end */
+static void laa_id_reused(void)
+{
+    char exe[MAX_PATH], cmd[MAX_PATH * 2], tmp[MAX_PATH]; STARTUPINFOA si; PROCESS_INFORMATION pi; HANDLE h[6]; DWORD b[4] = {0, 0, 0, 0}, id, ms, freed = 0; int i, n = 0, same = 0; FILE *f;
+    GetModuleFileNameA(NULL, exe, MAX_PATH); GetTempPathA(MAX_PATH, tmp); strcat(tmp, "kxlaa.txt"); DeleteFileA(tmp);
+    sprintf(cmd, "\"%s\" laachild exit %s", exe, tmp); ZeroMemory(&si, sizeof(si)); si.cb = sizeof(si);
+    if (!CreateProcessA(NULL, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) { CHECK(0, "laachild: CreateProcess %lu", GetLastError()); return; }
+    WaitForSingleObject(pi.hProcess, 30000); id = pi.dwProcessId; CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
+    for (; n < 6 && !same; n++) {
+        sprintf(cmd, "\"%s\" laaidle", exe);
+        if (!CreateProcessA(NULL, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) break;
+        h[n] = pi.hProcess; CloseHandle(pi.hThread); same = pi.dwProcessId == id;
+    }
+    if ((f = fopen(tmp, "r"))) { i = fscanf(f, "%lx %lx %lx %lx", &b[0], &b[1], &b[2], &b[3]); fclose(f); }
+    for (ms = 0; ms <= 12000; ms += 250) { for (freed = 0, i = 0; i < 4; i++) if (b[i] && laa_state(b[i]) == MEM_FREE) freed++; if (freed == 4) break; Sleep(250); }
+    LOG("    %s got the id of the ended child: %lu of 4 blocks freed after %lu ms\n", same ? "a running program" : "no program", freed, ms);
+    CHECK(freed == 4, "blocks above 2 GB freed although another program has the id of their ended owner (%lu of 4)", freed);
+    while (n) { TerminateProcess(h[--n], 0); CloseHandle(h[n]); }
+}
 static volatile LONG g_laa_churn_bad, g_laa_churn_ok;
 static DWORD WINAPI laa_churn(LPVOID p)
 {
@@ -5657,6 +5676,7 @@ static void test_laa(void)
     laa_child_run("selfterm");
     laa_child_run("wait");
     laa_child_run("crash");
+    laa_id_reused();
     fr1 = laa_shared_free();
     LOG("    shared arena free %lu MB before the children, %lu MB after\n", fr0 >> 20, fr1 >> 20);
     CHECK(fr1 + 0x100000 >= fr0, "no shared arena left behind by the children (%lu -> %lu KB)", fr0 >> 10, fr1 >> 10);
@@ -7756,6 +7776,7 @@ int main(int argc, char **argv)
         return job_owner_child();
     }
     if (argc > 3 && !strcmp(argv[1], "laachild")) return laa_child(argv[2], argv[3]);   /* [above 2 GB] */
+    if (argc > 1 && !strcmp(argv[1], "laaidle")) { Sleep(20000); return 0; }
     if (argc > 1 && !strcmp(argv[1], "pipechild")) {      /* child half of the [named pipes] test */
         char dllpath[MAX_PATH], *bs;
         GetModuleFileNameA(NULL, dllpath, MAX_PATH);
