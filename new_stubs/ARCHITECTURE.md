@@ -664,7 +664,20 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
 - Contact cards came out shifted, with black strips, when the folder was shown again: KernelEx's GetWorldTransform reports the DC's viewport
   origin as a transform, and MSO.DLL adds origin and transform. gdiguard_ext.c now records each transform (swt_call): a DC without one
   answers identity, an offset is added to the DC's own origin, "identity" gives that origin back (before: 0,0). KEXSETUP routes
-  GDI32.GetWorldTransform to kexnt like the other two. Not done: GetViewportOrgEx still shows origin + offset while a transform is set.
+  GDI32.GetWorldTransform to kexnt like the other two.
+- The record of a transform (WXREC) belongs to one DC. Windows 98 gives the next DC the same handle, and not every end of a DC is seen
+  (ReleaseDC of the screen DC, a destroyed CS_OWNDC window, CloseEnhMetaFile): wx_live drops a record whose window is another one or whose
+  DC has the untouched mapping of a new DC; the functions that hand out a DC, and DestroyWindow, drop it too. Get/Set/OffsetViewportOrgEx
+  speak of the program's own origin, without the transform's offset, as on NT (before, a program that moved the origin under a transform
+  made it drift further with each round). Records come in blocks of 64, as many as needed (up to 4096), handed out under a lock.
+- Many DCs: from about 200 on GDI moves idle DCs to its upper heap (local heap entry flag 0x40; wBlock is then a handle of that heap).
+  KernelEx's GetGDIObjectPtr compares wBlock with the local heap's address first and takes a tenth of them for invalid: GetObjectType 0,
+  SetWorldTransform error 87. kexbases.dll is not rebuilt, so kexnt asks Windows when GetObjectType says 0, and calls PtVisible before
+  KernelEx's SetWorldTransform (that brings the DC back; SetTextColor and SetMapMode with an unchanged value do not).
+- DrawTextA/W/ExA/ExW with a rectangle beyond 16 bits: USER cuts it, 0x7FFFFFFF ("no limit", .NET's TextRenderer.DrawText at a point)
+  became -1, nothing was drawn and the caller's rectangle was damaged. guarded_at limits a copy to +-32767.
+- Known limits of the transform: a scale that is not whole or 1/n, and rotation, reach only ExtTextOutW, not shapes, clipping or LPtoDP.
+  Probe wxorg.c (compare with Wine), kextest wxorigin, drawtextbig.
 - KEXSETUP notes under CLSID\{ours}\Made which Interface and ContentIndex keys and values it added; /u removes these and nothing else.
 - Known limits: IRow::GetSourceRowset, or a rowset that exists already in a column, does not cross processes (DB_E_NOAGGREGATION: MSDAPS
   wants an aggregate, only a new rowset can become one). kex_sysproc keeps a DLL it was asked for loaded, also a program's own temporary

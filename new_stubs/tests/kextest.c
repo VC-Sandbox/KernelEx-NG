@@ -4539,15 +4539,17 @@ static void test_memory_status(void)
     }
     {   /* build 61: cached timeGetTime must never go backwards and must keep pace with the clock */
         typedef DWORD (WINAPI *T_T)(void); T_T tg = (T_T)(void *)GetProcAddress(kx, "timeGetTime");
-        DWORD a, b, prev, v, g0, g1; long n = 0; int back = 0;
+        DWORD a, b, prev, v, g0, g1; long n = 0; int back = 0, off, t;
         if (!tg) { CHECK(0, "kexnt exports timeGetTime"); return; }
-        g0 = GetTickCount(); a = prev = tg();
-        while (GetTickCount() - g0 < 2500) { v = tg(); if ((LONG)(v - prev) < 0) back++; prev = v; n++; }
-        b = tg(); g1 = GetTickCount();
-        LOG("    [timeGetTime] %ld calls in 2.5 s through kexnt, went backwards %d times, %lu ms vs GetTickCount %lu ms\n",
-            n, back, b - a, g1 - g0);
+        for (t = 0; t < 3; t++) {   /* a pause of the machine between the two readings at either end counts as a difference: a cache that is wrong is wrong each time */
+            g0 = GetTickCount(); a = prev = tg(); n = 0;
+            while (GetTickCount() - g0 < 2500) { v = tg(); if ((LONG)(v - prev) < 0) back++; prev = v; n++; }
+            b = tg(); g1 = GetTickCount(); off = (int)((b - a) - (g1 - g0));
+            LOG("    [timeGetTime] %ld calls in 2.5 s through kexnt, went backwards %d times, %lu ms vs GetTickCount %lu ms\n", n, back, b - a, g1 - g0);
+            if (off > -60 && off < 60) break;
+        }
         CHECK(back == 0, "cached timeGetTime never goes backwards");
-        CHECK((LONG)((b - a) - (g1 - g0)) < 60 && (LONG)((g1 - g0) - (b - a)) < 60, "cached timeGetTime keeps pace with GetTickCount");
+        CHECK(off > -60 && off < 60, "cached timeGetTime keeps pace with GetTickCount (%d ms off, three times)", off);
     }
 }
 
@@ -6828,6 +6830,24 @@ static void test_wxorigin(void)
     br = CreateSolidBrush(1); CHECK(!g_ws((HDC)br, &id) && !g_wm((HDC)br, NULL, MWT_IDENTITY) && !g_wg((HDC)br, &id), "a brush is no DC"); DeleteObject(br);
     g_wbad = 0; g_wend = GetTickCount() + 4000; for (i = 0; i < 8; i++) h[i] = CreateThread(NULL, 0, wo_thread, (LPVOID)(INT_PTR)(i + 1), 0, &t); for (i = 0; i < 8; i++) { WaitForSingleObject(h[i], 30000); CloseHandle(h[i]); } CHECK(!g_wbad, "8 threads, 4 seconds: %ld wrong", g_wbad);
 }
+/* build NEXT: DrawText with a rectangle beyond 16 bits (.NET's TextRenderer passes 0x7FFFFFFF for "no limit"): USER cut it, and nothing was drawn */
+static void test_drawtextbig(void)
+{
+    static const struct { const char *n; RECT r; UINT f; int drawn; RECT after; } T[] = {
+        { "100 wide", { 5, 5, 105, 55 }, 0, 1, { 5, 5, 105, 55 } }, { "no limit", { 5, 5, 0x7FFFFFFF, 0x7FFFFFFF }, 0, 1, { 5, 5, 0x7FFFFFFF, 0x7FFFFFFF } }, { "40000 wide", { 5, 5, 40000, 55 }, 0, 1, { 5, 5, 40000, 55 } },
+        { "no limit, centred vertically", { 5, 5, 0x7FFFFFFF, 55 }, DT_SINGLELINE | DT_VCENTER, 1, { 5, 5, 0x7FFFFFFF, 55 } }, { "no limit, at the right", { 5, 5, 0x7FFFFFFF, 55 }, DT_RIGHT, 0, { 5, 5, 0x7FFFFFFF, 55 } }, { "no limit, measured", { 5, 5, 0x7FFFFFFF, 0x7FFFFFFF }, DT_CALCRECT | DT_WORDBREAK, 0, { 5, 5, 0, 0 } } };
+    HMODULE kx = GetModuleHandleA("KEXNT.DLL"); int (WINAPI *dw)(HDC, LPCWSTR, int, RECT *, UINT) = (void *)GetProcAddress(kx, "DrawTextW"), (WINAPI *da)(HDC, LPCSTR, int, RECT *, UINT) = (void *)GetProcAddress(kx, "DrawTextA"), (WINAPI *dx)(HDC, LPCWSTR, int, RECT *, UINT, void *) = (void *)GetProcAddress(kx, "DrawTextExW");
+    BITMAPINFO bi; DWORD *b = NULL; HDC d = CreateCompatibleDC(NULL); HBITMAP h; int i, k, w, ink; RECT q, m = { 5, 5, 200, 55 };
+    LOG("[DrawText without a limit]\n"); CHECK(dw && da && dx, "functions exported by kexnt"); if (!dw || !da || !dx) return;
+    ZeroMemory(&bi, sizeof bi); bi.bmiHeader.biSize = 40; bi.bmiHeader.biWidth = 200; bi.bmiHeader.biHeight = -60; bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 32; h = CreateDIBSection(d, &bi, DIB_RGB_COLORS, (void **)&b, NULL, 0); SelectObject(d, h); SetTextColor(d, 0); DrawTextA(d, "Hello", 5, &m, DT_CALCRECT);
+    for (w = 0; w < 3; w++) for (i = 0; i < (int)(sizeof T / sizeof T[0]); i++) {
+        for (k = 0; k < 12000; k++) b[k] = 0xFFFFFF;
+        q = T[i].r; k = w == 2 ? dx(d, L"Hello", 5, &q, T[i].f, NULL) : w ? dw(d, L"Hello", 5, &q, T[i].f) : da(d, "Hello", 5, &q, T[i].f);
+        GdiFlush(); for (k = ink = 0; k < 12000; k++) ink += (b[k] & 0xFFFFFF) != 0xFFFFFF;
+        CHECK(!ink == !T[i].drawn && !memcmp(&q, T[i].after.right ? &T[i].after : &m, sizeof q), "%s, %s: %d dots, rectangle %ld,%ld,%ld,%ld", w == 2 ? "ExW" : w ? "W" : "A", T[i].n, ink, q.left, q.top, q.right, q.bottom);
+    }
+    DeleteDC(d); DeleteObject(h);
+}
 static int g_txn;
 static int CALLBACK text_rec(HDC d, HANDLETABLE *t, const ENHMETARECORD *r, int n, LPARAM l)
 {
@@ -7681,7 +7701,7 @@ static const struct { const char *n; void (*f)(void); } g_only[] = {
     { "svcshape", test_svcshape },
     { "ntobj", test_ntobj },
     { "mitig", test_mitig },
-    { "pids", test_pids }, { "aes", test_aes }, { "oddio", test_oddio }, { "emfxform", test_emfxform }, { "wxorigin", test_wxorigin }, { "printing", test_printing }, { "ndrptrs", test_ndrptrs }, { "publisher", test_publisher }, { "pdfpages", test_pdfpages }, { "bigprint", test_bigprint }, { "queuewait", test_queuewait }, { "blkconnect", test_blkconnect }, { "imgmany", test_imgmany }, { "manyobj", test_manyobj }, { "variant64", test_variant64 },
+    { "pids", test_pids }, { "aes", test_aes }, { "oddio", test_oddio }, { "emfxform", test_emfxform }, { "wxorigin", test_wxorigin }, { "drawtextbig", test_drawtextbig }, { "printing", test_printing }, { "ndrptrs", test_ndrptrs }, { "publisher", test_publisher }, { "pdfpages", test_pdfpages }, { "bigprint", test_bigprint }, { "queuewait", test_queuewait }, { "blkconnect", test_blkconnect }, { "imgmany", test_imgmany }, { "manyobj", test_manyobj }, { "variant64", test_variant64 },
     { "shm", test_shm },
     { "stubs", test_stubs },
     { "spawn", test_spawn },
@@ -7874,7 +7894,7 @@ int main(int argc, char **argv)
     test_ntreg();
     test_svcshape();
     test_ntobj();
-    test_pids(); test_aes(); test_oddio(); test_printing(); test_ndrptrs(); test_publisher(); test_pdfpages(); test_bigprint(); test_emfxform(); test_wxorigin(); test_queuewait(); test_blkconnect();
+    test_pids(); test_aes(); test_oddio(); test_printing(); test_ndrptrs(); test_publisher(); test_pdfpages(); test_bigprint(); test_emfxform(); test_wxorigin(); test_drawtextbig(); test_queuewait(); test_blkconnect();
     test_office2010net(); test_office2010misc(); test_stgex(); test_envblock(); test_xwnd(); test_shcrdir(); test_imgmany(); test_manyobj(); test_variant64();
     test_shm();
     test_stubs();

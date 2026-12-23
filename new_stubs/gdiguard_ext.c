@@ -1263,7 +1263,7 @@ static DWORD mwt_call(const DWORD *args)
 
 static DWORD guarded_at(const char *dll, const char *name, FARPROC *cache, int nargs, const DWORD *args, DWORD caller)
 {
-    GSAVE s; DWORD r, va[4]; FARPROC fn = *cache; WXREC *vr = NULL;
+    GSAVE s; DWORD r, va[6]; FARPROC fn = *cache; WXREC *vr = NULL; RECT tr, *tro = NULL;
     { void kex_hang_note_call(const char *n); LONG kex_hang_drawn(void); if (!kex_hang_drawn()) kex_hang_note_call(name); }
     if (g_mv_hwnd && args && nargs >= 1 && (DWORD)g_mv_tid != GetCurrentThreadId() &&
         (!lstrcmpA(name, "BitBlt") || !lstrcmpA(name, "StretchDIBits") || !lstrcmpA(name, "SetDIBitsToDevice"))) {
@@ -1294,6 +1294,18 @@ static DWORD guarded_at(const char *dll, const char *name, FARPROC *cache, int n
         (!lstrcmpA(name, "GetViewportOrgEx") || !lstrcmpA(name, "SetViewportOrgEx") || !lstrcmpA(name, "OffsetViewportOrgEx")) && (vr = wx_rec(args[0])) != NULL) {
         if (!vr->in) vr = NULL;
         else if (name[0] == 'S') { va[0] = args[0]; va[1] = args[1] + vr->vx; va[2] = args[2] + vr->vy; va[3] = args[3]; args = va; }
+    }
+    if (args && (nargs == 5 || nargs == 6) && name[0] == 'D' && name[4] == 'T' && args[3] &&         /* NEXT */
+        (!lstrcmpA(name, "DrawTextW") || !lstrcmpA(name, "DrawTextA") || !lstrcmpA(name, "DrawTextExW") || !lstrcmpA(name, "DrawTextExA"))) {
+        /* USER cuts the rectangle to 16 bits: one with "no limit" (0x7FFFFFFF: .NET's TextRenderer.DrawText at a point) ended left of its start, nothing
+         * was drawn, and the program's rectangle came back cut */
+        RECT *q = (RECT *)(ULONG_PTR)args[3]; int i;
+        if (!IsBadWritePtr(q, sizeof(RECT)) && (q->left != (SHORT)q->left || q->top != (SHORT)q->top || q->right != (SHORT)q->right || q->bottom != (SHORT)q->bottom)) {
+            LONG *c = (LONG *)&tr; tr = *q; tro = q;
+            for (i = 0; i < 4; i++) c[i] = c[i] > 32767 ? 32767 : c[i] < -32767 ? -32767 : c[i];
+            for (i = 0; i < nargs; i++) va[i] = args[i];
+            va[3] = (DWORD)(ULONG_PTR)&tr; args = va;
+        }
     }
     if (g_wx_any && args && nargs == 1 && (!lstrcmpA(name, "DeleteDC") ||             /* build 167 */
         !lstrcmpA(name, "CloseEnhMetaFile") || !lstrcmpA(name, "CloseMetaFile"))) wx_gone(args[0]);   /* NEXT: the next metafile often gets the same handle */
@@ -1462,6 +1474,7 @@ static DWORD guarded_at(const char *dll, const char *name, FARPROC *cache, int n
         kex_prof_call(name, __rdtsc() - t0);
     } else r = guard_call((void *)fn, nargs, args, &s);
     if (!r && nargs == 1 && args && args[0] && name[3] == 'O' && !lstrcmpA(name, "GetObjectType")) r = wx_type(args[0]);   /* see wx_here */
+    if (tro && (args[4] & DT_CALCRECT)) *tro = tr;
     if (vr) {
         POINT *o = (POINT *)(ULONG_PTR)args[nargs - 1];
         if (r && o && !IsBadWritePtr(o, sizeof(POINT))) { o->x -= vr->vx; o->y -= vr->vy; }
