@@ -1092,9 +1092,10 @@ BOOL kex_tok_get(HANDLE tok, DWORD cls, LPVOID buf, DWORD len, PDWORD ret)
     case 4: sid_user(&x); return put_sid1(&x, 4, 0, buf, len, ret);                                  /* TokenOwner */
     case 5: tsid_mk(&x, 5, 5, 21, 0, 0, 0, 513); return put_sid1(&x, 4, 0, buf, len, ret);          /* TokenPrimaryGroup */
     case 6:                                                                                          /* TokenDefaultDacl */
+        if (!k.dacl_len) { BOOL kex_default_dacl(void *, DWORD, PDWORD); return kex_default_dacl(buf, len, ret); }   /* build NEXT: what sd_default uses (secsid_ext.c) */
         if (!need(4 + k.dacl_len, len, ret, buf)) return FALSE;
-        *(DWORD *)buf = k.dacl_len ? (DWORD)(ULONG_PTR)((BYTE *)buf + 4) : 0;
-        if (k.dacl_len) memcpy((BYTE *)buf + 4, k.dacl, k.dacl_len);
+        *(DWORD *)buf = (DWORD)(ULONG_PTR)((BYTE *)buf + 4);
+        memcpy((BYTE *)buf + 4, k.dacl, k.dacl_len);
         return TRUE;
     case 7:                                                                                          /* TokenSource */
         if (!need(16, len, ret, buf)) return FALSE;

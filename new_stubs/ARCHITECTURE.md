@@ -733,6 +733,35 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
   no recognizer in the package's File table), Windows XP Tablet Edition / Vista supply it. OneNote 2010 has no contextual spelling option.
 - kextest office2010net.
 
+## Build NEXT - Office 2010: "a problem with this file", Protected View
+
+**97-2003 files reported as damaged** ("Word has detected a problem with this file. Opening it may be dangerous.", Excel the same,
+PowerPoint could not save .ppt). The files are good. Office File Validation (GKWord/GKExcel/GKPowerPoint.dll) opens the file itself with
+StgOpenStorageEx(STGM_PRIORITY, STGFMT_DOCFILE); Windows 98's OLE32 exports StgOpenStorageEx and StgCreateStorageEx, but both only
+answer 800300FE (probes/stgex.c). stgex_ext.c lets Windows answer first and does the compound-file cases with StgOpenStorage and
+StgCreateDocfile. The validation itself is not touched: really damaged files are still reported.
+
+**Protected View** (files from the Internet cache, mail attachments): Office starts a second, sandboxed copy of itself and shows
+its window. Five separate causes, each hidden behind the one before:
+1. MSO.DLL read the token's default DACL, which was NULL, and crashed. secsid_ext.c / token_ext.c: TokenDefaultDacl has one (the
+   user and SYSTEM, GENERIC_ALL), as on NT.
+2. CreateEnvironmentBlock was a stub that failed. userenv/userenv_ng.c makes the block (Unicode, sorted; the process' environment plus
+   the variables NT always has) and DestroyEnvironmentBlock frees it.
+3. IPreviewHandler could not go from process to process (80040155). Office's package registers its own proxy (OPHPROXY.DLL) only where
+   "VersionNT < 600", and Windows Installer has no VersionNT on Windows 98. msicompat_ext.c (ink_conditions) lets that component
+   in for new installations; KEXSETUP (office_preview) adds the same registry values where Office is installed already (the component
+   is not transitive, so a repair would not look at the condition again).
+4. SetWindowLong on another process' window does nothing on Windows 98 and returns 0 (probes/xwnd.c); Office took that as "not enough
+   memory or disk space". xwnd_ext.c: the owner makes the change, asked by a registered message that ends in kexnt's
+   DefWindowProc. Tried first and measured not to work on Windows 98: AttachThreadInput, 16-bit SetWindowLong, a WH_CALLWNDPROC hook
+   on the owner's thread (not called for messages from another process). GWL_WNDPROC stays refused, as on NT. Limits: the window
+   procedure must pass unknown messages on, and both programs must be served by kexnt; otherwise Windows 98's answer stays.
+5. Only Excel: SetParent(w, HWND_MESSAGE) on a window that is message-only already. kexnt made it SetParent(w, NULL), and Windows 98
+   ACTIVATES a hidden top-level window there (probes/setparent.c): Excel got a WM_ACTIVATE in the middle of making its
+   Protected View window and crashed (EXCEL.EXE+12392a). gdiguard_ext.c: such a window stays as it is.
+
+kextest: stgex, envblock, xwnd, and the default DACL in the sandbox token test.
+
 ## Build 215 - Office 2010 with .NET 3.5, InfoPath, title bars, table limits
 
 - Setup errors 1304 / 2350 / 1334 (reported by a user with .NET 3.5 and 4.0; reproduced with 3.5 alone). Windows Installer opens every

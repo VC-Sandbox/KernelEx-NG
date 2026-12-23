@@ -2,6 +2,9 @@
  * Google's Chrome standalone setup imports EnterCriticalPolicySection statically; KernelEx's resolver never
  * extends a DLL outside SYSTEM, so kexnt's versions could not reach it. No Group Policy on Windows 98:
  * a private critical section stands in for the policy lock. */
+/* compat.h renames these two for userenv.c */
+#undef CreateEnvironmentBlock
+#undef DestroyEnvironmentBlock
 #include <windows.h>
 static CRITICAL_SECTION g_cs[2]; static LONG g_init;
 HANDLE WINAPI EnterCriticalPolicySection(BOOL machine)
@@ -89,4 +92,73 @@ BOOL WINAPI DeleteLinkFileA(INT csidl, LPCSTR sub, LPCSTR name, BOOL delete_subd
     if (!DeleteFileA(path)) return FALSE;
     if (delete_subdir && sub && *sub) RemoveDirectoryA(dir);         /* only when empty, as Windows */
     return TRUE;
+}
+
+/* build NEXT: CreateEnvironmentBlock / DestroyEnvironmentBlock (KernelEx's versions only returned FALSE). Office 2010's
+ * Protected View makes the environment of its sandboxed process with it, puts the process' own TEMP folder in and
+ * passes the block to CreateProcessAsUserW; without a block the file did not open ("Word experienced an error trying
+ * to open the file"). Windows 98 has one environment for everything, so the block holds this process' variables
+ * (whatever the token and `inherit` say), plus the variables every NT environment has when kexnt answers them
+ * (env_ext.c), as Unicode strings sorted by name, ended by an empty string. */
+static int env_name_cmp(const char *a, const char *b)
+{
+    for (;; a++, b++) {
+        unsigned char x = (unsigned char)*a, y = (unsigned char)*b;
+        if (x == '=') x = 0;
+        if (y == '=') y = 0;
+        if (x >= 'a' && x <= 'z') x -= 32;
+        if (y >= 'a' && y <= 'z') y -= 32;
+        if (x != y) return (int)x - (int)y;
+        if (!x) return 0;
+    }
+}
+BOOL WINAPI CreateEnvironmentBlock(LPVOID *out, HANDLE token, BOOL inherit)
+{
+    static const char *const nt[] = { "ALLUSERSPROFILE", "APPDATA", "CommonProgramFiles", "LOCALAPPDATA", "PROCESSOR_ARCHITECTURE",
+                                      "ProgramFiles", "SystemDrive", "SystemRoot" };
+    typedef DWORD (WINAPI *T_GEV)(LPCSTR, LPSTR, DWORD);
+    char *env, *p, *extra, *x; const char **v; WCHAR *w; HANDLE heap = GetProcessHeap(); HMODULE kx; T_GEV gev;
+    int n = 0, i, j; DWORD chars = 1, pos = 0, le = ERROR_NOT_ENOUGH_MEMORY; BOOL ok = FALSE;
+    (void)token; (void)inherit;
+    if (!out) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    *out = NULL;
+    if (!(env = GetEnvironmentStringsA())) return FALSE;
+    for (p = env; *p; p += lstrlenA(p) + 1) n++;
+    v = (const char **)HeapAlloc(heap, 0, (n + 8) * sizeof(*v));
+    extra = (char *)HeapAlloc(heap, 0, 8 * (MAX_PATH + 32));
+    if (v && extra) {
+        for (n = 0, p = env; *p; p += lstrlenA(p) + 1) if (*p != '=') v[n++] = p;
+        kx = GetModuleHandleA("KEXNT.DLL");
+        gev = kx ? (T_GEV)(void *)GetProcAddress(kx, "GetEnvironmentVariableA") : NULL;
+        for (i = 0, x = extra; gev && i < 8; i++) {
+            for (j = 0; j < n && env_name_cmp(v[j], nt[i]); j++) ;
+            if (j < n) continue;                                  /* set: never changed */
+            lstrcpyA(x, nt[i]); lstrcatA(x, "=");
+            j = lstrlenA(x);
+            *(x + j) = 0;
+            { DWORD r = gev(nt[i], x + j, MAX_PATH); if (!r || r >= MAX_PATH) continue; }
+            v[n++] = x; x += lstrlenA(x) + 1;
+        }
+        for (i = 1; i < n; i++) {
+            const char *t = v[i];
+            for (j = i; j > 0 && env_name_cmp(v[j - 1], t) > 0; j--) v[j] = v[j - 1];
+            v[j] = t;
+        }
+        for (i = 0; i < n; i++) chars += (DWORD)MultiByteToWideChar(CP_ACP, 0, v[i], -1, NULL, 0);
+        if (n == 0) chars++;
+        if ((w = (WCHAR *)HeapAlloc(heap, HEAP_ZERO_MEMORY, chars * sizeof(WCHAR))) != NULL) {
+            for (i = 0; i < n; i++) pos += (DWORD)MultiByteToWideChar(CP_ACP, 0, v[i], -1, w + pos, (int)(chars - pos));
+            *out = w; ok = TRUE;
+        }
+    }
+    if (v) HeapFree(heap, 0, (void *)v);
+    if (extra) HeapFree(heap, 0, extra);
+    FreeEnvironmentStringsA(env);
+    SetLastError(ok ? ERROR_SUCCESS : le);
+    return ok;
+}
+BOOL WINAPI DestroyEnvironmentBlock(LPVOID env)
+{
+    if (!env) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    return HeapFree(GetProcessHeap(), 0, env);
 }

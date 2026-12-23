@@ -903,6 +903,33 @@ static void msxml3_note(void)
         "        ends after its splash screen). Install Internet Explorer 6 SP1 or MSXML 3.0 SP7 before .NET 4.0.\n");
 }
 
+/* build NEXT: Office 2010 is already installed: the COM proxies of the preview handler interfaces. Office's package registers them for
+ * systems before Windows Vista only ("VersionNT < 600"), and Windows Installer on Windows 98 has no VersionNT, so Office's own
+ * OPHPROXY.DLL is there but no interface points to it, and Protected View cannot open a file. (New installations: msicompat_ext.c
+ * lets that component in.) The same values as in Office's package, only where OPHPROXY.DLL is registered and an interface has
+ * no entry; they belong to Office and stay after /u. */
+static void office_preview(void)
+{
+    static const char ph[] = "{8895B1C6-B41F-4C1C-A562-0D564250836F}";
+    static const char *const ifs[] = { ph, "{B7D14566-0509-4CCE-A71F-0A554233BD9B}", "{B824B49D-22AC-4161-AC8A-9916E8FA3F7F}",
+                                       "{196BF9A5-B346-4EF0-AA1E-5DCDB76768B1}", "{FEC87AAF-35F9-447A-ADB7-20234491401A}" };
+    HKEY k; char key[160], path[MAX_PATH]; LONG n = sizeof(path); int i, done = 0, l;
+    wsprintfA(key, "CLSID\\%s\\InProcServer32", ph);
+    if (RegQueryValueA(HKEY_CLASSES_ROOT, key, path, &n) != ERROR_SUCCESS || (l = lstrlenA(path)) < 12 ||
+        lstrcmpiA(path + l - 12, "OPHPROXY.DLL") || GetFileAttributesA(path) == INVALID_FILE_ATTRIBUTES) return;
+    for (i = 0; i < 5; i++) {
+        wsprintfA(key, "Interface\\%s\\ProxyStubClsid32", ifs[i]);
+        if (RegOpenKeyA(HKEY_CLASSES_ROOT, key, &k) == ERROR_SUCCESS) { RegCloseKey(k); continue; }
+        if (RegSetValueA(HKEY_CLASSES_ROOT, key, REG_SZ, ph, sizeof(ph) - 1) != ERROR_SUCCESS) { ERR("cannot write HKCR\\%s\n", key); continue; }
+        done++;
+        if (i == 0) {
+            wsprintfA(key, "Interface\\%s", ph); RegSetValueA(HKEY_CLASSES_ROOT, key, REG_SZ, "IPreviewHandler", 15);
+            lstrcatA(key, "\\NumMethods"); RegSetValueA(HKEY_CLASSES_ROOT, key, REG_SZ, "10", 2);
+        }
+    }
+    if (done) LOG("  registry: Office 2010's preview handler interfaces registered (%d), for Protected View\n", done);
+}
+
 /* build 152: SYSTEM\PIDGEN.DLL and SYSTEM\HAL.DLL, data-only DLLs of ours that the Windows XP hotfix engine reads
  * (the edition from PIDGEN's "BINK" resource, the HAL type from HAL's version InternalName; ntdata/dataonly.c).
  * Each is installed only where SYSTEM has no file of that name; removed by /u only if it is still exactly ours. */
@@ -1750,7 +1777,7 @@ int main(int argc, char **argv)
         join(path, g_kexdir, "KEXNT.DLL");
         install_file(src, path);
         if (g_err) goto done;                 /* don't point core.ini at a DLL that isn't there */
-        known_dll(TRUE); xul_rule(TRUE); wpf_software(TRUE); loader_boot(TRUE); nt_csd(TRUE); nt_curtype(TRUE); nls_casing(TRUE); nt_data_dll(TRUE, "PIDGEN.DLL"); nt_data_dll(TRUE, "HAL.DLL"); nt_data_dll(TRUE, "MSFTEDIT.DLL"); wbem_mofcomp(TRUE); shared_mscoree(TRUE); msxml3_note();
+        known_dll(TRUE); xul_rule(TRUE); wpf_software(TRUE); loader_boot(TRUE); nt_csd(TRUE); nt_curtype(TRUE); nls_casing(TRUE); nt_data_dll(TRUE, "PIDGEN.DLL"); nt_data_dll(TRUE, "HAL.DLL"); nt_data_dll(TRUE, "MSFTEDIT.DLL"); wbem_mofcomp(TRUE); shared_mscoree(TRUE); office_preview(); msxml3_note();
         read_old_list();
         apisets_install();
         stubs_install();

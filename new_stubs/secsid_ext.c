@@ -84,6 +84,25 @@ static BOOL put_groups(int first, int count, void *buf, DWORD len, PDWORD ret)
     return TRUE;
 }
 
+/* build NEXT: TokenDefaultDacl. Every token Windows NT makes has a default DACL: the user and SYSTEM, full access. "None" (a NULL
+ * pointer) was answered here; Office 2010 copies that list to add its own entry when it starts a program for Protected View
+ * (a file from the Internet cache, an attachment), reads through the pointer and crashed (MSO.DLL+fbdde2). token_ext.c treats a
+ * token without one of its own by the same two entries. */
+BOOL kex_default_dacl(void *buf, DWORD len, PDWORD ret)
+{
+    KSID s[2]; DWORD n = 8; BYTE *b, *p; int i;
+    mk(&s[0], 5, 5, 21, 0, 0, 0, 1000); mk(&s[1], 5, 1, 18, 0, 0, 0, 0);
+    for (i = 0; i < 2; i++) n += 8 + sid_len(&s[i]);
+    if (!out_need(4 + n, len, ret, buf)) return FALSE;
+    b = (BYTE *)buf + 4; *(DWORD *)buf = (DWORD)(ULONG_PTR)b;
+    *(DWORD *)b = 2 | (n << 16); *(DWORD *)(b + 4) = 2;            /* ACL: revision 2, size; two entries */
+    for (p = b + 8, i = 0; i < 2; i++) {
+        DWORD l = 8 + sid_len(&s[i]);
+        *(DWORD *)p = l << 16; *(DWORD *)(p + 4) = GENERIC_ALL; memcpy(p + 8, &s[i], l - 8); p += l;   /* ACCESS_ALLOWED_ACE */
+    }
+    return TRUE;
+}
+
 /* Build 131: GetKernelObjectSecurity / SetKernelObjectSecurity. Windows 98 has no security on objects, so every object
  * describes itself as NT would describe one nobody restricts: owner = the user, group = its primary group, DACL NULL
  * (everyone), and - asked for its LABEL (Vista+) - a SACL with one medium-integrity mandatory label (no write up).
@@ -167,7 +186,7 @@ BOOL KEXAPI kex_GetTokenInformation(HANDLE token, DWORD cls, LPVOID buf, DWORD l
     case 3:  return put_dw(0, buf, len, ret);                                                    /* TokenPrivileges: none */
     case 4:  mk(&s, 5, 5, 21, 0, 0, 0, 1000); return put_sid_struct(&s, 4, 0, buf, len, ret);    /* TokenOwner */
     case 5:  mk(&s, 5, 5, 21, 0, 0, 0, 513); return put_sid_struct(&s, 4, 0, buf, len, ret);     /* TokenPrimaryGroup */
-    case 6:  return put_dw(0, buf, len, ret);                                                    /* TokenDefaultDacl: none */
+    case 6:  return kex_default_dacl(buf, len, ret);                                             /* TokenDefaultDacl */
     case 7:                                                                                      /* TokenSource */
         if (!out_need(16, len, ret, buf)) return FALSE;
         memcpy(buf, "User32  ", 8); memset((BYTE *)buf + 8, 0, 8); ((DWORD *)buf)[2] = 1000;
