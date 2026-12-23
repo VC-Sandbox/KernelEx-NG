@@ -366,7 +366,6 @@ DWORD KEXAPI kex_GetExtendedTcpTable(PVOID t, PDWORD size, BOOL order, ULONG af,
 { (void)t; (void)order; (void)af; (void)cls; (void)res; if (!size) return ERROR_INVALID_PARAMETER; *size = 0; return ERROR_NOT_SUPPORTED; }     /* no owner process per connection */
 DWORD KEXAPI kex_GetIpForwardTable2(USHORT af, PVOID *t) { (void)af; if (!t) return ERROR_INVALID_PARAMETER; *t = NULL; return ERROR_NOT_SUPPORTED; }
 HRESULT KEXAPI kex_CreateUri(PCWSTR s, DWORD flags, DWORD_PTR res, void **out) { (void)s; (void)flags; (void)res; if (out) *out = NULL; return HR_NOTIMPL_; }   /* IE 7+ */
-HRESULT KEXAPI kex_CreateAppContainerProfile(PCWSTR n, PCWSTR d, PCWSTR desc, PVOID caps, DWORD nc, PSID *sid) { (void)n; (void)d; (void)desc; (void)caps; (void)nc; if (sid) *sid = NULL; return HR_UNSUPP_; }
 LONG KEXAPI kex_SspiEncodeAuthIdentityAsStrings(PVOID id, PCWSTR *u, PCWSTR *d, PCWSTR *p) { (void)id; if (u) *u = NULL; if (d) *d = NULL; if (p) *p = NULL; return (LONG)0x80090302L; }   /* SEC_E_UNSUPPORTED_FUNCTION */
 VOID KEXAPI kex_SspiFreeAuthIdentity(PVOID id) { (void)id; }
 VOID KEXAPI kex_SspiLocalFree(PVOID p) { if (p) LocalFree((HLOCAL)p); }

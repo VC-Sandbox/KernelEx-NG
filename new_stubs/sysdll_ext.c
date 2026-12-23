@@ -1081,7 +1081,6 @@ NTSTATUS KEXAPI kex_LsaLogonUser(HANDLE h, PVOID origin, int type, ULONG pkg, PV
 { return STATUS_NOT_IMPLEMENTED; }
 
 /* =========================================== USERENV / SETUPAPI / CFGMGR32 / WINTRUST ================== */
-HRESULT KEXAPI kex_DeriveAppContainerSidFromAppContainerName(PCWSTR name, PSID *sid) { if (sid) *sid = NULL; return HR_NOTIMPL; }
 HANDLE KEXAPI kex_EnterCriticalPolicySection(BOOL machine) { SetLastError(ERROR_NOT_SUPPORTED); return NULL; }
 BOOL KEXAPI kex_LeaveCriticalPolicySection(HANDLE h) { SetLastError(ERROR_INVALID_HANDLE); return FALSE; }
 BOOL KEXAPI kex_SetupDiGetDevicePropertyW(PVOID set, PVOID data, const void *key, PULONG type, PBYTE buf, DWORD size, PDWORD req, DWORD flags)

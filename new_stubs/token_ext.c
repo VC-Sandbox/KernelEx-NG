@@ -90,6 +90,7 @@ static const DWORD g_gattr_default[NG] = { 7, 0xF, 7, 7, 7, 0xC0000007 };
 #define TMAX_RS   8
 #define TMAX_PRIV 24
 #define TDACL     448
+#define TMAX_CAP  16
 #define TF_WRITE_RESTRICTED 1
 #define TF_SANDBOX_INERT    2
 #define IL_UNTRUSTED 0x0000
@@ -109,6 +110,7 @@ typedef struct {
     DWORD nrs; BYTE rs[TMAX_RS][SIDMAX];
     DWORD npriv; LUID_AND_ATTRIBUTES priv[TMAX_PRIV];
     DWORD dacl_len; BYTE dacl[TDACL]; /* default DACL; 0 = none */
+    DWORD ac, ncap; BYTE acsid[56], cap[TMAX_CAP][48];   /* AppContainer (build 216): ac 0 no, 1 yes, 2 less privileged (LPAC); its SID and capability SIDs */
 } TOK;
 
 typedef struct { DWORD pid; LONG slot; DWORD restricted; LONG winsta, desk; DWORD edb, claimed, nochild; } TPROC;   /* nochild: PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY restricted it */   /* edb: the process's environment block (PDB+40h) - ids are reused */   /* primary token of a process; its window station and desktop (record + 1, 0 = WinSta0 / Default) */
@@ -137,7 +139,7 @@ typedef struct {
     TOSD  osd[NOSD];
     TUO   uo[NUO];
 } TTAB;
-#define TTAB_MAGIC 0x4B585437UL       /* 'KXT7' (layout 7: larger tables; layout 6: nochild; layout 5 added claimed flags against reused ids) */
+#define TTAB_MAGIC 0x4B585438UL       /* 'KXT8' (layout 8: AppContainers; layout 7: larger tables; layout 6: nochild; layout 5 added claimed flags against reused ids) */
 
 static TTAB *g_t; static HANDLE g_tmtx; static LONG g_tinit;
 static TTAB *tab(void)
@@ -195,7 +197,7 @@ static BOOL priv_enabled(const TOK *k, DWORD luid)
 static BOOL tok_full(const TOK *k)
 {
     int i;
-    if (k->nrs || k->il < IL_HIGH || (k->user_attr & G_DENYONLY)) return FALSE;
+    if (k->nrs || k->ac || k->il < IL_HIGH || (k->user_attr & G_DENYONLY)) return FALSE;
     for (i = 0; i < NG; i++) if ((k->gattr[i] & G_DENYONLY) || !(k->gattr[i] & G_ENABLED)) return FALSE;
     return TRUE;
 }
@@ -485,6 +487,12 @@ static DWORD map_generic(DWORD m, const MAPPING *g)
 static BOOL sid_in(const TOK *k, int restricted_pass, const BYTE *sid, BOOL for_deny)
 {
     TSID s; int i;
+    if (restricted_pass == 2) {                                    /* AppContainer pass: package, capabilities, ALL (RESTRICTED) APPLICATION PACKAGES */
+        if (tsid_eq(k->acsid, sid)) return TRUE;
+        for (i = 0; i < (int)k->ncap; i++) if (tsid_eq(k->cap[i], sid)) return TRUE;
+        tsid_mk(&s, 15, 2, 2, 2, 0, 0, 0); if (tsid_eq(&s, sid)) return TRUE;
+        tsid_mk(&s, 15, 2, 2, 1, 0, 0, 0); return k->ac == 1 && tsid_eq(&s, sid);
+    }
     if (restricted_pass) {
         for (i = 0; i < (int)k->nrs; i++) if (tsid_eq(k->rs[i], sid)) return TRUE;
         return FALSE;
@@ -561,6 +569,7 @@ static DWORD ac_check(const TOK *k, const void *sd, DWORD desired, const MAPPING
             got = (got & ~rest_mask) | (got & r2 & rest_mask);
         } else got &= r2;
     }
+    if (k->ac) got &= dacl_pass(k, 2, owner, dacl, dpresent, maxall ? 0 : want, maxall, g);   /* AppContainer: the package needs the right too */
     label_of(sacl, &il, &pol);                                     /* mandatory integrity */
     if ((k->mpolicy & 1) && k->il < il) {
         DWORD deny = 0;
@@ -611,11 +620,16 @@ static void *sd_build(BYTE *buf, const TSID *const *sids, const DWORD *masks, in
 /* files, registry: SYSTEM, Administrators and Users full access (the one 98 user may do everything) */
 static void *sd_fixed(BYTE *buf, int kind)
 {
-    TSID sys, adm, usr, evr; const TSID *s[3]; DWORD m[3];
+    TSID sys, adm, usr, evr, ap, rp, net; const TSID *s[5]; DWORD m[5];
     tsid_mk(&sys, 5, 1, 18, 0, 0, 0, 0); sid_group(1, &adm); sid_group(2, &usr); sid_group(0, &evr);
-    if (kind == 8) { s[0] = &evr; m[0] = GENERIC_READ | GENERIC_WRITE; return sd_build(buf, s, m, 1, NULL); }   /* network (AFD) */
+    tsid_mk(&ap, 15, 2, 2, 1, 0, 0, 0); tsid_mk(&rp, 15, 2, 2, 2, 0, 0, 0); tsid_mk(&net, 15, 2, 3, 1, 0, 0, 0);
+    if (kind == 8) {                                                /* network (AFD); an AppContainer needs the internetClient capability */
+        s[0] = &evr; s[1] = &net; m[0] = m[1] = GENERIC_READ | GENERIC_WRITE; return sd_build(buf, s, m, 2, NULL); }
+    /* AppContainers read and execute everywhere, as NT allows them in Windows and Program Files; FAT volumes keep no
+     * descriptors, so user folders are not told apart (a restricted token is still refused by its own pass) */
     s[0] = &sys; s[1] = &adm; s[2] = &usr; m[0] = m[1] = m[2] = GENERIC_ALL;
-    return sd_build(buf, s, m, 3, NULL);
+    s[3] = &ap; s[4] = &rp; m[3] = m[4] = GENERIC_READ | GENERIC_EXECUTE;
+    return sd_build(buf, s, m, 5, NULL);
 }
 /* default DACL of a token without one: the user and SYSTEM full access */
 static void *sd_default(BYTE *buf, const TOK *creator)
@@ -1119,9 +1133,13 @@ BOOL kex_tok_get(HANDLE tok, DWORD cls, LPVOID buf, DWORD len, PDWORD ret)
     case 23: case 24: case 26: return put_dw(0, buf, len, ret);
     case 25: tsid_mk(&x, 16, 1, k.il, 0, 0, 0, 0); return put_sid1(&x, 8, 0x60, buf, len, ret);     /* TokenIntegrityLevel */
     case 27: return put_dw(k.mpolicy, buf, len, ret);                                                /* TokenMandatoryPolicy */
-    case 29: case 32: return put_dw(0, buf, len, ret);                                               /* not an AppContainer */
-    case 30: return put_dw(0, buf, len, ret);                                                        /* TokenCapabilities */
-    case 31: return put_dw(0, buf, len, ret);                                                        /* TokenAppContainerSid */
+    case 29: return put_dw(k.ac != 0, buf, len, ret);                                                /* TokenIsAppContainer */
+    case 32: return put_dw(k.ac ? k.id : 0, buf, len, ret);                                          /* TokenAppContainerNumber */
+    case 30: {                                                                                       /* TokenCapabilities */
+        const void *cp[TMAX_CAP]; DWORD ca[TMAX_CAP];
+        for (i = 0; i < (int)k.ncap; i++) { cp[i] = k.cap[i]; ca[i] = G_ENABLED; }
+        return put_sids((int)k.ncap, cp, ca, buf, len, ret); }
+    case 31: return k.ac ? put_sid1(k.acsid, 4, 0, buf, len, ret) : put_dw(0, buf, len, ret);        /* TokenAppContainerSid */
     case 13: {                                                                                       /* TokenGroupsAndPrivileges */
         /* {SidCount, SidLength, Sids, RestrictedSidCount, RestrictedSidLength, RestrictedSids, PrivilegeCount,
          *  PrivilegeLength, Privileges, AuthenticationId (8)} then the arrays and SIDs */
@@ -1916,6 +1934,64 @@ int kex_tok_child_blocked(void)
     if (!tab()) return 0;
     tlock(); p = proc_find(GetCurrentProcessId()); r = p && p->claimed && p->nochild; tunlock();
     return r;
+}
+
+/* ---- AppContainers (build 216, appcont_ext.c): what NT's lowbox token creation does to a token - package and capability
+ * SIDs, low integrity, and the package in the default DACL so that the container's own objects stay usable to it. */
+static BOOL lowbox(TOK *k, const void *sid, DWORD n, const SID_AND_ATTRIBUTES *caps, int lpac)
+{
+    DWORD i, l = tsid_len(sid); BYTE b[320], *p; ASD *sd;
+    if (l > sizeof(k->acsid) || n > TMAX_CAP) return FALSE;
+    for (i = 0; i < n; i++) if (tsid_len(caps[i].Sid) > sizeof(k->cap[0])) return FALSE;
+    if (!k->dacl_len) { sd = (ASD *)sd_default(b, NULL); k->dacl_len = acl_size((BYTE *)sd->dacl); memcpy(k->dacl, sd->dacl, k->dacl_len); }
+    if (*(WORD *)(k->dacl + 2) + 8 + l <= TDACL) {
+        p = k->dacl + *(WORD *)(k->dacl + 2);
+        p[0] = 0; p[1] = 0; *(WORD *)(p + 2) = (WORD)(8 + l); *(DWORD *)(p + 4) = GENERIC_ALL; memcpy(p + 8, sid, l);
+        *(WORD *)(k->dacl + 2) += (WORD)(8 + l); (*(WORD *)(k->dacl + 4))++; k->dacl_len = *(WORD *)(k->dacl + 2);
+    }
+    memcpy(k->acsid, sid, l); k->ncap = n;
+    for (i = 0; i < n; i++) memcpy(k->cap[i], caps[i].Sid, tsid_len(caps[i].Sid));
+    k->ac = lpac ? 2 : 1;
+    if (k->il > IL_LOW) k->il = IL_LOW;
+    return TRUE;
+}
+static BOOL caps_ok(const void *sid, DWORD n, const SID_AND_ATTRIBUTES *caps)
+{
+    DWORD i;
+    if (!tsid_ok(sid) || (n && (!caps || IsBadReadPtr(caps, n * sizeof(*caps))))) return FALSE;
+    for (i = 0; i < n; i++) if (!tsid_ok(caps[i].Sid)) return FALSE;
+    return TRUE;
+}
+/* a new token like tok, in the container; tok NULL: the process's */
+BOOL kex_tok_lowbox(HANDLE tok, const void *sid, DWORD n, const SID_AND_ATTRIBUTES *caps, PHANDLE out)
+{
+    LONG s, d = -1; HANDLE h = NULL; BOOL ok = FALSE;
+    if (!out || IsBadWritePtr(out, sizeof(*out))) return fail(ERROR_NOACCESS);
+    if (!caps_ok(sid, n, caps)) return fail(ERROR_INVALID_PARAMETER);
+    if (!tab()) return fail(ERROR_NOT_SUPPORTED);
+    tlock();
+    s = tok ? slot_of(tok) : proc_slot_or_new(GetCurrentProcessId());
+    if (s >= 0 && (d = slot_new(&g_t->slot[s])) >= 0 && (ok = lowbox(&g_t->slot[d], sid, n, caps, 0))) h = hnd_new(d);
+    tunlock();
+    if (s < 0) return fail(ERROR_INVALID_HANDLE);
+    if (d >= 0 && !ok) return fail(ERROR_INVALID_PARAMETER);
+    if (!h) return fail(ERROR_NOT_ENOUGH_MEMORY);
+    *out = h; SetLastError(ERROR_SUCCESS);
+    return TRUE;
+}
+/* PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES (procspawn_ext.c): the suspended child's own token goes into the container */
+BOOL kex_tok_child_lowbox(DWORD child_pid, const void *sid, DWORD n, const SID_AND_ATTRIBUTES *caps, int lpac)
+{
+    TPROC *p; BOOL ok = FALSE;
+    if (!tab() || !child_pid || !caps_ok(sid, n, caps)) return FALSE;
+    tlock();
+    if (!(p = proc_find(child_pid))) {
+        LONG s = slot_new(NULL);
+        if (s >= 0) { g_t->slot[s].type = 1; p = proc_add_child(child_pid, s); }
+    }
+    if (p && (ok = lowbox(&g_t->slot[p->slot], sid, n, caps, lpac))) proc_refresh(p->slot);
+    tunlock();
+    return ok;
 }
 
 /* ---- exported USER32 / ADVAPI32 functions */

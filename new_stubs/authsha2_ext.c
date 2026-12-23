@@ -1134,3 +1134,5 @@ BOOL KEXAPI kex_CryptExportKey(ULONG_PTR key, ULONG_PTR exp, DWORD type, DWORD f
                  len ? *len : 0);
     SetLastError(e); return r;
 }
+
+void kex_sha256(const void *p, DWORD n, BYTE *out) { HC c; hinit(&c, 2); hupd(&c, (const BYTE *)p, n); hfin(&c, out); }   /* appcont_ext.c */

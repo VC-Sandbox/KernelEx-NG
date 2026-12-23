@@ -2363,6 +2363,7 @@ GetNameInfoW WS2_32
 WSAPoll WS2_32
 QueryActCtxW KERNEL32
 AddAccessAllowedAceEx ADVAPI32
+AddAccessAllowedAce ADVAPI32
 AddAccessDeniedAce ADVAPI32
 AddAccessDeniedAceEx ADVAPI32
 IsTokenRestricted ADVAPI32
@@ -2756,3 +2757,8 @@ InternetFreeCookies WININET
 RtlGetDeviceFamilyInfoEnum NTDLL
 RtlIsStateSeparationEnabled NTDLL
 NtSetInformationProcess NTDLL
+DeleteAppContainerProfile USERENV
+DeriveRestrictedAppContainerSidFromAppContainerSidAndRestrictedName USERENV
+AppContainerRegisterSid KERNEL32
+AppContainerUnregisterSid KERNEL32
+CreateAppContainerToken KERNEL32
