@@ -357,25 +357,53 @@ HMETAFILE KEXAPI kex_GetMetaFileW(LPCWSTR name)
 {
     return mf_from(kex_CreateFileW(name, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL));
 }
-static HMETAFILE mf_to(HMETAFILE m, HANDLE h)                      /* h NULL: a copy in memory */
+/* The bits first, the file last: a source that is no metafile leaves the user's file alone. An existing file gets its room
+ * before anything in it is overwritten, so a full disk leaves it as it was; a new file that cannot be written goes away. */
+BOOL KEXAPI kex_DeleteFileW_0(LPCWSTR);
+static HMETAFILE mf_to(HMETAFILE m, LPCSTR na, LPCWSTR nw)                      /* no name: a copy in memory */
 {
-    static T_SMFB set; static T_GMFB get; HMETAFILE r = NULL; UINT n; DWORD w; BYTE *b;
-    if (h == INVALID_HANDLE_VALUE) return NULL;
+    static T_SMFB set; static T_GMFB get; HMETAFILE r = NULL; UINT n; DWORD w, was = 0, e = 0; BYTE *b; HANDLE h = NULL; BOOL old, ok;
     if (!set) set = (T_SMFB)(void *)kex_sysproc("GDI32.DLL", "SetMetaFileBitsEx");
     if (!get) get = (T_GMFB)(void *)kex_sysproc("GDI32.DLL", "GetMetaFileBitsEx");
-    n = set && get ? get(m, 0, NULL) : 0; b = n ? (BYTE *)HeapAlloc(GetProcessHeap(), 0, n) : NULL;
-    if (b && get(m, n, b) == n && (!h || (WriteFile(h, b, n, &w, NULL) && w == n))) r = set(n, b);
-    if (b) HeapFree(GetProcessHeap(), 0, b); else SetLastError(n ? ERROR_NOT_ENOUGH_MEMORY : ERROR_INVALID_HANDLE);
-    if (h) CloseHandle(h);
+    if (!set || !get || !(n = get(m, 0, NULL))) { SetLastError(ERROR_INVALID_HANDLE); return NULL; }
+    if (!(b = (BYTE *)HeapAlloc(GetProcessHeap(), 0, n))) { SetLastError(ERROR_NOT_ENOUGH_MEMORY); return NULL; }
+    if (get(m, n, b) != n || !(r = set(n, b))) e = ERROR_INVALID_HANDLE;
+    else if (na || nw) {
+        SetLastError(0);
+        h = na ? CreateFileA(na, GENERIC_WRITE, 0, NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL) : kex_CreateFileW(nw, GENERIC_WRITE, 0, NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (h == INVALID_HANDLE_VALUE) e = GetLastError();
+        else {
+            old = GetLastError() == ERROR_ALREADY_EXISTS; was = GetFileSize(h, NULL); ok = TRUE;
+            if (n > was) {
+                ok = SetFilePointer(h, n, NULL, FILE_BEGIN) == n && SetEndOfFile(h);
+                if (!ok) { e = GetLastError(); if (!e) e = ERROR_DISK_FULL; SetFilePointer(h, was, NULL, FILE_BEGIN); SetEndOfFile(h); }
+            }
+            if (ok) {
+                SetFilePointer(h, 0, NULL, FILE_BEGIN); ok = WriteFile(h, b, n, &w, NULL) && w == n;
+                if (ok) SetEndOfFile(h); else { e = GetLastError(); if (!e) e = ERROR_DISK_FULL; }
+            }
+            CloseHandle(h);
+            if (!ok && !old) { if (na) DeleteFileA(na); else kex_DeleteFileW_0(nw); }
+        }
+    }
+    HeapFree(GetProcessHeap(), 0, b);
+    if (e) { if (r) { static BOOL (WINAPI *del)(HMETAFILE); if (!del) del = (BOOL (WINAPI *)(HMETAFILE))(void *)kex_sysproc("GDI32.DLL", "DeleteMetaFile"); if (del) del(r); } r = NULL; SetLastError(e); }
     return r;
 }
-HMETAFILE KEXAPI kex_CopyMetaFileA(HMETAFILE m, LPCSTR name)
+HMETAFILE KEXAPI kex_CopyMetaFileA(HMETAFILE m, LPCSTR name) { return mf_to(m, name, NULL); }
+HMETAFILE KEXAPI kex_CopyMetaFileW(HMETAFILE m, LPCWSTR name) { return mf_to(m, NULL, name); }
+
+/* ---- LoadStringW ------------------------------------------------------------------------------------------------------
+ * build NEXT: NT looks at the low 16 bits of a string's number. Outlook 2010 passes 0x1ADB1 for the text of its "a program is trying
+ * to access..." question (string 0xADB1 of OUTLLIBR.DLL); KernelEx's LoadStringW looked in block 0x1ADC, which no DLL has, and the
+ * question came up without its text. */
+FARPROC kex_prev_impl(const char *, const char *);
+int KEXAPI kex_LoadStringW(HINSTANCE h, UINT id, LPWSTR b, int n)
 {
-    return mf_to(m, name ? CreateFileA(name, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL) : NULL);
-}
-HMETAFILE KEXAPI kex_CopyMetaFileW(HMETAFILE m, LPCWSTR name)
-{
-    return mf_to(m, name ? kex_CreateFileW(name, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL) : NULL);
+    typedef int (WINAPI *T)(HINSTANCE, UINT, LPWSTR, int); static T p;
+    if (!p) p = (T)(void *)kex_prev_impl("USER32.DLL", "LoadStringW");
+    if (!p) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return 0; }
+    return p(h, id & 0xFFFF, b, n);
 }
 
 /* ---- a dropped or copied list of files with Unicode names (build NEXT) ----

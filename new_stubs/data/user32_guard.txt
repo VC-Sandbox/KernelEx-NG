@@ -393,7 +393,6 @@ LoadMenuIndirectA 4
 LoadMenuIndirectW 4
 LoadMenuW 8
 LoadStringA 16
-LoadStringW 16
 LockWindowStation 4
 LockWindowUpdate 4
 LookupIconIdFromDirectory 8

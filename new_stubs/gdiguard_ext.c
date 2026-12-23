@@ -752,12 +752,17 @@ static double x87_sqrt(double v) { double r; __asm__("fsqrt" : "=t"(r) : "0"(v))
  * + SetWorldTransform, ExtTextOutW at logical coordinates, RestoreDC) is drawn at the matrix-mapped device position
  * with an escapement copy of the selected font, sized by the matrix's scales. Forgotten at RestoreDC / DeleteDC / the
  * next unrotated SetWorldTransform on that DC. */
-typedef struct { volatile DWORD dc; float m[6]; int vx, vy, wx, wy; } WXREC;   /* vx..wy: the viewport / window origins that belong to the matrix itself */
-static WXREC g_wx[16]; static volatile LONG g_wx_n;
+/* build NEXT: every transform a program sets is recorded, also one the DC's mapping holds exactly (plain: text needs no help). in: the
+ * transform sits in the DC's mapping; bx, by: the viewport origin the DC had before - on NT it stays in force next to the transform. */
+typedef struct { volatile DWORD dc; float m[6]; int vx, vy, wx, wy, bx, by; char plain, in; } WXREC;   /* vx..wy: the viewport / window origins that belong to the matrix itself */
+#define NWX 64
+static WXREC g_wx[NWX]; static volatile LONG g_wx_n;
 /* build 208: dc 0 never matches - free slots hold 0, and wx_forget(0) (RestoreDC / DeleteDC of NULL) looped forever
  * clearing a free slot and finding it again (PowerPoint 2010 hung once ModifyWorldTransform records were in use) */
-static WXREC *wx_find(DWORD dc) { int i; if (!g_wx_any || !dc) return NULL; for (i = 0; i < 16; i++) if (g_wx[i].dc == dc) return &g_wx[i]; return NULL; }
-static void wx_forget(DWORD dc) { WXREC *w; while ((w = wx_find(dc)) != NULL) w->dc = 0; }
+static WXREC *wx_rec(DWORD dc) { int i; if (!g_wx_any || !dc) return NULL; for (i = 0; i < NWX; i++) if (g_wx[i].dc == dc) return &g_wx[i]; return NULL; }
+static WXREC *wx_find(DWORD dc) { WXREC *w = wx_rec(dc); return w && !w->plain ? w : NULL; }        /* text must be drawn with the matrix */
+static WXREC *wx_slot(void) { int i; for (i = 0; i < NWX; i++) if (!g_wx[i].dc) return &g_wx[i]; return &g_wx[InterlockedIncrement(&g_wx_n) & (NWX - 1)]; }
+static void wx_forget(DWORD dc) { WXREC *w; while ((w = wx_rec(dc)) != NULL) w->dc = 0; }
 static void wx_origins(DWORD dc, int *vx, int *vy, int *wx, int *wy)
 {
     typedef BOOL (WINAPI *T_O)(HDC, POINT *); static T_O gv, gw; POINT v = { 0, 0 }, w = { 0, 0 };
@@ -769,8 +774,9 @@ static void wx_origins(DWORD dc, int *vx, int *vy, int *wx, int *wy)
 }
 static void wx_remember(DWORD dc, const XFORM *x)
 {
-    WXREC *w = wx_find(dc);
-    if (!w) { w = &g_wx[InterlockedIncrement(&g_wx_n) & 15]; w->dc = 0; }
+    WXREC *w = wx_rec(dc);
+    if (!w) { w = wx_slot(); w->dc = 0; w->in = 0; }
+    w->plain = 0;
     w->m[0] = x->eM11; w->m[1] = x->eM12; w->m[2] = x->eM21; w->m[3] = x->eM22; w->m[4] = x->eDx; w->m[5] = x->eDy;
     if (w->dc != dc) wx_origins(dc, &w->vx, &w->vy, &w->wx, &w->wy);       /* ModifyWorldTransform: the DC's origins as they are now */
     w->dc = dc; g_wx_any = 1;
@@ -782,7 +788,7 @@ typedef struct { volatile DWORD dc; int level; WXREC r; } WXSAVE;
 static WXSAVE g_wxs[NWXS]; static volatile LONG g_wxs_n;
 static void wx_saved(DWORD dc, int level)                     /* SaveDC returned level */
 {
-    WXREC *w = wx_find(dc); int i;
+    WXREC *w = wx_rec(dc); int i;
     for (i = 0; i < NWXS; i++) if (g_wxs[i].dc == dc && g_wxs[i].level >= level) g_wxs[i].dc = 0;
     for (i = 0; i < NWXS && g_wxs[i].dc; i++) ;
     if (i == NWXS) i = InterlockedIncrement(&g_wxs_n) & (NWXS - 1);
@@ -797,7 +803,7 @@ static void wx_restored(DWORD dc, int n)                      /* RestoreDC(dc, n
     to = n < 0 ? top + 1 + n : n; memset(&r, 0, sizeof(r));
     for (i = 0; i < NWXS; i++) if (g_wxs[i].dc == dc && to > 0 && g_wxs[i].level >= to) { if (g_wxs[i].level == to) r = g_wxs[i].r; g_wxs[i].dc = 0; }
     wx_forget(dc);
-    if (r.dc) { WXREC *w = &g_wx[InterlockedIncrement(&g_wx_n) & 15]; w->dc = 0; r.dc = 0; *w = r; w->dc = dc; }
+    if (r.dc) { WXREC *w = wx_slot(); w->dc = 0; r.dc = 0; *w = r; w->dc = dc; }
 }
 static void wx_gone(DWORD dc) { int i; wx_forget(dc); for (i = 0; i < NWXS; i++) if (g_wxs[i].dc == dc) g_wxs[i].dc = 0; }
 static double x87_atan2(double y, double x) { double r; __asm__("fpatan" : "=t"(r) : "0"(x), "u"(y) : "st(1)"); return r; }
@@ -955,7 +961,53 @@ static int scale_kept(float f)   /* what SetWorldTransform_NT makes of f: (int)f
     double g = f >= 1 ? (double)(int)f : 1.0 / (int)(1.0 / f + 1e-6), e = g / f - 1;
     return e < 0.002 && e > -0.002;
 }
+static int wx_is_identity(const XFORM *x)
+{
+    #define WX_NEAR(v, w) ((v) - (w) < 1e-5f && (v) - (w) > -1e-5f)
+    return WX_NEAR(x->eM11, 1) && WX_NEAR(x->eM22, 1) && WX_NEAR(x->eM12, 0) && WX_NEAR(x->eM21, 0) && WX_NEAR(x->eDx, 0) && WX_NEAR(x->eDy, 0);
+    #undef WX_NEAR
+}
+/* build NEXT: the transform and the viewport origin are two things. KernelEx's emulation keeps the transform's offset in the viewport
+ * origin, answered GetWorldTransform with whatever origin the program itself had set, and "identity" set that origin to 0. Office 2010's
+ * drawing code (MSO.DLL) reads both and adds them: contact cards, drawn into a bitmap of the changed part only (origin -8, -10),
+ * came out shifted by the origin a second time, with black strips where nothing was drawn. As on NT now: no transform = identity,
+ * an offset is added to the DC's own origin, and identity gives that origin back. */
+static void wx_base(DWORD dc, const WXREC *w, int *bx, int *by)
+{
+    int wx, wy;
+    wx_origins(dc, bx, by, &wx, &wy);
+    if (w && w->in && *bx == w->bx + (int)w->m[4] && *by == w->by + (int)w->m[5]) { *bx = w->bx; *by = w->by; }   /* else the program has set a new one since */
+}
+static int wx_ext_plain(DWORD dc)                             /* nobody has scaled this DC */
+{
+    typedef BOOL (WINAPI *T_E)(HDC, SIZE *); static T_E gv, gw; SIZE v = { 1, 1 }, w = { 1, 1 };
+    if (!gv) gv = (T_E)(void *)kex_sysproc("GDI32.DLL", "GetViewportExtEx");
+    if (!gw) gw = (T_E)(void *)kex_sysproc("GDI32.DLL", "GetWindowExtEx");
+    if (gv) gv((HDC)(ULONG_PTR)dc, &v);
+    if (gw) gw((HDC)(ULONG_PTR)dc, &w);
+    return v.cx == w.cx && v.cy == w.cy;
+}
+static DWORD swt_nt(const DWORD *args);
 static DWORD swt_call(const DWORD *args)
+{
+    const XFORM *x = (const XFORM *)(ULONG_PTR)args[1]; XFORM y; DWORD a[2], dc = args[0], r; WXREC *w = wx_rec(dc); int bx, by;
+    if (!x || IsBadReadPtr(x, sizeof(XFORM))) return swt_nt(args);
+    if (wx_is_identity(x) && (w ? !w->in : wx_ext_plain(dc))) {        /* nothing of a transform in the DC */
+        typedef DWORD (WINAPI *T_GOT)(HGDIOBJ); static T_GOT got;
+        if (!got) got = (T_GOT)(void *)kex_sysproc("GDI32.DLL", "GetObjectType");
+        wx_forget(dc);
+        if (got && !got((HGDIOBJ)(ULONG_PTR)dc)) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+        return TRUE;
+    }
+    wx_base(dc, w, &bx, &by);
+    y = *x; y.eDx = (FLOAT)((int)x->eDx + bx); y.eDy = (FLOAT)((int)x->eDy + by);
+    a[0] = dc; a[1] = (DWORD)(ULONG_PTR)&y;
+    if (!(r = swt_nt(a)) || wx_is_identity(x)) return r;
+    if (!(w = wx_find(dc))) { wx_remember(dc, x); if ((w = wx_rec(dc)) != NULL) w->plain = 1; }
+    if (w) { w->m[4] = x->eDx; w->m[5] = x->eDy; w->vx = (int)x->eDx; w->vy = (int)x->eDy; w->wx = w->wy = 0; w->bx = bx; w->by = by; w->in = 1; }
+    return r;
+}
+static DWORD swt_nt(const DWORD *args)                        /* the emulation in the DC's mapping: replaces its viewport origin */
 {
     typedef BOOL (WINAPI *T_SWT)(HDC, const XFORM *);
     static T_SWT nt; static LONG on = -1, nn;
@@ -1025,37 +1077,36 @@ BOOL KEXAPI kex_CombineTransform(XFORM *r, const XFORM *a, const XFORM *b)
     wx_combine(r, a, b);
     return TRUE;
 }
-static int wx_is_identity(const XFORM *x)
-{
-    #define WX_NEAR(v, w) ((v) - (w) < 1e-5f && (v) - (w) > -1e-5f)
-    return WX_NEAR(x->eM11, 1) && WX_NEAR(x->eM22, 1) && WX_NEAR(x->eM12, 0) && WX_NEAR(x->eM21, 0) && WX_NEAR(x->eDx, 0) && WX_NEAR(x->eDy, 0);
-    #undef WX_NEAR
-}
 static DWORD mwt_call(const DWORD *args)
 {
     typedef BOOL (WINAPI *T_MWT)(HDC, const XFORM *, DWORD); typedef BOOL (WINAPI *T_GWT)(HDC, XFORM *);
     static T_MWT prev; static T_GWT gwt; static LONG nn;
     DWORD dc = args[0], mode = args[2]; const XFORM *x = (const XFORM *)(ULONG_PTR)args[1];
-    WXREC *w; XFORM cur, res; DWORD a2[2];
+    WXREC *w; XFORM cur, res; DWORD a2[2]; int moved = 0;
     if (!prev) prev = (T_MWT)(void *)kex_prev_impl("GDI32.DLL", "ModifyWorldTransform");
     if (!gwt) gwt = (T_GWT)(void *)kex_prev_impl("GDI32.DLL", "GetWorldTransform");
-    if (mode == MWT_IDENTITY || (mode != MWT_LEFTMULTIPLY && mode != MWT_RIGHTMULTIPLY)) {
-        wx_forget(dc);
+    if (mode == MWT_IDENTITY) {
+        static const XFORM one = { 1, 0, 0, 1, 0, 0 };
+        a2[0] = dc; a2[1] = (DWORD)(ULONG_PTR)&one; return swt_call(a2);
+    }
+    if (mode != MWT_LEFTMULTIPLY && mode != MWT_RIGHTMULTIPLY) {
         if (!prev) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
         return prev((HDC)(ULONG_PTR)dc, x, mode);
     }
     if (!x || IsBadReadPtr(x, sizeof(XFORM))) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
-    if ((w = wx_find(dc)) != NULL) {
+    if ((w = wx_rec(dc)) != NULL) {
         cur.eM11 = w->m[0]; cur.eM12 = w->m[1]; cur.eM21 = w->m[2]; cur.eM22 = w->m[3]; cur.eDx = w->m[4]; cur.eDy = w->m[5];
     } else if (!gwt || !gwt((HDC)(ULONG_PTR)dc, &cur)) {
         cur.eM11 = cur.eM22 = 1; cur.eM12 = cur.eM21 = cur.eDx = cur.eDy = 0;
+    } else {                                           /* the DC's own mapping: its origin stays out of the transform (swt_call adds it) */
+        moved = cur.eDx != 0 || cur.eDy != 0; cur.eDx = cur.eDy = 0;
     }
     if (mode == MWT_LEFTMULTIPLY) wx_combine(&res, x, &cur); else wx_combine(&res, &cur, x);
     if (InterlockedIncrement(&nn) <= 6)
         kex_crashnote("ModifyWorldTransform multiply (mode, m11 x 65536, m22 x 65536, dx|dy<<16)", mode,
                       (DWORD)(LONG)(res.eM11 * 65536.0f), (DWORD)(LONG)(res.eM22 * 65536.0f),
                       ((DWORD)(LONG)res.eDx & 0xFFFF) | ((DWORD)(LONG)res.eDy << 16));
-    if (w || wx_is_identity(&cur)) {                   /* the DC itself keeps no transform: remember the exact one */
+    if (w || (!moved && wx_is_identity(&cur))) {       /* the DC itself keeps no transform: remember the exact one */
         if (w && !wx_is_identity(&cur)) { a2[0] = dc; a2[1] = (DWORD)(ULONG_PTR)&res; return swt_call(a2); }
         wx_remember(dc, &res);
         return TRUE;
@@ -1086,12 +1137,14 @@ static DWORD guarded_at(const char *dll, const char *name, FARPROC *cache, int n
         if (g_gct_on > 0) { DWORD le = GetLastError(); gct_note(name, args, nargs, r, caller); SetLastError(le); }
         return r;
     }
-    if (g_wx_any && args && nargs == 2 && name[0] == 'G' && !lstrcmpA(name, "GetWorldTransform")) {   /* build 208 */
-        WXREC *w = wx_find(args[0]); XFORM *o = (XFORM *)(ULONG_PTR)args[1];
-        if (w && o && !IsBadWritePtr(o, sizeof(XFORM))) {
-            o->eM11 = w->m[0]; o->eM12 = w->m[1]; o->eM21 = w->m[2]; o->eM22 = w->m[3]; o->eDx = w->m[4]; o->eDy = w->m[5];
-            return TRUE;
-        }
+    if (args && nargs == 2 && name[0] == 'G' && !lstrcmpA(name, "GetWorldTransform")) {   /* build 208; NEXT: identity when none was set */
+        typedef DWORD (WINAPI *T_GOT)(HGDIOBJ); static T_GOT got; WXREC *w = wx_rec(args[0]); XFORM *o = (XFORM *)(ULONG_PTR)args[1];
+        if (!got) got = (T_GOT)(void *)kex_sysproc("GDI32.DLL", "GetObjectType");
+        if (!o || IsBadWritePtr(o, sizeof(XFORM)) || (got && !got((HGDIOBJ)(ULONG_PTR)args[0]))) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+        if (w) { o->eM11 = w->m[0]; o->eM12 = w->m[1]; o->eM21 = w->m[2]; o->eM22 = w->m[3]; o->eDx = w->m[4]; o->eDy = w->m[5]; }
+        else { o->eM11 = o->eM22 = 1; o->eM12 = o->eM21 = o->eDx = o->eDy = 0; }
+        if (g_gct_on > 0) { DWORD le = GetLastError(); gct_note(name, args, nargs, TRUE, caller); SetLastError(le); }
+        return TRUE;
     }
     if (g_wx_any && args && nargs == 1 && !lstrcmpA(name, "DeleteDC")) wx_gone(args[0]);   /* build 167 */
     if (g_wx_any && args && nargs == 8 && name[0] == 'E' && !lstrcmpA(name, "ExtTextOutW")) {

@@ -17,7 +17,8 @@
  * whose OpenRowset gives out that rowset: MSDAPS does the rest. It aggregates the rowset; see AGG.
  *
  * Not carried (the column gets DBSTATUS_E_CANTCONVERTVALUE, or the call fails): SAFEARRAYs, VARIANTs with arrays or
- * references, vectors of anything but fixed-size types, aggregation over the process border.
+ * references, vectors of anything but fixed-size types, aggregation over the process border, and a rowset that exists already
+ * (IRow::GetSourceRowset, a rowset in a column): MSDAPS wants it as an aggregate, which only a new one can become.
  * Imports KERNEL32, OLE32, OLEAUT32 only. No SSE.
  */
 #define COBJMACROS
@@ -36,13 +37,13 @@ G(kPSFactory,   0xD5F569D0, 0x593B, 0x101A, 0xB5, 0x69, 0x08, 0x00, 0x2B, 0x2D, 
 G(kProxyBuffer, 0xD5F56A34, 0x593B, 0x101A, 0xB5, 0x69, 0x08, 0x00, 0x2B, 0x2D, 0xBF, 0x7A);
 G(kStubBuffer,  0xD5F56AFC, 0x593B, 0x101A, 0xB5, 0x69, 0x08, 0x00, 0x2B, 0x2D, 0xBF, 0x7A);
 G(kAuthenticate,0x79EAC9D0, 0xBAF9, 0x11CE, 0x8C, 0x82, 0x00, 0xAA, 0x00, 0x4B, 0xA9, 0x0B);
-ODB(kOpenRowset, 0x0C733A69); ODB(kRowset, 0x0C733A7C);
+ODB(kOpenRowset, 0x0C733A69); ODB(kRowset, 0x0C733A7C); ODB(kSeqStream, 0x0C733A30); OLE(kStream, 0x0000000C);
 G(kCLSID, 0x933F0829, 0xCD6F, 0x41E9, 0x96, 0x90, 0x4B, 0x37, 0xBE, 0x66, 0x27, 0xFF);   /* KEXSETUP: OLEDBPS_CLSID */
 
 enum { K_BIND, K_SCOPED, K_CREATE, K_ROW, K_CHANGE, K_SCHEMA, K_GETSESSION, K_COUNT };
 static const GUID kIID[K_COUNT] = {
 #define E(a) { a, 0x2A1C, 0x11CE, { 0xAD, 0xE5, 0x00, 0xAA, 0x00, 0x44, 0x77, 0x3D } }
-    E(0x0C733AB1), E(0x0C733AB0), E(0x0C733AB2), E(0x0C733AB4), E(0x0C733AB5), E(0x0C733AB6), E(0x0C733ABA)
+    E(0x0C733AB1), E(0x0C733AB0), E(0x0C733AB2), E(0x0C733AB4), E(0x0C733AB5), E(0x0C733AAE), E(0x0C733ABA)
 #undef E
 };
 static LONG g_objs;
@@ -67,7 +68,8 @@ static ULONG wlen(LPCWSTR s) { ULONG n = 0; while (s[n]) n++; return n; }
 
 /* ------------------------------------------------------------------ one message: written, sent, read */
 typedef struct TMP { struct TMP *next; DWORD pad; } TMP;
-typedef struct { BYTE *p; ULONG n, cap, r; HRESULT err; DWORD ctx; void *cv; TMP *tmp; } BUF;
+typedef struct MRK { struct MRK *next; ULONG at, len; } MRK;   /* a marshalled reference in the message */
+typedef struct { BYTE *p; ULONG n, cap, r; HRESULT err; DWORD ctx; void *cv; TMP *tmp; MRK *mk; } BUF;
 
 static void *t_alloc(BUF *b, ULONG n)                   /* zeroed, freed with the message */
 {
@@ -79,7 +81,7 @@ static void b_free(BUF *b)
 {
     while (b->tmp) { TMP *t = b->tmp; b->tmp = t->next; HeapFree(GetProcessHeap(), 0, t); }
     if (b->p) HeapFree(GetProcessHeap(), 0, b->p);
-    b->p = NULL; b->n = b->cap = b->r = 0;
+    b->p = NULL; b->n = b->cap = b->r = 0; b->mk = NULL;
 }
 static BYTE *w_room(BUF *b, ULONG n)
 {
@@ -95,6 +97,20 @@ static BYTE *w_room(BUF *b, ULONG n)
     q = b->p + b->n; b->n += a;
     if (a) ZeroMemory(q + a - 4, 4);
     return q;
+}
+/* takes back what was written after position n; references in it are released, or the object would never be free again */
+static void w_undo(BUF *b, ULONG n)
+{
+    MRK *k;
+    while ((k = b->mk) && k->at >= n) {
+        HGLOBAL h = GlobalAlloc(GMEM_MOVEABLE, k->len); IStream *st; LARGE_INTEGER z; void *m = h ? GlobalLock(h) : NULL;
+        if (m) {
+            CopyMemory(m, b->p + k->at, k->len); GlobalUnlock(h);
+            if (SUCCEEDED(CreateStreamOnHGlobal(h, TRUE, &st))) { z.QuadPart = 0; IStream_Seek(st, z, STREAM_SEEK_SET, NULL); CoReleaseMarshalData(st); IStream_Release(st); } else GlobalFree(h);
+        }
+        b->mk = k->next;                                /* k itself goes with the message's memory */
+    }
+    b->n = n;
 }
 static void w_raw(BUF *b, const void *s, ULONG n) { BYTE *q = w_room(b, n); if (q) CopyMemory(q, s, n); }
 static void w_u(BUF *b, DWORD v) { w_raw(b, &v, 4); }
@@ -154,7 +170,7 @@ static ULONG WINAPI ai_addref(IUnknown *t) { return InterlockedIncrement(&AGI(t)
 static ULONG WINAPI ai_release(IUnknown *t)
 {
     AGG *a = AGI(t); LONG n = InterlockedDecrement(&a->iref);
-    if (!n) { a->iref = 0x40000000; if (a->inner) IUnknown_Release(a->inner); HeapFree(GetProcessHeap(), 0, a); InterlockedDecrement(&g_objs); }
+    if (!n) { a->iref = 0x40000000;if (a->inner) IUnknown_Release(a->inner); HeapFree(GetProcessHeap(), 0, a); InterlockedDecrement(&g_objs); }
     return n;
 }
 static const IUnknownVtbl g_aivt = { ai_qi, ai_addref, ai_release };
@@ -189,6 +205,9 @@ static HRESULT WINAPI sh_open(IOpenRowset *t, IUnknown *outer, DBID *table, DBID
         if (!a || !same(iid, &kUnknown)) return DB_E_NOAGGREGATION;
         for (k = a->ref; k > 0; k--) IUnknown_AddRef(outer);    /* references the rowset already holds on its outer object */
         a->outer = outer;
+    } else {                                            /* no outer object: the interfaces handed out keep the rowset alive themselves */
+        AGG *a = InterlockedExchangePointer((void **)&s->agg, NULL);
+        if (a) { InterlockedExchangeAdd(&a->iref, a->ref); a->outer = (IUnknown *)&a->iv; }
     }
     return IUnknown_QueryInterface(s->rowset, iid, (void **)out);
 }
@@ -226,13 +245,18 @@ static void w_marshal(BUF *b, REFIID iid, IUnknown *u, DWORD kind)
     if (SUCCEEDED(hr)) hr = CoMarshalInterface(st, iid, u, b->ctx, b->cv, MSHLFLAGS_NORMAL);
     if (SUCCEEDED(hr)) { z.QuadPart = 0; hr = IStream_Seek(st, z, STREAM_SEEK_CUR, &pos); }
     if (SUCCEEDED(hr)) hr = GetHGlobalFromStream(st, &h);
-    if (SUCCEEDED(hr)) { void *q = GlobalLock(h); w_u(b, kind); w_blob(b, q, pos.LowPart); GlobalUnlock(h); }
+    if (SUCCEEDED(hr)) {
+        void *q = GlobalLock(h); MRK *k = t_alloc(b, sizeof(*k)); ULONG n0 = b->n;
+        w_u(b, kind); if (kind == 3) w_guid(b, iid); w_blob(b, q, pos.LowPart); GlobalUnlock(h);
+        if (k && SUCCEEDED(b->err)) { k->at = b->n - ((pos.LowPart + 3) & ~3u); k->len = pos.LowPart; k->next = b->mk; b->mk = k; }
+        else { b->n = n0; z.QuadPart = 0; IStream_Seek(st, z, STREAM_SEEK_SET, NULL); CoReleaseMarshalData(st); }
+    }
     if (FAILED(hr)) b->err = hr;
     if (st) IStream_Release(st);
 }
 static void w_itf(BUF *b, REFIID iid, IUnknown *u)
 {
-    IUnknown *rs = NULL;
+    IUnknown *rs = NULL; ULONG n0 = b->n;
     if (!u) { w_u(b, 0); return; }
     if (SUCCEEDED(IUnknown_QueryInterface(u, &kRowset, (void **)&rs)) && rs) {
         SHIM *s = HeapAlloc(GetProcessHeap(), 0, sizeof(*s));
@@ -241,13 +265,28 @@ static void w_itf(BUF *b, REFIID iid, IUnknown *u)
         if (u->lpVtbl == &g_aivt) { s->agg = AGI(u); s->rowset = u; IUnknown_AddRef(u); IUnknown_Release(rs); }
         w_marshal(b, &kOpenRowset, (IUnknown *)s, 2);
         sh_release((IOpenRowset *)s);
-    } else w_marshal(b, iid, u, 1);
+        return;
+    }
+    if (same(iid, &kUnknown) && SUCCEEDED(b->err)) {
+        /* A long column asked for as DBTYPE_IUNKNOWN is a stream, and callers use the pointer as ISequentialStream* without
+         * asking for it (DBCOLUMNACCESS has no field to name the interface). So the stream interface travels, not IUnknown.
+         * IStream begins with ISequentialStream; Windows 98's own streams only know the longer one. */
+        static const GUID *const want[2] = { &kSeqStream, &kStream }; IUnknown *s; int i;
+        for (i = 0; i < 2; i++) {
+            if (FAILED(IUnknown_QueryInterface(u, want[i], (void **)&s)) || !s) continue;
+            w_marshal(b, want[i], s, 3); IUnknown_Release(s);
+            if (SUCCEEDED(b->err)) return;
+            b->err = S_OK; b->n = n0;                   /* no proxy for that one: try the next */
+        }
+    }
+    w_marshal(b, iid, u, 1);
 }
 /* out = NULL: unmarshal and let go (the sender's reference must not stay behind) */
-static void r_itf(BUF *b, REFIID iid, IUnknown **out)
+static void r_itf(BUF *b, const GUID *iid, IUnknown **out)
 {
-    DWORD kind = r_u(b); ULONG n; const BYTE *q; IStream *st = NULL; HGLOBAL h; HRESULT hr; IUnknown *u = NULL; LARGE_INTEGER z;
+    DWORD kind = r_u(b); ULONG n; const BYTE *q; IStream *st = NULL; HGLOBAL h; HRESULT hr; IUnknown *u = NULL; LARGE_INTEGER z; GUID real;
     if (out) *out = NULL;
+    if (kind == 3) { r_guid(b, &real); iid = &real; }
     if (!kind || !(q = r_blob(b, &n))) return;
     if (!(h = GlobalAlloc(GMEM_MOVEABLE, n ? n : 1))) { b->err = E_OUTOFMEMORY; return; }
     { void *m = GlobalLock(h); CopyMemory(m, q, n); GlobalUnlock(h); }
@@ -346,8 +385,15 @@ static int shape(DBTYPE t, ULONG *size)                 /* t without BYREF; *siz
 }
 static BOOL has_value(DBSTATUS s) { return s == DBSTATUS_S_OK || s == DBSTATUS_S_TRUNCATED; }
 
-/* the value a column points at; writes 0 when there is none */
-static void w_value(BUF *b, const DBCOLUMNACCESS *c)
+/* bytes of an input value of variable length: cbDataLen says it. cbMaxLen is the size of the caller's buffer and may be anything */
+static ULONG in_len(const DBCOLUMNACCESS *c, const void *p)
+{
+    DBTYPE t = c->wType & ~DBTYPE_BYREF;
+    if (c->cbDataLen > 0x7FFFFFFF && (t == DBTYPE_WSTR || t == DBTYPE_STR)) return t == DBTYPE_WSTR ? wlen(p) * 2 : (ULONG)lstrlenA(p);   /* "zero-terminated" */
+    return c->cbDataLen;
+}
+/* the value a column points at; writes 0 when there is none. in: it is on its way to the provider */
+static void w_value(BUF *b, const DBCOLUMNACCESS *c, int in)
 {
     DBTYPE t = c->wType & ~DBTYPE_BYREF; const void *p = c->pData; ULONG z; int k = shape(t, &z);
     if (p && (c->wType & DBTYPE_BYREF)) p = *(void *const *)p;
@@ -361,9 +407,8 @@ static void w_value(BUF *b, const DBCOLUMNACCESS *c)
     case S_VARIANT: w_var(b, p); break;
     case S_VEC: { const DBVECTOR *v = p; ULONG e; shape(t & ~DBTYPE_VECTOR, &e); if (v->size > MAXBLOB / e) b->err = E_OUTOFMEMORY; else w_blob(b, v->ptr, v->ptr ? v->size * e : 0); break; }
     case S_VAR: {
-        ULONG n = c->cbDataLen, term = t == DBTYPE_WSTR ? 2 : t == DBTYPE_STR ? 1 : 0;
-        if (n > 0x7FFFFFFF && term) n = t == DBTYPE_WSTR ? wlen(p) * 2 : (ULONG)lstrlenA(p);   /* length given as "zero-terminated" */
-        if (!(c->wType & DBTYPE_BYREF) && n + term > c->cbMaxLen) n = c->cbMaxLen > term ? c->cbMaxLen - term : 0;
+        ULONG n = in_len(c, p), term = t == DBTYPE_WSTR ? 2 : t == DBTYPE_STR ? 1 : 0;
+        if (!in && !(c->wType & DBTYPE_BYREF) && n + term > c->cbMaxLen) n = c->cbMaxLen > term ? c->cbMaxLen - term : 0;
         w_blob(b, p, n); break; }
     }
 }
@@ -414,9 +459,11 @@ static void w_cols(BUF *b, DBORDINAL n, const DBCOLUMNACCESS *c, int how)
     ULONG i;
     w_u(b, n);
     for (i = 0; i < n && SUCCEEDED(b->err); i++, c++) {
-        w_dbid(b, &c->columnid); w_u(b, c->cbDataLen); w_u(b, c->dwStatus); w_u(b, c->cbMaxLen); w_u(b, c->dwReserved);
+        const void *p = c->pData; ULONG z;
+        if (p && (c->wType & DBTYPE_BYREF)) p = *(void *const *)p;
+        w_dbid(b, &c->columnid); w_u(b, how && p && has_value(c->dwStatus) && shape(c->wType & ~DBTYPE_BYREF, &z) == S_VAR ? in_len(c, p) : c->cbDataLen); w_u(b, c->dwStatus); w_u(b, c->cbMaxLen); w_u(b, c->dwReserved);
         w_u(b, c->wType | (DWORD)c->bPrecision << 16 | (DWORD)c->bScale << 24); w_u(b, c->pData != NULL);
-        if (how) w_value(b, c);
+        if (how) w_value(b, c, 1);
     }
 }
 static DBCOLUMNACCESS *r_cols(BUF *b, ULONG *pn, int how)
@@ -437,7 +484,8 @@ static DBCOLUMNACCESS *r_cols(BUF *b, ULONG *pn, int how)
         } else z = x ? x : 4;
         if (z > MAXBLOB) z = MAXBLOB / 4;
         if (!(c->pData = t_alloc(b, z))) break;
-        if (how) { r_value(b, c->wType, c->pData, z); if (shape(c->wType & ~DBTYPE_BYREF, &x) == S_VAR && c->cbMaxLen < z) c->cbMaxLen = z; }
+        if (shape(c->wType, &x) == S_VAR) c->cbMaxLen = z;                /* what is really there: the provider must not write or read more */
+        if (how) r_value(b, c->wType, c->pData, z);
     }
     return a;
 }
@@ -497,7 +545,7 @@ static HRESULT px_call(PX *p, IRpcChannelBuffer *ch, ULONG method, BUF *in, BUF 
         hr = IRpcChannelBuffer_GetBuffer(ch, &m, &kIID[p->kind]);
     }
     if (SUCCEEDED(hr)) {
-        CopyMemory(m.Buffer, in->p, in->n);
+        CopyMemory(m.Buffer, in->p, in->n); in->mk = NULL;          /* the references are the receiver's now */
         hr = IRpcChannelBuffer_SendReceive(ch, &m, &st);
         if (hr == S_OK) {
             if (m.cbBuffer < 4) hr = BADDATA;
@@ -506,7 +554,7 @@ static HRESULT px_call(PX *p, IRpcChannelBuffer *ch, ULONG method, BUF *in, BUF 
             IRpcChannelBuffer_FreeBuffer(ch, &m);
         } else if (SUCCEEDED(hr)) hr = HRESULT_FROM_WIN32(hr);      /* an RPC_S_ code */
     }
-    b_free(in); IRpcChannelBuffer_Release(ch);
+    w_undo(in, 0); b_free(in); IRpcChannelBuffer_Release(ch);
     if (FAILED(hr)) { TR("  kind %d method %lu failed %08lx", p->kind, method, hr); out->err = hr; return hr; }
     hr = (HRESULT)r_u(out);
     TR("  kind %d method %lu -> %08lx, %lu bytes", p->kind, method, hr, out->n);
@@ -522,7 +570,7 @@ static ULONG WINAPI px_release(void *t) { return IUnknown_Release(((PX *)t)->out
 static HRESULT bind_common(PX *p, IUnknown *outer, LPCOLESTR url, DBBINDURLFLAG fl, REFGUID rg, REFIID iid, IAuthenticate *au,
                            DBIMPLICITSESSION *ss, DBBINDURLSTATUS *ps, LPOLESTR *newurl, IUnknown **out)
 {
-    BUF in, r; IRpcChannelBuffer *ch; HRESULT hr; IUnknown *sess = NULL, *u = NULL; DWORD st; LPWSTR nu;
+    BUF in, r; IRpcChannelBuffer *ch; HRESULT hr, hs; IUnknown *sess = NULL, *u = NULL; DWORD st; LPWSTR nu;
     if (out) *out = NULL;
     if (newurl) *newurl = NULL;
     TR("bind url=%ls fl=%lx rg=%08lx iid=%08lx outer=%lx ss=%lx outer=%lx siid=%08lx", url ? url : L"-", fl, rg->Data1, iid->Data1, outer, ss, ss ? ss->pUnkOuter : NULL, ss && ss->piid ? ss->piid->Data1 : 0);
@@ -535,6 +583,8 @@ static HRESULT bind_common(PX *p, IUnknown *outer, LPCOLESTR url, DBBINDURLFLAG 
     hr = px_call(p, ch, 3, &in, &r);
     if (SUCCEEDED(r.err)) {
         st = r_u(&r); nu = r_str(&r, 1); r_itf(&r, ss ? ss->piid : &kUnknown, &sess);
+        hs = r.err;
+        if (FAILED(hs) && hs != BADDATA) { r.err = S_OK; r_itf(&r, iid, NULL); r.err = hs; }      /* let go of the second one */
         r_itf(&r, iid, &u);
         if (FAILED(r.err)) { hr = r.err; if (sess) IUnknown_Release(sess); if (u) IUnknown_Release(u); CoTaskMemFree(nu); }
         else {
@@ -600,7 +650,7 @@ static HRESULT WINAPI px_openrowset(void *t, IUnknown *o, DBID *table, DBID *ind
 
 static HRESULT WINAPI px_getcols(void *t, DBORDINAL n, DBCOLUMNACCESS *c)
 {
-    PX *p = t; BUF in, r; IRpcChannelBuffer *ch; HRESULT hr; ULONG i;
+    PX *p = t; BUF in, r; IRpcChannelBuffer *ch; HRESULT hr; ULONG i, lost = 0, good = 0;
     if (n && !c) return E_INVALIDARG;
     if (FAILED(hr = px_begin(p, &in, &r, &ch))) return hr;
     w_cols(&in, n, c, 0);
@@ -610,8 +660,18 @@ static HRESULT WINAPI px_getcols(void *t, DBORDINAL n, DBCOLUMNACCESS *c)
         if (FAILED(r.err)) break;
         c[i].dwStatus = s; c[i].cbDataLen = l;
         r_value(&r, c[i].wType, c[i].pData, c[i].cbMaxLen);
+        if (FAILED(r.err) && r.err != BADDATA && r.err != E_OUTOFMEMORY) {      /* an object that did not arrive: this column only */
+            ULONG z; void *d = c[i].pData;
+            if (d && (c[i].wType & DBTYPE_BYREF)) { CoTaskMemFree(*(void **)d); *(void **)d = NULL; }
+            else if (d && shape(c[i].wType, &z) == S_VARIANT) V_VT((VARIANT *)d) = VT_EMPTY;
+            r.err = S_OK; c[i].dwStatus = DBSTATUS_E_CANTCONVERTVALUE; lost++;
+        } else if (SUCCEEDED(r.err) && (has_value(s) || s == DBSTATUS_S_ISNULL)) good++;
     }
-    if (FAILED(r.err)) hr = r.err;
+    if (FAILED(r.err)) {                                /* the caller frees nothing after an error: what arrived goes again */
+        ULONG k;
+        hr = r.err;
+        for (k = 0; k < n; k++) { if (k < i && c[k].pData && has_value(c[k].dwStatus)) free_value(&c[k]); c[k].dwStatus = DBSTATUS_E_UNAVAILABLE; }
+    } else if (lost && SUCCEEDED(hr)) hr = good ? DB_S_ERRORSOCCURRED : DB_E_ERRORSOCCURRED;
     b_free(&r); return hr;
 }
 static HRESULT WINAPI px_getsource(void *t, REFIID iid, IUnknown **out, HROW *ph)
@@ -791,7 +851,7 @@ static void st_openrowset(ST *s, BUF *in, BUF *out)
 }
 static void st_cols(ST *s, ULONG method, BUF *in, BUF *out)
 {
-    ULONG n = 0, i, nc; HRESULT hr; DBCOLUMNACCESS *c; DBCOLUMNINFO *ci = NULL; DWORD v, hasc = 1; int set = s->kind != K_ROW;
+    ULONG n = 0, i, nc, n0, lost = 0, good = 0; HRESULT hr; DBCOLUMNACCESS *c; DBCOLUMNINFO *ci = NULL; DWORD v, hasc = 1; int set = s->kind != K_ROW;
     if (s->kind == K_SCHEMA && method == 5) {           /* AddColumns: the definitions first */
         nc = r_count(in, 40); hasc = r_u(in);
         if (!(ci = t_alloc(in, (nc + 1) * sizeof(*ci)))) return;
@@ -813,9 +873,14 @@ static void st_cols(ST *s, ULONG method, BUF *in, BUF *out)
                 ULONG z; DBCOLUMNACCESS x = c[i]; const VARIANT *var = x.pData;
                 if (var && (x.wType & DBTYPE_BYREF)) var = *(const VARIANT *const *)var;
                 if (var && has_value(x.dwStatus) && (shape(x.wType & ~DBTYPE_BYREF, &z) == S_BAD || ((x.wType & ~DBTYPE_BYREF) == DBTYPE_VARIANT && !var_ok(var)))) x.dwStatus = DBSTATUS_E_CANTCONVERTVALUE;
-                w_u(out, x.dwStatus); w_u(out, x.cbDataLen); w_value(out, &x);
+                n0 = out->n; w_u(out, x.dwStatus); w_u(out, x.cbDataLen); w_value(out, &x, 0);
+                if (FAILED(out->err) && out->err != E_OUTOFMEMORY) {        /* an object that cannot travel */
+                    w_undo(out, n0); out->err = S_OK; x.dwStatus = DBSTATUS_E_CANTCONVERTVALUE; w_u(out, x.dwStatus); w_u(out, x.cbDataLen); w_u(out, 0);
+                }
+                if (x.dwStatus != c[i].dwStatus) lost++; else if (has_value(x.dwStatus) || x.dwStatus == DBSTATUS_S_ISNULL) good++;
             } else w_u(out, c[i].dwStatus);
         }
+        if (lost && SUCCEEDED(hr) && SUCCEEDED(out->err) && out->n >= 4) *(HRESULT *)out->p = good ? DB_S_ERRORSOCCURRED : DB_E_ERRORSOCCURRED;
     }
     for (i = 0; c && i < n; i++) if (set ? c[i].pData != NULL : c[i].pData && has_value(c[i].dwStatus) && SUCCEEDED(in->err)) free_value(&c[i]);
 }
@@ -901,13 +966,14 @@ static HRESULT WINAPI st_invoke(IRpcStubBuffer *t, RPCOLEMESSAGE *m, IRpcChannel
     IUnknown_Release(me.srv);
     hr = FAILED(in.err) ? in.err : out.err;
     if (FAILED(hr) && hr != RPC_E_INVALIDMETHOD && hr != BADDATA) {     /* the call ran, its result cannot travel: an error result, not a fault */
-        out.n = 0; out.err = S_OK; w_u(&out, hr);
+        w_undo(&out, 0); out.err = S_OK; w_u(&out, hr);
         hr = out.err;
     }
     if (SUCCEEDED(hr)) {
         m->cbBuffer = out.n;
         hr = IRpcChannelBuffer_GetBuffer(ch, m, &kIID[me.kind]);
         if (SUCCEEDED(hr)) { CopyMemory(m->Buffer, out.p, out.n); m->cbBuffer = out.n; }
+        else w_undo(&out, 0);
     }
     b_free(&in); b_free(&out);
     return hr;

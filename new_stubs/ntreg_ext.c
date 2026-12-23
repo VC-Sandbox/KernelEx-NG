@@ -704,10 +704,11 @@ LONG KEXAPI kex_RegQueryValueExW(HKEY h, LPCWSTR name, LPDWORD res, LPDWORD type
 LONG KEXAPI kex_RegOpenKeyExW(HKEY k, LPCWSTR sub, DWORD opt, REGSAM sam, PHKEY out);   /* token_ext.c */
 LONG KEXAPI kex_RegQueryValueW(HKEY h, LPCWSTR sub, LPWSTR data, PLONG cb)
 {
-    HKEY k = h; DWORD n = data && cb ? (*cb > 0 ? (DWORD)*cb : 0) : 0, room = n; LONG r;
+    HKEY k = h; DWORD n = data && cb ? (*cb > 0 ? (DWORD)*cb : 0) : 0, room = n, type = REG_SZ; LONG r;
     if (data && !cb) return ERROR_INVALID_PARAMETER;
     if (sub && *sub && (r = kex_RegOpenKeyExW(h, sub, 0, KEY_QUERY_VALUE, &k)) != ERROR_SUCCESS) return r;
-    r = kex_RegQueryValueExW(k, NULL, NULL, NULL, (LPBYTE)data, &n);
+    r = kex_RegQueryValueExW(k, NULL, NULL, &type, (LPBYTE)data, &n);
+    if ((r == ERROR_SUCCESS || r == ERROR_MORE_DATA) && type != REG_SZ && type != REG_EXPAND_SZ) r = ERROR_INVALID_DATA;   /* as NT: a text or nothing */
     if (r == ERROR_FILE_NOT_FOUND) {
         n = sizeof(WCHAR); r = ERROR_SUCCESS;
         if (data) { if (room < n) r = ERROR_MORE_DATA; else *data = 0; }

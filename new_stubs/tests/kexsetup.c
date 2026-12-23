@@ -195,30 +195,57 @@ static void audio_register(BOOL add, const char *dll)
     }
 }
 
+/* build NEXT: what KEXSETUP made itself in keys that may belong to somebody else: a DWORD of bits per key under our own CLSID.
+ * Written once, when something is added; a second installation finds its own entries there and keeps the record. */
+#define MADE_KEY 1      /* the key was not there */
+#define MADE_VALUE 2    /* the value beside ours (name of an interface, Locale) was not there */
+static DWORD made_get(const char *clsid, const char *what)
+{
+    char key[64]; HKEY k; DWORD v = 0, t, n = 4;
+    sprintf(key, "CLSID\\%s\\Made", clsid);
+    if (RegOpenKeyExA(HKEY_CLASSES_ROOT, key, 0, KEY_READ, &k) != ERROR_SUCCESS) return 0;
+    if (RegQueryValueExA(k, what, NULL, &t, (BYTE *)&v, &n) != ERROR_SUCCESS || t != REG_DWORD) v = 0;
+    RegCloseKey(k); return v;
+}
+static void made_set(const char *clsid, const char *what, DWORD v)
+{
+    char key[64]; HKEY k;
+    sprintf(key, "CLSID\\%s\\Made", clsid);
+    if (RegCreateKeyExA(HKEY_CLASSES_ROOT, key, 0, NULL, 0, KEY_WRITE, NULL, &k, NULL) != ERROR_SUCCESS) return;
+    RegSetValueExA(k, what, 0, REG_DWORD, (const BYTE *)&v, 4); RegCloseKey(k);
+}
+/* removes a key only when nothing is in it any more (RegDeleteKey on Windows 98 takes subkeys along). An empty default value is no value */
+static BOOL key_drop_empty(HKEY root, const char *key)
+{
+    HKEY k; DWORD n = 1, v = 1, z = 0;
+    if (RegOpenKeyExA(root, key, 0, KEY_READ, &k) != ERROR_SUCCESS) return FALSE;
+    if (RegQueryInfoKeyA(k, NULL, NULL, NULL, &n, NULL, NULL, &v, NULL, NULL, NULL, NULL) != ERROR_SUCCESS) n = 1;
+    if (v == 1 && RegQueryValueExA(k, NULL, NULL, NULL, NULL, &z) == ERROR_SUCCESS && z <= 1) v = 0;
+    RegCloseKey(k);
+    return !n && !v && RegDeleteKeyA(root, key) == ERROR_SUCCESS;
+}
+
 /* build NEXT: KEXWBRK.DLL (wordbrk/kexwbrk.c), the language-neutral word breaker, under the key of the Indexing Service of
- * Windows 2000 / XP. An entry for locale 0 that somebody else made is left alone; /u removes only ours. */
+ * Windows 2000 / XP. An entry for locale 0 that somebody else made is left alone; /u removes only what was added. */
 #define WBRK_CLSID "{694F9B41-DDBD-47CD-91C9-2E1F0B5A8736}"
 #define WBRK_KEY "SYSTEM\\CurrentControlSet\\Control\\ContentIndex"
 static void wbrk_register(BOOL add, const char *dll)
 {
-    static const char *const nk = WBRK_KEY "\\Language\\Neutral"; HKEY k; char cur[64]; DWORD sz = sizeof(cur), type, zero = 0; BOOL has = FALSE, ours;
-    if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, nk, 0, KEY_READ, &k) == ERROR_SUCCESS) {
-        has = RegQueryValueExA(k, "WBreakerClass", NULL, &type, (BYTE *)cur, &sz) == ERROR_SUCCESS && type == REG_SZ && cur[0]; RegCloseKey(k);
+    static const char *const path[3] = { WBRK_KEY, WBRK_KEY "\\Language", WBRK_KEY "\\Language\\Neutral" }, *const tag[3] = { "ContentIndex", "Language", "Neutral" };
+    HKEY k; char cur[64] = ""; DWORD sz = sizeof(cur), type, loc = 0, zero = 0, made[3], disp; BOOL has = FALSE, ours, hasloc = FALSE; int i;
+    if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, path[2], 0, KEY_READ, &k) == ERROR_SUCCESS) {
+        has = RegQueryValueExA(k, "WBreakerClass", NULL, &type, (BYTE *)cur, &sz) == ERROR_SUCCESS && type == REG_SZ && cur[0];
+        sz = 4; hasloc = RegQueryValueExA(k, "Locale", NULL, &type, (BYTE *)&loc, &sz) == ERROR_SUCCESS; RegCloseKey(k);
     }
     ours = has && !_stricmp(cur, WBRK_CLSID);
     if (!add) {
-        if (ours) {   /* the parent keys go too when nothing else is in them (RegDeleteKey on Windows 98 takes subkeys along: count) */
-            static const char *const up[2] = { WBRK_KEY "\\Language", WBRK_KEY }; int i; DWORD n, v;
-            RegDeleteKeyA(HKEY_LOCAL_MACHINE, nk);
-            for (i = 0; i < 2; i++) {
-                n = v = 1;
-                if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, up[i], 0, KEY_READ, &k) != ERROR_SUCCESS) break;
-                if (RegQueryInfoKeyA(k, NULL, NULL, NULL, &n, NULL, NULL, &v, NULL, NULL, NULL, NULL) != ERROR_SUCCESS) n = 1;
-                RegCloseKey(k); if (n || v) break;
-                RegDeleteKeyA(HKEY_LOCAL_MACHINE, up[i]);
-            }
+        if (ours && RegOpenKeyExA(HKEY_LOCAL_MACHINE, path[2], 0, KEY_WRITE, &k) == ERROR_SUCCESS) {
+            RegDeleteValueA(k, "WBreakerClass");
+            if (made_get(WBRK_CLSID, tag[2]) & MADE_VALUE) RegDeleteValueA(k, "Locale");
+            RegCloseKey(k);
         }
-        RegDeleteKeyA(HKEY_CLASSES_ROOT, "CLSID\\" WBRK_CLSID "\\InprocServer32"); RegDeleteKeyA(HKEY_CLASSES_ROOT, "CLSID\\" WBRK_CLSID);
+        for (i = 2; i >= 0; i--) if (!(made_get(WBRK_CLSID, tag[i]) & MADE_KEY) || !key_drop_empty(HKEY_LOCAL_MACHINE, path[i])) break;
+        RegDeleteKeyA(HKEY_CLASSES_ROOT, "CLSID\\" WBRK_CLSID "\\InprocServer32"); RegDeleteKeyA(HKEY_CLASSES_ROOT, "CLSID\\" WBRK_CLSID "\\Made"); RegDeleteKeyA(HKEY_CLASSES_ROOT, "CLSID\\" WBRK_CLSID);
         return;
     }
     if (RegCreateKeyExA(HKEY_CLASSES_ROOT, "CLSID\\" WBRK_CLSID, 0, NULL, 0, KEY_WRITE, NULL, &k, NULL) == ERROR_SUCCESS) {
@@ -228,21 +255,30 @@ static void wbrk_register(BOOL add, const char *dll)
     RegSetValueExA(k, NULL, 0, REG_SZ, (const BYTE *)dll, (DWORD)strlen(dll) + 1);
     RegSetValueExA(k, "ThreadingModel", 0, REG_SZ, (const BYTE *)"Both", 5);
     RegCloseKey(k);
-    if (!has && RegCreateKeyExA(HKEY_LOCAL_MACHINE, nk, 0, NULL, 0, KEY_WRITE, NULL, &k, NULL) == ERROR_SUCCESS) {
-        RegSetValueExA(k, "Locale", 0, REG_DWORD, (const BYTE *)&zero, 4);
-        RegSetValueExA(k, "WBreakerClass", 0, REG_SZ, (const BYTE *)WBRK_CLSID, 39); RegCloseKey(k);
+    if (!has && hasloc && loc) { LOG("  registry: Language\\Neutral is an entry for another language - word breaker not entered\n"); return; }
+    if (!has) {
+        for (i = 0; i < 3; i++) {
+            made[i] = 0;
+            if (RegCreateKeyExA(HKEY_LOCAL_MACHINE, path[i], 0, NULL, 0, KEY_WRITE, NULL, &k, &disp) != ERROR_SUCCESS) { ERR("cannot create %s (error %lu)\n", path[i], GetLastError()); return; }
+            if (disp == REG_CREATED_NEW_KEY) made[i] = MADE_KEY;
+            if (i == 2) {
+                if (!hasloc) { RegSetValueExA(k, "Locale", 0, REG_DWORD, (const BYTE *)&zero, 4); made[i] |= MADE_VALUE; }
+                RegSetValueExA(k, "WBreakerClass", 0, REG_SZ, (const BYTE *)WBRK_CLSID, 39);
+            }
+            RegCloseKey(k); made_set(WBRK_CLSID, tag[i], made[i]);
+        }
     }
     LOG("  registry: neutral word breaker -> %s\n", has && !ours ? cur : "KEXWBRK.DLL");
 }
 
 /* build NEXT: KEXOLEDB.DLL (oledb/kexoledb.c), the proxies for the OLE DB 2.5 interfaces. An interface somebody else handles
- * already (a newer MDAC) is left alone; /u removes only entries that point at our class. */
+ * already (a newer MDAC) is left alone; /u removes only what was added. */
 #define OLEDBPS_CLSID "{933F0829-CD6F-41E9-9690-4B37BE6627FF}"
 static void oledbps_register(BOOL add, const char *dll)
 {
     static const struct { const char *id, *name; } itf[] = { { "B0", "IScopedOperations" }, { "B1", "IBindResource" }, { "B2", "ICreateRow" },
-        { "B4", "IRow" }, { "B5", "IRowChange" }, { "B6", "IRowSchemaChange" }, { "BA", "IGetSession" } };
-    HKEY k; char key[128], ps[160], cur[64]; DWORD sz, type, disp; int i, done = 0; BOOL has, ours;
+        { "B4", "IRow" }, { "B5", "IRowChange" }, { "AE", "IRowSchemaChange" }, { "BA", "IGetSession" } };
+    HKEY k; char key[128], ps[160], cur[64]; DWORD sz, type, disp, made; int i, done = 0; BOOL has, ours;
     if (add) {
         if (RegCreateKeyExA(HKEY_CLASSES_ROOT, "CLSID\\" OLEDBPS_CLSID, 0, NULL, 0, KEY_WRITE, NULL, &k, NULL) == ERROR_SUCCESS) {
             RegSetValueExA(k, NULL, 0, REG_SZ, (const BYTE *)"OLE DB 2.5 proxies (KernelEx-NG)", 33); RegCloseKey(k);
@@ -260,16 +296,27 @@ static void oledbps_register(BOOL add, const char *dll)
             ours = has && !_stricmp(cur, OLEDBPS_CLSID); RegCloseKey(k);
         }
         if (add && !has) {
-            if (RegCreateKeyExA(HKEY_CLASSES_ROOT, key, 0, NULL, 0, KEY_WRITE, NULL, &k, &disp) == ERROR_SUCCESS) {
-                RegSetValueExA(k, NULL, 0, REG_SZ, (const BYTE *)itf[i].name, (DWORD)strlen(itf[i].name) + 1); RegCloseKey(k);
+            made = 0;
+            if (RegCreateKeyExA(HKEY_CLASSES_ROOT, key, 0, NULL, 0, KEY_READ | KEY_WRITE, NULL, &k, &disp) == ERROR_SUCCESS) {
+                if (disp == REG_CREATED_NEW_KEY) made |= MADE_KEY;
+                sz = 0;
+                if (RegQueryValueExA(k, NULL, NULL, NULL, NULL, &sz) != ERROR_SUCCESS || sz <= 1) {   /* Windows 98: an unset default value reads as "" */
+                    RegSetValueExA(k, NULL, 0, REG_SZ, (const BYTE *)itf[i].name, (DWORD)strlen(itf[i].name) + 1); made |= MADE_VALUE;
+                }
+                RegCloseKey(k);
             }
             if (RegCreateKeyExA(HKEY_CLASSES_ROOT, ps, 0, NULL, 0, KEY_WRITE, NULL, &k, NULL) == ERROR_SUCCESS) {
                 RegSetValueExA(k, NULL, 0, REG_SZ, (const BYTE *)OLEDBPS_CLSID, 39); RegCloseKey(k); done++;
             }
+            made_set(OLEDBPS_CLSID, itf[i].name, made);
         }
-        if (!add && ours) { RegDeleteKeyA(HKEY_CLASSES_ROOT, ps); RegDeleteKeyA(HKEY_CLASSES_ROOT, key); done++; }
+        if (!add && ours) {
+            RegDeleteKeyA(HKEY_CLASSES_ROOT, ps); made = made_get(OLEDBPS_CLSID, itf[i].name); done++;
+            if ((made & MADE_VALUE) && RegOpenKeyExA(HKEY_CLASSES_ROOT, key, 0, KEY_WRITE, &k) == ERROR_SUCCESS) { RegDeleteValueA(k, ""); RegDeleteValueA(k, NULL); RegCloseKey(k); }
+            if (made & MADE_KEY) key_drop_empty(HKEY_CLASSES_ROOT, key);
+        }
     }
-    if (!add) { RegDeleteKeyA(HKEY_CLASSES_ROOT, "CLSID\\" OLEDBPS_CLSID "\\InprocServer32"); RegDeleteKeyA(HKEY_CLASSES_ROOT, "CLSID\\" OLEDBPS_CLSID); }
+    if (!add) { RegDeleteKeyA(HKEY_CLASSES_ROOT, "CLSID\\" OLEDBPS_CLSID "\\InprocServer32"); RegDeleteKeyA(HKEY_CLASSES_ROOT, "CLSID\\" OLEDBPS_CLSID "\\Made"); RegDeleteKeyA(HKEY_CLASSES_ROOT, "CLSID\\" OLEDBPS_CLSID); }
     LOG("  registry: %d OLE DB 2.5 interface(s) %s KEXOLEDB.DLL\n", done, add ? "->" : "no longer handled by");
 }
 
@@ -451,6 +498,11 @@ static void edit_core_ini(BOOL add)
             static const char mk[] = "GDI32.ModifyWorldTransform=kexbases.0", mn[] = "GDI32.ModifyWorldTransform=KEXNT.0";
             if (add && !stricmp(line, mk)) { fprintf(out, "%s\n", mn); changed++; continue; }
             if (!add && !stricmp(line, mn)) { fprintf(out, "%s\n", mk); changed++; continue; }
+        }
+        {   /* build NEXT: and GetWorldTransform (KernelEx's reports the viewport origin as a transform) */
+            static const char gk[] = "GDI32.GetWorldTransform=kexbases.0", gn[] = "GDI32.GetWorldTransform=KEXNT.0";
+            if (add && !stricmp(line, gk)) { fprintf(out, "%s\n", gn); changed++; continue; }
+            if (!add && !stricmp(line, gn)) { fprintf(out, "%s\n", gk); changed++; continue; }
         }
         if (!strnicmp(line, "contents=", 9)) {
             val = line + 9;
@@ -657,7 +709,9 @@ static const char *g_gecko_exes[] = { "*\\MYPAL.EXE", "*\\PALEMOON.EXE", "*\\BAS
                                        * added by name. */
                                       /* and MSOSYNC.EXE: CSI.DLL raises its own exception E00000FF for a version below 5.1. Started by
                                          Word it inherited Word's version; started alone it was a crash box each time */
-                                      "*\\OFFICE14\\*.EXE",
+                                      /* "?:" in front: KernelEx takes the first matching wildcard in name order, and '?' comes after '*'. So
+                                       * a rule for one program (*\OFFICE14\WINWORD.EXE), also one changed by the user, still wins. */
+                                      "?:\\*\\OFFICE14\\*.EXE",
                                       "*\\WISPTIS.EXE",   /* build 214: the ink engine's server process, from Office 2010's disc (ink_ext.c) */
                                       /* build 208: Office 2010's own Uniscribe (Common Files\Microsoft Shared\OFFICE14\USP10.DLL),
                                        * as OFFICE12's above: under KernelEx 4.5.2's *\USP10.DLL = 1 flag it did not load ("expects
@@ -674,7 +728,8 @@ static const char *g_gecko_exes[] = { "*\\MYPAL.EXE", "*\\PALEMOON.EXE", "*\\BAS
  *   program rule), whose WICNotFound_x86 blocker applies to SP0-SP2 and reads %windir%\system32\windowscodecs.dll -
  *   "You must install the 32-bit Windows Imaging Component" with WIC installed. Removed only when it is in ExeRules
  *   (written by this setup; the KernelEx tab writes exact paths, never this wildcard). */
-static const char *const g_retired[][2] = { { "*\\SETUPENGINE.DLL", "WINXPSP3" }, { "*\\SETUPENGINE.DLL", "WINXP" } };
+static const char *const g_retired[][2] = { { "*\\SETUPENGINE.DLL", "WINXPSP3" }, { "*\\SETUPENGINE.DLL", "WINXP" },
+    { "*\\OFFICE14\\*.EXE", "WINXPSP3" } };   /* build NEXT: test builds only; now ?:\*\OFFICE14\*.EXE */
 /* build 126: Visual C++ 2015-2022 (14.44: bundle condition "VersionNT >= v6.1") needs Windows 7; it then also
  * needs the Universal CRT (SYSTEM\ucrtbase.dll, else it runs wusa.exe for KB2999226, which Windows 98 cannot). */
 /* build 131: Visual C++ v14 14.50+ ("2017-present", 14.52.37029) has the bundle condition "VersionNT >= v6.3"
@@ -700,7 +755,7 @@ static const char *default_profile(const char *exe)
     if (!strcmp(exe, "*\\OFFICE SETUP CONTROLLER\\SETUP.EXE") ||
         (!strncmp(exe, "*\\OFFICE12\\", 11) && strstr(exe, ".EXE"))) return "WINXPSP3";   /* build 189 */
     if (!strcmp(exe, "*\\WISPTIS.EXE")) return "WINXPSP3";
-    if (!strncmp(exe, "*\\OFFICE14\\", 11)) return "WINXPSP3";   /* build 208: Office 2010 programs and MSO.DLL */
+    if (!strncmp(exe, "*\\OFFICE14\\", 11) || !strcmp(exe, "?:\\*\\OFFICE14\\*.EXE")) return "WINXPSP3";   /* build 208: Office 2010 programs and MSO.DLL */
     return "WINXP";
 }
 /* build 144: .NET Framework 4.8's WPF draws with Direct3D 9 when it can and then compiles shaders with D3DCompiler_47.dll
