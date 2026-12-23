@@ -2703,3 +2703,8 @@ VariantChangeType OLEAUT32,OLEAUT32@12
 VariantChangeTypeEx OLEAUT32,OLEAUT32@147
 SafeArrayCreate OLEAUT32,OLEAUT32@15
 SafeArrayCreateVector OLEAUT32,OLEAUT32@411
+RpcBindingFree RPCRT4
+RpcBindingSetObject RPCRT4
+RpcBindingReset RPCRT4
+RpcMgmtSetComTimeout RPCRT4
+TerminateThread KERNEL32
