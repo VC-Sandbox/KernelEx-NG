@@ -105,6 +105,8 @@ Build history (most recent first)
       could make every modern program started afterwards hang until Windows was restarted.
     - Fixed: Windows could hang when a browser process ended while its crash report was being written (a fault in Windows
       98's own VirtualQueryEx; programs under KernelEx-NG now get an error instead, as on Windows NT).
+    - Fixed: Windows could hang at a black screen while shutting down or restarting when a modern program was still running
+      and asked for the time (a fault in Windows 98's own time functions). Asking for the time is also much faster now.
     - Known problem, cause not known yet: after hours of heavy browser use Windows 98 can freeze or restart by itself, or
       hang while shutting down (each seen once in tests). One freeze happened in the driver of Windows 98's Task Monitor;
       switching that off may help: Start, Run, MSCONFIG, Startup, remove the tick at TaskMonitor, restart.

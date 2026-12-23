@@ -2580,6 +2580,12 @@ Results: WPFSTEP 14/14 (RenderTargetBitmap pixel FFFF0000), WPF 5/5 (PNG), XPS 3
   TerminateProcess(self) wants the Win16 lock: deadlock). kexnt takes that lock first (_EnterSysLevel, ordinal 97; re-entrant),
   looks at the list, refuses with error 5. probes/vqdead.c; a query loop without any pause starves the other process on native
   Windows 98 as well (probes/vqrace.c).
+- time_ext.c GetLocalTime / GetSystemTime / GetSystemTimeAsFileTime (and the base of the precise time): Windows 98 calls DOS
+  (INT 21h 2Ah, 2Ch) while it owns KERNEL32's global lock. At shutdown CONFIGMG owns the VMM's critical section and waits for that
+  lock: deadlock, black screen. kexnt's clock is base + GetTickCount, compared once a second with DOS's clock through VWIN32's
+  DeviceIoControl (no KERNEL32 lock). 28,000 -> 9.3 million calls a second in a VM. kexnt_common.h redirects kexnt's own calls;
+  a file without that header has to do it itself. A sandboxed process cannot open VWIN32 (KXSBX.VXD): it asks Windows once a minute.
+  probes/timehang.c running while Windows restarts: before 3 of 3 hung, now 3 of 3 restarted.
 - Open: one hang where KERNEL32's lock had been released once too often (recursion -2, no owner, 113 waiters). Culprit unknown.
 - token_ext.c kex_tok_on: SandboxEnforce not set (the default) = on for Google Chrome and Microsoft Edge (exe name + folder, short
   names resolved), off for everything else; 0 = off, 1 = on for every modern program. Both browsers fail without it. All users of the

@@ -63,4 +63,13 @@ static __inline BOOL kex_spin_try(volatile LONG *l, DWORD ms)
     }
     return TRUE;
 }
+/* time_ext.c: Windows 98's own time functions call DOS under KERNEL32's lock and can hang a shutdown; kexnt itself uses its clock too */
+VOID KEXAPI kex_GetSystemTimeAsFileTime(LPFILETIME f);
+VOID KEXAPI kex_GetSystemTime(LPSYSTEMTIME s);
+VOID KEXAPI kex_GetLocalTime(LPSYSTEMTIME s);
+#ifndef KEX_TIME_EXT
+#define GetSystemTimeAsFileTime kex_GetSystemTimeAsFileTime
+#define GetSystemTime kex_GetSystemTime
+#define GetLocalTime kex_GetLocalTime
+#endif
 #endif

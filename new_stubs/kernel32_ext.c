@@ -4,6 +4,8 @@
  * fail with a proper error code (never silent garbage).
  */
 #include "kernel32_ext.h"
+VOID WINAPI kex_GetSystemTimeAsFileTime(LPFILETIME f);     /* time_ext.c: no DOS call under KERNEL32's lock */
+#define GetSystemTimeAsFileTime kex_GetSystemTimeAsFileTime
 
 /* ---------------- 64-bit tick count (Win98 GetTickCount wraps after 49.7 days) ------------- */
 static volatile LONGLONG g_tick_state;   /* high 32 = wrap count, low 32 = last raw tick */

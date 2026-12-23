@@ -48,6 +48,11 @@ GetProcessInformation KERNEL32
 GetProcessMitigationPolicy KERNEL32
 GetProductInfo KERNEL32
 GetSystemTimePreciseAsFileTime KERNEL32
+GetSystemTimeAsFileTime KERNEL32
+GetSystemTime KERNEL32
+GetLocalTime KERNEL32
+SetSystemTime KERNEL32
+SetLocalTime KERNEL32
 GetThreadGroupAffinity KERNEL32
 GetThreadInformation KERNEL32
 GetTickCount64 KERNEL32

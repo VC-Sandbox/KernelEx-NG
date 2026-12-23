@@ -6,6 +6,8 @@
 #include "ntdll_ext.h"
 #include <tlhelp32.h>
 #include <string.h>
+VOID WINAPI kex_GetSystemTimeAsFileTime(LPFILETIME f);     /* time_ext.c: no DOS call under KERNEL32's lock */
+#define GetSystemTimeAsFileTime kex_GetSystemTimeAsFileTime
 
 typedef struct { USHORT Length, MaximumLength; PWSTR Buffer; } KUSTR;
 
