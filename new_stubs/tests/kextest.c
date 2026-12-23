@@ -5972,7 +5972,7 @@ out:
  * SetTokenIntegrityLevel). Firefox's broker failed with SBOX_ERROR_CANNOT_CREATE_RESTRICTED_TOKEN (49). */
 static void test_sbtoken(void)
 {
-    HANDLE tok = NULL, dup = NULL, rt = NULL, rt2 = NULL; DWORD len = 0, e; BOOL ok;
+    HANDLE tok = NULL, dup = NULL, rt = NULL, rt2 = NULL; DWORD len = 0, e; BOOL ok; int n0;
     BYTE ubuf[256]; TOKEN_DEFAULT_DACL *dd = NULL; PACL nd = NULL; PSID il = NULL, rsid = NULL;
     SID_AND_ATTRIBUTES deny[1], restr[1]; LUID_AND_ATTRIBUTES privs[1]; EXPLICIT_ACCESSW ea;
     SID_IDENTIFIER_AUTHORITY nt = SECURITY_NT_AUTHORITY, world = SECURITY_WORLD_SID_AUTHORITY;
@@ -6004,12 +6004,15 @@ static void test_sbtoken(void)
     if (len >= sizeof(TOKEN_DEFAULT_DACL) && (dd = (TOKEN_DEFAULT_DACL *)malloc(len))) {
         SB("GetTokenInformation(TokenDefaultDacl)", GetTokenInformation(rt, TokenDefaultDacl, dd, len, &len));
         CHECK(ok, "GetTokenInformation(TokenDefaultDacl) %lu", e);
+        CHECK(ok && dd->DefaultDacl && dd->DefaultDacl->AceCount >= 2 && dd->DefaultDacl->AclSize <= len - 4, "a token has a default DACL (%d entries)", ok && dd->DefaultDacl ? dd->DefaultDacl->AceCount : -1);   /* build NEXT: Office 2010 reads it unchecked */
+        n0 = ok && dd->DefaultDacl ? dd->DefaultDacl->AceCount : 0;
         memset(&ea, 0, sizeof(ea));
         ea.grfAccessPermissions = GENERIC_ALL; ea.grfAccessMode = GRANT_ACCESS; ea.grfInheritance = NO_INHERITANCE;
         ea.Trustee.TrusteeForm = TRUSTEE_IS_SID; ea.Trustee.ptstrName = (LPWSTR)rsid;
         SetLastError(0); e = SetEntriesInAclW(1, &ea, ok ? dd->DefaultDacl : NULL, &nd); ok = e == ERROR_SUCCESS;
         LOG("    %-52s %s (result %lu)\n", "SetEntriesInAclW(+restricted SID)", ok ? "ok" : "FAILED", e);
         CHECK(ok && nd, "SetEntriesInAclW %lu", e);
+        CHECK(nd && nd->AceCount == n0 + 1, "it keeps its entries when one is added (%d)", nd ? nd->AceCount : -1);
         if (nd) {
             TOKEN_DEFAULT_DACL nt2; nt2.DefaultDacl = nd;
             SB("SetTokenInformation(TokenDefaultDacl)", SetTokenInformation(rt, TokenDefaultDacl, &nt2, sizeof(nt2)));
@@ -6855,10 +6858,121 @@ static void test_office2010net(void)
         isi = (T_ISI)GetProcAddress(kx, "InitSecurityInterfaceA"); info = NULL; { DWORD *ta = isi ? (DWORD *)isi() : NULL; CHECK(ta && ta[0] == 1, "InitSecurityInterfaceA: table version 1, the only one Windows 98's RPCRT4 takes (%lu)", ta ? ta[0] : 0); } e = qsp ? qsp(L"NTLM", &info) : -1; CHECK(!e && info && ((WCHAR **)info)[3][0] == L'N' && ((WCHAR **)info)[3][3] == L'M', "NTLM known by its Unicode name (%08lx)", e); }
 }
 
+/* build NEXT: Windows 98's OLE32 answers both functions with STG_E_UNIMPLEMENTEDFUNCTION (stgex_ext.c; Office's check of 97-2003 files) */
+static void test_stgex(void)
+{
+    typedef HRESULT (WINAPI *T_X)(const WCHAR *, DWORD, DWORD, DWORD, void *, void *, const GUID *, void **);
+    typedef HRESULT (WINAPI *T_CS)(void *, const WCHAR *, DWORD, DWORD, DWORD, void **); typedef HRESULT (WINAPI *T_OS)(void *, const WCHAR *, void *, DWORD, DWORD, void **);
+    typedef HRESULT (WINAPI *T_RW)(void *, void *, ULONG, ULONG *); typedef ULONG (WINAPI *T_R)(void *); typedef HRESULT (WINAPI *T_CM)(void *, DWORD);
+    static const GUID istg = { 0x0B, 0, 0, { 0xC0, 0, 0, 0, 0, 0, 0, 0x46 } }, ipss = { 0x13A, 0, 0, { 0xC0, 0, 0, 0, 0, 0, 0, 0x46 } };
+    struct { USHORT v, r; ULONG sec; const WCHAR *t; } op = { 1, 0, 0, NULL };
+    T_X op_ = (T_X)GetProcAddress(kx, "StgOpenStorageEx"), mk = (T_X)GetProcAddress(kx, "StgCreateStorageEx"); char a[MAX_PATH], b[16]; WCHAR w[MAX_PATH], x[MAX_PATH]; void *s = NULL, *t = NULL; ULONG n; HRESULT r, r1; HANDLE h; HMODULE ole = LoadLibraryA("OLE32.DLL");
+#define VT(o, i, T) ((T)(*(void ***)(o))[i])
+    LOG("[StgOpenStorageEx, StgCreateStorageEx]\n"); CHECK(op_ && mk && ole, "exports"); if (!op_ || !mk) return;
+    GetTempPathA(MAX_PATH - 20, a); lstrcatA(a, "KXSTG.DOC"); MultiByteToWideChar(0, 0, a, -1, w, MAX_PATH); lstrcatA(a, "X"); MultiByteToWideChar(0, 0, a, -1, x, MAX_PATH);
+    r = mk(w, 0x1012 /* CREATE | READWRITE | EXCLUSIVE */, 5, 0, &op, NULL, &istg, &s); CHECK(!r && s, "a new compound file (%08lx)", r); if (r || !s) return;
+    r = VT(s, 3, T_CS)(s, L"Data", 0x1012, 0, 0, &t); if (!r) { VT(t, 4, T_RW)(t, "0123456789", 10, &n); VT(t, 2, T_R)(t); } VT(s, 9, T_CM)(s, 0); VT(s, 2, T_R)(s); s = t = NULL;
+    r1 = op_(w, 0x40000 /* PRIORITY */, 5, 0, &op, NULL, &istg, &s); CHECK(!r && !r1 && s && op.sec == 512, "opened as Office's file check does: priority mode, options (%08lx, stream made %08lx, sector %lu)", r1, r, op.sec);
+    if (s) { memset(b, 0, sizeof b); r = VT(s, 4, T_OS)(s, L"Data", NULL, 0x10, 0, &t); if (!r) { VT(t, 3, T_RW)(t, b, 15, &n); VT(t, 2, T_R)(t); } VT(s, 2, T_R)(s); CHECK(!r && n == 10 && !memcmp(b, "0123456789", 11), "its stream reads back (%08lx, %lu bytes)", r, n); } s = NULL;
+    r = op_(w, 0x20, 4 /* ANY */, 0, NULL, NULL, &ipss, &s); CHECK(!r && s, "STGFMT_ANY, IPropertySetStorage (%08lx)", r); if (s) VT(s, 2, T_R)(s); s = NULL;
+    r = op_(w, 0x20, 3 /* FILE */, 0, NULL, NULL, &ipss, &s); CHECK(r < 0 && !s, "STGFMT_FILE needs NTFS (%08lx)", r);
+    h = CreateFileA(a, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL); WriteFile(h, "not a compound file", 19, &n, NULL); CloseHandle(h);
+    s = NULL; r = op_(x, 0x40000, 5, 0, NULL, NULL, &istg, &s); CHECK(r == (HRESULT)0x80030050L && !s, "a file that is none is refused (%08lx)", r);
+    r = op_(L"C:\\KXNONE\\X.DOC", 0x20, 5, 0, NULL, NULL, &istg, &s); CHECK(r == (HRESULT)0x80030003L || r == (HRESULT)0x80030002L, "a missing one is reported missing (%08lx)", r);
+    DeleteFileA(a); a[lstrlenA(a) - 1] = 0; DeleteFileA(a);
+#undef VT
+}
+
+/* build NEXT: userenv.dll's CreateEnvironmentBlock only returned FALSE (Office 2010's Protected View starts its process with such a block) */
+static void test_envblock(void)
+{
+    typedef BOOL (WINAPI *T_C)(LPVOID *, HANDLE, BOOL); typedef BOOL (WINAPI *T_D)(LPVOID);
+    HMODULE u; char d[MAX_PATH], a[2048]; WCHAR *e = NULL, *p; const WCHAR *last = NULL; T_C mk; T_D rm; int n = 0, own = 0, root = 0, sorted = 1; BOOL r;
+    LOG("[CreateEnvironmentBlock]\n");
+    GetWindowsDirectoryA(d, sizeof d - 24); lstrcatA(d, "\\KERNELEX\\USERENV.DLL");
+    u = LoadLibraryA(d); CHECK(u != NULL, "KernelEx's userenv.dll"); if (!u) return;
+    mk = (T_C)GetProcAddress(u, "CreateEnvironmentBlock"); rm = (T_D)GetProcAddress(u, "DestroyEnvironmentBlock");
+    SetEnvironmentVariableA("KXENVTEST", "a value");
+    r = mk((void **)&e, NULL, TRUE); CHECK(r && e, "a block is made (err %lu)", GetLastError()); if (!r || !e) return;
+    for (p = e; *p; p += lstrlenW(p) + 1, n++) {
+        WideCharToMultiByte(CP_ACP, 0, p, -1, a, sizeof a, NULL, NULL); if (!lstrcmpA(a, "KXENVTEST=a value")) own++; if (!strnicmp(a, "SystemRoot=", 11)) root++;
+        if (last && (last[0] & 0x5F) > (p[0] & 0x5F) && last[0] >= 'A' && p[0] >= 'A') sorted = 0;
+        last = p; }
+    CHECK(own == 1 && root == 1 && sorted, "%d variables: ours %d times, SystemRoot %d times, sorted %d", n, own, root, sorted);
+    CHECK(rm(e), "and freed"); SetEnvironmentVariableA("KXENVTEST", NULL); FreeLibrary(u);
+}
+
+/* build NEXT: SetWindowLong on another process' window. The owner is a second kextest: "kx" passes unknown messages on to kexnt's DefWindowProc, "drop" does not */
+static LRESULT (WINAPI *g_xdef)(HWND, UINT, WPARAM, LPARAM); static int g_xst, g_xdrop;
+static LRESULT CALLBACK xwnd_proc(HWND w, UINT m, WPARAM a, LPARAM b)
+{
+    if (m == WM_STYLECHANGING || m == WM_STYLECHANGED) g_xst++;
+    if (m == WM_USER + 5) return g_xst;
+    if (g_xdrop && m >= 0xC000) return 0;
+    if (m == WM_DESTROY) PostQuitMessage(0);
+    return g_xdef(w, m, a, b);
+}
+static int xwnd_child(const char *how)
+{
+    WNDCLASSA c; MSG m; char p[MAX_PATH], *s;
+    g_xdef = DefWindowProcA; g_xdrop = how[0] == 'd';
+    if (!g_xdrop) { GetModuleFileNameA(NULL, p, MAX_PATH - 12); if ((s = strrchr(p, '\\'))) strcpy(s + 1, "kexnt.dll");
+        if (!(kx = LoadLibraryA(p)) || !(g_xdef = (void *)GetProcAddress(kx, "DefWindowProcA"))) return 2; }
+    memset(&c, 0, sizeof c); c.lpfnWndProc = xwnd_proc; c.hInstance = GetModuleHandleA(NULL); c.lpszClassName = how[0] == 'k' ? "KXTESTXWK" : "KXTESTXWP"; c.cbWndExtra = 8; RegisterClassA(&c);
+    if (!CreateWindowExA(0, c.lpszClassName, "x", WS_OVERLAPPED | WS_CLIPSIBLINGS | WS_CLIPCHILDREN, 0, 0, 50, 50, NULL, NULL, c.hInstance, NULL)) return 3;
+    while (GetMessageA(&m, NULL, 0, 0) > 0) DispatchMessageA(&m);
+    return 0;
+}
+/* build NEXT: SHELL32 ordinal 165 takes a Unicode path on NT */
+static void test_shcrdir(void)
+{
+    typedef int (WINAPI *T_CD)(HWND, const void *); T_CD f = (T_CD)GetProcAddress(kx, "SHCreateDirectory"); char t[MAX_PATH], a[MAX_PATH]; WCHAR w[MAX_PATH]; int r, r2; DWORD at;
+    LOG("[SHCreateDirectory]\n"); CHECK(f != NULL, "export"); if (!f) return;
+    GetTempPathA(200, t); sprintf(a, "%sKXSHC%lx\\one\\two", t, GetTickCount()); MultiByteToWideChar(CP_ACP, 0, a, -1, w, MAX_PATH);
+    r = f(NULL, w); at = GetFileAttributesA(a); r2 = f(NULL, w);
+    CHECK(r == 0 && at != INVALID_FILE_ATTRIBUTES && (at & FILE_ATTRIBUTE_DIRECTORY), "Unicode path makes the folders (%d, %08lx)", r, at);
+    CHECK(r2 == ERROR_ALREADY_EXISTS, "a second time: ERROR_ALREADY_EXISTS (%d)", r2);
+    strcat(a, "a"); r = f(NULL, a); CHECK(r == 0 && GetFileAttributesA(a) != INVALID_FILE_ATTRIBUTES, "ANSI path as before (%d)", r); RemoveDirectoryA(a);
+    a[strlen(a) - 1] = 0; RemoveDirectoryA(a); *strrchr(a, '\\') = 0; RemoveDirectoryA(a); *strrchr(a, '\\') = 0; RemoveDirectoryA(a);
+}
+static void test_xwnd(void)
+{
+    typedef LONG (WINAPI *T_S)(HWND, int, LONG); T_S swa = (T_S)GetProcAddress(kx, "SetWindowLongA"), sww = (T_S)GetProcAddress(kx, "SetWindowLongW");
+    char me[MAX_PATH], cl[MAX_PATH + 32]; STARTUPINFOA si; PROCESS_INFORMATION pi; HWND w; LONG st, r, r2; int k, i;
+    LOG("[another process' window]\n"); CHECK(swa && sww, "exports"); if (!swa || !sww) return;
+    GetModuleFileNameA(NULL, me, MAX_PATH);
+    {   /* SetParent(w, HWND_MESSAGE) of a message-only window does not activate it */
+        typedef HWND (WINAPI *T_CW)(DWORD, LPCSTR, LPCSTR, DWORD, int, int, int, int, HWND, HMENU, HINSTANCE, LPVOID); typedef HWND (WINAPI *T_SP)(HWND, HWND);
+        T_CW cw = (T_CW)GetProcAddress(kx, "CreateWindowExA"); T_SP sp = (T_SP)GetProcAddress(kx, "SetParent"); HWND a, b, c, p1, p2, ac;
+        a = CreateWindowExA(0, "STATIC", "a", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 0, 0, 80, 60, NULL, NULL, NULL, NULL);
+        b = cw(0, "STATIC", "b", WS_CHILD | WS_VISIBLE, 0, 0, 10, 10, (HWND)-3, NULL, GetModuleHandleA(NULL), NULL);
+        c = cw(0, "STATIC", "c", WS_CHILD | WS_VISIBLE, 0, 0, 10, 10, a, NULL, GetModuleHandleA(NULL), NULL);
+        SetActiveWindow(a); p1 = sp(b, (HWND)-3); ac = GetActiveWindow(); p2 = sp(c, (HWND)-3);
+        CHECK(a && b && p1 && ac == a, "SetParent(message-only window, HWND_MESSAGE) keeps the active window (%p, active %p of %p)", p1, ac, a);
+        CHECK(c && p2 == a && !IsWindowVisible(c) && GetActiveWindow() == a, "SetParent(child, HWND_MESSAGE) hides it (%p)", p2);
+        DestroyWindow(b); DestroyWindow(c); DestroyWindow(a);
+    }
+    for (k = 0; k < 2; k++) {
+        sprintf(cl, "\"%s\" xwndchild %s", me, k ? "drop" : "kx"); memset(&si, 0, sizeof si); si.cb = sizeof si;
+        if (!CreateProcessA(NULL, cl, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) { CHECK(0, "the owner starts (%lu)", GetLastError()); return; }
+        for (i = 0, w = NULL; i < 100 && !w; i++) { Sleep(100); w = FindWindowA(k ? "KXTESTXWP" : "KXTESTXWK", NULL); }
+        CHECK(w != NULL, "the owner's window"); st = GetWindowLongA(w, GWL_STYLE);
+        if (w && !k) {
+            r = sww(w, GWL_STYLE, (st & ~WS_OVERLAPPEDWINDOW) | WS_CHILD); r2 = GetWindowLongA(w, GWL_STYLE);
+            CHECK(r == st && r2 == (LONG)((st & ~WS_OVERLAPPEDWINDOW) | WS_CHILD), "GWL_STYLE changed: old %08lx (was %08lx), now %08lx", r, st, r2);
+            CHECK(SendMessageA(w, WM_USER + 5, 0, 0) == 2, "the owner got WM_STYLECHANGING and WM_STYLECHANGED");
+            r = swa(w, GWL_USERDATA, 0x12345678); r2 = swa(w, GWL_USERDATA, 5); CHECK(r == 0 && r2 == 0x12345678, "GWL_USERDATA (%08lx, %08lx)", r, r2);
+            r = swa(w, 4, 0x23456789); CHECK(r == 0 && GetWindowLongA(w, 4) == 0x23456789, "extra bytes");
+            r = swa(w, GWL_WNDPROC, 0x401000); CHECK(r == 0, "not the window procedure");
+        } else if (w) { r = swa(w, GWL_USERDATA, 7); r2 = GetWindowLongA(w, GWL_USERDATA); i = (int)SendMessageA(w, WM_USER + 5, 0, 0); CHECK(r == 0 && r2 == 0 && i == 0, "an owner that drops unknown messages: Windows 98's answer, nothing changed (%08lx, now %08lx, style messages %d)", r, r2, i); }
+        if (w) PostMessageA(w, WM_CLOSE, 0, 0); if (WaitForSingleObject(pi.hProcess, 5000)) TerminateProcess(pi.hProcess, 9); CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
+    }
+}
+
 /* build 131: "kextest only NAME... [nopause]" runs the named tests in that order (hang bisection) */
 static const struct { const char *n; void (*f)(void); } g_only[] = {
     { "srw", test_srw },
-    { "office2010net", test_office2010net },
+    { "office2010net", test_office2010net }, { "stgex", test_stgex }, { "envblock", test_envblock }, { "xwnd", test_xwnd }, { "shcrdir", test_shcrdir },
     { "cv", test_cv },
     { "wait_on_address", test_wait_on_address },
     { "init_once", test_init_once },
@@ -6938,6 +7052,7 @@ int main(int argc, char **argv)
         for (j = 2; j < argc; j++) { HMODULE h = LoadLibraryA(argv[j]); LOG("loadlib %s: %p (error %lu)\n", argv[j], (void *)h, h ? 0 : GetLastError()); }
         LOG("loadlib: exiting\n"); fclose(g_log); return 0;
     }
+    if (argc > 2 && !strcmp(argv[1], "xwndchild")) return xwnd_child(argv[2]);
     if (argc > 1 && !strcmp(argv[1], "sleeper")) { Sleep(60000); return 0; }
     if (argc > 1 && (!strcmp(argv[1], "dwrite") || !strcmp(argv[1], "dwritekx"))) {   /* [DirectWrite] alone */
         g_log = fopen("kextest_dwrite.log", "w");
@@ -7064,7 +7179,7 @@ int main(int argc, char **argv)
     test_svcshape();
     test_ntobj();
     test_pids(); test_aes(); test_oddio(); test_printing(); test_ndrptrs(); test_queuewait(); test_blkconnect();
-    test_office2010net(); test_imgmany(); test_manyobj(); test_variant64();
+    test_office2010net(); test_stgex(); test_envblock(); test_xwnd(); test_shcrdir(); test_imgmany(); test_manyobj(); test_variant64();
     test_shm();
     test_stubs();
     test_spawn();

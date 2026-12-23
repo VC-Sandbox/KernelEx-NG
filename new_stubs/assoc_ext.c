@@ -282,3 +282,19 @@ HRESULT kex_shelllink_wrap(void *real, const GUID *riid, void **out)
     { static LONG n; if (InterlockedIncrement(&n) <= 5) kex_crashnote("ShellLink with IPropertyStore made by kexnt (result)", (DWORD)hr, 0, 0, 0); }
     return hr;
 }
+
+/* ---- build NEXT: SHCreateDirectory, SHELL32 ordinal 165 ----
+ * NT's takes a Unicode path, Windows 98's an ANSI one: given a Unicode path it returns 0 = done and makes nothing
+ * (probes/shcrdir.c). Outlook 2010 makes its folder for opened attachments (Temporary Internet Files\Content.Outlook\XXXXXXXX) with it: no
+ * attachment opened ("The operation failed", later "Cannot create file ... check your permissions for the folder") and none could be
+ * previewed. A path with a zero second byte is Unicode; anything else goes to Windows 98 as it is (its own shell DLLs in the
+ * same process pass ANSI). */
+int KEXAPI kex_SHCreateDirectory(HWND w, const void *path)
+{
+    typedef int (WINAPI *T_CD)(HWND, const void *); T_CD f = (T_CD)(void *)kex_sysproc("SHELL32.DLL", (LPCSTR)165);
+    const BYTE *p = (const BYTE *)path; char a[MAX_PATH];
+    if (!f) return ERROR_CALL_NOT_IMPLEMENTED;
+    if (!p || IsBadReadPtr(p, 2) || !p[0] || p[1]) return f(w, path);
+    if (IsBadStringPtrW((LPCWSTR)path, MAX_PATH) || !WideCharToMultiByte(CP_ACP, 0, (LPCWSTR)path, -1, a, sizeof(a), NULL, NULL)) return ERROR_FILENAME_EXCED_RANGE;
+    return f(w, a);
+}

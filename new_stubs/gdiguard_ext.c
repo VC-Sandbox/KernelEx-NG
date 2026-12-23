@@ -1597,9 +1597,11 @@ static void rgn_keep(void)
         }
     SetLastError(le);
 }
+int kex_xwnd_defproc(HWND w, UINT m, WPARAM wp);           /* build NEXT: SetWindowLong asked for by another process (xwnd_ext.c) */
 LRESULT KEXAPI kex_DefWindowProcW(HWND w, UINT m, WPARAM wp, LPARAM lp)
 {
     DWORD a[5] = { D(w), m, wp, lp };
+    if (m >= 0xC000 && kex_xwnd_defproc(w, m, wp)) return 0;
     UI_HWND_OR(w, 0);
     if (m == WM_NCACTIVATE && lp == -1) return nc_quiet("DefWindowProcW", &c_DefWindowProcW, a);
     if (m == WM_SETCURSOR && size_cursor(w, wp, lp)) return TRUE;
@@ -1611,6 +1613,7 @@ LRESULT KEXAPI kex_DefWindowProcW(HWND w, UINT m, WPARAM wp, LPARAM lp)
 LRESULT KEXAPI kex_DefWindowProcA(HWND w, UINT m, WPARAM wp, LPARAM lp)
 {
     DWORD a[5] = { D(w), m, wp, lp };
+    if (m >= 0xC000 && kex_xwnd_defproc(w, m, wp)) return 0;
     UI_HWND_OR(w, 0);
     if (m == WM_NCACTIVATE && lp == -1) return nc_quiet("DefWindowProcA", &c_DefWindowProcA, a);
     if (m == WM_SETCURSOR && size_cursor(w, wp, lp)) return TRUE;
@@ -1733,6 +1736,7 @@ static int cur_alpha(const KII *o, KII *n)
     HeapFree(GetProcessHeap(), 0, px);
     return ok;
 }
+static int g_ix_swl[2] = { -1, -1 };       /* build NEXT: SetWindowLongA/W (xwnd_ext.c) */
 static void ix_init(void)
 {
     int i;
@@ -1786,6 +1790,8 @@ static void ix_init(void)
         else if (!lstrcmpA(n, "SetCapture")) g_ix_setcap = i;
         else if (!lstrcmpA(n, "ReleaseCapture")) g_ix_relcap = i;
         else if (!lstrcmpA(n, "GetMessageExtraInfo")) g_ix_gmei = i;
+        else if (!lstrcmpA(n, "SetWindowLongA")) g_ix_swl[0] = i;
+        else if (!lstrcmpA(n, "SetWindowLongW")) g_ix_swl[1] = i;
         else if (!lstrcmpA(n, "SetWindowPos")) g_ix_wpos[0] = i;
         else if (!lstrcmpA(n, "ShowWindow")) g_ix_wpos[1] = i;
         else if (!lstrcmpA(n, "MoveWindow")) g_ix_wpos[2] = i;
@@ -2022,6 +2028,10 @@ DWORD kexg_dispatch(int idx, const DWORD *args)
         if (kex_job_ui() && kex_ui_dispatch(idx, (DWORD *)args, &ur, ui_call)) return ur;
     }
     if (g_ix_cwa == -2) ix_init();
+    if (idx == g_ix_swl[0] || idx == g_ix_swl[1]) {      /* build NEXT: a window of another process */
+        int kex_xwnd_setlong(const DWORD *args, DWORD *ret);
+        if (kex_xwnd_setlong(args, &r)) return r;
+    }
     if (g_ix_cfw == -2) { int i; g_ix_cfw = g_ix_cfiw = -1;
         for (i = 0; i < kexg_count; i++) { if (!strcmp(kexg_names[i], "CreateFontW")) g_ix_cfw = i; else if (!strcmp(kexg_names[i], "CreateFontIndirectW")) g_ix_cfiw = i; } }
     if (args && (idx == g_ix_cfw || idx == g_ix_cfiw) && !font_fallback_off()) {   /* build 206: see face_missing */
@@ -2177,6 +2187,14 @@ DWORD kexg_dispatch(int idx, const DWORD *args)
         fixed[0] = args[0]; fixed[1] = 0; args = fixed;
         { typedef BOOL (WINAPI *T_SW)(HWND, int); T_SW sw = (T_SW)(void *)kex_sysproc("USER32.DLL", "ShowWindow");
           if (sw) sw((HWND)(ULONG_PTR)fixed[0], SW_HIDE); }
+        /* build NEXT: a window that is top level already stays as it is. Windows 98's SetParent(w, NULL) ACTIVATES such a window
+         * although it is hidden (probes/setparent.c); a message-only window never is active on NT. Excel 2010 opening a file in
+         * Protected View does this with its preview window: the unexpected WM_ACTIVATE(WA_INACTIVE) hit Excel's half-made Protected
+         * View window (EXCEL.EXE+12392a reading 0). */
+        { typedef HWND (WINAPI *T_GA)(HWND, UINT); typedef HWND (WINAPI *T_GD)(void); static T_GA ga; static T_GD gd; HWND desk;
+          if (!ga) ga = (T_GA)(void *)kex_sysproc("USER32.DLL", "GetAncestor");
+          if (!gd) gd = (T_GD)(void *)kex_sysproc("USER32.DLL", "GetDesktopWindow");
+          if (ga && gd && (desk = gd()) != NULL && ga((HWND)(ULONG_PTR)fixed[0], 1 /* GA_PARENT */) == desk) return (DWORD)(ULONG_PTR)desk; }
     } else if ((idx == g_ix_fwa || idx == g_ix_fww) && args[0] == K_HWND_MESSAGE) {
         memcpy(fixed, args, 4 * 4); fixed[0] = 0; args = fixed;
     }
