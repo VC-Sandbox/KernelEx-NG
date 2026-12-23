@@ -574,6 +574,32 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
 - prof_ext.c: Gecko child processes ("-contentproc ... <type>") write KEXPROF_<exe>_<type>_<pid>.LOG; before, every
   Firefox/Mypal/Basilisk child overwrote KEXPROF_<exe>.LOG.
 
+## Build NEXT - Office 2010: Clip Organizer, Outlook's search box, MSOSYNC
+
+- Clip Organizer (MSTORE.EXE + its database server MSTORDB.EXE) "cannot complete the operation, 0x80004002" at every start: it uses OLE DB 2.5
+  row objects between two processes, and Windows 98's MDAC 2.1 has no proxies for them. KEXOLEDB.DLL (oledb/kexoledb.c) has our own for
+  IBindResource, ICreateRow, IRow, IRowChange, IRowSchemaChange, IGetSession, IScopedOperations; KEXSETUP registers only those without one.
+- Its picture dialog crashed after a while: kex_sysproc kept addresses of a DLL (SHFOLDER) the program unloaded later. The DLL is now held.
+- "Not enough memory" (8007000E) after each new picture: shm_ext.c view_add took the view's size before another process committed the
+  section's first pages; VirtualAlloc in the view was refused. The size of a whole view is the section's.
+- KEXSETUP rule `*\OFFICE14\*.EXE` = WINXPSP3. Without it RICHED20 took ANSI for Unicode in Clip Organizer's "Add clips" window, and
+  MSOSYNC.EXE ended in "exception e00000ffH in module CSI.DLL": CSI.DLL raises that itself (RaiseException, tag as argument) when
+  GetVersionExW says less than 5.1. Started by Word it inherited Word's version; started alone (by hand, HKCU Run) it was a box each time.
+- Word 2010 ended when a clip was inserted: ntreg_ext.c RegQueryValueW - with no buffer the size is output only (NT); the Unicode layer
+  used the caller's uninitialised number for a stack buffer.
+- .WMF clips became "Error! Not a valid embedded object.": Windows 98's GetMetaFile/CopyMetaFile take 8.3 names and refuse a file open for
+  writing. office14_ext.c reads/writes the file itself (KernelEx programs only: gdi32_guard.txt). CreateMetaFile with a long name: not done.
+- GIF clips were black: gdiplus.dll had no GIF decoder where WIC is missing. kx/kxdecode.c gif_decode: first picture, transparency, interlace.
+- A clip pasted into Word: "cannot obtain the data for the C link". CF_HDROP with fWide=1; shell32 4.72's DragQueryFile reads the names as
+  ANSI. office14_ext.c DragQueryFileA/W read both kinds; ANSI lists and wrong handles still go to the system.
+- Outlook 2010's search box did not filter: Outlook cuts the text into words with the IWordBreaker listed under HKLM\SYSTEM\
+  CurrentControlSet\Control\ContentIndex\Language\<name> (Locale = the user's language, else 0; WBreakerClass). Windows 2000/XP's Indexing
+  Service brings these, Windows 98 has neither: E_FAIL before a folder was asked. KEXWBRK.DLL (wordbrk/kexwbrk.c, from the interface's
+  documentation) is a neutral one; KEXSETUP registers it as "Neutral" unless there is one, /u removes only ours. No index: Outlook reads the
+  messages itself, so big folders take their time, and `subject:report` found nothing (not examined).
+- kexdbg: `-bp` works with `-attach`; a label starting with `*` prints the callers.
+- kextest: office2010misc. probes/gdipwine.c: GIF.
+
 ## Build NEXT - printing from Office 2010
 
 - Word 2010: "There is no printer installed"; PowerPoint: ActivePrinter empty, PrintOut 80004005; Excel: unknown printer. Measured with
