@@ -632,7 +632,7 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
   probes/lastthr.c.
 - winhttp.c: when WinHttpSendRequest is called again on a handle that has had a response (after 401, say), a request header line that is there
   already is not added a second time. Response headers are not touched.
-- richtext_ext.c: RichEdit20W on Windows 98 wants UTF-16 whatever function is used; WM_SETTEXT, WM_GETTEXT, WM_GETTEXTLENGTH and EM_REPLACESEL (and
+- richtext_ext.c: RichEdit20W (and classes made from it, Office's RichEdit20WPT) on Windows 98 wants UTF-16 whatever function is used; WM_SETTEXT, WM_GETTEXT, WM_GETTEXTLENGTH and EM_REPLACESEL (and
   the functions built on them) from modules made for NT 5+ go through EM_SETTEXTEX / EM_GETTEXTEX. Outlook's "Microsoft Exchange" page showed
   garbage instead of server and mailbox name. Probe richtext.c.
 - gate_ext.c newer_cpl(): RUNDLL32 follows the NT rules when it opens a .cpl made for NT (Outlook's Mail applet MLCFG32.CPL).

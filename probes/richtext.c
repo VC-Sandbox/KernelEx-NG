@@ -1,6 +1,6 @@
 /* richtext.c: text set in and read from a RichEdit20W control with the ANSI and the Unicode functions (kexnt: richtext_ext.c).
  * gcc -O1 -o richtext.exe richtext.c -luser32 -lgdi32 -Wl,--major-subsystem-version,5
- * richtext LOG [DLL]    default RICHED20.DLL; exit code: number of wrong answers. Right on Windows NT: 0. */
+ * richtext LOG [DLL [1]]    default RICHED20.DLL; 1: a class made from RichEdit20W, as Office 2010 does; exit code: number of wrong answers. Right on Windows NT: 0. */
 #include <windows.h>
 #include <richedit.h>
 #include <stdio.h>
@@ -20,8 +20,9 @@ int main(int argc, char **argv)
 {
     static DWORD t[64]; DLGTEMPLATE *T = (void *)t; WCHAR *q; DLGITEMTEMPLATE *I; HWND d, h; int k; static const WCHAR u[] = L"\x00fc" L"nit"; HMODULE m = LoadLibraryA(argc > 2 ? argv[2] : "RICHED20.DLL");
     o = fopen(argv[1], "a"); T->style = WS_POPUP; T->cdit = 1; T->cx = T->cy = 100; q = (WCHAR *)(T + 1) + 3; q = (WCHAR *)(((ULONG_PTR)q + 3) & ~(ULONG_PTR)3); I = (void *)q; I->style = WS_CHILD; I->cx = 50; I->cy = 12; I->id = 100; memcpy(I + 1, L"RichEdit20W", 24);
+    if (argc > 3) { WNDCLASSW c; GetClassInfoW(NULL, L"RichEdit20W", &c); c.lpszClassName = L"RichEdit20WPT"; c.hInstance = GetModuleHandleA(NULL); fprintf(o, "derived class %x\n", RegisterClassW(&c)); memcpy(I + 1, L"RichEdit20WPT", 28); }
     for (k = 0; k < 2; k++) {
-        d = k ? CreateDialogIndirectParamW(NULL, T, NULL, dlg, 0) : CreateDialogIndirectParamA(NULL, T, NULL, dlg, 0); h = d ? GetDlgItem(d, 100) : NULL; fprintf(o, "dialog %c %p control %p dll %p\n", k ? 'W' : 'A', d, h, m); if (!h) { bad++; continue; }
+        d = k ? CreateDialogIndirectParamW(GetModuleHandleA(NULL), T, NULL, dlg, 0) : CreateDialogIndirectParamA(GetModuleHandleA(NULL), T, NULL, dlg, 0); h = d ? GetDlgItem(d, 100) : NULL; fprintf(o, "dialog %c %p control %p dll %p\n", k ? 'W' : 'A', d, h, m); if (!h) { bad++; continue; }
         fprintf(o, "set %d\n", SetWindowTextA(h, "server")); look(d, h, "SetWindowTextA", L"server");
         SetWindowTextW(h, u); look(d, h, "SetWindowTextW", u); SetDlgItemTextA(d, 100, "mailbox"); look(d, h, "SetDlgItemTextA", L"mailbox"); SetDlgItemTextW(d, 100, u); look(d, h, "SetDlgItemTextW", u);
         SendMessageA(h, WM_SETTEXT, 0, (LPARAM)"server"); look(d, h, "WM_SETTEXT A", L"server"); SendMessageW(h, WM_SETTEXT, 0, (LPARAM)u); look(d, h, "WM_SETTEXT W", u);

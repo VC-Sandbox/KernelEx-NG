@@ -6,9 +6,9 @@
  * sets the text, the control reads ANSI bytes as UTF-16 (measured, probes/richtext.c: "server" -> 73 65 72 76 ..; reading gives "???").
  * Outlook 2010's OLMAPI32.DLL fills the page "Microsoft Exchange" (after a refused "Check Name") that way: server and mailbox name were garbage.
  * So the text messages go through EM_SETTEXTEX, EM_GETTEXTEX and EM_GETTEXTLENGTHEX, which name their code page and which no layer touches, when
- *   - the control is a RichEdit20W of this process, and
- *   - the caller is a module built for Windows NT 5 or later, and not the DLL that has the class's procedure. A program made for Windows 9x may
- *     know what the control wants there and passes UTF-16 to SendMessageA.
+ *   - the control is a RichEdit20W of this process, or of a class made from it (Office 2010: RichEdit20WPT), and
+ *   - the caller is a module built for Windows NT 5 or later, and not a rich edit DLL itself (it exports CreateTextServices). A program made for
+ *     Windows 9x may know what the control wants there and passes UTF-16 to SendMessageA.
  * A control without these messages (Rich Edit 2.0) is left as it was.
  */
 #include "kexnt_common.h"
@@ -28,15 +28,17 @@ static BYTE *module_of(const void *p)
 }
 static int applies(HWND w, void *caller)
 {
-    typedef int (WINAPI *T_CN)(HWND, LPSTR, int); typedef DWORD (WINAPI *T_TP)(HWND, LPDWORD); typedef DWORD (WINAPI *T_CL)(HWND, int);
-    char n[16]; DWORD pid = 0; BYTE *b; const IMAGE_NT_HEADERS *nt;
-    U(GetClassNameA, T_CN); U(GetWindowThreadProcessId, T_TP); U(GetClassLongA, T_CL);
-    if (!w || GetClassNameA(w, n, sizeof(n)) != 11 || lstrcmpiA(n, "RichEdit20W")) return 0;
+    typedef int (WINAPI *T_CN)(HWND, LPSTR, int); typedef DWORD (WINAPI *T_TP)(HWND, LPDWORD);
+    char n[32]; DWORD pid = 0; BYTE *b; const IMAGE_NT_HEADERS *nt;
+    U(GetClassNameA, T_CN); U(GetWindowThreadProcessId, T_TP);
+    if (!w || GetClassNameA(w, n, sizeof(n)) < 11) return 0;
+    n[11] = 0; if (lstrcmpiA(n, "RichEdit20W")) return 0;
     if (!GetWindowThreadProcessId(w, &pid) || pid != GetCurrentProcessId()) return 0;
-    if (!(b = module_of(caller)) || b == module_of((void *)(ULONG_PTR)GetClassLongA(w, GCL_WNDPROC))) return 0;
+    if (!(b = module_of(caller))) return 0;
     if (IsBadReadPtr(b, sizeof(IMAGE_DOS_HEADER)) || ((IMAGE_DOS_HEADER *)b)->e_magic != IMAGE_DOS_SIGNATURE) return 0;
     nt = (const IMAGE_NT_HEADERS *)(b + ((IMAGE_DOS_HEADER *)b)->e_lfanew);
-    return !IsBadReadPtr(nt, sizeof(*nt)) && nt->Signature == IMAGE_NT_SIGNATURE && nt->OptionalHeader.MajorSubsystemVersion >= 5;
+    return !IsBadReadPtr(nt, sizeof(*nt)) && nt->Signature == IMAGE_NT_SIGNATURE && nt->OptionalHeader.MajorSubsystemVersion >= 5
+        && !GetProcAddress((HMODULE)b, "CreateTextServices");
 }
 /* returns 1 when the message was done here, its result in *out */
 int kex_rich_text(HWND w, UINT m, WPARAM wp, LPARAM lp, BOOL wide, void *caller, DWORD *out)
