@@ -6732,7 +6732,14 @@ static void test_bigprint(void)
     for (i = 0; i < 2; i++) {
         HANDLE h; DeleteFileA(f); p = CreateDCA(NULL, dev, NULL, NULL); if (!p) { LOG("  no DC for %s\n", dev); break; }
         ZeroMemory(&di, sizeof(di)); di.cbSize = sizeof(di); di.lpszDocName = "kextest"; di.lpszOutput = f; r = StartDocA(p, &di); if (r <= 0) { LOG("  StartDoc %d: skipped\n", r); DeleteDC(p); break; }
-        StartPage(p); r = i ? sb(p, 100, 100, 3006, 2256, m, 0, 0, 3006, 2256, SRCCOPY) : sd(p, 100, 100, 3006, 2256, 0, 0, 3006, 2256, bits, &bi, DIB_RGB_COLORS, SRCCOPY);
+        StartPage(p);
+        if (!i) {   /* a LaserJet page is recorded by Windows 98 itself (OBJ_ENHMETADC): GdiIsMetaPrintDC TRUE, and FALSE for the program's own metafile */
+            typedef BOOL (WINAPI *T_IS)(HDC); typedef HDC (WINAPI *T_CE)(HDC, LPCSTR, const RECT *, LPCSTR); typedef HENHMETAFILE (WINAPI *T_CL)(HDC);
+            T_IS mp = (T_IS)GetProcAddress(kx, "GdiIsMetaPrintDC"), mf = (T_IS)GetProcAddress(kx, "GdiIsMetaFileDC"); T_CE ce = (T_CE)GetProcAddress(kx, "CreateEnhMetaFileA"); T_CL cl = (T_CL)GetProcAddress(kx, "CloseEnhMetaFile"); HDC q;
+            CHECK(mp && mf && mp(p) == (GetObjectType(p) == OBJ_ENHMETADC) && !mf(p), "GdiIsMetaPrintDC in a page of type %lu", GetObjectType(p));
+            if (mp && ce && cl && (q = ce(p, NULL, NULL, NULL)) != NULL) { CHECK(!mp(q) && mf(q), "own metafile for a printer"); DeleteEnhMetaFile(cl(q)); }
+        }
+        r = i ? sb(p, 100, 100, 3006, 2256, m, 0, 0, 3006, 2256, SRCCOPY) : sd(p, 100, 100, 3006, 2256, 0, 0, 3006, 2256, bits, &bi, DIB_RGB_COLORS, SRCCOPY);
         pg = EndPage(p); EndDoc(p); DeleteDC(p); CHECK(r == (i ? 1 : 2256) && pg > 0, "%s of 20 MB to %s: %d, EndPage %d", i ? "StretchBlt" : "StretchDIBits", dev, r, pg);
         h = CreateFileA(f, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL); size = 0; if (h != INVALID_HANDLE_VALUE) { size = GetFileSize(h, NULL); ReadFile(h, head, 4, &k, NULL); CloseHandle(h); }
         if (!strcmp(head, "%!PS")) CHECK(size > 30000000, "the PostScript holds the whole picture (%lu bytes)", size);

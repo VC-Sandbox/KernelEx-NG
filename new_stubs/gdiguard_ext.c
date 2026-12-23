@@ -2101,6 +2101,7 @@ BOOL KEXAPI kex_GetCharWidthI(HDC, UINT, UINT, LPWORD, LPINT);
 static DWORD g_em_dc[16]; static volatile LONG g_em_any, g_em_next;
                                                                  /* g_ix_em: CreateEnhMetaFileA, W, CloseEnhMetaFile, ExtTextOutW, TextOutW, PolyTextOutW */
 static int em_find(DWORD dc) { int i; for (i = 0; i < 16; i++) if (dc && g_em_dc[i] == dc) return i; return -1; }
+int kex_own_emf(HDC dc) { return em_find((DWORD)(ULONG_PTR)dc) >= 0; }                 /* a metafile this program made for a printer (GdiIsMetaPrintDC) */
 static DWORD em_a(const DWORD *a, DWORD opt, const void *str)
 {
     static FARPROC ca, cw; DWORD b[8]; int g = (opt & ETO_GLYPH_INDEX) != 0; memcpy(b, a, sizeof b); b[3] = opt; b[5] = (DWORD)(ULONG_PTR)str;

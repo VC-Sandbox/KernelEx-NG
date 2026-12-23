@@ -853,16 +853,21 @@ int KEXAPI kex_GetWindowRgnBox(HWND h, LPRECT rc)
 /* ================================================ GDI32 =============================================== */
 typedef BOOL (WINAPI *ALPHABLEND)(HDC, int, int, int, int, HDC, int, int, int, int, DWORD);
 /* build NEXT: three questions of Windows XP's GDI32 that Windows 98 does not have. Office 2007's own GDI+ (OGL.DLL) asks for
- * GdiIsMetaPrintDC with GetProcAddress and calls the answer unchecked when it draws a shape for a printer without PostScript:
- * charts and shapes hung in "Printing". A "metafile print DC" is one whose pages NT records as an EMF for its print processor;
- * Windows 98's printer DCs are always the driver's own. Nobody can see from outside whether a DC is being played into; FALSE. */
-BOOL KEXAPI kex_GdiIsMetaPrintDC(HDC dc) { (void)dc; return FALSE; }
-BOOL KEXAPI kex_GdiIsPlayMetafileDC(HDC dc) { (void)dc; return FALSE; }
-BOOL KEXAPI kex_GdiIsMetaFileDC(HDC dc)
+ * GdiIsMetaPrintDC with GetProcAddress and calls the answer unchecked when it draws a shape for a printer: charts and shapes hung in
+ * "Printing". A "metafile print DC" records a page as an EMF that is printed afterwards. Windows 98 does this for drivers like the
+ * LaserJet's: between StartPage and EndPage the printer's DC is of type OBJ_ENHMETADC (probes/metaprn.c); PostScript stays OBJ_DC.
+ * With FALSE for such a page OGL.DLL left the bars out of a chart. A metafile the program made itself is not one. */
+int kex_own_emf(HDC dc);   /* gdiguard_ext.c */
+static DWORD dc_type(HDC dc) { typedef DWORD (WINAPI *T)(HGDIOBJ); static T f; if (!f) f = (T)(void *)kex_sysproc("GDI32.DLL", "GetObjectType"); return f ? f(dc) : 0; }
+BOOL KEXAPI kex_GdiIsMetaPrintDC(HDC dc)
 {
-    typedef DWORD (WINAPI *T)(HGDIOBJ); T f = (T)(void *)kex_sysproc("GDI32.DLL", "GetObjectType"); DWORD t = f ? f(dc) : 0;
-    return t == OBJ_METADC || t == OBJ_ENHMETADC;
+    typedef int (WINAPI *T)(HDC, int); static T f;
+    if (dc_type(dc) != OBJ_ENHMETADC || kex_own_emf(dc)) return FALSE;
+    if (!f) f = (T)(void *)kex_sysproc("GDI32.DLL", "GetDeviceCaps");
+    return f && f(dc, TECHNOLOGY) == DT_RASPRINTER;
 }
+BOOL KEXAPI kex_GdiIsPlayMetafileDC(HDC dc) { (void)dc; return FALSE; }       /* nobody can see from outside whether a DC is being played into */
+BOOL KEXAPI kex_GdiIsMetaFileDC(HDC dc) { DWORD t = dc_type(dc); return t == OBJ_METADC || (t == OBJ_ENHMETADC && !kex_GdiIsMetaPrintDC(dc)); }
 BOOL KEXAPI kex_GdiAlphaBlend(HDC d, int x, int y, int w, int h, HDC s, int sx, int sy, int sw, int sh, DWORD bf)
 {
     ALPHABLEND f = (ALPHABLEND)kex_sysproc("MSIMG32.DLL", "AlphaBlend");

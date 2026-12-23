@@ -584,7 +584,9 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
 - prndlg_ext.c: PrintDlgA/W, PageSetupDlgA/W, PrintDlgExA/W for NT programs. PrintDlgEx, which Windows 98 does not have, shows PrintDlg.
 - ndr5_ext.c: a NULL element inside existing array memory is allocated; a sender's count is checked against the data that is there
   also when BufferEnd is not set; RPCRT4 unloaded and loaded again is patched again.
-- sysdll_ext.c: GdiIsMetaPrintDC, GdiIsMetaFileDC, GdiIsPlayMetafileDC (Office 2007's OGL.DLL calls the first without a check).
+- sysdll_ext.c: GdiIsMetaPrintDC, GdiIsMetaFileDC, GdiIsPlayMetafileDC. Office 2007's OGL.DLL calls the first without a check: Word, Excel and
+  PowerPoint 2007 hung when they printed a chart or shape to a LaserJet. The answer matters: Windows 98 records a LaserJet page as an EMF
+  (probes/metaprn.c), so it is TRUE there; with a plain FALSE the frame was printed and the bars were not.
 - reloc_pad.py keeps the PE checksum right.
 
 ## Build NEXT - Publisher 2010
