@@ -2521,3 +2521,32 @@ Results: WPFSTEP 14/14 (RenderTargetBitmap pixel FFFF0000), WPF 5/5 (PNG), XPS 3
 - probes/hostname.c: time of gethostname / gethostbyname(own name). Written for Minecraft 1.12.2's world start, which
   waited 80-100 s in Java's getLocalHostName while another thread's DNS lookup of a dead server hung; alone both calls
   take under 40 ms, as a 4.0 and as a 6.0 program.
+
+## Build 216 - Microsoft Edge 159; Google Chrome's own update
+
+- Sandbox switch: with KexNG\SandboxEnforce absent (the default) Google Chrome 159 ends ~3 s after its shortcut and Edge 159
+  loses its GPU process ("SetProcessMitigationPolicy failed with Policy: 3", then 8 - Edge CHECKs them). kexnt refuses policies
+  it does not enforce, so both need SBXON.REG or --no-sandbox. Decided: the switch stays off by default and this is documented.
+  Browser tests must name the switch state; earlier results came from a disk that had it on.
+- Edge setup chain: MSI -> MSIxxxx.TMP -> MicrosoftEdgeUpdate.exe /install -> /handoff -> MicrosoftEdge_X86_*.exe -> setup.exe.
+  - gate_ext.c: an EXE custom action (TEMP\MSIxxxx.TMP) runs with the configuration of the process installing the package.
+  - peb_ext.c: the fs:[30h] rewrite covers modules of subsystem 5.x too (KexNG\PebPatchXP=0: Vista+ only; probes/pebxp.c).
+  - "open"/"runas" of an .exe goes through CreateProcess (Windows 98's ShellExecuteEx refuses long parameters;
+    KexNG\NoShellExecCreate=1: old; probes/shexe.c).
+  - NtOpenFile/NtCreateFile names relative to a folder handle (Edge's "staged package guard" -> 317; probes/ntrel.c).
+  - authsha2_ext.c: certificate signatures with SHA-384/512. stdmarshal_ext.c: OLE32 CoGetStdMarshalEx.
+  - nttoken_ext.c: ImpersonateSelf / ImpersonateLoggedOnUser / SetThreadToken mark the thread while the token layer is off, so
+    OpenThreadToken gives the placeholder token instead of ERROR_NO_TOKEN (0x80004005; probes/impself.c).
+  - token_ext.c kex_CheckTokenMembership: with the token layer off it answers from the groups GetTokenInformation reports;
+    KernelEx's stub said TRUE for every SID, so Edge took itself for Local System and quit with code 1002.
+- appcont_ext.c (sandbox on): package SIDs, profiles, lowbox tokens, SECURITY_CAPABILITIES at process start, the AppContainer
+  pass of the access check. Edge's page processes run in one (probes/appcont.c).
+- lstrcmpW, lstrcmpiW, lstrcpynW are stubs in Windows 98's KERNEL32: kexnt has its own. Thread exit order as on NT: FLS
+  callbacks, TLS callbacks, then static TLS is freed.
+- gdiguard_ext.c: DefWindowProc for WM_SETTEXT / WM_NCACTIVATE of a window with its own title bar does not paint Windows 98's
+  caption (probes/ownbar.c).
+- loader_ext.c bigdata_load: Windows 98 maps LOAD_LIBRARY_AS_DATAFILE files into the shared arena (largest free block 180 MB
+  with Chrome running, 686 MB after a restart). Chrome's setup.exe loads its 443 MB update package so -> error 8. After that
+  error the file is read into private memory, handle = address + 1 (res_ext.c reads the resources, kex_FreeLibrary frees it).
+  It costs commit memory of the file's size (probes/bigdata.c: 750 MB passes where Windows refuses).
+- setup.exe --uninstall of Edge ends with 93 ("Browser/WebView is sticky, uninstall not allowed"): Edge's own rule, not ours.
