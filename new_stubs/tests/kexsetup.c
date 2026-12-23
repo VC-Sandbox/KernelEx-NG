@@ -195,6 +195,44 @@ static void audio_register(BOOL add, const char *dll)
     }
 }
 
+/* build NEXT: KEXOLEDB.DLL (oledb/kexoledb.c), the proxies for the OLE DB 2.5 interfaces. An interface somebody else handles
+ * already (a newer MDAC) is left alone; /u removes only entries that point at our class. */
+#define OLEDBPS_CLSID "{933F0829-CD6F-41E9-9690-4B37BE6627FF}"
+static void oledbps_register(BOOL add, const char *dll)
+{
+    static const struct { const char *id, *name; } itf[] = { { "B0", "IScopedOperations" }, { "B1", "IBindResource" }, { "B2", "ICreateRow" },
+        { "B4", "IRow" }, { "B5", "IRowChange" }, { "B6", "IRowSchemaChange" }, { "BA", "IGetSession" } };
+    HKEY k; char key[128], ps[160], cur[64]; DWORD sz, type, disp; int i, done = 0; BOOL has, ours;
+    if (add) {
+        if (RegCreateKeyExA(HKEY_CLASSES_ROOT, "CLSID\\" OLEDBPS_CLSID, 0, NULL, 0, KEY_WRITE, NULL, &k, NULL) == ERROR_SUCCESS) {
+            RegSetValueExA(k, NULL, 0, REG_SZ, (const BYTE *)"OLE DB 2.5 proxies (KernelEx-NG)", 33); RegCloseKey(k);
+        }
+        if (RegCreateKeyExA(HKEY_CLASSES_ROOT, "CLSID\\" OLEDBPS_CLSID "\\InprocServer32", 0, NULL, 0, KEY_WRITE, NULL, &k, NULL) != ERROR_SUCCESS) { ERR("cannot register KEXOLEDB.DLL (error %lu)\n", GetLastError()); return; }
+        RegSetValueExA(k, NULL, 0, REG_SZ, (const BYTE *)dll, (DWORD)strlen(dll) + 1);
+        RegSetValueExA(k, "ThreadingModel", 0, REG_SZ, (const BYTE *)"Both", 5);
+        RegCloseKey(k);
+    }
+    for (i = 0; i < (int)(sizeof itf / sizeof itf[0]); i++) {
+        sprintf(key, "Interface\\{0C733A%s-2A1C-11CE-ADE5-00AA0044773D}", itf[i].id); sprintf(ps, "%s\\ProxyStubClsid32", key);
+        has = ours = FALSE; sz = sizeof(cur);
+        if (RegOpenKeyExA(HKEY_CLASSES_ROOT, ps, 0, KEY_READ, &k) == ERROR_SUCCESS) {
+            has = RegQueryValueExA(k, NULL, NULL, &type, (BYTE *)cur, &sz) == ERROR_SUCCESS && type == REG_SZ && cur[0];
+            ours = has && !_stricmp(cur, OLEDBPS_CLSID); RegCloseKey(k);
+        }
+        if (add && !has) {
+            if (RegCreateKeyExA(HKEY_CLASSES_ROOT, key, 0, NULL, 0, KEY_WRITE, NULL, &k, &disp) == ERROR_SUCCESS) {
+                RegSetValueExA(k, NULL, 0, REG_SZ, (const BYTE *)itf[i].name, (DWORD)strlen(itf[i].name) + 1); RegCloseKey(k);
+            }
+            if (RegCreateKeyExA(HKEY_CLASSES_ROOT, ps, 0, NULL, 0, KEY_WRITE, NULL, &k, NULL) == ERROR_SUCCESS) {
+                RegSetValueExA(k, NULL, 0, REG_SZ, (const BYTE *)OLEDBPS_CLSID, 39); RegCloseKey(k); done++;
+            }
+        }
+        if (!add && ours) { RegDeleteKeyA(HKEY_CLASSES_ROOT, ps); RegDeleteKeyA(HKEY_CLASSES_ROOT, key); done++; }
+    }
+    if (!add) { RegDeleteKeyA(HKEY_CLASSES_ROOT, "CLSID\\" OLEDBPS_CLSID "\\InprocServer32"); RegDeleteKeyA(HKEY_CLASSES_ROOT, "CLSID\\" OLEDBPS_CLSID); }
+    LOG("  registry: %d OLE DB 2.5 interface(s) %s KEXOLEDB.DLL\n", done, add ? "->" : "no longer handled by");
+}
+
 /* build 174: the .msi Open verb (double-click) -> KEXMSI.EXE, which sends every package Windows 98's Windows Installer 2.0
  * handles to the original command unchanged and installs only the others itself (tests/kexmsi.c). The original command
  * is kept in HKLM\Software\KernelEx\KexNG MsiOpenCmd and put back by /u (only while the verb still points at KEXMSI). */
@@ -572,6 +610,12 @@ static const char *g_gecko_exes[] = { "*\\MYPAL.EXE", "*\\PALEMOON.EXE", "*\\BAS
                                       "*\\OFFICE14\\WINWORD.EXE", "*\\OFFICE14\\EXCEL.EXE", "*\\OFFICE14\\POWERPNT.EXE",
                                       "*\\OFFICE14\\MSACCESS.EXE", "*\\OFFICE14\\MSPUB.EXE", "*\\OFFICE14\\ONENOTE.EXE",
                                       "*\\OFFICE14\\OUTLOOK.EXE", "*\\OFFICE14\\INFOPATH.EXE", "*\\OFFICE14\\GROOVE.EXE",
+                                      /* build NEXT: and every other program of Office 2010 (Clip Organizer, its database server, the
+                                       * Upload Center, Picture Manager, Help, ...). They load the same MSO.DLL and Office's own
+                                       * RICHED20.DLL; told "Windows 98" the latter takes ANSI text for Unicode - the file name field
+                                       * of Clip Organizer's "Add clips" window showed two foreign characters and no file could be
+                                       * added by name. */
+                                      "*\\OFFICE14\\*.EXE",
                                       "*\\WISPTIS.EXE",   /* build 214: the ink engine's server process, from Office 2010's disc (ink_ext.c) */
                                       /* build 208: Office 2010's own Uniscribe (Common Files\Microsoft Shared\OFFICE14\USP10.DLL),
                                        * as OFFICE12's above: under KernelEx 4.5.2's *\USP10.DLL = 1 flag it did not load ("expects
@@ -1774,6 +1818,10 @@ int main(int argc, char **argv)
         join(path, g_sysdir, "KEXAUDIO.DLL");
         if (GetFileAttributesA(src) == 0xFFFFFFFF) LOG("  kexaudio.dll not next to kexsetup.exe - skipped\n");
         else { install_file(src, path); audio_register(TRUE, path); }
+        srcfile(src, "kexoledb.dll");               /* build NEXT: OLE DB 2.5 between processes (Office's Clip Organizer) */
+        join(path, g_sysdir, "KEXOLEDB.DLL");
+        if (GetFileAttributesA(src) == 0xFFFFFFFF) LOG("  kexoledb.dll not next to kexsetup.exe - skipped\n");
+        else { install_file(src, path); oledbps_register(TRUE, path); }
         srcfile(src, "kexschan.dll");               /* build 184: TLS 1.2/1.3 security package for modern programs (sspi_ext.c) */
         join(path, g_sysdir, "KEXSCHAN.DLL");
         if (GetFileAttributesA(src) == 0xFFFFFFFF) LOG("  kexschan.dll not next to kexsetup.exe - skipped\n");
@@ -1864,6 +1912,9 @@ int main(int argc, char **argv)
         join(path, g_kexdir, "KEXMSI.EXE");
         if (GetFileAttributesA(path) != 0xFFFFFFFF) remove_file(path);
         audio_register(FALSE, NULL);
+        oledbps_register(FALSE, NULL);
+        join(path, g_sysdir, "KEXOLEDB.DLL");
+        if (GetFileAttributesA(path) != 0xFFFFFFFF) remove_file(path);
         join(path, g_sysdir, "KEXAUDIO.DLL");
         if (GetFileAttributesA(path) != 0xFFFFFFFF) remove_file(path);
         join(path, g_sysdir, "KEXSCHAN.DLL");

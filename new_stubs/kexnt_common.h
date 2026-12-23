@@ -30,13 +30,9 @@ typedef LONG NTSTATUS;
  * Win9x maps KERNEL32 in the shared arena (0xBFF70000 on 98 SE); NT never loads it at or above 2 GB. */
 static __inline BOOL kex_is_win9x(void) { return (ULONG_PTR)GetModuleHandleA("KERNEL32.DLL") >= 0x80000000UL; }
 
-/* Resolve an export from the REAL system DLL (bypassing our own overrides). */
-static __inline FARPROC kex_sysproc(const char *dll, const char *name)
-{
-    HMODULE h = GetModuleHandleA(dll);
-    if (!h) h = LoadLibraryA(dll);
-    return h ? GetProcAddress(h, name) : NULL;
-}
+/* Resolve an export from the REAL system DLL (bypassing our own overrides). The DLL stays loaded from then on: nearly every
+ * caller keeps the address (sysdll_ext.c, build NEXT). */
+FARPROC kex_sysproc(const char *dll, const char *name);
 
 /* Spin lock acquire for Win9x (2026-11-10 build 21). Win98 runs one CPU, and Sleep(0) only yields to threads of
  * the same or higher priority: a high-priority thread spinning with Sleep(0) on a lock held by a preempted

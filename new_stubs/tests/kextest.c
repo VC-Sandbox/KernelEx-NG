@@ -6855,10 +6855,98 @@ static void test_office2010net(void)
         isi = (T_ISI)GetProcAddress(kx, "InitSecurityInterfaceA"); info = NULL; { DWORD *ta = isi ? (DWORD *)isi() : NULL; CHECK(ta && ta[0] == 1, "InitSecurityInterfaceA: table version 1, the only one Windows 98's RPCRT4 takes (%lu)", ta ? ta[0] : 0); } e = qsp ? qsp(L"NTLM", &info) : -1; CHECK(!e && info && ((WCHAR **)info)[3][0] == L'N' && ((WCHAR **)info)[3][3] == L'M', "NTLM known by its Unicode name (%08lx)", e); }
 }
 
+/* build NEXT: KEXOLEDB.DLL (oledb/kexoledb.c), the proxies of the OLE DB 2.5 row interfaces Windows 98's MDAC lacks: a made-up row
+ * object lives in a second apartment, this thread reads and changes its columns through the marshalled interface */
+#include <oledb.h>
+#include <oledberr.h>
+static const GUID g_iid_row = { 0x0C733AB4, 0x2A1C, 0x11CE, { 0xAD, 0xE5, 0, 0xAA, 0, 0x44, 0x77, 0x3D } }, g_iid_rowchg = { 0x0C733AB5, 0x2A1C, 0x11CE, { 0xAD, 0xE5, 0, 0xAA, 0, 0x44, 0x77, 0x3D } };
+static LONG g_ow_i4 = 1234; static WCHAR g_ow_w[32] = L"old"; static int g_ow_calls; static DWORD g_ow_tid; static IStream *g_ow_stm; static HANDLE g_ow_ev;
+static HRESULT WINAPI ow_qi(IRowChange *t, REFIID r, void **o)
+{
+    extern const void *const g_ow_objs[2];
+    if (!memcmp(r, &g_iid_rowchg, 16)) *o = (void *)&g_ow_objs[1]; else if (!memcmp(r, &IID_IUnknown, 16) || !memcmp(r, &g_iid_row, 16)) *o = (void *)&g_ow_objs[0]; else { *o = NULL; return E_NOINTERFACE; }
+    return S_OK;
+}
+static ULONG WINAPI ow_ref(IRowChange *t) { return 2; }
+static HRESULT WINAPI ow_getcols(IRow *t, DBORDINAL n, DBCOLUMNACCESS *c)
+{
+    ULONG i; int ok = 0; g_ow_calls++; g_ow_tid = GetCurrentThreadId();
+    for (i = 0; i < n; i++, c++) {
+        c->dwStatus = DBSTATUS_S_OK;
+        if (c->columnid.eKind == DBKIND_PROPID && c->columnid.uName.ulPropid == 7 && c->wType == DBTYPE_I4) { *(LONG *)c->pData = g_ow_i4; c->cbDataLen = 4; }
+        else if (c->columnid.eKind == DBKIND_NAME && c->columnid.uName.pwszName && !lstrcmpW(c->columnid.uName.pwszName, L"Title") && c->wType == DBTYPE_WSTR) {
+            ULONG k = lstrlenW(g_ow_w) * 2; c->cbDataLen = k; if (k + 2 > c->cbMaxLen) { k = (c->cbMaxLen & ~1u) - 2; c->dwStatus = DBSTATUS_S_TRUNCATED; } memcpy(c->pData, g_ow_w, k); ((WCHAR *)c->pData)[k / 2] = 0; }
+        else if (c->columnid.eKind == DBKIND_NAME && c->wType == DBTYPE_BSTR) { *(BSTR *)c->pData = ((BSTR (WINAPI *)(const WCHAR *))GetProcAddress(LoadLibraryA("OLEAUT32.DLL"), "SysAllocString"))(L"a basic string"); c->cbDataLen = 4; }
+        else { c->dwStatus = DBSTATUS_E_DOESNOTEXIST; continue; }
+        ok++;
+    }
+    return ok == (int)n ? S_OK : ok ? DB_S_ERRORSOCCURRED : DB_E_ERRORSOCCURRED;
+}
+static HRESULT WINAPI ow_src(IRow *t, REFIID r, IUnknown **o, HROW *h) { if (o) *o = NULL; if (h) *h = 0; return DB_E_NOSOURCEOBJECT; }
+static HRESULT WINAPI ow_open(IRow *t, IUnknown *u, DBID *id, REFGUID g, DWORD f, REFIID r, IUnknown **o) { *o = NULL; return DB_E_NOTFOUND; }
+static HRESULT WINAPI ow_setcols(IRowChange *t, DBORDINAL n, DBCOLUMNACCESS *c)
+{
+    ULONG i; g_ow_calls++;
+    for (i = 0; i < n; i++, c++) { c->dwStatus = DBSTATUS_S_OK; if (c->wType == DBTYPE_I4) g_ow_i4 = *(LONG *)c->pData; else if (c->wType == DBTYPE_WSTR) lstrcpynW(g_ow_w, c->pData, 32); else c->dwStatus = DBSTATUS_E_UNAVAILABLE; }
+    return S_OK;
+}
+static const IRowVtbl g_ow_v = { (void *)ow_qi, (void *)ow_ref, (void *)ow_ref, ow_getcols, ow_src, ow_open };
+static const IRowChangeVtbl g_owc_v = { ow_qi, ow_ref, ow_ref, ow_setcols };
+const void *const g_ow_objs[2] = { &g_ow_v, &g_owc_v };
+static DWORD WINAPI ow_server(LPVOID p)
+{
+    MSG m; HRESULT hr = CoInitialize(NULL);
+    PeekMessageA(&m, NULL, 0, 0, PM_NOREMOVE);
+    if (FAILED(CoMarshalInterThreadInterfaceInStream(&g_iid_row, (IUnknown *)&g_ow_objs[0], &g_ow_stm))) g_ow_stm = NULL;
+    SetEvent(g_ow_ev);
+    while (GetMessageA(&m, NULL, 0, 0) > 0) DispatchMessageA(&m);
+    if (SUCCEEDED(hr)) CoUninitialize();
+    return 0;
+}
+static void test_office2010misc(void)
+{
+    typedef HRESULT (WINAPI *T_SFP)(HWND, int, HANDLE, DWORD, LPWSTR); typedef LPVOID (WINAPI *T_MV)(HANDLE, DWORD, DWORD, DWORD, SIZE_T); typedef HANDLE (WINAPI *T_CFM)(HANDLE, void *, DWORD, DWORD, DWORD, LPCSTR);
+    typedef BOOL (WINAPI *T_UV)(LPCVOID); typedef LPVOID (WINAPI *T_VA)(LPVOID, SIZE_T, DWORD, DWORD); int i, ok = 0;
+    LOG("[Office 2010: Clip Organizer]\n");
+    {   /* a system DLL the program itself loads and frees around each call: the address kexnt keeps must stay good */
+        T_SFP f = (T_SFP)GetProcAddress(kx, "SHGetFolderPathW"); WCHAR b[MAX_PATH]; CHECK(f != NULL, "SHGetFolderPathW exported");
+        for (i = 0; f && i < 4; i++) { HMODULE h = LoadLibraryA("SHFOLDER.DLL"); b[0] = 0; if (SUCCEEDED(f(NULL, 0x1A, NULL, 0, b)) && b[1] == ':') ok++; if (h) FreeLibrary(h); }
+        CHECK(ok == 4, "SHGetFolderPathW after SHFOLDER.DLL was freed by the program (%d of 4)", ok); }
+    {   /* a reserved section whose first pages are committed already (the other side of MDAC's shared memory did it).
+         * All calls into the system copy of kexnt.dll: it answers for VirtualAlloc and has to know the view */
+        char sp[MAX_PATH]; HMODULE m = GetWindowsDirectoryA(sp, MAX_PATH - 24) ? GetModuleHandleA(lstrcatA(sp, "\\KERNELEX\\KEXNT.DLL")) : NULL; if (!m) m = kx;
+        T_CFM cfm = (T_CFM)GetProcAddress(m, "CreateFileMappingA"); T_MV mv = (T_MV)GetProcAddress(m, "MapViewOfFile"); T_UV uv = (T_UV)GetProcAddress(m, "UnmapViewOfFile"); T_VA va = (T_VA)GetProcAddress(m, "VirtualAlloc");
+        HANDLE h = cfm ? cfm(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE | SEC_RESERVE, 0, 0x201000, NULL) : NULL; BYTE *v, *q;
+        v = h ? mv(h, FILE_MAP_ALL_ACCESS, 0, 0, 0) : NULL; CHECK(v && va(v, 0x2000, MEM_COMMIT, PAGE_READWRITE), "commit the start of a reserved section"); if (v) uv(v);
+        v = h ? mv(h, FILE_MAP_ALL_ACCESS, 0, 0, 0) : NULL; q = v ? va(v + 0x2000, 0x5000, MEM_COMMIT, PAGE_READWRITE) : NULL;
+        CHECK(q == v + 0x2000 && v, "mapped again: commit behind the committed pages (%p, error %lu)", q, GetLastError()); if (q) q[0x4FFF] = 1;
+        q = v ? va(v + 0x1FF000, 0x2000, MEM_COMMIT, PAGE_READWRITE) : NULL; CHECK(q != NULL, "commit at its end"); if (v) uv(v); if (h) CloseHandle(h); }
+    {   DWORD id; HANDLE th; HRESULT hr = CoInitialize(NULL); IRow *r = NULL; IRowChange *rc = NULL; HRESULT e;
+        g_ow_ev = CreateEventA(NULL, FALSE, FALSE, NULL); th = CreateThread(NULL, 0, ow_server, NULL, 0, &id); WaitForSingleObject(g_ow_ev, 5000);
+        CHECK(g_ow_stm != NULL, "IRow marshals (KEXOLEDB.DLL registered)");
+        e = g_ow_stm ? CoGetInterfaceAndReleaseStream(g_ow_stm, &g_iid_row, (void **)&r) : E_FAIL; CHECK(!e && r && (void *)r != (void *)&g_ow_objs[0], "a proxy for it (%08lx)", e);
+        if (r) {
+            LONG v = 0; WCHAR w[32] = {0}, w2[4]; BSTR bs = NULL; DBCOLUMNACCESS c[5]; memset(c, 0, sizeof c);
+            c[0].pData = &v; c[0].columnid.eKind = DBKIND_PROPID; c[0].columnid.uName.ulPropid = 7; c[0].wType = DBTYPE_I4; c[0].cbMaxLen = 4;
+            c[1].pData = w; c[1].columnid.eKind = DBKIND_NAME; c[1].columnid.uName.pwszName = L"Title"; c[1].wType = DBTYPE_WSTR; c[1].cbMaxLen = sizeof w;
+            c[2] = c[1]; c[2].pData = &bs; c[2].wType = DBTYPE_BSTR; c[2].cbMaxLen = 4; c[3] = c[0]; c[3].columnid.uName.ulPropid = 99;
+            e = r->lpVtbl->GetColumns(r, 3, c); CHECK(!e && v == 1234 && !lstrcmpW(w, L"old") && c[1].cbDataLen == 6 && g_ow_calls == 1 && g_ow_tid == id, "GetColumns: number and text (%08lx, %ld, length %lu, thread %lx)", e, v, (DWORD)c[1].cbDataLen, g_ow_tid);
+            CHECK(bs && !lstrcmpW(bs, L"a basic string"), "GetColumns: BSTR"); if (bs) ((void (WINAPI *)(BSTR))GetProcAddress(GetModuleHandleA("OLEAUT32.DLL"), "SysFreeString"))(bs);
+            e = r->lpVtbl->GetColumns(r, 1, c + 3); CHECK(e == DB_E_ERRORSOCCURRED && c[3].dwStatus == DBSTATUS_E_DOESNOTEXIST, "a column that does not exist (%08lx, status %lu)", e, c[3].dwStatus);
+            e = r->lpVtbl->QueryInterface(r, &g_iid_rowchg, (void **)&rc); CHECK(!e && rc, "IRowChange (%08lx)", e);
+            if (rc) { v = -5; lstrcpyW(w, L"a new title"); c[0].cbDataLen = 4; c[1].cbDataLen = lstrlenW(w) * 2; e = rc->lpVtbl->SetColumns(rc, 2, c); CHECK(!e && g_ow_i4 == -5 && !lstrcmpW(g_ow_w, L"a new title"), "SetColumns (%08lx, %ld)", e, g_ow_i4); rc->lpVtbl->Release(rc); }
+            w2[0] = 0; c[1].pData = w2; c[1].cbMaxLen = sizeof w2; e = r->lpVtbl->GetColumns(r, 1, c + 1); CHECK(!e && c[1].dwStatus == DBSTATUS_S_TRUNCATED && !lstrcmpW(w2, L"a n") && c[1].cbDataLen == 22, "a short buffer (%08lx, status %lu, length %lu)", e, c[1].dwStatus, (DWORD)c[1].cbDataLen);
+            { IUnknown *u = (IUnknown *)1; HROW hr2; e = r->lpVtbl->GetSourceRowset(r, &IID_IUnknown, &u, &hr2); CHECK(e == DB_E_NOSOURCEOBJECT && !u, "GetSourceRowset passes the error on (%08lx)", e); }
+            r->lpVtbl->Release(r);
+        }
+        PostThreadMessageA(id, WM_QUIT, 0, 0); WaitForSingleObject(th, 5000); CloseHandle(th); CloseHandle(g_ow_ev); if (SUCCEEDED(hr)) CoUninitialize(); }
+}
+
 /* build 131: "kextest only NAME... [nopause]" runs the named tests in that order (hang bisection) */
 static const struct { const char *n; void (*f)(void); } g_only[] = {
     { "srw", test_srw },
     { "office2010net", test_office2010net },
+    { "office2010misc", test_office2010misc },
     { "cv", test_cv },
     { "wait_on_address", test_wait_on_address },
     { "init_once", test_init_once },
@@ -7064,7 +7152,7 @@ int main(int argc, char **argv)
     test_svcshape();
     test_ntobj();
     test_pids(); test_aes(); test_oddio(); test_printing(); test_ndrptrs(); test_queuewait(); test_blkconnect();
-    test_office2010net(); test_imgmany(); test_manyobj(); test_variant64();
+    test_office2010net(); test_office2010misc(); test_imgmany(); test_manyobj(); test_variant64();
     test_shm();
     test_stubs();
     test_spawn();
