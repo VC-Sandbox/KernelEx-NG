@@ -18,7 +18,7 @@ void kex_trace(const char *w, DWORD a, DWORD b, DWORD c, DWORD d);
 typedef void (WINAPI *SYSLEVEL)(void *);
 
 /* an export of KERNEL32 by ordinal (GetProcAddress refuses ordinals of KERNEL32 on Windows 9x) */
-static FARPROC k32_ordinal(DWORD ord)
+FARPROC kex_k32_ordinal(DWORD ord)
 {
     BYTE *b = (BYTE *)GetModuleHandleA("KERNEL32.DLL"); IMAGE_NT_HEADERS32 *nt; IMAGE_EXPORT_DIRECTORY *x; DWORD rva;
     if (!b) return NULL;
@@ -55,7 +55,7 @@ void kex_fade_ready(void)
     e = GetLastError();
     __asm__ volatile("movl %%fs:0x30, %0" : "=r"(pdb));
     if (GetVersion() < 0x80000000UL || !pdb) goto done;
-    enter = (SYSLEVEL)k32_ordinal(97); leave = (SYSLEVEL)k32_ordinal(98);   /* _EnterSysLevel, _LeaveSysLevel */
+    enter = (SYSLEVEL)kex_k32_ordinal(97); leave = (SYSLEVEL)kex_k32_ordinal(98);   /* _EnterSysLevel, _LeaveSysLevel */
     lock = pdb + 0x60;                                   /* the loader lock inside the process record; critical sections start with type 4 */
     if (!enter || !leave || IsBadReadPtr(lock, 24) || lock[0] != 4 || !VirtualQuery((LPCVOID)kex_fade_ready, &mi, sizeof(mi))) goto done;
     me = (HINSTANCE)mi.AllocationBase;

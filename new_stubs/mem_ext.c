@@ -621,11 +621,59 @@ SIZE_T KEXAPI kex_VirtualQuery(LPCVOID a, PMEMORY_BASIC_INFORMATION m, SIZE_T n)
     return r;
 }
 
+/* Build 216: VirtualQueryEx and VirtualProtectEx on a process that has ended. Windows 98 finds the process's memory through its
+ * first thread and does not check that there is one (98 SE KERNEL32 BFF852E5, BFF99F00; Read/WriteProcessMemory do check): a
+ * crash while the thread holds KERNEL32's global lock, and then usually the whole system hangs. Crashpad's handler does it when
+ * a browser process ends while its dump is written (read from a frozen VM, 2026-12-23; probes/vqdead.c). NT refuses with error 5.
+ * The check and the call run under that same lock (it may be entered again), so the process cannot end in between. */
+void *kex_handle_obj(HANDLE h);                                          /* procspawn_ext.c */
+FARPROC kex_k32_ordinal(DWORD ord);                                      /* fade_ext.c */
+typedef void (WINAPI *T_SYSLEVEL)(void *);
+static T_SYSLEVEL g_sl_enter, g_sl_leave;
+static void *krn32_lock(void)                                            /* VirtualQueryEx: push ebp / mov eax,[address of the lock's address] */
+{
+    static void *l; static volatile LONG done; const BYTE *c; DWORD *pp;
+    if (done) return l;
+    c = (const BYTE *)VirtualQueryEx;
+    g_sl_enter = (T_SYSLEVEL)kex_k32_ordinal(97); g_sl_leave = (T_SYSLEVEL)kex_k32_ordinal(98);
+    if (g_sl_enter && g_sl_leave && GetVersion() >= 0x80000000UL && c[0] == 0x55 && c[1] == 0xA1 && (pp = *(DWORD **)(c + 2)) != NULL &&
+        !IsBadReadPtr(pp, 4) && !IsBadReadPtr((void *)*pp, 24) && *(BYTE *)*pp == 4) l = (void *)*pp;
+    done = 1;
+    return l;
+}
+static BOOL process_threadless(HANDLE h)                                 /* process record: type 6, +50h = list of its threads */
+{
+    DWORD *o = (DWORD *)kex_handle_obj(h), *t;
+    if (!o || (ULONG_PTR)o < 0x80000000UL || *(BYTE *)o != 6) return FALSE;
+    t = (DWORD *)o[0x50 / 4];
+    return (ULONG_PTR)t >= 0x80000000UL && !t[0];
+}
+static SIZE_T query_ex(HANDLE h, LPCVOID a, PMEMORY_BASIC_INFORMATION m, SIZE_T n)
+{
+    SIZE_T r = 0; void *l; BOOL gone;
+    if (h == GetCurrentProcess()) return VirtualQueryEx(h, a, m, n);
+    l = krn32_lock();
+    if (l) g_sl_enter(l);
+    if (!(gone = process_threadless(h))) r = VirtualQueryEx(h, a, m, n);
+    if (l) g_sl_leave(l);
+    if (gone) SetLastError(ERROR_ACCESS_DENIED);
+    return r;
+}
+static BOOL protect_ex(HANDLE h, LPVOID a, SIZE_T n, DWORD prot, PDWORD old)
+{
+    BOOL r = FALSE, gone; void *l = krn32_lock();
+    if (l) g_sl_enter(l);
+    if (!(gone = process_threadless(h))) r = VirtualProtectEx(h, a, n, prot, old);
+    if (l) g_sl_leave(l);
+    if (gone) SetLastError(ERROR_ACCESS_DENIED);
+    return r;
+}
+
 SIZE_T KEXAPI kex_VirtualQueryEx(HANDLE h, LPCVOID a, PMEMORY_BASIC_INFORMATION m, SIZE_T n)
 {
     kex_trace("VirtualQueryEx", (DWORD)(ULONG_PTR)h, (DWORD)(ULONG_PTR)a, (DWORD)n, 0);
     if (kex_peb_active() && (ULONG_PTR)a >= SYS_ARENA) { SetLastError(ERROR_INVALID_PARAMETER); return 0; }
-    { SIZE_T r = VirtualQueryEx(h, a, m, n);
+    { SIZE_T r = query_ex(h, a, m, n);
       if (m && h == GetCurrentProcess()) fix_type(a, m, r);
       return r; }
 }
@@ -733,8 +781,9 @@ BOOL KEXAPI kex_VirtualProtectEx(HANDLE hp, LPVOID a, SIZE_T n, DWORD prot, PDWO
     if (!old) old = &tmp;
     if (pid == GetCurrentProcessId()) return kex_VirtualProtect(a, n, prot, old);
     if (xb_find((DWORD)(ULONG_PTR)a, (DWORD)n, pid) >= 0) return VirtualProtect(a, n, fix_protect(prot), old);
-    if (VirtualProtectEx(hp, a, n, fix_protect(prot), old)) return TRUE;
-    if (!VirtualQueryEx(hp, a, &m, sizeof(m)) || m.State != MEM_COMMIT) { SetLastError(ERROR_INVALID_ADDRESS); return FALSE; }
+    if (protect_ex(hp, a, n, fix_protect(prot), old)) return TRUE;
+    if (GetLastError() == ERROR_ACCESS_DENIED && process_threadless(hp)) return FALSE;
+    if (!query_ex(hp, a, &m, sizeof(m)) || m.State != MEM_COMMIT) { SetLastError(ERROR_INVALID_ADDRESS); return FALSE; }
     *old = m.Protect;                                               /* unchanged: see above */
     return TRUE;
 }
