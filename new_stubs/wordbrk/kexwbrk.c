@@ -59,7 +59,7 @@ static int cls(WCHAR c)
 }
 static HRESULT WINAPI wb_break(IWordBreaker *t, TEXT_SOURCE *s, IWordSink *ws, IPhraseSink *ps)
 {
-    ULONG max = ((WB *)t)->max, i, n, had; int more = 1, k; HRESULT hr;
+    ULONG max = ((WB *)t)->max, i, n, had; int more = 1, force = 0, k; HRESULT hr;
     (void)ps;
     if (!s) return E_INVALIDARG;
     if (!ws) return S_OK;
@@ -67,7 +67,7 @@ static HRESULT WINAPI wb_break(IWordBreaker *t, TEXT_SOURCE *s, IWordSink *ws, I
         while (s->iCur < s->iEnd) {
             const WCHAR *b = s->awcBuffer;
             if ((k = cls(b[s->iCur])) == C_SEP || k == C_APO) {
-                if (s->iCur + 1 < s->iEnd || !more) {
+                {
                     if (b[s->iCur] == 0x2029 && FAILED(hr = IWordSink_PutBreak(ws, WORDREP_BREAK_EOP))) return hr;
                     if ((b[s->iCur] == '.' || b[s->iCur] == '!' || b[s->iCur] == '?') && s->iCur + 1 < s->iEnd && b[s->iCur + 1] <= ' '
                         && FAILED(hr = IWordSink_PutBreak(ws, WORDREP_BREAK_EOS))) return hr;
@@ -81,13 +81,14 @@ static HRESULT WINAPI wb_break(IWordBreaker *t, TEXT_SOURCE *s, IWordSink *ws, I
                 if (k != C_APO || i + 1 >= s->iEnd || cls(b[i + 1]) != C_WORD) break;
             }
             n = i - s->iCur;
-            if (more && n < max && (i >= s->iEnd || (i + 1 >= s->iEnd && cls(b[i]) == C_APO))) break;   /* may go on in the next buffer */
+            if (more && !force && n < max && (i >= s->iEnd || (i + 1 >= s->iEnd && cls(b[i]) == C_APO))) break;   /* may go on in the next buffer */
             if (FAILED(hr = IWordSink_PutWord(ws, n, b + s->iCur, n, s->iCur))) return hr;
-            s->iCur = i;
+            s->iCur = i; force = 0;
         }
         if (!more) return S_OK;
         had = s->iEnd - s->iCur;                  /* the text source keeps [iCur, iEnd) and adds to it */
-        if (!s->pfnFillTextBuffer || FAILED(((HRESULT (WINAPI *)(TEXT_SOURCE *))s->pfnFillTextBuffer)(s)) || (had && s->iEnd - s->iCur <= had)) more = 0;
+        if (!s->pfnFillTextBuffer || FAILED(((HRESULT (WINAPI *)(TEXT_SOURCE *))s->pfnFillTextBuffer)(s))) more = 0;
+        else if (s->iEnd - s->iCur <= had) { if (had) force = 1; else more = 0; }   /* no room: a word as long as the buffer goes out as it is */
     }
 }
 static HRESULT WINAPI wb_compose(IWordBreaker *t, const WCHAR *noun, ULONG cn, const WCHAR *mod, ULONG cm, ULONG att, WCHAR *out, ULONG *pc)

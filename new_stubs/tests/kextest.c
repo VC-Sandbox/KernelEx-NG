@@ -6929,6 +6929,13 @@ static HRESULT WINAPI wb_refill(WBTS *s)                         /* keeps the un
     memmove(g_wbbuf, g_wbbuf + s->cur, n * 2); lstrcpyW(g_wbbuf + n, L"o three"); s->cur = 0; s->end = n + 7;
     return S_OK;
 }
+static HRESULT WINAPI wb_full(WBTS *s)      /* a buffer of 8 characters: nothing can be added while all of it is unread */
+{
+    if (s->end - s->cur == 8) return S_OK;
+    if (g_wbpart++) return 0x80041780;
+    lstrcpyW(g_wbbuf, L"ij k"); s->cur = 0; s->end = 4; return S_OK;
+}
+static HRESULT WINAPI wb_empty(WBTS *s) { return S_OK; }
 static void test_office2010misc(void)
 {
     /* metafiles in files with long names (Windows 98: 8.3 names only) */
@@ -6976,6 +6983,10 @@ static void test_office2010misc(void)
             e = v->BreakText(u, &ts, &sink, NULL); CHECK(!e && !strcmp(g_wbout, "0:Apple|6:pie|11:don't|18:quote|25:x_1|29:?ber|34:?|35:?|"), "the words (%08lx, \"%s\")", e, g_wbout);
             g_wbout[0] = 0; g_wbpart = 0; ts.fill = wb_refill; ts.b = g_wbbuf; lstrcpyW(g_wbbuf, L"one tw"); ts.end = 6; ts.cur = 0;
             e = v->BreakText(u, &ts, &sink, NULL); CHECK(!e && !strcmp(g_wbout, "0:one|0:two|4:three|"), "a word over the end of the buffer (%08lx, \"%s\")", e, g_wbout);
+            g_wbout[0] = 0; g_wbpart = 0; ts.fill = wb_full; ts.b = g_wbbuf; lstrcpyW(g_wbbuf, L"abcdefgh"); ts.end = 8; ts.cur = 0;
+            e = v->BreakText(u, &ts, &sink, NULL); CHECK(!e && !strcmp(g_wbout, "0:abcdefgh|0:ij|3:k|"), "a word as long as the buffer (%08lx, \"%s\")", e, g_wbout);
+            g_wbout[0] = 0; ts.fill = wb_empty; ts.b = L"end"; ts.end = 3; ts.cur = 0;
+            e = v->BreakText(u, &ts, &sink, NULL); CHECK(!e && !strcmp(g_wbout, "0:end|"), "a source that never says 'end' (%08lx, \"%s\")", e, g_wbout);
             u->lpVtbl->Release(u);
         }
         if (SUCCEEDED(hr)) CoUninitialize();
