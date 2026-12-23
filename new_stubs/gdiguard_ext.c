@@ -839,6 +839,7 @@ static void wx_gone(DWORD dc) { int i; wx_forget(dc); for (i = 0; i < NWXS; i++)
 static double x87_atan2(double y, double x) { double r; __asm__("fpatan" : "=t"(r) : "0"(x), "u"(y) : "st(1)"); return r; }
 static double x87_sqrt(double v);
 static int wx_round(double v) { return (int)(v < 0 ? v - 0.5 : v + 0.5); }
+int kex_own_emf(HDC dc); static DWORD em_text(const DWORD *a);
 static int wx_text(const WXREC *w, const DWORD *a, DWORD *r)   /* ExtTextOutW(dc, x, y, opt, rect, str, n, dx) */
 {
     typedef HGDIOBJ (WINAPI *T_GCO)(HDC, UINT); typedef int (WINAPI *T_GOA)(HGDIOBJ, int, LPVOID); typedef HFONT (WINAPI *T_CFI)(const LOGFONTA *);
@@ -848,7 +849,7 @@ static int wx_text(const WXREC *w, const DWORD *a, DWORD *r)   /* ExtTextOutW(dc
     static LONG nn;
     HDC dc = (HDC)(ULONG_PTR)a[0]; UINT opt = (UINT)a[3], n = (UINT)a[6]; const INT *dx = (const INT *)(ULONG_PTR)a[7];
     double x = (double)(int)a[1], y = (double)(int)a[2], sx, sy, ang, X, Y; LOGFONTA lf; HFONT f, of; INT *ndx = NULL, sdx[64]; UINT i;
-    RECT wrc; const RECT *prc = NULL; int ox = 0, oy = 0;
+    RECT wrc; const RECT *prc = NULL; int ox = 0, oy = 0, upd = 0; UINT al = 0; POINT cp = { 0, 0 };
     if (!gco) { smm = (T_SMM)(void *)kex_sysproc("GDI32.DLL", "SetMapMode"); gco = (T_GCO)(void *)kex_sysproc("GDI32.DLL", "GetCurrentObject"); goa = (T_GOA)(void *)kex_sysproc("GDI32.DLL", "GetObjectA");
                 cfi = (T_CFI)(void *)kex_sysproc("GDI32.DLL", "CreateFontIndirectA"); so = (T_SO)(void *)kex_sysproc("GDI32.DLL", "SelectObject");
                 dlo = (T_DO)(void *)kex_sysproc("GDI32.DLL", "DeleteObject"); sdc = (T_SDC)(void *)kex_sysproc("GDI32.DLL", "SaveDC");
@@ -858,7 +859,11 @@ static int wx_text(const WXREC *w, const DWORD *a, DWORD *r)   /* ExtTextOutW(dc
     if (n == 0 || n > 4096) return 0;
     {   typedef UINT (WINAPI *T_GTA)(HDC); static T_GTA gta; int vx, vy, wx, wy;         /* build 215 */
         if (!gta) gta = (T_GTA)(void *)kex_sysproc("GDI32.DLL", "GetTextAlign");
-        if (gta && (gta(dc) & TA_UPDATECP)) return 0;                     /* drawn at the current position: Windows' way */
+        if (gta && ((al = gta(dc)) & TA_UPDATECP)) {                      /* drawn at the current position: Windows' way ... */
+            typedef BOOL (WINAPI *T_GCP)(HDC, POINT *); T_GCP gcp = (T_GCP)(void *)kex_sysproc("GDI32.DLL", "GetCurrentPositionEx");
+            if (!kex_own_emf(dc) || !dx || !gcp || !gcp(dc, &cp)) return 0;   /* ... but a metafile does not carry the transform (build NEXT; Uniscribe's second and later pieces) */
+            x = cp.x; y = cp.y; upd = 1;
+        }
         wx_origins(a[0], &vx, &vy, &wx, &wy); ox = (vx - w->vx) - (wx - w->wx); oy = (vy - w->vy) - (wy - w->wy);   /* a scrolled page moves its text, too */
     }
     if (opt & (ETO_OPAQUE | ETO_CLIPPED)) {            /* build 208: a rect only matters with these; map it when unrotated */
@@ -892,8 +897,17 @@ static int wx_text(const WXREC *w, const DWORD *a, DWORD *r)   /* ExtTextOutW(dc
     if ((f = cfi(&lf)) == NULL) { if (ndx && ndx != sdx) HeapFree(GetProcessHeap(), 0, ndx); return 0; }
     sdc(dc); smm(dc, MM_TEXT); vorg(dc, 0, 0, NULL); worg(dc, 0, 0, NULL);                         /* device coordinates for this call */
     of = (HFONT)so(dc, f);
+    if (kex_own_emf(dc)) {                                       /* build NEXT: a metafile for a printer: Windows 98 dies on ExtTextOutW there */
+        DWORD b[8]; b[0] = a[0]; b[1] = (DWORD)wx_round(X); b[2] = (DWORD)wx_round(Y); b[3] = opt & ~0x2000u; b[4] = (DWORD)(ULONG_PTR)prc; b[5] = a[5]; b[6] = n; b[7] = (DWORD)(ULONG_PTR)ndx;
+        if (upd) { typedef UINT (WINAPI *T_STA)(HDC, UINT); T_STA sta = (T_STA)(void *)kex_sysproc("GDI32.DLL", "SetTextAlign"); if (sta) sta(dc, al & ~TA_UPDATECP); }   /* until RestoreDC below */
+        *r = em_text(b);
+    } else
     *r = (DWORD)eto(dc, wx_round(X), wx_round(Y), opt & ~0x2000u, prc, (LPCWSTR)(ULONG_PTR)a[5], n, ndx);
     so(dc, of); rdc(dc, -1); dlo(f);
+    if (upd) {                                                  /* the position moves on by the widths, as Windows does it */
+        T_ORG mv = (T_ORG)(void *)kex_sysproc("GDI32.DLL", "MoveToEx"); int w1 = 0, st = (opt & 0x2000) ? 2 : 1; for (i = 0; i < n; i++) w1 += dx[i * st];
+        if (mv) mv(dc, cp.x + ((al & TA_CENTER) == TA_RIGHT ? -w1 : (al & TA_CENTER) == TA_CENTER ? 0 : w1), cp.y, NULL);
+    }
     if (ndx && ndx != sdx) HeapFree(GetProcessHeap(), 0, ndx);
     if (InterlockedIncrement(&nn) <= 12) {
         typedef HGDIOBJ (WINAPI *T_GCO2)(HDC, UINT); BITMAP bm; HGDIOBJ b = gco(dc, OBJ_BITMAP); memset(&bm, 0, sizeof(bm)); if (b) goa(b, sizeof(bm), &bm);
@@ -2153,15 +2167,17 @@ static DWORD em_text(const DWORD *a)                                /* a: ExtTex
     le = GetLastError(); if (b != sb) HeapFree(GetProcessHeap(), 0, b); if (dx) HeapFree(GetProcessHeap(), 0, dx); SetLastError(le);
     return r;
 }
+/* the metafile has a world transform (Excel 2010 draws a chart's labels so): it reaches the text through wx_text, which comes back to em_text */
+static DWORD em_out(const DWORD *a) { WXREC *w = wx_find(a[0]); DWORD r; return w && wx_text(w, a, &r) ? r : em_text(a); }
 static DWORD em_call(int idx, const char *n, const DWORD *args)
 {
     DWORD r, le, b[8]; int i;
-    if (idx == g_ix_em[3]) return em_text(args);
+    if (idx == g_ix_em[3]) return em_out(args);
     memset(b, 0, sizeof b); b[0] = args[0];
-    if (idx == g_ix_em[4]) { b[1] = args[1]; b[2] = args[2]; b[5] = args[3]; b[6] = args[4]; return em_text(b); }
+    if (idx == g_ix_em[4]) { b[1] = args[1]; b[2] = args[2]; b[5] = args[3]; b[6] = args[4]; return em_out(b); }
     if (idx == g_ix_em[5]) {
         const POLYTEXTW *p = (const POLYTEXTW *)(ULONG_PTR)args[1];
-        for (i = 0, r = 1; r && i < (int)args[2]; i++, p++) { b[1] = (DWORD)p->x; b[2] = (DWORD)p->y; b[3] = p->uiFlags; b[4] = (DWORD)(ULONG_PTR)&p->rcl; b[5] = (DWORD)(ULONG_PTR)p->lpstr; b[6] = p->n; b[7] = (DWORD)(ULONG_PTR)p->pdx; r = em_text(b); }
+        for (i = 0, r = 1; r && i < (int)args[2]; i++, p++) { b[1] = (DWORD)p->x; b[2] = (DWORD)p->y; b[3] = p->uiFlags; b[4] = (DWORD)(ULONG_PTR)&p->rcl; b[5] = (DWORD)(ULONG_PTR)p->lpstr; b[6] = p->n; b[7] = (DWORD)(ULONG_PTR)p->pdx; r = em_out(b); }
         return r;
     }
     if (idx == g_ix_em[2]) { i = em_find(args[0]); if (i >= 0) g_em_dc[i] = 0; }

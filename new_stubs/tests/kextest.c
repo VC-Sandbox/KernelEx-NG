@@ -6716,6 +6716,13 @@ static int CALLBACK pdf_cb(HDC d, HANDLETABLE *t, const ENHMETARECORD *r, int n,
     if (l && !g_pdf.n) { g_pdf.at.x = g_pdf.at.y = 1000; g_pdf.lp(d, &g_pdf.at, 1); }
     g_pdf.n++; return 1;
 }
+static int g_txn;
+static int CALLBACK text_rec(HDC d, HANDLETABLE *t, const ENHMETARECORD *r, int n, LPARAM l)
+{
+    (void)d; (void)t; (void)n;
+    if ((r->iType == EMR_EXTTEXTOUTW || r->iType == EMR_EXTTEXTOUTA) && g_txn++ < 3) ((POINT *)l)[g_txn - 1] = *(const POINT *)&((const EMREXTTEXTOUTW *)r)->emrtext.ptlReference;
+    return 1;
+}
 /* build NEXT: a picture above 15 MB for a printer, in one call (big_print; probes/prnblt.c, prnband.c) */
 static void test_bigprint(void)
 {
@@ -6738,6 +6745,15 @@ static void test_bigprint(void)
             T_IS mp = (T_IS)GetProcAddress(kx, "GdiIsMetaPrintDC"), mf = (T_IS)GetProcAddress(kx, "GdiIsMetaFileDC"); T_CE ce = (T_CE)GetProcAddress(kx, "CreateEnhMetaFileA"); T_CL cl = (T_CL)GetProcAddress(kx, "CloseEnhMetaFile"); HDC q;
             CHECK(mp && mf && mp(p) == (GetObjectType(p) == OBJ_ENHMETADC) && !mf(p), "GdiIsMetaPrintDC in a page of type %lu", GetObjectType(p));
             if (mp && ce && cl && (q = ce(p, NULL, NULL, NULL)) != NULL) { CHECK(!mp(q) && mf(q), "own metafile for a printer"); DeleteEnhMetaFile(cl(q)); }
+            {   /* text under a world transform, drawn at a point and at the current position (Excel's chart labels, PowerPoint's PDF) */
+                typedef BOOL (WINAPI *T_WT)(HDC, const XFORM *, DWORD); typedef BOOL (WINAPI *T_TX)(HDC, int, int, UINT, const RECT *, LPCWSTR, UINT, const INT *);
+                T_WT wt = (T_WT)GetProcAddress(kx, "ModifyWorldTransform"); T_TX tx = (T_TX)GetProcAddress(kx, "ExtTextOutW"); XFORM xf = { 1, 0, 0, 1, 1000, 500 }; INT dx[2] = { 60, 60 }; HENHMETAFILE em; POINT at[3];
+                if (wt && tx && ce && cl && (q = ce(p, NULL, NULL, NULL)) != NULL) {
+                    SetGraphicsMode(q, GM_ADVANCED); wt(q, &xf, MWT_LEFTMULTIPLY); tx(q, 10, 20, 0, NULL, L"ab", 2, dx); MoveToEx(q, 30, 40, NULL); SetTextAlign(q, TA_UPDATECP); tx(q, 0, 0, 0, NULL, L"cd", 2, dx); tx(q, 0, 0, 0, NULL, L"ef", 2, dx);
+                    em = cl(q); memset(at, 0, sizeof(at)); g_txn = 0; EnumEnhMetaFile(NULL, em, text_rec, at, NULL); DeleteEnhMetaFile(em);
+                    CHECK(g_txn == 3 && at[0].x == 1010 && at[0].y == 520 && at[1].x == 1030 && at[1].y == 540 && at[2].x == 1150 && at[2].y == 540, "transformed text in a printer metafile: %d records, %ld,%ld %ld,%ld %ld,%ld", g_txn, at[0].x, at[0].y, at[1].x, at[1].y, at[2].x, at[2].y);
+                }
+            }
         }
         r = i ? sb(p, 100, 100, 3006, 2256, m, 0, 0, 3006, 2256, SRCCOPY) : sd(p, 100, 100, 3006, 2256, 0, 0, 3006, 2256, bits, &bi, DIB_RGB_COLORS, SRCCOPY);
         pg = EndPage(p); EndDoc(p); DeleteDC(p); CHECK(r == (i ? 1 : 2256) && pg > 0, "%s of 20 MB to %s: %d, EndPage %d", i ? "StretchBlt" : "StretchDIBits", dev, r, pg);

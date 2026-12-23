@@ -603,7 +603,7 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
   picture without data, which spoils the job (probes/prnblt.c). big_print (gdiguard_ext.c) cuts StretchBlt/StretchDIBits from 8 MB on.
 - The strips must not follow each other: the PostScript driver joins strips that touch and loses the earlier ones (probes/prnband.c: seven of
   nine lost); every second one first, all arrive.
-- Limit: the notes' text and the page number are still missing on paper; the cause is not known.
+- The notes' text and page number were lost through the missing transform, see point 9 below.
 
 ## Build NEXT - PDF export of Office 2010 (all programs)
 
@@ -619,9 +619,12 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
      KernelEx's version asks USP10 again, without end.
   7. GetFontUnicodeRanges answered 0; MSO.DLL then read behind an allocation of 0 bytes. From the font's cmap (fontinfo_ext.c).
   8. No FONTSUB.DLL: CreateFontPackage is written anew (stubs/fontsub.c), installed like a stub DLL.
+  9. Text under a world transform (ModifyWorldTransform) came out at the untransformed place: the replacement for point 1 has to go through
+     wx_text (em_out), and in such a metafile wx_text also serves text at the current position (TA_UPDATECP, Uniscribe's later pieces).
+     Without it the labels of Excel's charts were missing on a LaserJet and lay on one point in the PDF.
 - Limits: Publisher's PDFs lack pictures, shapes, table lines and WordArt (their places stand in comment records in full 32 bits,
   while Windows 98 keeps 16 in the others, probes/emfbig.c; taking the comments' places modulo 65536 did not bring them back, the
-  cause is open); in Excel's PDFs the labels of a chart lie on top of each other at the page's corner. Word and PowerPoint: complete.
+  cause is open). Word, Excel and PowerPoint: complete.
 
 ## Build NEXT - printing from Office 2010
 
