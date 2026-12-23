@@ -687,6 +687,8 @@ GetMapMode GDI32
 GetMetaFileA GDI32
 GetMetaFileBitsEx GDI32
 GetMetaFileW GDI32
+DragQueryFileA SHELL32
+DragQueryFileW SHELL32
 GetMetaRgn GDI32
 GetMiterLimit GDI32
 GetNearestColor GDI32

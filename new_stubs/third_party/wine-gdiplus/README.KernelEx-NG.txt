@@ -31,7 +31,8 @@ KernelEx-NG changes and additions
                         installed (Wine delay-imports it; a static import would stop gdiplus.dll from loading); the
                         ".buildid" marker KEXSETUP and kexnt use to tell this DLL from Microsoft's
   kx/kxdecode.c         KernelEx-NG's own PNG (zlib inflate from RFC 1950/1951) and BMP decoders from the old stub
-                        (GPL 2.0): images still load when Windows has no WIC
+                        (GPL 2.0): images still load when Windows has no WIC. JPEG through OleLoadPicture; GIF (first picture,
+                        transparency, interlaced) from the GIF89a specification
   kx/kxencode.c         KernelEx-NG's own BMP, PNG, TIFF (PackBits) and baseline JPEG (4:2:0, quality parameter) encoders,
                         from the published formats, used when Windows has no WIC. Without them PowerPoint 2010 saved
                         slides as JPEG or TIFF with 0 bytes. Not written: GIF, several pictures in one file, other
@@ -66,4 +67,4 @@ KernelEx-NG changes and additions
                         NotImplemented with the documented argument sizes (GdipPlayTSClientRecord is not exported)
 
 Not available without WIC
-  Saving GIF and loading JPEG/GIF/TIFF/ICO need Microsoft's WIC package (KEXSETUP can install it).
+  Saving GIF, the further pictures of an animated GIF, and loading TIFF/ICO need Microsoft's WIC package (KEXSETUP can install it).

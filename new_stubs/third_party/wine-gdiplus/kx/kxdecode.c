@@ -250,14 +250,101 @@ static KIMG *ole_decode(const BYTE *d, SIZE_T n)
     IStream_Release(st);
     return img;
 }
-static KIMG *decode_any(const BYTE *d, SIZE_T n) { KIMG *i = png_decode(d, n); if (!i) i = gdi_decode(d, n); return i ? i : ole_decode(d, n); }
+/* build NEXT: GIF, the first picture of the file, from the GIF89a specification. Clip Organizer 2010 (MSO.DLL,
+ * GdipLoadImageFromStreamICM) drew every GIF thumbnail black: no WIC, and the decoders here knew PNG, BMP and JPEG only.
+ * The picture has the size of the logical screen; what the first image does not cover and its transparent colour stay
+ * transparent. A file cut short keeps the rows it has. Later pictures of an animation are not read. */
+typedef struct { const BYTE *d; SIZE_T n, pos; UINT left; DWORD acc; int bits; } GIFIN;
+static int gif_code(GIFIN *g, int size)
+{
+    int c;
+    while (g->bits < size) {
+        if (!g->left) {   /* next data sub-block; length 0 ends the data */
+            if (g->pos >= g->n || !(g->left = g->d[g->pos++])) return -1;
+        }
+        if (g->pos >= g->n) return -1;
+        g->acc |= (DWORD)g->d[g->pos++] << g->bits; g->bits += 8; g->left--;
+    }
+    c = (int)(g->acc & ((1UL << size) - 1)); g->acc >>= size; g->bits -= size;
+    return c;
+}
+static KIMG *gif_decode(const BYTE *d, SIZE_T n)
+{
+    static const BYTE istart[4] = {0,4,2,1}, istep[4] = {8,8,4,2};
+    const BYTE *gpal = NULL, *pal; UINT gcol = 0, col, w, h, x0, y0, iw, ih, x = 0, y = 0, pass = 0, lace; int trans = -1;
+    SIZE_T p = 13; KIMG *img; GIFIN g; int min, size, clear, next, prev = -1, first = 0;
+    WORD *link; BYTE *suf, *stack;
+    if (n < 14 || d[0] != 'G' || d[1] != 'I' || d[2] != 'F' || d[3] != '8' || (d[4] != '7' && d[4] != '9') || d[5] != 'a') return NULL;
+    w = d[6] | d[7] << 8; h = d[8] | d[9] << 8;
+    if (d[10] & 0x80) { gcol = 2U << (d[10] & 7); gpal = d + p; p += 3 * gcol; }
+    for (;;) {   /* blocks before the first image */
+        if (p >= n) return NULL;
+        if (d[p] == 0x2C) break;
+        if (d[p] != 0x21 || p + 2 >= n) return NULL;
+        if (d[p + 1] == 0xF9 && p + 6 < n && d[p + 2] >= 4 && (d[p + 3] & 1)) trans = d[p + 6];
+        for (p += 2; p < n && d[p]; p += (SIZE_T)d[p] + 1) ;
+        p++;
+    }
+    if (p + 11 > n) return NULL;
+    x0 = d[p+1] | d[p+2] << 8; y0 = d[p+3] | d[p+4] << 8; iw = d[p+5] | d[p+6] << 8; ih = d[p+7] | d[p+8] << 8;
+    lace = d[p+9] & 0x40; pal = gpal; col = gcol;
+    if (d[p+9] & 0x80) { col = 2U << (d[p+9] & 7); pal = d + p + 10; p += 3 * col; }
+    p += 10;
+    if (!iw || !ih || !pal || p + 1 >= n) return NULL;
+    if (!w || !h) { w = x0 + iw; h = y0 + ih; }   /* some writers leave the screen size out */
+    if (w > 32767 || h > 32767 || w * h > 0x8000000UL) return NULL;
+    min = d[p++]; if (min < 1 || min > 8) return NULL;
+    if (!(img = (KIMG *)zalloc(sizeof(KIMG)))) return NULL;
+    img->magic = IMG_MAGIC; img->w = w; img->h = h; img->px = (DWORD *)zalloc((SIZE_T)w * h * 4);
+    link = (WORD *)zalloc(4096 * (sizeof(WORD) + 2) + 1);
+    if (!img->px || !link) { zfree(img->px); zfree(link); zfree(img); return NULL; }
+    suf = (BYTE *)(link + 4096); stack = suf + 4096;
+    g.d = d; g.n = n; g.pos = p; g.left = 0; g.acc = 0; g.bits = 0;
+    clear = 1 << min; next = clear + 2; size = min + 1;
+    while (y < ih) {
+        int code = gif_code(&g, size), c = code, k = 0;
+        if (code < 0 || code == clear + 1) break;
+        if (code == clear) { next = clear + 2; size = min + 1; prev = -1; continue; }
+        if (prev < 0) { if (code > clear) break; first = code; stack[k++] = (BYTE)code; }
+        else {
+            if (code > next || (code == next && next > 4095)) break;   /* not a code yet: damaged file */
+            if (code == next) { stack[k++] = (BYTE)first; c = prev; }
+            while (c > clear && k < 4096) { stack[k++] = suf[c]; c = link[c]; }
+            first = c; stack[k++] = (BYTE)c;
+            if (next < 4096) {
+                link[next] = (WORD)prev; suf[next] = (BYTE)first; next++;
+                if (next == 1 << size && size < 12) size++;
+            }
+        }
+        prev = code;
+        while (k && y < ih) {
+            UINT v = stack[--k];
+            if (x0 + x < w && y0 + y < h && (int)v != trans && v < col && (SIZE_T)(pal - d) + 3 * v + 2 < n)
+                img->px[(SIZE_T)(y0 + y) * w + x0 + x] = 0xFF000000UL | (DWORD)pal[3*v] << 16 | (DWORD)pal[3*v+1] << 8 | pal[3*v+2];
+            if (++x < iw) continue;
+            x = 0;
+            if (!lace) y++;
+            else for (y += istep[pass]; y >= ih && pass < 3; y = istart[pass]) pass++;
+        }
+    }
+    zfree(link);
+    return img;
+}
+static KIMG *decode_any(const BYTE *d, SIZE_T n)
+{
+    KIMG *i = png_decode(d, n);
+    if (!i) i = gdi_decode(d, n);
+    if (!i) i = ole_decode(d, n);
+    return i ? i : gif_decode(d, n);
+}
 
-/* the whole stream -> PNG/BMP/JPEG decoder -> a 32bppPARGB GpBitmap; format = ImageFormatPNG / ImageFormatBMP */
+/* the whole stream -> PNG/BMP/JPEG/GIF decoder -> a 32bppPARGB GpBitmap; format = ImageFormatPNG / BMP / JPEG / GIF */
 GpStatus kx_decode_fallback(IStream *st, GpImage **image, GUID *format)
 {
     STATSTG ss; LARGE_INTEGER z; ULONG got; BYTE *buf; KIMG *img; GpBitmap *bmp = NULL; BitmapData bd; GpRect r; UINT y;
     static const GUID png = {0xb96b3caf,0x0728,0x11d3,{0x9d,0x7b,0x00,0x00,0xf8,0x1e,0xf3,0x2e}};
     static const GUID bmpf = {0xb96b3cab,0x0728,0x11d3,{0x9d,0x7b,0x00,0x00,0xf8,0x1e,0xf3,0x2e}};
+    static const GUID giff = {0xb96b3cb0,0x0728,0x11d3,{0x9d,0x7b,0x00,0x00,0xf8,0x1e,0xf3,0x2e}};
     static const GUID jpg = {0xb96b3cae,0x0728,0x11d3,{0x9d,0x7b,0x00,0x00,0xf8,0x1e,0xf3,0x2e}};
     if (FAILED(IStream_Stat(st, &ss, STATFLAG_NONAME)) || !ss.cbSize.LowPart || ss.cbSize.HighPart) return UnknownImageFormat;
     z.QuadPart = 0;
@@ -265,7 +352,8 @@ GpStatus kx_decode_fallback(IStream *st, GpImage **image, GUID *format)
     if (!(buf = (BYTE *)zalloc(ss.cbSize.LowPart))) return OutOfMemory;
     if (FAILED(IStream_Read(st, buf, ss.cbSize.LowPart, &got)) || got != ss.cbSize.LowPart) { zfree(buf); return UnknownImageFormat; }
     img = decode_any(buf, got);
-    if (img && format) *format = (got > 1 && buf[0] == 'B' && buf[1] == 'M') ? bmpf : (got > 1 && buf[0] == 0xFF && buf[1] == 0xD8) ? jpg : png;
+    if (img && format) *format = (got > 1 && buf[0] == 'B' && buf[1] == 'M') ? bmpf : (got > 1 && buf[0] == 0xFF && buf[1] == 0xD8) ? jpg
+                               : (got > 1 && buf[0] == 'G' && buf[1] == 'I') ? giff : png;
     zfree(buf);
     if (!img) return UnknownImageFormat;
     if (GdipCreateBitmapFromScan0((INT)img->w, (INT)img->h, 0, PixelFormat32bppPARGB, NULL, &bmp) != Ok) { zfree(img->px); zfree(img); return OutOfMemory; }

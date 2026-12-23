@@ -12,6 +12,7 @@
  *   CredDeleteW, CoInternetSetFeatureEnabled   Outlook Social Connector
  *   RpcError*, RpcCancelThreadEx    Exchange accounts (EMSMDB32.DLL)
  *   DsGetDcNameA/W                  MSO.DLL (loaded on demand): there is no domain
+ *   DragQueryFileA/W                a clip copied in Clip Organizer, pasted into Word: Unicode lists of files
  *   GetMetaFileA/W, CopyMetaFileA/W clips (.WMF) from the Clip Art pane: files with long names
  */
 #include "kexnt_common.h"
@@ -375,6 +376,72 @@ HMETAFILE KEXAPI kex_CopyMetaFileA(HMETAFILE m, LPCSTR name)
 HMETAFILE KEXAPI kex_CopyMetaFileW(HMETAFILE m, LPCWSTR name)
 {
     return mf_to(m, name ? kex_CreateFileW(name, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL) : NULL);
+}
+
+/* ---- a dropped or copied list of files with Unicode names (build NEXT) ----
+ * DROPFILES.fWide: Windows 98's DragQueryFile takes every list for ANSI, "C:\MIPIC.JPG" in Unicode is a file "C" there. Clip
+ * Organizer 2010 copies clips with such a list; pasted into Word: "Word cannot obtain the data for the C link." A Unicode list
+ * is read here; an ANSI list goes to Windows, as before. */
+typedef struct { DWORD off; LONG x, y; BOOL nc, wide; } KDROP;             /* DROPFILES */
+typedef UINT (WINAPI *T_DQF)(HANDLE, UINT, LPSTR, UINT);
+static T_DQF dqf_sys(void) { static T_DQF f; if (!f) f = (T_DQF)(void *)kex_sysproc("SHELL32.DLL", "DragQueryFileA"); return f; }
+/* 0: no Unicode list. 1: *r is the answer, *w a copy of name i (HeapAlloc) or NULL when only counted / no such name */
+static int dq_wide(HANDLE d, UINT i, UINT *r, WCHAR **w)
+{
+    const KDROP *p = (const KDROP *)GlobalLock(d); SIZE_T n = p ? GlobalSize(d) : 0, k; const WCHAR *t; UINT c = 0; int ret = 0;
+    *w = NULL; *r = 0;
+    if (p && n >= sizeof(KDROP) + 4 && p->wide && p->off >= sizeof(KDROP) && p->off < n) {
+        ret = 1; t = (const WCHAR *)((const BYTE *)p + p->off); n = (n - p->off) / 2;
+        while (n && *t) {
+            for (k = 0; k < n && t[k]; k++) ;
+            if (k == n) break;                                             /* not terminated */
+            if (c++ == i) {
+                if ((*w = (WCHAR *)HeapAlloc(GetProcessHeap(), 0, (k + 1) * 2)) != NULL) { memcpy(*w, t, (k + 1) * 2); *r = (UINT)k; }
+                break;
+            }
+            t += k + 1; n -= k + 1;
+        }
+        if (i == 0xFFFFFFFF) *r = c;
+    }
+    if (p) GlobalUnlock(d);
+    return ret;
+}
+UINT KEXAPI kex_DragQueryFileW(HANDLE d, UINT i, LPWSTR buf, UINT cch)
+{
+    UINT r, k; WCHAR *w; char *a; T_DQF f;
+    if (dq_wide(d, i, &r, &w)) {
+        if (w && buf && cch) { for (k = 0; k + 1 < cch && w[k]; k++) buf[k] = w[k]; buf[k] = 0; r = k; }
+        if (w) HeapFree(GetProcessHeap(), 0, w);
+        return r;
+    }
+    if (!(f = dqf_sys())) return 0;
+    if (i == 0xFFFFFFFF) return f(d, i, NULL, 0);
+    if (!(k = f(d, i, NULL, 0)) || !(a = (char *)HeapAlloc(GetProcessHeap(), 0, k + 1))) return 0;
+    f(d, i, a, k + 1); r = (UINT)MultiByteToWideChar(CP_ACP, 0, a, -1, NULL, 0);
+    w = r ? (WCHAR *)HeapAlloc(GetProcessHeap(), 0, r * 2) : NULL;
+    if (w && MultiByteToWideChar(CP_ACP, 0, a, -1, w, (int)r)) {
+        r--;
+        if (buf && cch) { for (k = 0; k + 1 < cch && w[k]; k++) buf[k] = w[k]; buf[k] = 0; r = k; }
+    } else r = 0;
+    if (w) HeapFree(GetProcessHeap(), 0, w);
+    HeapFree(GetProcessHeap(), 0, a);
+    return r;
+}
+UINT KEXAPI kex_DragQueryFileA(HANDLE d, UINT i, LPSTR buf, UINT cch)
+{
+    UINT r, k; WCHAR *w; char *a; T_DQF f;
+    if (dq_wide(d, i, &r, &w)) {
+        if (!w) return r;
+        r = (UINT)WideCharToMultiByte(CP_ACP, 0, w, -1, NULL, 0, NULL, NULL); a = r ? (char *)HeapAlloc(GetProcessHeap(), 0, r) : NULL;
+        if (a && WideCharToMultiByte(CP_ACP, 0, w, -1, a, (int)r, NULL, NULL)) {
+            r--;
+            if (buf && cch) { for (k = 0; k + 1 < cch && a[k]; k++) buf[k] = a[k]; buf[k] = 0; r = k; }
+        } else r = 0;
+        if (a) HeapFree(GetProcessHeap(), 0, a);
+        HeapFree(GetProcessHeap(), 0, w);
+        return r;
+    }
+    return (f = dqf_sys()) != NULL ? f(d, i, buf, cch) : 0;
 }
 
 /* ---- no Active Directory domain ---- */

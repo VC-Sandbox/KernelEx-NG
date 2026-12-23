@@ -6923,6 +6923,19 @@ static void test_office2010misc(void)
         }
         DeleteMetaFile(m); RemoveDirectoryA(dir);
     }
+    /* a list of files with Unicode names (DROPFILES.fWide), as Clip Organizer 2010 copies clips; and an ANSI one as before */
+    {   typedef UINT (WINAPI *T_DA)(HGLOBAL, UINT, LPSTR, UINT); typedef UINT (WINAPI *T_DW)(HGLOBAL, UINT, LPWSTR, UINT);
+        T_DA da = (T_DA)GetProcAddress(kx, "DragQueryFileA"); T_DW dw = (T_DW)GetProcAddress(kx, "DragQueryFileW"); static const WCHAR ls[] = L"C:\\one.jpg\0C:\\two long.png\0"; static const char la[] = "C:\\one.jpg\0C:\\two long.png\0";
+        int wd; CHECK(da && dw, "DragQueryFile in kexnt");
+        for (wd = 1; da && dw && wd >= 0; wd--) {
+            HGLOBAL g = GlobalAlloc(GHND | GMEM_SHARE, 20 + sizeof ls); DWORD *p = GlobalLock(g); char a[40] = ""; WCHAR w[40] = {0}; UINT n, n1, n2;
+            p[0] = 20; p[4] = (DWORD)wd; memcpy(p + 5, wd ? (const void *)ls : (const void *)la, wd ? sizeof ls : sizeof la); GlobalUnlock(g);
+            CHECK(da(g, 0xFFFFFFFF, NULL, 0) == 2 && dw(g, 0xFFFFFFFF, NULL, 0) == 2, "DragQueryFile: two files (%s list)", wd ? "Unicode" : "ANSI");
+            n = da(g, 0, a, sizeof a); n1 = dw(g, 1, w, 40); CHECK(n == 10 && !lstrcmpA(a, "C:\\one.jpg") && n1 == 15 && !lstrcmpW(w, L"C:\\two long.png"), "DragQueryFile: the names (%u \"%s\", %u)", n, a, n1);
+            n = da(g, 1, NULL, 0); n1 = dw(g, 1, NULL, 0); n2 = dw(g, 0, w, 4); CHECK(n == 15 && n1 == 15 && n2 == 3 && !lstrcmpW(w, L"C:\\"), "DragQueryFile: length, short buffer (%u, %u, %u)", n, n1, n2);
+            CHECK(!da(g, 2, a, sizeof a) && !dw(g, 2, w, 40), "DragQueryFile: no third file"); GlobalFree(g);
+        }
+    }
     /* Word 2010, a clip inserted: RegQueryValueW with no buffer and an unset size - the size is output only there */
     {   typedef LONG (WINAPI *T_RQ)(HKEY, LPCWSTR, LPWSTR, PLONG); T_RQ rq = (T_RQ)GetProcAddress(kx, "RegQueryValueW"); HKEY k, k2; LONG e, cb; WCHAR w[32];
         CHECK(rq != NULL, "RegQueryValueW in kexnt");
