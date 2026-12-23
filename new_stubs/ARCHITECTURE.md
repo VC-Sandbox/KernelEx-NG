@@ -625,6 +625,8 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
   Outlook's "Check Name" with a server that takes the connection and never answers still stands for about 200 s: Outlook makes four attempts of its
   own (at 0, 40, 92 and 142 s) and waits for each itself; it does not cancel them.
   Probes ndrasync.c / .idl, sspiw.c.
+  Windows 98's RPCRT4 raises some errors where NT returns them (6 for a local end point whose server was killed while clients were connected and
+  whose name is still taken, server start 1740): the workers catch codes below 0x10000 (rpc_guarded) and deliver them as the call's status.
 - svcthread_ext.c: kexnt's own threads (LAA sweeper, hang/crash watchers, RPC, pipe, socket and job workers) no longer keep a program alive.
   kex_service_thread() registers them; when the program's last thread has left (DLL_THREAD_DETACH, or TerminateThread, which is routed for this),
   and no asynchronous RPC call is unfinished (kex_svc_hold) and no callback runs (kex_svc_busy), the process ends with that thread's

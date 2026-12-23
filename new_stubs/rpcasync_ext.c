@@ -270,6 +270,31 @@ static __inline void cleanup_push(CLEANUP *g)
 }
 static __inline void cleanup_pop(CLEANUP *g) { __asm__ volatile("movl %0, %%fs:0" : : "r"(g->next) : "memory"); }
 
+/* build NEXT: Windows 98's RPCRT4 raises some errors instead of returning them, where NT's functions of the same name return a status: error 6
+ * for a local end point whose server was ended while another client was still connected to it. In a worker nobody could catch that, and the
+ * whole program ended. rpc_guarded calls f(m) and returns such a status (a code below 0x10000); real faults go on as before. */
+long __cdecl rpc_guarded(void *f, void *m);
+void *rpc_unwind;                           /* KERNEL32's RtlUnwind; none: nothing is caught */
+__asm__(".text\n.globl _rpc_guarded\n_rpc_guarded:\n"
+    "pushl %ebp\nmovl %esp,%ebp\npushl %ebx\npushl %esi\npushl %edi\npushl $_rpc_guard_eh\npushl %fs:0\nmovl %esp,%fs:0\n"
+    "pushl 12(%ebp)\ncall *8(%ebp)\n"
+    "1: movl -20(%ebp),%ecx\nmovl %ecx,%fs:0\nleal -12(%ebp),%esp\npopl %edi\npopl %esi\npopl %ebx\npopl %ebp\nret\n"
+    "_rpc_guard_eh:\n"                      /* cdecl (record, frame, context, dispatcher) */
+    "movl 4(%esp),%eax\ntestl $6,4(%eax)\njnz 3f\ncmpl $0,(%eax)\nje 3f\ncmpl $0xffff,(%eax)\nja 3f\ncmpl $0,_rpc_unwind\nje 3f\n"
+    "movl 8(%esp),%ebx\nmovl (%eax),%esi\npushl %esi\npushl %ebx\n"
+    "pushl $0\npushl %eax\npushl $2f\npushl %ebx\ncall *_rpc_unwind\n"
+    "2: popl %ebx\npopl %eax\norl $0x10000,%eax\nleal 20(%ebx),%ebp\njmp 1b\n"
+    "3: movl $1,%eax\nret\n");               /* a raised status comes back with bit 16 set */
+static long rpc_call(void *f, void *m, BOOL connecting)
+{
+    long r;
+    if (!rpc_unwind) rpc_unwind = (void *)kex_sysproc("KERNEL32.DLL", "RtlUnwind");
+    r = rpc_guarded(f, m);
+    if ((r & 0xFFFF0000) != 0x10000) return r;
+    r &= 0xFFFF;
+    return r == 6 && connecting ? 1722 : r;     /* nothing sent yet, so not a server's "unknown context handle": that server is gone, RPC_S_SERVER_UNAVAILABLE as on NT */
+}
+
 /* The call is finished: FALSE when it was already. Once `done` is set another thread may complete the call and free the RPC_ASYNC_STATE and
  * the event or port; RpcAsyncCompleteCall waits for `told` first. A callback completes the call itself, so nothing waits for it. */
 static BOOL call_finish(ACALL *c, long status)
@@ -327,7 +352,7 @@ static void lq_release(LISTENQ *q)
 static DWORD WINAPI lq_thread(LPVOID a)
 {
     typedef long (WINAPI *T)(handle_t); RP(T, "RpcMgmtIsServerListening"); LISTENQ *q = (LISTENQ *)a;
-    q->r = f ? f(q->h) : 0;
+    q->r = f ? rpc_call((void *)f, q->h, TRUE) : 0;
     q->done = 1; SetEvent(q->ev);
     lq_release(q);
     return 0;
@@ -426,7 +451,7 @@ static long get_buffer(ACALL *c)
     typedef long (WINAPI *T)(RPC_MESSAGE *); RP(T, "I_RpcGetBuffer"); long r;
     if (!f) return 1764;
     c->w = c->rpc; c->w.Handle = c->key; c->w.Buffer = NULL; c->w.ReservedForRuntime = NULL;
-    if ((r = f(&c->w)) != 0) return r;
+    if ((r = rpc_call((void *)f, &c->w, TRUE)) != 0) return r;
     memcpy(c->w.Buffer, c->rpc.Buffer, c->rpc.BufferLength); c->w.BufferLength = c->rpc.BufferLength;
     InterlockedExchange((LONG *)&c->got, 1);
     return 0;
@@ -447,7 +472,7 @@ static long call_run(ACALL *c)
         while (before_us(c)) Sleep(1);
         c->busy = 1; set_sent(c);
         c->got = 0;                                             /* I_RpcSendReceive gives it back itself when it fails */
-        r = f(&c->w); c->busy = 0;
+        r = rpc_call((void *)f, &c->w, FALSE); c->busy = 0;
         if (!r) {
             if (!c->claim) {
                 if (buf_new(c, c->w.BufferLength)) { memcpy(c->rpc.Buffer, c->w.Buffer, c->w.BufferLength); c->rpc.DataRepresentation = c->w.DataRepresentation; }
