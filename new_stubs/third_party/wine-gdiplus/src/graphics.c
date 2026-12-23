@@ -377,52 +377,94 @@ static void round_points(POINT *pti, GpPointF *ptf, INT count)
     }
 }
 
+/* KernelEx-NG (build NEXT): Windows 98 maps the pixels of every DIB section with one row of selectors, 64 KB each, all in one table
+ * of 8192 for the whole system. A slide at printer resolution needs 410 in a row, and its blending made three or four such bitmaps:
+ * after two or three prints none could be made any more, and pictures were missing. So nothing larger than 1 MB is asked for. */
+static INT blend_rows(INT width)
+{
+    INT rows = width > 0 ? 0x100000 / 4 / width : 1;
+    return max(rows, 1);
+}
+
 /* KernelEx-NG (build NEXT): Windows 98 has no AlphaBlend in a metafile, nor has a WMF file. The picture is mixed with white (a
  * slide's or a page's color), and a mask keeps what lies behind its transparent parts. */
 static void metafile_alpha_blend(HDC dst, INT dst_x, INT dst_y, INT dst_width, INT dst_height,
-                                 HDC src, INT src_x, INT src_y, INT src_width, INT src_height)
+                                 HDC src, INT src_x, INT src_y, INT src_width, INT src_height,
+                                 const BYTE *src_bits, INT src_stride, BOOL premultiply)
 {
     struct { BITMAPINFOHEADER h; RGBQUAD c[2]; } bi;
-    INT x, y, line = (src_width * 3 + 3) & ~3, mline = (src_width + 31) / 32 * 4;
-    BOOL holes = FALSE, any = FALSE;
-    BYTE *pixels, *mask, *color;
-    HBITMAP hbitmap;
-    HDC hdc;
+    INT x, y, line = (src_width * 3 + 3) & ~3, mline = (src_width + 31) / 32 * 4, rows, got = 0, have = 0;
+    BOOL holes = FALSE, any = FALSE, ok = TRUE;
+    BYTE *pixels = NULL, *mask, *color;
+    HBITMAP hbitmap = NULL;
+    HDC hdc = NULL;
 
+    if (src_width <= 0 || src_height <= 0) return;
     memset(&bi, 0, sizeof(bi));
     bi.h.biSize = sizeof(bi.h);
     bi.h.biWidth = src_width;
-    bi.h.biHeight = src_height;     /* from the bottom: a WMF file knows nothing else */
     bi.h.biPlanes = 1;
     bi.h.biBitCount = 32;
-    if (!(hdc = CreateCompatibleDC(0)))
-        return;
-    hbitmap = CreateDIBSection(hdc, (BITMAPINFO *)&bi, DIB_RGB_COLORS, (void **)&pixels, NULL, 0);
-    color = calloc(1, line * src_height);
-    mask = calloc(1, mline * src_height);
-    if (hbitmap && color && mask)
+    rows = min(src_height, blend_rows(src_width));
+    if (!src_bits)              /* read in strips, see blend_rows() */
     {
+        bi.h.biHeight = -rows;
+        if (!(hdc = CreateCompatibleDC(0)))
+            return;
+        if (!(hbitmap = CreateDIBSection(hdc, (BITMAPINFO *)&bi, DIB_RGB_COLORS, (void **)&pixels, NULL, 0)))
+        {
+            DeleteDC(hdc);
+            return;
+        }
         SelectObject(hdc, hbitmap);
-        BitBlt(hdc, 0, 0, src_width, src_height, src, src_x, src_y, SRCCOPY);
-        GdiFlush();
-        for (y = 0; y < src_height; y++)
-            for (x = 0; x < src_width; x++)
-            {
-                const BYTE *p = pixels + 4 * (y * src_width + x);
-                BYTE *c = color + y * line + 3 * x;
+    }
+    bi.h.biHeight = src_height;     /* from the bottom: a WMF file knows nothing else */
+    color = calloc(src_height, line);
+    mask = calloc(src_height, mline);
+    if (color && mask)
+    {
+        for (y = 0; ok && y < src_height; y++)
+        {
+            const BYTE *p;
+            BYTE *c = color + (src_height - 1 - y) * line, *m = mask + (src_height - 1 - y) * mline;
 
-                if (p[3] < 8)
+            if (src_bits)
+                p = src_bits + y * src_stride;
+            else
+            {
+                if (y >= got + have)
                 {
-                    mask[y * mline + x / 8] |= 0x80 >> (x & 7);
+                    got = y;
+                    have = min(rows, src_height - y);
+                    ok = BitBlt(hdc, 0, 0, src_width, have, src, src_x, src_y + y, SRCCOPY);
+                    GdiFlush();
+                    if (!ok) break;
+                }
+                p = pixels + (y - got) * src_width * 4;
+            }
+            for (x = 0; x < src_width; x++, p += 4, c += 3)
+            {
+                BYTE b = p[0], g = p[1], r = p[2], a = p[3];
+
+                if (a < 8)
+                {
+                    m[x / 8] |= 0x80 >> (x & 7);
                     holes = TRUE;
                     continue;
                 }
+                if (premultiply && a != 255)
+                {
+                    b = (b * a + 127) / 255;
+                    g = (g * a + 127) / 255;
+                    r = (r * a + 127) / 255;
+                }
                 any = TRUE;
-                c[0] = min(255, p[0] + 255 - p[3]);
-                c[1] = min(255, p[1] + 255 - p[3]);
-                c[2] = min(255, p[2] + 255 - p[3]);
+                c[0] = min(255, b + 255 - a);
+                c[1] = min(255, g + 255 - a);
+                c[2] = min(255, r + 255 - a);
             }
-        if (any)
+        }
+        if (any && ok)
         {
             COLORREF text = SetTextColor(dst, 0), back = SetBkColor(dst, 0xffffff);
 
@@ -442,9 +484,8 @@ static void metafile_alpha_blend(HDC dst, INT dst_x, INT dst_y, INT dst_width, I
             SetBkColor(dst, back);
         }
     }
-    DeleteDC(hdc);
-    if (hbitmap)
-        DeleteObject(hbitmap);
+    if (hdc) DeleteDC(hdc);
+    if (hbitmap) DeleteObject(hbitmap);
     free(color);
     free(mask);
 }
@@ -460,7 +501,7 @@ static void gdi_alpha_blend(GpGraphics *graphics, INT dst_x, INT dst_y, INT dst_
 
     if (comp_mode == CompositingModeSourceOver && GetObjectType(graphics->hdc) == OBJ_ENHMETADC)
     {
-        metafile_alpha_blend(graphics->hdc, dst_x, dst_y, dst_width, dst_height, hdc, src_x, src_y, src_width, src_height);
+        metafile_alpha_blend(graphics->hdc, dst_x, dst_y, dst_width, dst_height, hdc, src_x, src_y, src_width, src_height, NULL, 0, FALSE);
         return;
     }
 
@@ -700,12 +741,28 @@ static GpStatus alpha_blend_hdc_pixels(GpGraphics *graphics, INT dst_x, INT dst_
     HBITMAP hbitmap;
     BITMAPINFOHEADER bih;
     BYTE *temp_bits;
+    CompositingMode comp_mode;
+    INT y, n, count, rows, strip = min(src_height, blend_rows(src_width));
+    BOOL printer = GetDeviceCaps(graphics->hdc, TECHNOLOGY) == DT_RASPRINTER;
+    BOOL plain = (GetDeviceCaps(graphics->hdc, TECHNOLOGY) == DT_RASPRINTER &&
+         GetDeviceCaps(graphics->hdc, SHADEBLENDCAPS) == SB_NONE) || (fmt & PixelFormatPAlpha);
+
+    if (src_width <= 0 || src_height <= 0) return Ok;
+
+    /* KernelEx-NG (build NEXT): a metafile takes the pixels as they are, all others in strips, see blend_rows() */
+    GdipGetCompositingMode(graphics, &comp_mode);
+    if (comp_mode == CompositingModeSourceOver && GetObjectType(graphics->hdc) == OBJ_ENHMETADC)
+    {
+        metafile_alpha_blend(graphics->hdc, dst_x, dst_y, src_width, src_height, NULL, 0, 0, src_width, src_height,
+                             src, src_stride, !plain);
+        return Ok;
+    }
 
     hdc = CreateCompatibleDC(0);
 
     bih.biSize = sizeof(BITMAPINFOHEADER);
     bih.biWidth = src_width;
-    bih.biHeight = -src_height;
+    bih.biHeight = -strip;
     bih.biPlanes = 1;
     bih.biBitCount = 32;
     bih.biCompression = BI_RGB;
@@ -721,22 +778,31 @@ static GpStatus alpha_blend_hdc_pixels(GpGraphics *graphics, INT dst_x, INT dst_
     if(!hbitmap || !temp_bits)
         goto done;
 
-    if ((GetDeviceCaps(graphics->hdc, TECHNOLOGY) == DT_RASPRINTER &&
-         GetDeviceCaps(graphics->hdc, SHADEBLENDCAPS) == SB_NONE) ||
-            fmt & PixelFormatPAlpha)
-        memcpy(temp_bits, src, src_width * src_height * 4);
-    else
-        convert_32bppARGB_to_32bppPARGB(src_width, src_height, temp_bits,
-                                        4 * src_width, src, src_stride);
-
     SelectObject(hdc, hbitmap);
-    gdi_alpha_blend(graphics, dst_x, dst_y, src_width, src_height,
-                    hdc, 0, 0, src_width, src_height);
+    /* on a printer every second strip first: Windows 98's PostScript driver joins strips that touch and loses the earlier ones */
+    count = (src_height + strip - 1) / strip;
+    for (n = 0; n < count; n++)
+    {
+        const BYTE *bits;
+        INT i;
 
-    DeleteObject(hbitmap);
+        y = !printer ? n : n < (count + 1) / 2 ? 2 * n : 2 * (n - (count + 1) / 2) + 1;
+        y *= strip;
+        bits = src + y * src_stride;
+        rows = min(strip, src_height - y);
+        GdiFlush();
+        if (plain)
+            for (i = 0; i < rows; i++)
+                memcpy(temp_bits + i * 4 * src_width, bits + i * src_stride, src_width * 4);
+        else
+            convert_32bppARGB_to_32bppPARGB(src_width, rows, temp_bits, 4 * src_width, bits, src_stride);
+
+        gdi_alpha_blend(graphics, dst_x, dst_y + y, src_width, rows, hdc, 0, 0, src_width, rows);
+    }
 
 done:
     DeleteDC(hdc);
+    if (hbitmap) DeleteObject(hbitmap);
 
     return Ok;
 }

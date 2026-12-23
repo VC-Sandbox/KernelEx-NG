@@ -44,7 +44,10 @@ KernelEx-NG changes and additions
                         pictures. Not read: fax (Microsoft's does), JPEG in TIFF, YCbCr
   src/image.c           encode_image_wic: without WIC, kx_encode_fallback; with an old WIC, PNG no longer fails for an unknown
                         option, and the JPEG quality is passed on. GdipLoadImageFromStream: when Wine's WIC decoder fails, kx_decode_fallback (two marked lines)
-  src/graphics.c        Pens in bitmaps and display DCs follow the rule measured on Microsoft's GDI+, with and without
+                        GdipCreateBitmapFromScan0: plain memory where Windows 98 has no row of selectors for a large DIB section
+  src/matrix.c          GdipInvertMatrix, GdipIsMatrixInvertible: every determinant but 0, as Microsoft's (probes/gdipinv.c)
+  src/graphics.c        AlphaBlend and pictures into metafiles in strips of 1 MB (blend_rows).
+                        Pens in bitmaps and display DCs follow the rule measured on Microsoft's GDI+, with and without
                         PixelOffsetModeHalf / HighQuality (probes/gdipline.c, probes/gdippen.c):
                         - wider than a pixel: draw_wide_path widens the path at the scale of the target (a pen may be
                           narrower than one world unit) and fills the pixels whose centre lies in the outline. Straight
