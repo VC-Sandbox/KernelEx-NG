@@ -6959,6 +6959,14 @@ static void test_drawtextbig(void)
         q = z; dw(d, L"Hello", 5, &q, i & 4 ? DT_WORDBREAK : DT_SINGLELINE); GdiFlush(); for (k = ink = 0; k < 12000; k++) if ((b[k] & 0xFFFFFF) != 0xFFFFFF && k % 200 < 60 && k / 200 >= 8 && k / 200 < 32) ink++;
         CHECK(ink > 20 && !memcmp(&q, &z, sizeof q), "%s origin %d,%d%s: %d dots", i & 4 ? "viewport" : "window", x, y, i & 8 ? ", no limit" : "", ink);
     }
+    /* DT_TABSTOP: the tab width is in bits 8-15, and a width of 4 is the bit of DT_CALCRECT */
+    SetViewportOrgEx(d, 0, 0, NULL);
+    for (i = 0; i < 12; i++) {
+        static const int Y[] = { 0, 20000, 40000 }; int y = Y[i % 3], tab = i < 6 ? 4 : 8; RECT z = { 5, y + 10, 105, y + 50 }; if (i / 3 & 1) z.right = z.bottom = 0x7FFFFFFF;
+        SetWindowOrgEx(d, 0, y, NULL); for (k = 0; k < 12000; k++) b[k] = 0xFFFFFF;
+        q = z; dw(d, L"a\tHello", 7, &q, DT_EXPANDTABS | DT_TABSTOP | tab << 8); GdiFlush(); for (k = ink = 0; k < 12000; k++) if ((b[k] & 0xFFFFFF) != 0xFFFFFF && k % 200 >= 5 && k / 200 >= 8 && k / 200 < 32) ink++;
+        CHECK(ink > 20 && !memcmp(&q, &z, sizeof q), "tab width %d at y = %d%s: %d dots", tab, y, i / 3 & 1 ? ", no limit" : "", ink);
+    }
     SetViewportOrgEx(d, 0, 0, NULL); SetWindowOrgEx(d, 0, 0, NULL);
     {   static const LONG P[] = { 30000, 32760, 40000, 65530, 1000000, -40000, -70000 }; RECT z = { 0, 0, 300, 300 }; dw(d, L"Hello", 5, &z, DT_CALCRECT);
         for (w = 0; w < 4; w++) for (i = 0; i < 7; i++) { int x = w & 1 ? P[i] : 5, y = w & 1 ? 5 : P[i]; q.left = x; q.top = y; q.right = x + 300; q.bottom = y + 300; dw(d, L"Hello", 5, &q, DT_CALCRECT | (w & 2 ? DT_WORDBREAK : 0));

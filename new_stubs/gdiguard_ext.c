@@ -889,7 +889,7 @@ static HWND wx_window(DWORD dc)
     return f ? f((HDC)(ULONG_PTR)dc) : NULL;
 }
 static WXREC *wx_raw(DWORD dc) { int i, n = g_wxn; if (!g_wx_any || !dc || dc == WX_BUSY) return NULL; for (i = 0; i < n; i++) if (WXR(i)->dc == dc) return WXR(i); return NULL; }
-static void wx_forget(DWORD dc) { WXREC *w; while ((w = wx_raw(dc)) != NULL) w->dc = 0; }
+static void wx_forget(DWORD dc) { WXREC *w; while ((w = wx_raw(dc)) != NULL) InterlockedCompareExchange((volatile LONG *)&w->dc, 0, (LONG)dc); }
 /* Not every end of a DC is seen here (a destroyed window that owns its DC, ReleaseDC in a system DLL), and Windows 98 gives the next DC the
  * same handle. The record is that DC's only while its window is the same and its mapping is not the untouched one of a new DC. */
 static WORD wx_class(HWND h)                                  /* the class of a window whose class has one DC for all its windows, else 0 */
@@ -1522,7 +1522,7 @@ static DWORD mwt_call(const DWORD *args)
 
 static DWORD guarded_at(const char *dll, const char *name, FARPROC *cache, int nargs, const DWORD *args, DWORD caller)
 {
-    GSAVE s; DWORD r, va[6]; FARPROC fn = *cache; WXREC *vr = NULL, *vm = NULL; RECT tr, *tro = NULL;
+    GSAVE s; DWORD r, va[6]; FARPROC fn = *cache; WXREC *vr = NULL, *vm = NULL; RECT tr, *tro = NULL; UINT tfl = 0;
     { void kex_hang_note_call(const char *n); LONG kex_hang_drawn(void); if (!kex_hang_drawn()) kex_hang_note_call(name); }
     if (g_mv_hwnd && args && nargs >= 1 && (DWORD)g_mv_tid != GetCurrentThreadId() &&
         (!lstrcmpA(name, "BitBlt") || !lstrcmpA(name, "StretchDIBits") || !lstrcmpA(name, "SetDIBitsToDevice"))) {
@@ -1557,7 +1557,9 @@ static DWORD guarded_at(const char *dll, const char *name, FARPROC *cache, int n
     if (args && (nargs == 5 || nargs == 6) && name[0] == 'D' && name[4] == 'T' && args[3] &&         /* NEXT */
         (!lstrcmpA(name, "DrawTextW") || !lstrcmpA(name, "DrawTextA") || !lstrcmpA(name, "DrawTextExW") || !lstrcmpA(name, "DrawTextExA"))) {
         RECT *q = (RECT *)(ULONG_PTR)args[3]; int i;
-        if (!IsBadWritePtr(q, sizeof(RECT)) && dt_fit(args[0], q, args[4], &tr)) {      /* see dt_axis */
+        /* DrawTextA/W with DT_TABSTOP: bits 8-15 are the tab width, so 0x400 is a width of 4 and no DT_CALCRECT */
+        tfl = nargs == 5 && (args[4] & DT_TABSTOP) ? args[4] & ~0xFF00u : args[4];
+        if (!IsBadWritePtr(q, sizeof(RECT)) && dt_fit(args[0], q, tfl, &tr)) {      /* see dt_axis */
             tro = q; for (i = 0; i < nargs; i++) va[i] = args[i];
             va[3] = (DWORD)(ULONG_PTR)&tr; args = va;
         }
@@ -1744,7 +1746,7 @@ static DWORD guarded_at(const char *dll, const char *name, FARPROC *cache, int n
         kex_prof_call(name, __rdtsc() - t0);
     } else r = guard_call((void *)fn, nargs, args, &s);
     if (!r && nargs == 1 && args && args[0] && name[3] == 'O' && !lstrcmpA(name, "GetObjectType")) r = wx_type(args[0]);   /* see wx_here */
-    if (tro && (args[4] & DT_CALCRECT)) { tro->right = tro->left + tr.right; tro->bottom = tro->top + tr.bottom; tro->left += tr.left; tro->top += tr.top; }
+    if (tro && (tfl & DT_CALCRECT)) { tro->right = tro->left + tr.right; tro->bottom = tro->top + tr.bottom; tro->left += tr.left; tro->top += tr.top; }
     if (vm && r && vm->dc == args[0]) wx_mapped(vm);
     if (vr) {
         POINT *o = (POINT *)(ULONG_PTR)args[nargs - 1];

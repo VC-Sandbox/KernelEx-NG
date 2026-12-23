@@ -140,7 +140,7 @@ static int ras_look(HDC dc, HGDIOBJ font, BYTE def, DWORD *miss)    /* miss: a b
 /* the bits for the font in dc; 0: not a raster font, or none missing */
 static int ras_missing(HDC dc, DWORD *miss, UINT *cp)
 {
-    static struct { LOGFONTA lf; DWORD miss[4]; char ok; } tab[16]; static DWORD n; static volatile LONG lock;       /* the lock is only tried: without it the font is looked at again */
+    static struct { LOGFONTA lf; DWORD miss[4]; char ok; } tab[64]; static DWORD n; static volatile LONG lock;       /* the lock is only tried: without it the font is looked at again */
     typedef HGDIOBJ (WINAPI *T_CO)(HDC, UINT); typedef int (WINAPI *T_GO)(HGDIOBJ, int, LPVOID); typedef BOOL (WINAPI *T_TM)(HDC, LPTEXTMETRICA); typedef BOOL (WINAPI *T_CI)(DWORD *, CHARSETINFO *, DWORD);
     static T_CO co; static T_GO go; static T_TM tm; static T_CI ci; TEXTMETRICA t; LOGFONTA lf; HGDIOBJ f; CHARSETINFO cs; int i, hit = 0;
     if (!tm) { co = (T_CO)(void *)kex_sysproc("GDI32.DLL", "GetCurrentObject"); go = (T_GO)(void *)kex_sysproc("GDI32.DLL", "GetObjectA"); ci = (T_CI)(void *)kex_sysproc("GDI32.DLL", "TranslateCharsetInfo");
@@ -149,12 +149,12 @@ static int ras_missing(HDC dc, DWORD *miss, UINT *cp)
     *cp = ci((DWORD *)(ULONG_PTR)t.tmCharSet, &cs, TCI_SRCCHARSET) ? cs.ciACP : CP_ACP;
     for (i = 0; i < LF_FACESIZE && lf.lfFaceName[i]; i++) ; for (; i < LF_FACESIZE; i++) lf.lfFaceName[i] = 0;
     if (!InterlockedExchange(&lock, 1)) {
-        for (i = 0; i < 16 && !hit; i++) if (tab[i].ok && !memcmp(&tab[i].lf, &lf, sizeof lf)) { memcpy(miss, tab[i].miss, 16); hit = 1; }
+        for (i = 0; i < 64 && !hit; i++) if (tab[i].ok && !memcmp(&tab[i].lf, &lf, sizeof lf)) { memcpy(miss, tab[i].miss, 16); hit = 1; }
         InterlockedExchange(&lock, 0);
     }
     if (!hit) {
         if (!ras_look(dc, f, (BYTE)t.tmDefaultChar, miss)) return 0;
-        if (!InterlockedExchange(&lock, 1)) { i = n++ & 15; tab[i].lf = lf; memcpy(tab[i].miss, miss, 16); tab[i].ok = 1; InterlockedExchange(&lock, 0); }
+        if (!InterlockedExchange(&lock, 1)) { i = n++ & 63; tab[i].lf = lf; memcpy(tab[i].miss, miss, 16); tab[i].ok = 1; InterlockedExchange(&lock, 0); }
     }
     return (miss[0] | miss[1] | miss[2] | miss[3]) != 0;
 }
