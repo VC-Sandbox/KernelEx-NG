@@ -800,6 +800,15 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
   GetTextExtentPoint32W with the Win16 lock held; Office then starts its error report, CreateProcess needs that lock, and all of Windows
   stands still. Such fonts are answered from their own kern table; all others go to Windows. Checked against Windows with the same code
   switched on for 13 fonts: same pairs and amounts (Windows lacks 8E / 9E of 1252); +-1 when lfWidth is set. probes/kernpair.c.
+  Two more calls lose the font the same way: GetKerningPairs(dc, n, NULL) with n not 0, for every font with pairs (passed on as 0, NULL);
+  GetCharacterPlacement with GCP_USEKERNING, for the big fonts (place_big: asked without kerning, the amounts added). Checked for 7 fonts
+  with the code switched on: same as Windows, which misses the third pair of "VAVA" and, in W, reads the character behind the text.
+  With GCP_JUSTIFY big fonts stay without kerning. A native program that makes one of these calls cannot be helped: the font is then
+  lost for all programs until the next start.
+- PowerPoint 2010 could not save .ppt with 8 or more slides or a bigger picture (80030001, no file). For larger files it asks
+  StgCreateStorageEx for STGM_SIMPLE. Windows 98's simple files answer Stat and DestroyElement with 80030001 and report the 0x1000 bytes that
+  were set aside as a stream's size, so Office's writer reads zeros and gives up. stgex_ext.c refuses STGM_SIMPLE (STG_E_INVALIDFLAG);
+  PowerPoint then makes a normal file itself.
 - Not ours: Windows 98 (not the Far East editions) cannot use font collections, so Cambria's upright face (CAMBRIA.TTC) is missing and
   "Cambria" is drawn with the italic file.
 - gdiplus.dll reads BMP files itself (kx/kxdecode.c bmp_decode, probes/gdipbmp.c). LoadImage of Windows 98, used before, ended the
@@ -811,6 +820,17 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
   EnumEnhMetaFile of Windows 98 has a SaveDC level of its own on the same DC.
 - Not ours: Windows 98's GDI draws every pen of ExtCreatePen solid, whatever its style (probes/pendash.c), so Word prints a dashed line
   of a pasted EMF solid. It would take dashes for all of GDI's line functions and its EMF playback.
+- gdiplus.dll and damaged metafiles (probes/gdipmeta.c): an EMF record with a size of 0, 1 or 2 wrapped around in "size - 8", the heap was
+  overwritten and Windows' enumeration went on in the middle of a record. As Microsoft's now: a wrong size ends the drawing (status 1),
+  what came before is there; a record of an unknown kind is passed over. A WMF record of size 0 freezes all of Windows in PlayMetaFile, in
+  native programs, too (not ours, not changed), and Microsoft's DLL hangs there. The player also uses a function's number as an index without
+  a check: with 0xFFFF a file of 110 bytes, played by a native program, leaves Windows unable to start any program. So gdiplus.dll hands on only
+  records it has checked: lengths, functions, counts, pictures, object numbers (kx/kxwmf.c). Files in order stay the same byte for byte.
+- gdiplus.dll, pictures: BMP files whose last bytes are missing load, the missing points are black. JPEG with four inks: OLEAUT32's decoder
+  makes black or red of it; own decoder kx/kxjpeg4.c, colors within 5 of Microsoft's. A bitmap can be drawn into plain EMF (metafile.c
+  emf_draw_bitmap, probes/gdiprec.c), Office's picture converter needs it.
+- Open: PowerPoint and Word 2010 leave a BMP that is a few bytes short out of .ppt and .doc (.pptx and .xls keep it). Their converter
+  (FLTLDR.EXE) now runs to its end; what Office misses then is not known, and Office does not start with Microsoft's GDI+ here to compare.
 - gdiplus.dll had DllCharacteristics 0x140 (ASLR / NX, the linker's default); built without now, like the others.
 - kx_PolyDraw: CloseFigure works only inside a path; a GDI+ rectangle or polygon drawn straight into a DC lacked its last side.
 - GdiCallTrace also logs CreateRectRgnIndirect's rectangle. %WINDIR%\GDIPDBG.TXT shows each thin path's offset / smoothing mode.

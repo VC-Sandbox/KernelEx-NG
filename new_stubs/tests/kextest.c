@@ -7122,6 +7122,84 @@ static void test_office2010net(void)
 }
 
 /* build NEXT: Windows 98's OLE32 answers both functions with STG_E_UNIMPLEMENTEDFUNCTION (stgex_ext.c; Office's check of 97-2003 files) */
+/* Build NEXT: gdiplus.dll's readers for damaged pictures and four-ink JPEGs, and GDI32's kerning (PowerPoint and Publisher 2010).
+ * Only with KernelEx-NG's own gdiplus.dll: Microsoft's hangs at the WMF. */
+static void test_gdipic(void)
+{
+    typedef int (WINAPI *T_G)(); typedef DWORD (WINAPI *T_KP)(HDC, DWORD, void *); typedef DWORD (WINAPI *T_GP)(HDC, const char *, int, int, GCP_RESULTSA *, DWORD);
+    static const BYTE jpg[] = {   /* 8x8 points of one color, behind the table of 64 eights */
+        255,192,0,20,8,0,8,0,8,4,1,17,0,2,17,0,3,17,0,4,17,0,255,196,0,21,0,0,2,0,0,0,
+        0,0,0,0,0,0,0,0,0,0,0,7,8,255,196,0,20,16,1,0,0,0,0,0,0,0,0,0,0,0,0,0,
+        0,0,0,255,218,0,14,4,1,0,2,0,3,0,4,0,0,63,0,95,195,97,32,127,127,255,217
+ };
+    T_KP kpa = (T_KP)(void *)GetProcAddress(kx, "GetKerningPairsA"), kpw = (T_KP)(void *)GetProcAddress(kx, "GetKerningPairsW"); T_GP gcp = (T_GP)(void *)GetProcAddress(kx, "GetCharacterPlacementA");
+    static const char *const face[3] = { "Arial", "Constantia", "Cambria" }; char a[MAX_PATH], got[64]; WCHAR w[MAX_PATH]; BYTE b[512], *f; DWORD n, i, tok = 0, px; HDC dc; HFONT h, old; SIZE s, s2; HANDLE fh; HMODULE g;
+    T_G start, load, draw, scan, gfx, pixel, disp, delg, gw; UINT k; BOOL ours = FALSE;
+    LOG("[gdiplus.dll: damaged pictures, CMYK; kerning]\n");
+    CHECK(kpa && kpw && gcp, "exports"); if (!kpa || !kpw || !gcp) return;
+    dc = CreateCompatibleDC(NULL);
+    for (k = 0; k < 3; k++) {
+        int dx[8], sum; GCP_RESULTSA r; DWORD pairs, r1, r2;
+        h = CreateFontA(-40, 0, 0, 0, 400, k == 2, 0, 0, 0, 0, 0, 0, 0, face[k]); old = (HFONT)SelectObject(dc, h); GetTextFaceA(dc, sizeof(got), got);
+        if (lstrcmpiA(got, face[k])) LOG("    no font %s\n", face[k]);
+        else {
+            s.cx = s2.cx = 0; GetTextExtentPoint32A(dc, "A", 1, &s);
+            pairs = kpa(dc, 0, NULL); r1 = kpa(dc, 5, NULL); r2 = kpw(dc, 5, NULL);
+            CHECK(pairs && r1 == pairs && r2, "%s: GetKerningPairs with a number but no place counts (%lu, %lu, %lu)", got, pairs, r1, r2);
+            memset(&r, 0, sizeof(r)); r.lStructSize = sizeof(r); r.lpDx = dx; r.nGlyphs = 8; n = gcp(dc, "AVo", 3, 0, &r, GCP_USEKERNING); sum = n ? dx[0] + dx[1] + dx[2] : 0;
+            CHECK(n && r.nGlyphs == 3 && LOWORD(n) == sum && dx[0] > 0 && dx[0] < s.cx, "%s: GetCharacterPlacement with kerning (%08lx, %d: %d %d %d, A alone %ld)", got, n, r.nGlyphs, dx[0], dx[1], dx[2], s.cx);
+            GetTextExtentPoint32A(dc, "A", 1, &s2); CHECK(s.cx && s.cx == s2.cx, "%s: the font still works (%ld, %ld)", got, s.cx, s2.cx);
+        }
+        SelectObject(dc, old); DeleteObject(h);
+    }
+    DeleteDC(dc);
+    GetSystemDirectoryA(a, MAX_PATH - 20); lstrcatA(a, "\\GDIPLUS.DLL");
+    if ((fh = CreateFileA(a, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL)) != INVALID_HANDLE_VALUE) {
+        static const char mark[] = "KernelEx-NG gdiplus"; DWORD size = GetFileSize(fh, NULL);
+        if (size < 0x1000000 && (f = (BYTE *)HeapAlloc(GetProcessHeap(), 0, size))) {
+            if (ReadFile(fh, f, size, &n, NULL)) for (i = 0; !ours && i + sizeof(mark) <= n; i++) ours = f[i] == 'K' && !memcmp(f + i, mark, sizeof(mark) - 2);
+            HeapFree(GetProcessHeap(), 0, f);
+        }
+        CloseHandle(fh);
+    }
+    if (!ours || !(g = LoadLibraryA(a))) { LOG("    skipped: %s is not KernelEx-NG's\n", a); return; }
+    start = (T_G)(void *)GetProcAddress(g, "GdiplusStartup"); load = (T_G)(void *)GetProcAddress(g, "GdipLoadImageFromFile"); draw = (T_G)(void *)GetProcAddress(g, "GdipDrawImageRectI");
+    scan = (T_G)(void *)GetProcAddress(g, "GdipCreateBitmapFromScan0"); gfx = (T_G)(void *)GetProcAddress(g, "GdipGetImageGraphicsContext"); pixel = (T_G)(void *)GetProcAddress(g, "GdipBitmapGetPixel");
+    disp = (T_G)(void *)GetProcAddress(g, "GdipDisposeImage"); delg = (T_G)(void *)GetProcAddress(g, "GdipDeleteGraphics"); gw = (T_G)(void *)GetProcAddress(g, "GdipGetImageWidth");
+    { DWORD in[4] = { 1, 0, 0, 0 }; i = start(&tok, in, NULL); } CHECK(!i, "GdiplusStartup (%lu)", i); if (i) return;
+    GetTempPathA(MAX_PATH - 20, a); lstrcatA(a, "KXPIC.TMP"); MultiByteToWideChar(0, 0, a, -1, w, MAX_PATH);
+    for (k = 0; k < 8; k++) {
+        void *im = NULL, *bm = NULL, *gr = NULL; int st, dr = -1; DWORD want = 0, len = 0, at = 0; UINT wide = 0;
+        memset(b, 0, sizeof(b));
+        if (k < 2) {                                                             /* BMP, 2x2 points: a padding byte is missing; the last point, too */
+            static const BYTE bmp[] = { 'B','M',70,0,0,0,0,0,0,0,54,0,0,0,40,0,0,0,2,0,0,0,2,0,0,0,1,0,24 };
+            memcpy(b, bmp, sizeof(bmp)); for (i = 54; i < 70; i++) b[i] = (BYTE)i; len = k ? 66 : 69;
+        } else if (k == 2) {                                                     /* CMYK */
+            b[0] = 0xFF; b[1] = 0xD8; b[2] = 0xFF; b[3] = 0xDB; b[5] = 67; memset(b + 7, 8, 64); memcpy(b + 71, jpg, sizeof(jpg)); len = 71 + sizeof(jpg);
+        } else if (k < 5) {                                                      /* EMF: a second record of size 1; of an unknown kind */
+            HDC md = CreateEnhMetaFileA(NULL, NULL, NULL, NULL); HBRUSH br = CreateSolidBrush(0x0000FF); RECT rc = { 0, 0, 100, 100 }; HENHMETAFILE em;
+            SetBkMode(md, TRANSPARENT); FillRect(md, &rc, br); em = CloseEnhMetaFile(md); DeleteObject(br); len = GetEnhMetaFileBits(em, sizeof(b), b); DeleteEnhMetaFile(em);
+            at = *(DWORD *)(b + 4); if (at < sizeof(b) - 8) { if (k == 3) *(DWORD *)(b + at + 4) = 1; else *(DWORD *)(b + at) = 0x4006; }
+        } else {                                                                 /* WMF: a record of size 0; the same without the fault; a function that does not exist */
+            static const BYTE wmf[] = { 0xD7,0xCD,0xC6,0x9A,0,0,0,0,0,0,100,0,100,0,96,0,0,0,0,0,0,0, 1,0,9,0,0,3,24,0,0,0,0,0,7,0,0,0,0,0,
+                5,0,0,0,0x0B,2,0,0,0,0, 7,0,0,0,0x1B,4,50,0,50,0,0,0,0,0, 3,0,0,0,0,0 };
+            WORD sum = 0; memcpy(b, wmf, sizeof(wmf)); for (i = 0; i < 20; i += 2) sum ^= *(WORD *)(b + i); *(WORD *)(b + 20) = sum; if (k == 5) b[50] = 0; if (k == 7) b[44] = b[45] = 0xFF; len = sizeof(wmf);
+        }
+        fh = CreateFileA(a, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL); WriteFile(fh, b, len, &n, NULL); CloseHandle(fh);
+        st = load(w, &im); if (!st) gw(im, &wide); px = 0;
+        if (k < 3) {
+            if (!st) pixel(im, 1, 0, &px); want = k == 0 ? 0xFF434241 : k == 1 ? 0xFF000000 : 0xFF003A79;
+            CHECK(!st && px == want, "%s (%d, %08lx, %08lx expected)", k == 0 ? "BMP without its last padding byte" : k == 1 ? "BMP without its last point: that one is black" : "CMYK JPEG", st, px, want);
+        } else if (!st) {
+            scan(20, 20, 0, 0x26200A, NULL, &bm); gfx(bm, &gr); dr = draw(gr, im, 0, 0, 20, 20); if (gr) delg(gr); if (bm) disp(bm);
+            CHECK(k == 3 ? dr == 1 : !dr, "%s metafile, %s: drawn (%d)", k < 5 ? "enhanced" : "Windows", k == 3 ? "a record of size 1" : k == 4 ? "an unknown record" : k == 5 ? "a record of size 0" : k == 6 ? "in order" : "function FFFF", dr);
+        } else CHECK(0, "metafile %u loads (%d)", k, st);
+        if (im) disp(im);
+    }
+    CHECK(HeapValidate(GetProcessHeap(), 0, NULL), "the heap is in order");
+    DeleteFileA(a);
+}
+
 static void test_stgex(void)
 {
     typedef HRESULT (WINAPI *T_X)(const WCHAR *, DWORD, DWORD, DWORD, void *, void *, const GUID *, void **);
@@ -7146,6 +7224,9 @@ static void test_stgex(void)
     if (s) { r = VT(s, 3, T_CS)(s, L"Data", 0x1012, 0, 0, &t); CHECK(!r, "it takes a stream (%08lx)", r); if (!r) VT(t, 2, T_R)(t); VT(s, 2, T_R)(s); }
     op.sec = 4096; s = NULL; r = mk(NULL, 0x04001012, 5, 0, &op, NULL, &istg, &s); CHECK(!r && s, "the same asked for with 4096-byte sectors (%08lx)", r); if (s) VT(s, 2, T_R)(s);
     s = NULL; r = mk(w, 0x1012, 5, 0, &op, NULL, &istg, &s); if (s) VT(s, 2, T_R)(s); s = NULL; r1 = op_(w, 0x20, 5, 0, NULL, NULL, &istg, &s); if (s) VT(s, 2, T_R)(s); CHECK(!r && !r1, "a named one with 4096-byte sectors, opened again (%08lx, %08lx)", r, r1);
+    /* STGM_SIMPLE must be refused: PowerPoint 2010 then makes a normal file; with a simple one it could not save .ppt */
+    s = NULL; r = mk(w, 0x08001012 /* SIMPLE | CREATE | READWRITE | EXCLUSIVE */, 5, 0, NULL, NULL, &istg, &s); CHECK(r == (HRESULT)0x800300FFL && !s, "simple mode is refused (%08lx)", r);
+    s = NULL; r = op_(w, 0x20, 5, 0, NULL, NULL, &istg, &s); if (s) VT(s, 2, T_R)(s); CHECK(!r, "and the file that was there is still a compound file (%08lx)", r);
     DeleteFileA(a); a[lstrlenA(a) - 1] = 0; DeleteFileA(a);
 #undef VT
 }
@@ -7616,7 +7697,7 @@ static void test_office2010misc(void)
 /* build 131: "kextest only NAME... [nopause]" runs the named tests in that order (hang bisection) */
 static const struct { const char *n; void (*f)(void); } g_only[] = {
     { "srw", test_srw },
-    { "office2010net", test_office2010net }, { "stgex", test_stgex }, { "envblock", test_envblock }, { "xwnd", test_xwnd }, { "shcrdir", test_shcrdir },
+    { "office2010net", test_office2010net }, { "stgex", test_stgex }, { "gdipic", test_gdipic }, { "envblock", test_envblock }, { "xwnd", test_xwnd }, { "shcrdir", test_shcrdir },
     { "office2010misc", test_office2010misc },
     { "cv", test_cv },
     { "wait_on_address", test_wait_on_address },
@@ -7825,7 +7906,7 @@ int main(int argc, char **argv)
     test_svcshape();
     test_ntobj();
     test_pids(); test_aes(); test_oddio(); test_printing(); test_ndrptrs(); test_publisher(); test_pdfpages(); test_bigprint(); test_emfxform(); test_queuewait(); test_blkconnect();
-    test_office2010net(); test_office2010misc(); test_stgex(); test_envblock(); test_xwnd(); test_shcrdir(); test_imgmany(); test_manyobj(); test_variant64();
+    test_office2010net(); test_office2010misc(); test_stgex(); test_gdipic(); test_envblock(); test_xwnd(); test_shcrdir(); test_imgmany(); test_manyobj(); test_variant64();
     test_shm();
     test_stubs();
     test_spawn();
