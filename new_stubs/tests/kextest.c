@@ -19,6 +19,7 @@
 #include <winspool.h>
 #include <commdlg.h>
 #include <stdio.h>
+#include <setjmp.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -4539,15 +4540,17 @@ static void test_memory_status(void)
     }
     {   /* build 61: cached timeGetTime must never go backwards and must keep pace with the clock */
         typedef DWORD (WINAPI *T_T)(void); T_T tg = (T_T)(void *)GetProcAddress(kx, "timeGetTime");
-        DWORD a, b, prev, v, g0, g1; long n = 0; int back = 0;
+        DWORD a, b, prev, v, g0, g1; long n = 0; int back = 0, off, t;
         if (!tg) { CHECK(0, "kexnt exports timeGetTime"); return; }
-        g0 = GetTickCount(); a = prev = tg();
-        while (GetTickCount() - g0 < 2500) { v = tg(); if ((LONG)(v - prev) < 0) back++; prev = v; n++; }
-        b = tg(); g1 = GetTickCount();
-        LOG("    [timeGetTime] %ld calls in 2.5 s through kexnt, went backwards %d times, %lu ms vs GetTickCount %lu ms\n",
-            n, back, b - a, g1 - g0);
+        for (t = 0; t < 3; t++) {   /* a pause of the machine between the two readings at either end counts as a difference: a cache that is wrong is wrong each time */
+            g0 = GetTickCount(); a = prev = tg(); n = 0;
+            while (GetTickCount() - g0 < 2500) { v = tg(); if ((LONG)(v - prev) < 0) back++; prev = v; n++; }
+            b = tg(); g1 = GetTickCount(); off = (int)((b - a) - (g1 - g0));
+            LOG("    [timeGetTime] %ld calls in 2.5 s through kexnt, went backwards %d times, %lu ms vs GetTickCount %lu ms\n", n, back, b - a, g1 - g0);
+            if (off > -60 && off < 60) break;
+        }
         CHECK(back == 0, "cached timeGetTime never goes backwards");
-        CHECK((LONG)((b - a) - (g1 - g0)) < 60 && (LONG)((g1 - g0) - (b - a)) < 60, "cached timeGetTime keeps pace with GetTickCount");
+        CHECK(off > -60 && off < 60, "cached timeGetTime keeps pace with GetTickCount (%d ms off, three times)", off);
     }
 }
 
@@ -6778,6 +6781,115 @@ static void test_emfxform(void)
     }
     DeleteDC(p);
 }
+/* build NEXT: a DC's own viewport origin and its transform are two things; a transform ends with its DC, also when Windows 98 gives the next DC the
+ * same handle; any number of DCs may have one. Numbers from Wine (probes/wxorg.c). */
+static BOOL (WINAPI *g_ws)(HDC, const XFORM *), (WINAPI *g_wg)(HDC, XFORM *), (WINAPI *g_wm)(HDC, const XFORM *, DWORD), (WINAPI *g_wd)(HDC), (WINAPI *g_vg)(HDC, POINT *), (WINAPI *g_vs)(HDC, int, int, POINT *), (WINAPI *g_vo)(HDC, int, int, POINT *);
+static LONG g_wbad; static DWORD g_wend;
+static void wo_set(HDC d, double s, int x, int y) { XFORM f = { 0 }; f.eM11 = f.eM22 = (FLOAT)s; f.eDx = (FLOAT)x; f.eDy = (FLOAT)y; g_ws(d, &f); }
+static int wo_is(HDC d, int s, int x, int y, int ox, int oy)    /* transform, origin, and where 10, 10 lands */
+{
+    XFORM f; POINT o = { -99, -99 }, p = { 10, 10 }; memset(&f, 0, sizeof f); g_wg(d, &f); g_vg(d, &o); LPtoDP(d, &p, 1);
+    if (f.eM11 == s && f.eM22 == s && f.eDx == x && f.eDy == y && o.x == ox && o.y == oy && p.x == 10 * s + x + ox && p.y == 10 * s + y + oy) return 1;
+    LOG("    got x%ld/100 %ld,%ld origin %ld,%ld, 10,10 at %ld,%ld\n", (long)(f.eM11 * 100), (long)f.eDx, (long)f.eDy, o.x, o.y, p.x, p.y); return 0;
+}
+static DWORD WINAPI wo_thread(LPVOID p)
+{
+    int k = (int)(INT_PTR)p; XFORM x; POINT o;
+    while ((LONG)(GetTickCount() - g_wend) < 0) {
+        HDC d = CreateCompatibleDC(NULL); SetGraphicsMode(d, GM_ADVANCED); g_vs(d, k, 7, NULL); wo_set(d, 1, 20 + k, 10); memset(&x, 0, sizeof x); g_wg(d, &x); g_wm(d, NULL, MWT_IDENTITY); g_vg(d, &o); g_wd(d);
+        if (x.eDx != 20 + k || x.eDy != 10 || o.x != k || o.y != 7) InterlockedIncrement(&g_wbad);
+    }
+    return 0;
+}
+static DWORD WINAPI wo_thread2(LPVOID p)     /* each thread: one DC, its own matrix, set and read back within SaveDC / RestoreDC */
+{
+    static const XFORM X[4] = { { 0.27f, 0, 0, 0.27f, 100, 50 }, { 0, 1, -1, 0, 7, 9 }, { 2, 0, 0, 2, 3, 4 }, { 1, 0, 0, 1, 11, 12 } }; const XFORM *f = &X[(INT_PTR)p & 3]; XFORM x; HMODULE kx = GetModuleHandleA("KEXNT.DLL");
+    int (WINAPI *sv)(HDC) = (void *)GetProcAddress(kx, "SaveDC"); BOOL (WINAPI *rs)(HDC, int) = (void *)GetProcAddress(kx, "RestoreDC"); HDC d = CreateCompatibleDC(NULL); SetGraphicsMode(d, GM_ADVANCED);
+    while ((LONG)(GetTickCount() - g_wend) < 0) { sv(d); g_ws(d, f); memset(&x, 0, sizeof x); g_wg(d, &x); if (memcmp(&x, f, sizeof x)) InterlockedIncrement(&g_wbad); rs(d, -1); }
+    g_wd(d); return 0;
+}
+static void test_wxorigin(void)
+{
+    HMODULE kx = GetModuleHandleA("KEXNT.DLL"); HDC (WINAPI *gdc)(HWND) = (void *)GetProcAddress(kx, "GetDC"); int (WINAPI *rdc)(HWND, HDC) = (void *)GetProcAddress(kx, "ReleaseDC"); int (WINAPI *sv)(HDC) = (void *)GetProcAddress(kx, "SaveDC"); BOOL (WINAPI *rs)(HDC, int) = (void *)GetProcAddress(kx, "RestoreDC");
+    HDC (WINAPI *ce)(HDC, LPCSTR, const RECT *, LPCSTR) = (void *)GetProcAddress(kx, "CreateEnhMetaFileA"); HENHMETAFILE (WINAPI *cl)(HDC) = (void *)GetProcAddress(kx, "CloseEnhMetaFile"); HDC d, *m; POINT o; int i, bad, same; HDC last; WNDCLASSA c; HWND w; HBRUSH br; XFORM id = { 1, 0, 0, 1, 0, 0 }; HANDLE h[8]; DWORD t;
+    g_ws = (void *)GetProcAddress(kx, "SetWorldTransform"); g_wg = (void *)GetProcAddress(kx, "GetWorldTransform"); g_wm = (void *)GetProcAddress(kx, "ModifyWorldTransform"); g_wd = (void *)GetProcAddress(kx, "DeleteDC"); g_vg = (void *)GetProcAddress(kx, "GetViewportOrgEx"); g_vs = (void *)GetProcAddress(kx, "SetViewportOrgEx"); g_vo = (void *)GetProcAddress(kx, "OffsetViewportOrgEx");
+    LOG("[world transform and viewport origin]\n"); CHECK(gdc && rdc && sv && rs && ce && cl && g_ws && g_wg && g_wm && g_wd && g_vg && g_vs && g_vo, "functions exported by kexnt"); if (!(gdc && rdc && sv && rs && ce && cl && g_ws && g_wg && g_wm && g_wd && g_vg && g_vs && g_vo)) return;
+#define WO_NEW d = CreateCompatibleDC(NULL); SetGraphicsMode(d, GM_ADVANCED); g_vs(d, 10, 10, NULL)
+    WO_NEW; wo_set(d, 1, 20, 10); g_vo(d, 3, 4, &o); CHECK(o.x == 10 && o.y == 10 && wo_is(d, 1, 20, 10, 13, 14), "offset 20,10, origin moved by 3,4"); g_wm(d, NULL, MWT_IDENTITY); CHECK(wo_is(d, 1, 0, 0, 13, 14), "  and identity"); g_wd(d);
+    WO_NEW; wo_set(d, 2, 20, 10); g_vs(d, 5, 6, &o); CHECK(o.x == 10 && o.y == 10 && wo_is(d, 2, 20, 10, 5, 6), "scale 2, origin set to 5,6"); wo_set(d, 1, 1, 1); CHECK(wo_is(d, 1, 1, 1, 5, 6), "  then offset 1,1"); g_wd(d);
+    WO_NEW; wo_set(d, 1, -10, -10); CHECK(wo_is(d, 1, -10, -10, 10, 10), "offset -10,-10: the sum is 0,0"); g_wm(d, NULL, MWT_IDENTITY); CHECK(wo_is(d, 1, 0, 0, 10, 10), "  and identity"); g_wd(d);
+    WO_NEW; wo_set(d, 1, 20, 10); g_vs(d, -20, -10, NULL); CHECK(wo_is(d, 1, 20, 10, -20, -10), "origin -20,-10: the sum is 0,0"); g_wd(d);
+    WO_NEW; wo_set(d, 1, 20, 10); g_vo(d, 3, 4, NULL); sv(d); wo_set(d, 2, 1, 1); rs(d, -1); CHECK(wo_is(d, 1, 20, 10, 13, 14), "moved, SaveDC, another transform, RestoreDC"); g_wm(d, NULL, MWT_IDENTITY); CHECK(wo_is(d, 1, 0, 0, 13, 14), "  and identity"); g_wd(d);
+    WO_NEW; for (i = 0; i < 6; i++) { wo_set(d, 1, 20, 10); g_vo(d, 0, 5, NULL); g_vo(d, 0, -5, NULL); g_wm(d, NULL, MWT_IDENTITY); } CHECK(wo_is(d, 1, 0, 0, 10, 10), "scrolled painting, 6 rounds");
+    for (i = 0; i < 6; i++) { wo_set(d, 1, 20, 10); g_vg(d, &o); g_vs(d, o.x, o.y + 1, NULL); g_wm(d, NULL, MWT_IDENTITY); } CHECK(wo_is(d, 1, 0, 0, 10, 16), "6 rounds of read, +1, set"); g_wd(d);
+#undef WO_NEW
+    for (i = same = bad = 0, last = NULL; i < 6; i++) { d = gdc(NULL); SetGraphicsMode(d, GM_ADVANCED); same += d == last; last = d; if (!wo_is(d, 1, 0, 0, 0, 0)) bad++; wo_set(d, i & 1 ? 3 : 1, 50, 40); rdc(NULL, d); } CHECK(!bad, "screen DC, taken again after a transform: %d of 6 wrong (same handle %d times)", bad, same);
+    d = gdc(NULL); SetGraphicsMode(d, GM_ADVANCED); id.eDx = id.eDy = 5; g_wm(d, &id, MWT_LEFTMULTIPLY); CHECK(wo_is(d, 1, 5, 5, 0, 0) || (g_wg(d, &id) && id.eDx == 5 && id.eDy == 5 && id.eM11 == 1), "  multiplied: only the new offset"); g_wm(d, NULL, MWT_IDENTITY); rdc(NULL, d); id.eDx = id.eDy = 0;
+    for (i = same = bad = 0; i < 4; i++) {   /* a paint DC with a transform, then its handle again from GetDC(NULL) */
+        HDC (WINAPI *bp)(HWND, PAINTSTRUCT *) = (void *)GetProcAddress(kx, "BeginPaint"); BOOL (WINAPI *ep)(HWND, const PAINTSTRUCT *) = (void *)GetProcAddress(kx, "EndPaint"); PAINTSTRUCT ps; HDC s[8]; int k, n;
+        w = CreateWindowA("static", "", WS_POPUP | WS_VISIBLE, 0, 0, 60, 60, NULL, NULL, NULL, NULL); InvalidateRect(w, NULL, FALSE); last = bp(w, &ps); SetGraphicsMode(last, GM_ADVANCED); wo_set(last, 2, 100, 50); if (!wo_is(last, 2, 100, 50, 0, 0)) bad++; ep(w, &ps);
+        for (n = 0; n < 4; n++) { s[n] = gdc(NULL); if (s[n] == last) { same++; SetGraphicsMode(last, GM_ADVANCED); if (!wo_is(last, 1, 0, 0, 0, 0)) bad++; } } for (k = 0; k < n; k++) rdc(NULL, s[k]); DestroyWindow(w);
+    } CHECK(!bad, "a paint DC's handle from GetDC(NULL): %d wrong (same handle %d times)", bad, same);
+    memset(&c, 0, sizeof c); c.style = CS_OWNDC; c.lpfnWndProc = DefWindowProcA; c.hInstance = GetModuleHandleA(NULL); c.lpszClassName = "kxwxown"; RegisterClassA(&c);
+    for (i = same = bad = 0, last = NULL; i < 6; i++) {
+        w = CreateWindowA("kxwxown", "x", WS_POPUP, 0, 0, 50, 50, NULL, NULL, c.hInstance, NULL); d = gdc(w); same += d == last; last = d; SetGraphicsMode(d, GM_ADVANCED); if (!wo_is(d, 1, 0, 0, 0, 0)) bad++;
+        wo_set(d, i & 1 ? 3 : 1, 50, 40); rdc(w, d); d = gdc(w); if (!wo_is(d, i & 1 ? 3 : 1, 50, 40, 0, 0)) bad++; DestroyWindow(w);
+    }
+    UnregisterClassA("kxwxown", c.hInstance); CHECK(!bad, "windows with a DC of their own, one after another: %d wrong (same handle %d times)", bad, same);
+    for (i = same = bad = 0, last = NULL; i < 4; i++) { d = ce(NULL, NULL, NULL, NULL); same += d == last; last = d; SetGraphicsMode(d, GM_ADVANCED); if (!wo_is(d, 1, 0, 0, 0, 0)) bad++; wo_set(d, 1, 50, 40); DeleteEnhMetaFile(cl(d)); } CHECK(!bad, "metafiles one after another: %d of 4 wrong (same handle %d times)", bad, same);
+    m = (HDC *)HeapAlloc(GetProcessHeap(), 0, 250 * sizeof(HDC)); for (i = 0; i < 250; i++) { m[i] = CreateCompatibleDC(NULL); SetGraphicsMode(m[i], GM_ADVANCED); wo_set(m[i], i % 3 ? 1 : 2, 20 + i, 10); }
+    for (i = bad = 0; i < 250; i++) if (((DWORD (WINAPI *)(HGDIOBJ))GetProcAddress(kx, "GetObjectType"))(m[i]) != OBJ_MEMDC) bad++; CHECK(!bad, "GetObjectType for 250 DCs: %d wrong", bad);   /* KernelEx took DCs that GDI had moved to its upper heap for invalid */
+    for (i = bad = 0; i < 250; i++) { XFORM x; memset(&x, 0, sizeof x); g_wg(m[i], &x); g_wm(m[i], NULL, MWT_IDENTITY); g_vg(m[i], &o); if (x.eDx != 20 + i || x.eM11 != (i % 3 ? 1 : 2) || o.x || o.y) bad++; g_wd(m[i]); } HeapFree(GetProcessHeap(), 0, m); CHECK(!bad, "250 DCs with a transform at once: %d wrong", bad);
+    br = CreateSolidBrush(1); CHECK(!g_ws((HDC)br, &id) && !g_wm((HDC)br, NULL, MWT_IDENTITY) && !g_wg((HDC)br, &id), "a brush is no DC"); DeleteObject(br);
+    g_wbad = 0; g_wend = GetTickCount() + 4000; for (i = 0; i < 8; i++) h[i] = CreateThread(NULL, 0, wo_thread, (LPVOID)(INT_PTR)(i + 1), 0, &t); for (i = 0; i < 8; i++) { WaitForSingleObject(h[i], 30000); CloseHandle(h[i]); } CHECK(!g_wbad, "8 threads, 4 seconds: %ld wrong", g_wbad);
+    g_wbad = 0; g_wend = GetTickCount() + 4000; for (i = 0; i < 8; i++) h[i] = CreateThread(NULL, 0, wo_thread2, (LPVOID)(INT_PTR)(i + 1), 0, &t); for (i = 0; i < 8; i++) { WaitForSingleObject(h[i], 30000); CloseHandle(h[i]); } CHECK(!g_wbad, "8 threads, 4 matrices, 4 seconds: %ld wrong", (long)g_wbad);
+}
+/* build NEXT: full name and style of raster fonts in a font enumeration (probes/enumraster.c) */
+static int g_ern, g_erb;
+static int CALLBACK er_w(const LOGFONTW *l, const TEXTMETRICW *t, DWORD ty, LPARAM p)
+{
+    const ENUMLOGFONTEXW *e = (const ENUMLOGFONTEXW *)l; (void)t; g_ern++;
+    if (lstrcmpW(e->elfFullName, l->lfFaceName) && !(ty & TRUETYPE_FONTTYPE)) g_erb++;
+    if (!(ty & TRUETYPE_FONTTYPE) && (e->elfStyle[0] || (p && lstrcmpW(e->elfScript, L"Western")))) g_erb++;
+    if ((ty & TRUETYPE_FONTTYPE) && (lstrlenW(e->elfFullName) < 5 || !e->elfStyle[0])) g_erb++;
+    return 1;
+}
+static int CALLBACK er_a(const LOGFONTA *l, const TEXTMETRICA *t, DWORD ty, LPARAM p)
+{
+    const ENUMLOGFONTEXA *e = (const ENUMLOGFONTEXA *)l; (void)t; (void)p; g_ern++;
+    if (!(ty & TRUETYPE_FONTTYPE) && (lstrcmpA((const char *)e->elfFullName, l->lfFaceName) || e->elfStyle[0])) g_erb++;
+    return 1;
+}
+static void test_enumraster(void)
+{
+    static const WCHAR *const N[] = { L"MS Sans Serif", L"System", L"Courier", L"Arial" }; static const char *const A[] = { "MS Sans Serif", "System", "Courier", "Arial" };
+    HMODULE kx = GetModuleHandleA("KEXNT.DLL"); int (WINAPI *xw)(HDC, LOGFONTW *, FONTENUMPROCW, LPARAM, DWORD) = (void *)GetProcAddress(kx, "EnumFontFamiliesExW"), (WINAPI *fw)(HDC, LPCWSTR, FONTENUMPROCW, LPARAM) = (void *)GetProcAddress(kx, "EnumFontFamiliesW");
+    int (WINAPI *xa)(HDC, LOGFONTA *, FONTENUMPROCA, LPARAM, DWORD) = (void *)GetProcAddress(kx, "EnumFontFamiliesExA"); HDC d = GetDC(NULL); int i;
+    LOG("[font enumeration: raster fonts]\n"); CHECK(xw && fw && xa, "functions exported by kexnt"); if (!xw || !fw || !xa) return;
+    for (i = 0; i < 4; i++) {
+        LOGFONTW l; LOGFONTA a; memset(&l, 0, sizeof l); memset(&a, 0, sizeof a); lstrcpyW(l.lfFaceName, N[i]); lstrcpyA(a.lfFaceName, A[i]);
+        g_ern = g_erb = 0; xw(d, &l, er_w, 1, 0); fw(d, N[i], er_w, 0); xa(d, &a, er_a, 0, 0); CHECK(g_ern >= 3 && !g_erb, "%s: %d entries, %d wrong", A[i], g_ern, g_erb);
+    }
+    ReleaseDC(NULL, d);
+}
+/* build NEXT: DrawText with a rectangle beyond 16 bits (.NET's TextRenderer passes 0x7FFFFFFF for "no limit"): USER cut it, and nothing was drawn */
+static void test_drawtextbig(void)
+{
+    static const struct { const char *n; RECT r; UINT f; int drawn; RECT after; } T[] = {
+        { "100 wide", { 5, 5, 105, 55 }, 0, 1, { 5, 5, 105, 55 } }, { "no limit", { 5, 5, 0x7FFFFFFF, 0x7FFFFFFF }, 0, 1, { 5, 5, 0x7FFFFFFF, 0x7FFFFFFF } }, { "40000 wide", { 5, 5, 40000, 55 }, 0, 1, { 5, 5, 40000, 55 } },
+        { "no limit, centred vertically", { 5, 5, 0x7FFFFFFF, 55 }, DT_SINGLELINE | DT_VCENTER, 1, { 5, 5, 0x7FFFFFFF, 55 } }, { "no limit, at the right", { 5, 5, 0x7FFFFFFF, 55 }, DT_RIGHT, 0, { 5, 5, 0x7FFFFFFF, 55 } }, { "no limit, measured", { 5, 5, 0x7FFFFFFF, 0x7FFFFFFF }, DT_CALCRECT | DT_WORDBREAK, 0, { 5, 5, 0, 0 } } };
+    HMODULE kx = GetModuleHandleA("KEXNT.DLL"); int (WINAPI *dw)(HDC, LPCWSTR, int, RECT *, UINT) = (void *)GetProcAddress(kx, "DrawTextW"), (WINAPI *da)(HDC, LPCSTR, int, RECT *, UINT) = (void *)GetProcAddress(kx, "DrawTextA"), (WINAPI *dx)(HDC, LPCWSTR, int, RECT *, UINT, void *) = (void *)GetProcAddress(kx, "DrawTextExW");
+    BITMAPINFO bi; DWORD *b = NULL; HDC d = CreateCompatibleDC(NULL); HBITMAP h; int i, k, w, ink; RECT q, m = { 5, 5, 200, 55 };
+    LOG("[DrawText without a limit]\n"); CHECK(dw && da && dx, "functions exported by kexnt"); if (!dw || !da || !dx) return;
+    ZeroMemory(&bi, sizeof bi); bi.bmiHeader.biSize = 40; bi.bmiHeader.biWidth = 200; bi.bmiHeader.biHeight = -60; bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 32; h = CreateDIBSection(d, &bi, DIB_RGB_COLORS, (void **)&b, NULL, 0); SelectObject(d, h); SetTextColor(d, 0); DrawTextA(d, "Hello", 5, &m, DT_CALCRECT);
+    for (w = 0; w < 3; w++) for (i = 0; i < (int)(sizeof T / sizeof T[0]); i++) {
+        for (k = 0; k < 12000; k++) b[k] = 0xFFFFFF;
+        q = T[i].r; k = w == 2 ? dx(d, L"Hello", 5, &q, T[i].f, NULL) : w ? dw(d, L"Hello", 5, &q, T[i].f) : da(d, "Hello", 5, &q, T[i].f);
+        GdiFlush(); for (k = ink = 0; k < 12000; k++) ink += (b[k] & 0xFFFFFF) != 0xFFFFFF;
+        CHECK(!ink == !T[i].drawn && !memcmp(&q, T[i].after.right ? &T[i].after : &m, sizeof q), "%s, %s: %d dots, rectangle %ld,%ld,%ld,%ld", w == 2 ? "ExW" : w ? "W" : "A", T[i].n, ink, q.left, q.top, q.right, q.bottom);
+    }
+    DeleteDC(d); DeleteObject(h);
+}
 static int g_txn;
 static int CALLBACK text_rec(HDC d, HANDLETABLE *t, const ENHMETARECORD *r, int n, LPARAM l)
 {
@@ -7125,8 +7237,8 @@ static DWORD WINAPI ol_caller(LPVOID x)
 }
 /* asynchronous RPC against a server in this process: LONG Ping([in] handle_t h, [in] LONG ms, [in] LONG x) = x + 1 after ms milliseconds, format strings by hand */
 typedef struct { void *Handle; ULONG Rep; void *Buffer; UINT Len, Proc; void *Syntax, *If, *Mgr, *Epv, *Res; ULONG Flags; } OLMSG;
-static LONG (WINAPI *g_ol_getb)(OLMSG *);
-static void WINAPI ol_dispatch(OLMSG *m) { LONG a[2]; memcpy(a, m->Buffer, 8); if (a[0]) Sleep(a[0]); m->Len = 4; if (!g_ol_getb(m)) *(LONG *)m->Buffer = a[1] + 1; }
+static LONG (WINAPI *g_ol_getb)(OLMSG *), (WINAPI *g_ol_inq)(void *, GUID *);
+static void WINAPI ol_dispatch(OLMSG *m) { LONG a[2]; memcpy(a, m->Buffer, 8); if (a[0] == -2) { GUID u = { 0 }; if (g_ol_inq) g_ol_inq(m->Handle, &u); a[1] = (LONG)u.Data1 - 1; } else if (a[0]) Sleep(a[0]); m->Len = 4; if (!g_ol_getb(m)) *(LONG *)m->Buffer = a[1] + 1; }
 static void *__stdcall ol_ma(size_t n) { return HeapAlloc(GetProcessHeap(), 0, n); }
 static void __stdcall ol_mf(void *p) { HeapFree(GetProcessHeap(), 0, p); }
 /* a cdecl function that is only in kexnt's api table (kexnt_cdecl.txt), behind its gate (cmp [gate],2 / je real) */
@@ -7138,35 +7250,87 @@ static void *api_entry(const char *lib, const char *name)
     return NULL;
 }
 static int g_ol_apcs; static void __stdcall ol_apc(void *as, void *ctx, int event) { (void)as; (void)ctx; if (!event) g_ol_apcs++; }
-static void test_rpcasync(void)
-{
 #define OL_IFID { 0x5d2c7f11, 0x43a8, 0x4c1e, { 0x9b, 0x60, 0x2f, 0x7e, 0x11, 0x5a, 0x3c, 0x02 } }, 1, 0
 #define OL_NDR { 0x8a885d04, 0x1ceb, 0x11c9, { 0x9f, 0xe8, 0x08, 0x00, 0x2b, 0x10, 0x48, 0x60 } }, 2, 0
     typedef struct { ULONG len; GUID id; USHORT ma, mi; GUID ndr; USHORT nma, nmi; void *disp; ULONG nep; void *ep, *epv; const void *interp; ULONG flags; } OLIF;
-    static void (WINAPI *dtab[2])(OLMSG *) = { ol_dispatch, NULL }; static struct { UINT n; void *t; LONG res; } disp = { 1, dtab, 0 };
-    static OLIF sif = { sizeof(OLIF), OL_IFID, OL_NDR, &disp, 0, NULL, NULL, NULL, 0 }, cif = { sizeof(OLIF), OL_IFID, OL_NDR, NULL, 0, NULL, NULL, NULL, 0 };
-    static const BYTE types[4] = { 0, 0, 0x5b, 0 }, proc[] = { 0, 0, 0, 0, 20, 0, 0x32, 0, 4, 0, 16, 0, 8, 0, 0x84, 3, 0x48, 0, 8, 0, 8, 0, 0x48, 0, 12, 0, 8, 0, 0x70, 0, 16, 0, 8, 0, 0, 0 };
-    static struct { void *rif, *alloc, *free, *hinfo; const void *g1, *g2, *g3, *g4, *types; int chk; ULONG ver; void *mf; int midl; const void *cs, *um, *notify; ULONG_PTR fl; const void *r[3]; } sd = { &cif, ol_ma, ol_mf, NULL, NULL, NULL, NULL, NULL, types, 1, 0x10001, NULL, 0x50100a4, NULL, NULL, NULL, 1, { NULL, NULL, NULL } };
+    static void (WINAPI *g_ol_dtab[2])(OLMSG *) = { ol_dispatch, NULL }; static struct { UINT n; void *t; LONG res; } g_ol_disp = { 1, g_ol_dtab, 0 };
+    static OLIF g_ol_sif = { sizeof(OLIF), OL_IFID, OL_NDR, &g_ol_disp, 0, NULL, NULL, NULL, 0 }, g_ol_cif = { sizeof(OLIF), OL_IFID, OL_NDR, NULL, 0, NULL, NULL, NULL, 0 };
+    static const BYTE g_ol_types[4] = { 0, 0, 0x5b, 0 }, g_ol_proc[] = { 0, 0, 0, 0, 20, 0, 0x32, 0, 4, 0, 16, 0, 8, 0, 0x84, 3, 0x48, 0, 8, 0, 8, 0, 0x48, 0, 12, 0, 8, 0, 0x70, 0, 16, 0, 8, 0, 0, 0 };
+    static struct { void *rif, *alloc, *free, *hinfo; const void *g1, *g2, *g3, *g4, *types; int chk; ULONG ver; void *mf; int midl; const void *cs, *um, *notify; ULONG_PTR fl; const void *r[3]; } g_ol_sd = { &g_ol_cif, ol_ma, ol_mf, NULL, NULL, NULL, NULL, NULL, g_ol_types, 1, 0x10001, NULL, 0x50100a4, NULL, NULL, NULL, 1, { NULL, NULL, NULL } };
+/* a server that binds a connection and never answers a request; how long it stayed open after the request (0: was still open after 1.5 s) */
+static volatile LONG g_ol_open = -1; static HANDLE g_ol_req; static unsigned g_ol_ls;
+static DWORD WINAPI ol_mute(LPVOID p)
+{
+    static const BYTE ack[60] = { 5, 0, 12, 3, 0x10, 0, 0, 0, 60, 0, 0, 0, 0, 0, 0, 0, 0xD0, 0x16, 0xD0, 0x16, 0x34, 0x12, 0, 0, 4, 0, '1', '3', '5', 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 4, 0x5d, 0x88, 0x8a, 0xeb, 0x1c, 0xc9, 0x11, 0x9f, 0xe8, 8, 0, 0x2b, 0x10, 0x48, 0x60, 2, 0, 0, 0 };
+    HMODULE ws = GetModuleHandleA("WS2_32.DLL"); unsigned (WINAPI *acc)(unsigned, void *, int *) = (void *)GetProcAddress(ws, "accept"); int (WINAPI *rcv)(unsigned, char *, int, int) = (void *)GetProcAddress(ws, "recv"), (WINAPI *snd)(unsigned, const char *, int, int) = (void *)GetProcAddress(ws, "send"),
+        (WINAPI *cls)(unsigned) = (void *)GetProcAddress(ws, "closesocket"), (WINAPI *sel)(int, void *, void *, void *, void *) = (void *)GetProcAddress(ws, "select"); char b[512]; BYTE a[60]; int n; struct { UINT n; unsigned s[64]; } f; LONG tv[2] = { 1, 500000 }; unsigned c = acc(g_ol_ls, NULL, NULL); (void)p;
+    n = rcv(c, b, sizeof b, 0); memcpy(a, ack, 60); if (n >= 16) memcpy(a + 12, b + 12, 4); snd(c, (char *)a, 60, 0); n = rcv(c, b, sizeof b, 0); SetEvent(g_ol_req);
+    f.n = 1; f.s[0] = c; n = sel(0, &f, NULL, NULL, tv); InterlockedExchange(&g_ol_open, !n); cls(c); return 0;
+}
+/* a call that raises an exception returns its code */
+static jmp_buf g_ol_jb; static DWORD g_ol_exc;
+static EXCEPTION_DISPOSITION __cdecl ol_seh(PEXCEPTION_RECORD r, void *frame, PCONTEXT c, void *dc) { (void)frame; (void)dc; if (r->ExceptionFlags & 6) return ExceptionContinueSearch; g_ol_exc = r->ExceptionCode; c->Eip = (DWORD)(ULONG_PTR)longjmp; c->Esp -= 64; c->Esp &= ~15; ((DWORD *)(ULONG_PTR)c->Esp)[1] = (DWORD)(ULONG_PTR)g_ol_jb; ((DWORD *)(ULONG_PTR)c->Esp)[2] = 1; return ExceptionContinueExecution; }
+static DWORD ol_guarded(void *(__cdecl *call)(void *, const void *, void *), void *sd, const void *proc, void *a)
+{
+    seh_reg f; volatile DWORD old; DWORD t; f.handler = (void *)ol_seh; g_ol_exc = 0;
+    __asm__ __volatile__("movl %%fs:0, %0" : "=r"(t)); old = t; f.prev = (void *)(ULONG_PTR)t; __asm__ __volatile__("movl %0, %%fs:0" :: "r"(&f) : "memory");
+    if (!setjmp(g_ol_jb)) call(sd, proc, a);
+    t = old; __asm__ __volatile__("movl %0, %%fs:0" :: "r"(t) : "memory"); return g_ol_exc;
+}
+/* "kextest exitrpc N" with the installed kexnt: the program's only thread leaves while a call with a callback is on its way (server: the parent) */
+static volatile LONG g_ol_cb; static int g_ol_way; static void __stdcall ol_cb(void *as, void *ctx, int event) { (void)as; (void)ctx; (void)event; if (g_ol_way == 2) Sleep(6500); InterlockedIncrement(&g_ol_cb); if (g_ol_way == 1) ExitThread(5); if (g_ol_way == 2) ExitProcess(6); }
+static int exit_rpc(int way)
+{
+    void *(__cdecl *call)(void *, const void *, void *); LONG (WINAPI *ini)(void *, UINT), (WINAPI *bind)(const char *, void **) = (void *)GetProcAddress(LoadLibraryA("RPCRT4.DLL"), "RpcBindingFromStringBindingA"); struct { void *a, *h; LONG ms, x, ret; } a; static DWORD st[32]; void *h = NULL;
+    kx = GetModuleHandleA("KEXNT.DLL"); if (!kx || !(call = api_entry("RPCRT4.DLL", "NdrAsyncClientCall")) || !(ini = (void *)GetProcAddress(kx, "RpcAsyncInitializeHandle"))) return 77;
+    g_ol_way = way; bind("ncalrpc:[kextestra]", &h); ini(st, 0x70); st[8] = 5; st[9] = (DWORD)(ULONG_PTR)ol_cb; a.a = st; a.h = h; a.ms = way ? 500 : 0; a.x = 1; a.ret = 0; call(&g_ol_sd, g_ol_proc, &a); ExitThread(3); return 98;
+}
+static DWORD ol_child(const char *args, DWORD ms, DWORD *code)
+{
+    char me[MAX_PATH], cmd[MAX_PATH + 40]; STARTUPINFOA si; PROCESS_INFORMATION pi; DWORD wt; memset(&si, 0, sizeof si); si.cb = sizeof si; GetModuleFileNameA(NULL, me, MAX_PATH); wsprintfA(cmd, "\"%s\" %s", me, args); *code = 0xBAD;
+    if (!CreateProcessA(NULL, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) return GetLastError();
+    wt = WaitForSingleObject(pi.hProcess, ms); GetExitCodeProcess(pi.hProcess, code); if (wt) TerminateProcess(pi.hProcess, 0); CloseHandle(pi.hThread); CloseHandle(pi.hProcess); return wt;
+}
+static void test_rpcasync(void)
+{
     HMODULE rt = LoadLibraryA("RPCRT4.DLL"); LONG (WINAPI *ep)(const char *, UINT, const char *, void *) = (void *)GetProcAddress(rt, "RpcServerUseProtseqEpA"), (WINAPI *reg)(void *, void *, void *) = (void *)GetProcAddress(rt, "RpcServerRegisterIf"),
         (WINAPI *lis)(UINT, UINT, UINT) = (void *)GetProcAddress(rt, "RpcServerListen"), (WINAPI *bind)(const char *, void **) = (void *)GetProcAddress(rt, "RpcBindingFromStringBindingA"), (WINAPI *unb)(void **) = (void *)GetProcAddress(rt, "RpcBindingFree"),
         (WINAPI *stopl)(void *) = (void *)GetProcAddress(rt, "RpcMgmtStopServerListening"), (WINAPI *unreg)(void *, void *, UINT) = (void *)GetProcAddress(rt, "RpcServerUnregisterIf");
     LONG (WINAPI *ini)(void *, UINT) = (void *)GetProcAddress(kx, "RpcAsyncInitializeHandle"), (WINAPI *sta)(void *) = (void *)GetProcAddress(kx, "RpcAsyncGetCallStatus"), (WINAPI *can)(void *, int) = (void *)GetProcAddress(kx, "RpcAsyncCancelCall"), (WINAPI *cpl)(void *, void *) = (void *)GetProcAddress(kx, "RpcAsyncCompleteCall");
     void *(__cdecl *call)(void *, const void *, void *) = api_entry("RPCRT4.DLL", "NdrAsyncClientCall"); struct { void *a, *h; LONG ms, x, ret; } a; void *h = NULL; DWORD st[32], *s; HANDLE ev = CreateEventA(NULL, FALSE, FALSE, NULL); LONG r, r1, r2, v; int i, n;
-    g_ol_getb = (void *)GetProcAddress(rt, "I_RpcGetBuffer");
+    g_ol_getb = (void *)GetProcAddress(rt, "I_RpcGetBuffer"); g_ol_inq = (void *)GetProcAddress(rt, "RpcBindingInqObject");
     CHECK(ep && reg && lis && bind && unb && stopl && unreg && ini && sta && can && cpl && call && g_ol_getb, "asynchronous RPC: functions"); if (!call || !cpl || !ini || !sta || !can || !ep || !reg || !lis || !bind || !g_ol_getb) return;
-    r = ep("ncalrpc", 10, "kextestra", NULL); r1 = reg(&sif, NULL, NULL); r2 = lis(1, 10, TRUE); bind("ncalrpc:[kextestra]", &h);
+    r = ep("ncalrpc", 10, "kextestra", NULL); r1 = reg(&g_ol_sif, NULL, NULL); r2 = lis(1, 100, TRUE); bind("ncalrpc:[kextestra]", &h);
     CHECK(!r && !r1 && (!r2 || r2 == 1713) && h, "a server in this process (%ld %ld %ld)", r, r1, r2); if (r || r1 || !h) return;
-#define OL_START(state, t, val) do { ini(state, 0x70); (state)[8] = 1; (state)[9] = (DWORD)(ULONG_PTR)ev; ResetEvent(ev); a.a = state; a.h = h; a.ms = t; a.x = val; a.ret = 0; v = -1; call(&sd, proc, &a); } while (0)
+#define OL_START(state, t, val) do { ini(state, 0x70); (state)[8] = 1; (state)[9] = (DWORD)(ULONG_PTR)ev; ResetEvent(ev); a.a = state; a.h = h; a.ms = t; a.x = val; a.ret = 0; v = -1; call(&g_ol_sd, g_ol_proc, &a); } while (0)
     OL_START(st, 200, 41); r = cpl(st, &v); r1 = WaitForSingleObject(ev, 5000); r2 = cpl(st, &v); CHECK(r == 997 && !r1 && !r2 && v == 42, "asynchronous call: pending %ld, event %ld, complete %ld, value %ld", r, r1, r2, v);
     OL_START(st, 400, 41); Sleep(50); can(st, TRUE); r = sta(st); Sleep(800); r1 = sta(st); r2 = cpl(st, &v); CHECK(r == 1818 && r1 == 1818 && r2 == 1818 && v == -1, "cancelled: status %ld, after the late reply %ld, complete %ld, value %ld", r, r1, r2, v);
     s = VirtualAlloc(NULL, 4096, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE); OL_START(s, 400, 41); Sleep(50); can(s, TRUE); r = cpl(s, &v); VirtualFree(s, 4096, MEM_DECOMMIT); Sleep(800); CHECK(r == 1818, "cancelled, its state freed before the late reply (%ld)", r); VirtualFree(s, 0, MEM_RELEASE);
     for (i = n = 0; i < 100; i++) { OL_START(st, i % 3, i); if (i % 5) Sleep(i % 5 - 1); can(st, TRUE); r1 = WaitForSingleObject(ev, 5000); r = cpl(st, &v); if (r1 || !((!r && v == i + 1) || (r == 1818 && v == -1))) n++; } CHECK(!n, "100 cancels against replies (%d wrong)", n);
-    ini(st, 0x70); st[8] = 2; st[9] = (DWORD)(ULONG_PTR)ol_apc; st[10] = 0; a.a = st; a.ms = 300; a.x = 1; call(&sd, proc, &a); CHECK(!st[10], "APC notification: the program's thread field stays as it was (%lx)", st[10]); can(st, TRUE); g_ol_apcs = 0; SleepEx(100, TRUE); cpl(st, &v); Sleep(500); SleepEx(0, TRUE); CHECK(g_ol_apcs == 1, "the APC runs once in an alertable wait (%d)", g_ol_apcs);
+    ini(st, 0x70); st[8] = 2; st[9] = (DWORD)(ULONG_PTR)ol_apc; st[10] = 0; a.a = st; a.ms = 300; a.x = 1; call(&g_ol_sd, g_ol_proc, &a); CHECK(!st[10], "APC notification: the program's thread field stays as it was (%lx)", st[10]); can(st, TRUE); g_ol_apcs = 0; SleepEx(100, TRUE); cpl(st, &v); Sleep(500); SleepEx(0, TRUE); CHECK(g_ol_apcs == 1, "the APC runs once in an alertable wait (%d)", g_ol_apcs);
     {   void *h0 = h, *h2 = NULL; DWORD t, t1; bind("ncalrpc:[kextestlate]", &h2); h = h2; t = GetTickCount(); OL_START(st, 0, 1); t1 = GetTickCount() - t; WaitForSingleObject(ev, 20000); r1 = cpl(st, &v); t = GetTickCount() - t;
         CHECK(r1 == 1722 && t1 < 500, "no local server: 1722 (%ld after %lu ms), the caller goes on at once (%lu ms)", r1, t, t1);
         r = ep("ncalrpc", 10, "kextestlate", NULL); t = GetTickCount(); OL_START(st, 0, 1); WaitForSingleObject(ev, 20000); r1 = cpl(st, &v); t = GetTickCount() - t;
         CHECK(!r && !r1 && v == 2 && t < 1400, "the server has been started meanwhile: the next call works at once (%ld, %ld, value %ld after %lu ms)", r, r1, v, t); h = h0; unb(&h2); }
-    unb(&h); stopl(NULL); unreg(&sif, NULL, TRUE); CloseHandle(ev);
+    {   LONG (WINAPI *so)(void *, GUID *) = (void *)GetProcAddress(kx, "RpcBindingSetObject"), (WINAPI *bf)(void **) = (void *)GetProcAddress(kx, "RpcBindingFree"), (WINAPI *au)(void *, const char *, ULONG, ULONG, void *, ULONG) = (void *)GetProcAddress(kx, "RpcBindingSetAuthInfoA");
+        void *h0 = h, *h2 = NULL; GUID u = { 0x12345678, 1, 2, { 3 } }; static DWORD pk[40][32]; DWORD t, code, wt; HANDLE pe[40];
+        CHECK(so && bf && au, "binding functions exported"); if (!so || !bf || !au) goto out;
+        bind("ncalrpc:[kextestra]", &h2); h = h2; r = so(h, &u); OL_START(st, -2, 0); WaitForSingleObject(ev, 5000); r1 = cpl(st, &v); CHECK(!r && !r1 && v == 0x12345678, "the server sees the binding's object UUID (%ld, %ld, %lx)", r, r1, v);
+        OL_START(st, 300, 41); r = bf(&h2); r1 = WaitForSingleObject(ev, 5000); r2 = cpl(st, &v); CHECK(!r && !h2 && !r1 && !r2 && v == 42, "binding freed right after the call: %ld, handle %p, complete %ld, value %ld", r, h2, r2, v);
+        h = h0; for (i = 0; i < 40; i++) { pe[i] = CreateEventA(NULL, TRUE, FALSE, NULL); ini(pk[i], 0x70); pk[i][8] = 1; pk[i][9] = (DWORD)(ULONG_PTR)pe[i]; a.a = pk[i]; a.h = h; a.ms = 4000; a.x = i; call(&g_ol_sd, g_ol_proc, &a); }
+        t = GetTickCount(); OL_START(st, 0, 41); r1 = WaitForSingleObject(ev, 20000); t = GetTickCount() - t; r2 = cpl(st, &v); CHECK(!r1 && !r2 && v == 42 && t < 3000, "40 calls are held by the server, the next one is answered (%ld, %ld, after %lu ms)", r1, r2, t);
+        for (i = n = 0; i < 40; i++) { WaitForSingleObject(pe[i], 20000); v = -1; if (cpl(pk[i], &v) || v != i + 1) n++; CloseHandle(pe[i]); } CHECK(!n, "all 40 are answered (%d not)", n);
+        {   static const char *w[3] = { "exitrpc 0", "exitrpc 1", "exitrpc 2" }; static const DWORD want[3] = { 3, 5, 6 };
+            for (i = 0; i < 9; i++) { wt = ol_child(w[i % 3], 20000, &code); CHECK(!wt && (code == want[i % 3] || code == 77), "%s: the process lives until the callback is done (wait %lu, code %lu)", w[i % 3], wt, code); if (code == 77) { LOG("  (kextest exitrpc: the installed kexnt is not in the process, not tested)\n"); break; } } }
+        {   HMODULE ws = LoadLibraryA("WS2_32.DLL"); BYTE wd[512], sa[16] = { 2, 0, 0, 0, 127, 0, 0, 1 }; int len = 16; char sb[64]; HANDLE th; DWORD id; int (WINAPI *su)(WORD, void *) = (void *)GetProcAddress(ws, "WSAStartup"), (WINAPI *bd)(unsigned, void *, int) = (void *)GetProcAddress(ws, "bind"), (WINAPI *ln)(unsigned, int) = (void *)GetProcAddress(ws, "listen"), (WINAPI *gn)(unsigned, void *, int *) = (void *)GetProcAddress(ws, "getsockname"), (WINAPI *cls)(unsigned) = (void *)GetProcAddress(ws, "closesocket"); unsigned (WINAPI *sk)(int, int, int) = (void *)GetProcAddress(ws, "socket");
+            su(0x101, wd); g_ol_ls = sk(2, 1, 0); bd(g_ol_ls, sa, 16); ln(g_ol_ls, 5); gn(g_ol_ls, sa, &len); g_ol_req = CreateEventA(NULL, TRUE, FALSE, NULL); g_ol_open = -1; wsprintfA(sb, "ncacn_ip_tcp:127.0.0.1[%d]", sa[2] * 256 + sa[3]);
+            h2 = NULL; bind(sb, &h2); h = h2; th = CreateThread(NULL, 0, ol_mute, NULL, 0, &id); OL_START(st, 0, 1); wt = WaitForSingleObject(g_ol_req, 10000); can(st, TRUE); r = cpl(st, &v); WaitForSingleObject(th, 5000);
+            CHECK(!wt && r == 1818 && g_ol_open == 1, "a cancelled call that was sent keeps its connection, on which the server's context handles depend (wait %lu, %ld, open %ld)", wt, r, g_ol_open); CloseHandle(th); CloseHandle(g_ol_req); cls(g_ol_ls); bf(&h2); }
+        {   struct { char *u; ULONG ul; char *d; ULONG dl; char *p; ULONG pl, fl; } *id = VirtualAlloc(NULL, 4096, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE); char *c = (char *)(id + 1); lstrcpyA(c, "kextest"); id->u = id->d = id->p = c; id->ul = id->dl = id->pl = 7; id->fl = 1;
+            h2 = NULL; bind("ncacn_ip_tcp:127.0.0.1[9]", &h2); h = h2; r = au(h, "kextest", 2, 10, id, 0); VirtualFree(id, 0, MEM_RELEASE); ini(st, 0x70); st[8] = 1; st[9] = (DWORD)(ULONG_PTR)ev; ResetEvent(ev); a.a = st; a.h = h; a.ms = 0; a.x = 1;
+            code = ol_guarded(call, &g_ol_sd, g_ol_proc, &a); if (!code) { can(st, TRUE); WaitForSingleObject(ev, 5000); cpl(st, &v); } CHECK(!r && !code, "authentication identity freed after RpcBindingSetAuthInfo: no exception (%ld, %08lx)", r, code); bf(&h2); }
+        out: h = h0; }
+    unb(&h); stopl(NULL); unreg(&g_ol_sif, NULL, TRUE); CloseHandle(ev);
 }
 /* "kextest exitthr": the last thread of a large-address-aware program ends with ExitThread. The reservation starts the installed kexnt's own thread, when it
  * serves this program (its VirtualAlloc). No second kexnt.dll here: each copy knows only its own threads. */
@@ -7769,7 +7933,7 @@ static const struct { const char *n; void (*f)(void); } g_only[] = {
     { "svcshape", test_svcshape },
     { "ntobj", test_ntobj },
     { "mitig", test_mitig },
-    { "pids", test_pids }, { "aes", test_aes }, { "oddio", test_oddio }, { "emfxform", test_emfxform }, { "printing", test_printing }, { "ndrptrs", test_ndrptrs }, { "publisher", test_publisher }, { "pdfpages", test_pdfpages }, { "bigprint", test_bigprint }, { "prnrepair", test_prnrepair }, { "queuewait", test_queuewait }, { "blkconnect", test_blkconnect }, { "imgmany", test_imgmany }, { "manyobj", test_manyobj }, { "variant64", test_variant64 },
+    { "pids", test_pids }, { "aes", test_aes }, { "oddio", test_oddio }, { "emfxform", test_emfxform }, { "wxorigin", test_wxorigin }, { "drawtextbig", test_drawtextbig }, { "enumraster", test_enumraster }, { "printing", test_printing }, { "ndrptrs", test_ndrptrs }, { "publisher", test_publisher }, { "pdfpages", test_pdfpages }, { "bigprint", test_bigprint }, { "prnrepair", test_prnrepair }, { "queuewait", test_queuewait }, { "blkconnect", test_blkconnect }, { "imgmany", test_imgmany }, { "manyobj", test_manyobj }, { "variant64", test_variant64 },
     { "shm", test_shm },
     { "stubs", test_stubs },
     { "spawn", test_spawn },
@@ -7837,6 +8001,7 @@ int main(int argc, char **argv)
     }
     if (argc > 3 && !strcmp(argv[1], "xwndchild")) return xwnd_child(argv[2], argv[3]);
     if (argc > 1 && !strcmp(argv[1], "exitthr")) return exit_thr();
+    if (argc > 2 && !strcmp(argv[1], "exitrpc")) return exit_rpc(atoi(argv[2]));
     if (argc > 1 && !strcmp(argv[1], "sleeper")) { Sleep(60000); return 0; }
     if (argc > 1 && (!strcmp(argv[1], "dwrite") || !strcmp(argv[1], "dwritekx"))) {   /* [DirectWrite] alone */
         g_log = fopen("kextest_dwrite.log", "w");
@@ -7962,7 +8127,7 @@ int main(int argc, char **argv)
     test_ntreg();
     test_svcshape();
     test_ntobj();
-    test_pids(); test_aes(); test_oddio(); test_printing(); test_ndrptrs(); test_publisher(); test_pdfpages(); test_bigprint(); test_prnrepair(); test_emfxform(); test_queuewait(); test_blkconnect();
+    test_pids(); test_aes(); test_oddio(); test_printing(); test_ndrptrs(); test_publisher(); test_pdfpages(); test_bigprint(); test_prnrepair(); test_emfxform(); test_wxorigin(); test_drawtextbig(); test_enumraster(); test_queuewait(); test_blkconnect();
     test_office2010net(); test_office2010misc(); test_stgex(); test_envblock(); test_xwnd(); test_shcrdir(); test_imgmany(); test_manyobj(); test_variant64();
     test_shm();
     test_stubs();

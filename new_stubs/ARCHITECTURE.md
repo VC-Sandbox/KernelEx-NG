@@ -693,7 +693,28 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
 - Contact cards came out shifted, with black strips, when the folder was shown again: KernelEx's GetWorldTransform reports the DC's viewport
   origin as a transform, and MSO.DLL adds origin and transform. gdiguard_ext.c now records each transform (swt_call): a DC without one
   answers identity, an offset is added to the DC's own origin, "identity" gives that origin back (before: 0,0). KEXSETUP routes
-  GDI32.GetWorldTransform to kexnt like the other two. Not done: GetViewportOrgEx still shows origin + offset while a transform is set.
+  GDI32.GetWorldTransform to kexnt like the other two.
+- The record of a transform (WXREC) belongs to one DC. Windows 98 gives the next DC the same handle, and not every end of a DC is seen
+  (ReleaseDC of the screen DC, a destroyed CS_OWNDC window, CloseEnhMetaFile): wx_live drops a record whose window is another one or whose
+  DC has the untouched mapping of a new DC; the functions that hand out a DC, and DestroyWindow, drop it too. Get/Set/OffsetViewportOrgEx
+  speak of the program's own origin, without the transform's offset, as on NT (before, a program that moved the origin under a transform
+  made it drift further with each round). Records come in blocks of 64, as many as needed (up to 4096), handed out under a lock.
+- Many DCs: from about 200 on GDI moves idle DCs to its upper heap (local heap entry flag 0x40; wBlock is then a handle of that heap).
+  KernelEx's GetGDIObjectPtr compares wBlock with the local heap's address first and takes a tenth of them for invalid: GetObjectType 0,
+  SetWorldTransform error 87. kexbases.dll is not rebuilt, so kexnt asks Windows when GetObjectType says 0, and calls PtVisible before
+  KernelEx's SetWorldTransform (that brings the DC back; SetTextColor and SetMapMode with an unchanged value do not).
+- DrawTextA/W/ExA/ExW with a rectangle beyond 16 bits: USER cuts it, 0x7FFFFFFF ("no limit", .NET's TextRenderer.DrawText at a point)
+  became -1, nothing was drawn and the caller's rectangle was damaged. guarded_at limits a copy to +-32767.
+- Known limits of the transform: a scale that is not whole or 1/n, and rotation, reach only ExtTextOutW, not shapes, clipping or LPtoDP.
+  Probe wxorg.c (compare with Wine), kextest wxorigin, drawtextbig.
+- Font enumeration (ef_filter): for a raster font Windows 98 gives the callback only the LOGFONT; KernelEx copied whatever followed as full name
+  and style. Mypal asked for the font "\x0Cj" instead of MS Sans Serif, so its menus came up in Tahoma or Times New Roman depending on what lay
+  on the stack. Now full name = face name, style empty, as on NT. Probe enumraster.c, kextest enumraster.
+- OneNote's title box has pointed corners with our gdiplus.dll since the spline constant became 1/3; that is right: Microsoft's GDI+ gives
+  the same control points and dots for OneNote's four points (compared on Windows 98). The rounder box of build 215 was an error of ours.
+- Not solved: MSOSYNC.EXE's main thread can wait without a message loop. Its hidden OLE window (OleMainThreadWndClass, no title) then does not
+  answer WM_QUERYENDSESSION: Windows shows a "not responding" box without a title and does not shut down (seen on build 215; with MSOSYNC
+  ended it does). On NT this is a message-only window, which a shutdown does not ask. Excel's chart labels after a partial repaint: drawn by none of the traced text calls, not examined.
 - KEXSETUP notes under CLSID\{ours}\Made which Interface and ContentIndex keys and values it added; /u removes these and nothing else.
 - Known limits: IRow::GetSourceRowset, or a rowset that exists already in a column, does not cross processes (DB_E_NOAGGREGATION: MSDAPS
   wants an aggregate, only a new rowset can become one). kex_sysproc keeps a DLL it was asked for loaded, also a program's own temporary
@@ -881,24 +902,34 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
 - rpc_ext.c: authentication on a local (ncalrpc) binding is set to none, because Windows 98 with NTLM asks the server for its name first and can
   wait without end; Negotiate on a network binding becomes NTLM.
 - rpcasync_ext.c: asynchronous calls (NdrAsyncClientCall, RpcAsync*) with event, APC, completion port, callback or window message. The caller only
-  marshals into a buffer of ours; connecting, binding, sending and copying the reply happen in worker threads with an own copy of the binding, so no
-  call blocks the caller and an answered call holds no connection. At most 32 calls at work, the rest queued. Calls on one binding are sent in
-  order: after the answer to the one before, or 15 ms after it was sent. One claim decides between the reply and RpcAsyncCancelCall; the worker
-  never reads the program's RPC_ASYNC_STATE after the start. A cancelled TCP call loses its connection (blocking hook + WSACancelBlockingCall, documented
-  Winsock 1.1; Windows 98's RpcCancelThread always answers 1764) - for a host with which the program used context handles in
-  asynchronous calls only after 120 s, because the server drops its contexts with the last connection (error 6; contexts made by synchronous calls
-  only are not seen). A cancelled LOCAL (ncalrpc) call cannot be ended: its thread stays until the server answers; with 64 such threads new
+  marshals into a buffer of ours; connecting, binding, sending and copying the reply happen in worker threads, so a binding handle never blocks the
+  caller and an answered call holds no connection. The workers use the program's own binding handle (object UUID, authentication, connection as in a
+  synchronous call; 300 calls: 1 connection): RpcBindingFree of a handle in use happens with its last call, and RpcBindingSetObject, -Reset,
+  -SetAuthInfo* and RpcMgmtSetComTimeout wait until the calls made before are sent. A call on a CONTEXT handle gets its buffer in the caller's thread
+  (its binding can vanish with the context), so it can block while an additional connection is opened. Only starts are limited (32 younger than
+  250 ms); calls the server holds back do not count: one thread each, at most 256. Calls on one binding are sent in order: after the answer
+  to the one before, or 15 ms after it was sent. One claim decides between the reply and RpcAsyncCancelCall; the worker never reads the
+  program's RPC_ASYNC_STATE after the start. A cancelled TCP call that was not sent yet loses its connection (blocking hook + WSACancelBlockingCall,
+  documented Winsock 1.1; Windows 98's RpcCancelThread always answers 1764); one that was sent keeps it for up to 120 s, because the server
+  drops the program's context handles with the last connection (error 6) and context handles of synchronous calls are not visible to us. A cancelled
+  LOCAL (ncalrpc) call cannot be ended: its thread stays until the server answers; with 256 such threads new
   calls end with 1721. A local end point without a server costs 6 s the first time (Windows 98 looks 15 times), 1.5 s after that; a server started
   meanwhile is used at once. A fault 0xC0000005 of the server is reported as 998, as for synchronous calls.
   Outlook's "Check Name" with a server that takes the connection and never answers still stands for about 200 s: Outlook makes four attempts of its
   own (at 0, 40, 92 and 142 s) and waits for each itself; it does not cancel them.
   Probes ndrasync.c / .idl, sspiw.c.
+  Windows 98's RPCRT4 raises some errors where NT returns them (6 for a local end point whose server was killed while clients were connected and
+  whose name is still taken, server start 1740): the workers catch codes below 0x10000 (rpc_guarded) and deliver them as the call's status.
 - svcthread_ext.c: kexnt's own threads (LAA sweeper, hang/crash watchers, RPC, pipe, socket and job workers) no longer keep a program alive.
-  kex_service_thread() registers them; when DLL_THREAD_DETACH says that the program's last thread has left, the process ends with that thread's
+  kex_service_thread() registers them; when the program's last thread has left (DLL_THREAD_DETACH, or TerminateThread, which is routed for this),
+  and no asynchronous RPC call is unfinished (kex_svc_hold) and no callback runs (kex_svc_busy), the process ends with that thread's
   code. NOT covered: the thread pools (tpwork, w10, wait_ext) and threads of Windows' own DLLs; they keep a process alive as before. Test:
   probes/lastthr.c.
 - winhttp.c: when WinHttpSendRequest is called again on a handle that has had a response (after 401, say), a request header line that is there
   already is not added a second time. Response headers are not touched.
+- richtext_ext.c: RichEdit20W (and classes made from it, Office's RichEdit20WPT) on Windows 98 wants UTF-16 whatever function is used; WM_SETTEXT, WM_GETTEXT, WM_GETTEXTLENGTH and EM_REPLACESEL (and
+  the functions built on them) from modules made for NT 5+ go through EM_SETTEXTEX / EM_GETTEXTEX. Outlook's "Microsoft Exchange" page showed
+  garbage instead of server and mailbox name. Probe richtext.c.
 - gate_ext.c newer_cpl(): RUNDLL32 follows the NT rules when it opens a .cpl made for NT (Outlook's Mail applet MLCFG32.CPL).
 - Looked at, not fixable here: the lists of the people pane need Windows Search 4 (Search.CollatorDSO.1); Outlook Anywhere needs a newer RPCRT4 (Outlook hides it),
   so Exchange 2013 and later cannot work; OneNote's "Ink to Text" has no handwriting recognizer: Office brings none (InkRecognizers.Count = 0,
