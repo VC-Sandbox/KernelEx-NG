@@ -551,6 +551,16 @@ static void gct_dump(HDC dc, DWORD seq, char tag)
     WriteFile(f, &fh, sizeof(fh), &w, NULL); WriteFile(f, &ih, sizeof(ih), &w, NULL); WriteFile(f, ds.dsBm.bmBits, sz, &w, NULL);
     CloseHandle(f);
 }
+/* a LOGFONT: face, height, weight, charset | pitch and family << 8 | quality << 16 | italic << 24, extra */
+static void gct_font(const char *what, const void *lf, int wide, DWORD extra)
+{
+    char t[120]; const BYTE *b = (const BYTE *)lf; int i, l;
+    if (!lf || IsBadReadPtr(lf, wide ? sizeof(LOGFONTW) : sizeof(LOGFONTA))) return;
+    lstrcpyA(t, "gct   "); lstrcatA(t, what); lstrcatA(t, " '"); l = lstrlenA(t);
+    for (i = 0; i < 31; i++) { WCHAR c = wide ? ((const LOGFONTW *)lf)->lfFaceName[i] : ((const BYTE *)((const LOGFONTA *)lf)->lfFaceName)[i]; if (!c) break; t[l++] = c > 31 && c < 127 ? (char)c : '?'; }
+    t[l++] = '\''; t[l] = 0;
+    gct_line(t, *(const DWORD *)b, *(const DWORD *)(b + 16), b[23] | b[27] << 8 | b[26] << 16 | (DWORD)b[20] << 24, extra);
+}
 static void gct_note(const char *name, const DWORD *a, int nargs, DWORD r, DWORD caller)
 {
     typedef int (WINAPI *T_GRB)(HRGN, LPRECT); typedef int (WINAPI *T_GCB)(HDC, LPRECT);
@@ -577,6 +587,8 @@ static void gct_note(const char *name, const DWORD *a, int nargs, DWORD r, DWORD
         for (i = 0; i < 8 && slot < 0; i++) if (!last_tid[i]) { slot = i; last_tid[i] = GetCurrentThreadId(); last_cw[i] = 0xFFFF; }
         if (slot >= 0 && last_cw[slot] != cw) { gct_line("gct   FPU control word changed (thread, old, new, caller)", GetCurrentThreadId(), last_cw[slot], cw, caller); last_cw[slot] = cw; }
     }
+    if (a && nargs == 1 && name[0] == 'C' && (!lstrcmpA(name, "CreateFontIndirectW") || !lstrcmpA(name, "CreateFontIndirectA"))) gct_font("asked for", (const void *)(ULONG_PTR)a[0], name[18] == 'W', r);
+    if (a && nargs == 5 && name[0] == 'E' && (!lstrcmpA(name, "EnumFontFamiliesExW") || !lstrcmpA(name, "EnumFontFamiliesExA"))) gct_font("enumerated", (const void *)(ULONG_PTR)a[1], name[18] == 'W', r);
     if (a && nargs == 3 && !lstrcmpA(name, "FillRect")) {
         const RECT *pr = (const RECT *)(ULONG_PTR)a[1];
         if (pr && !IsBadReadPtr(pr, sizeof(RECT))) gct_line("gct   FillRect rect l t r b", (DWORD)pr->left, (DWORD)pr->top, (DWORD)pr->right, (DWORD)pr->bottom);
@@ -2654,6 +2666,7 @@ typedef struct { T_EFP real; LPARAM lp; int wide, ex; } EFCTX;
 static int CALLBACK ef_filter(const void *lf, const void *tm, DWORD type, LPARAM lp)
 {
     EFCTX *c = (EFCTX *)lp; char face[64];
+    if (g_gct_armed > 0) { DWORD le = GetLastError(); gct_font("  found", lf, c->wide, type); SetLastError(le); }                           /* GdiCallTrace */
     if (lf) {
         if (c->wide) { const WCHAR *w = (const WCHAR *)((const BYTE *)lf + 28); int i; for (i = 0; i < 31 && w[i]; i++) face[i] = w[i] < 0x80 ? (char)w[i] : '?'; face[i] = 0; }
         else lstrcpynA(face, (const char *)lf + 28, 32);

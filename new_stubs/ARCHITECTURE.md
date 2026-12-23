@@ -904,6 +904,11 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
   PowerPoint then makes a normal file itself.
   Limit: NT accepts STGM_SIMPLE; here a program that does not ask again without it gets no file (none is known; before, Stat failed there).
   StgCreateDocfile is Windows' own and still accepts it.
+- Not ours: PowerPoint 2007 (12.0.4518, no service pack) draws Arial text of a reopened .ppt in Calibri; same with builds 213 and 215. It
+  draws text whose font is number 1 of the file's font table in the theme's body font, whatever font that is (edited copies: Verdana there
+  becomes Calibri too, Arial as number 2 is right, Arial as number 0 with Calibri as number 1 is right). New presentations get Calibri as 0
+  and Arial as 1. GDI is only asked for "Calibri" (GdiCallTrace); the file and the object model say Arial. PowerPoint 2010 writes the same
+  order and draws both files right; .pptx is not affected. Not compared with PowerPoint 2007 on Windows XP.
 - Not ours: Windows 98 (not the Far East editions) cannot use font collections, so Cambria's upright face (CAMBRIA.TTC) is missing and
   "Cambria" is drawn with the italic file.
 - gdiplus.dll reads BMP files itself (kx/kxdecode.c bmp_decode, probes/gdipbmp.c). LoadImage of Windows 98, used before, ended the
@@ -934,6 +939,7 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
   (FLTLDR.EXE) now runs to its end; what Office misses then is not known, and Office does not start with Microsoft's GDI+ here to compare.
 - gdiplus.dll had DllCharacteristics 0x140 (ASLR / NX, the linker's default); built without now, like the others.
 - kx_PolyDraw: CloseFigure works only inside a path; a GDI+ rectangle or polygon drawn straight into a DC lacked its last side.
+- GdiCallTrace also logs the fonts asked for, the enumerations and the faces found (face, height, weight, charset | pitch << 8 | quality << 16).
 - GdiCallTrace also logs CreateRectRgnIndirect's rectangle. %WINDIR%\GDIPDBG.TXT shows each thin path's offset / smoothing mode.
 - Not ours: after maximizing, the slide's bottom border is white until the next full repaint. PowerPoint fills the page to
   y = 234.82 over the border row and then repaints only [16,234); Microsoft's GDI+ would cover that row to 82 %.
