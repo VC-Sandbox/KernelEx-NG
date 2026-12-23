@@ -587,12 +587,6 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
   the VxD now keeps the owner of each alias and removes them then. The section may be gone by that time, so its pages are unlocked
   only while they are still the ones the alias shows. CloseHandle on kexnt's own device handle is refused. probes/aliasend.c;
   kextest [second views of an ended program].
-- "This program is not responding" with an empty title, and Windows would not restart: MSOSYNC.EXE. A worker thread of CSI.DLL calls
-  CoInitializeEx(APARTMENTTHREADED) and waits for its next job with WaitForMultipleObjects(3, ..., INFINITE), without a message loop.
-  Harmless on NT, where COM's window is a message-only one; Windows 98's OLE32 makes a top-level window and Windows 98 asks it
-  WM_QUERYENDSESSION. wait_ext.c wait_any: after 2 s, a waiting thread whose windows are all COM's answers sent messages; posted
-  ones stay queued. A thread with a window of its own is left alone (NT asks that one too). probes/endask.c lists every top-level window that
-  does not answer; kextest [a waiting thread with COM's window at shutdown].
 - Windows 98's own losses, the same with plain Windows 98 programs: 1 MB of shared arena for every program that is killed after it opened
   or listed printers; one LDT selector for every thread that waits in GetMessage when its process ends. The LDT has 8192 entries for the
   whole system: with about 7565 in use every CreateProcess failed with error 8 (probes/selleak.c).

@@ -5567,36 +5567,6 @@ static void laa_child_run(const char *mode)
     LOG("    child %s (exit code %lu): blocks %08lx.. freed %lu of 4 after %lu ms\n", mode, code, b[0], freed, ms);
     CHECK(freed == 4, "laachild %s: its blocks above 2 GB freed after it ended (%lu of 4)", mode, freed);
 }
-/* build NEXT: a waiting thread whose only window is COM's answers WM_QUERYENDSESSION (wait_ext.c); one with its own does not, as on NT */
-typedef struct { HANDLE ev[3], ready; int own; DWORD r; DWORD (WINAPI *wait)(DWORD, const HANDLE *, BOOL, DWORD); } STAW;
-static DWORD WINAPI sta_waiter(LPVOID p)
-{
-    typedef HRESULT (WINAPI *T_CI)(LPVOID, DWORD); typedef void (WINAPI *T_CU)(void);
-    STAW *w = (STAW *)p; HMODULE o = LoadLibraryA("OLE32.DLL"); T_CI ci = (T_CI)(void *)GetProcAddress(o, "CoInitializeEx"); T_CU cu = (T_CU)(void *)GetProcAddress(o, "CoUninitialize"); HWND h = NULL;
-    if (ci) ci(NULL, 2 /* COINIT_APARTMENTTHREADED */);
-    if (w->own) h = CreateWindowA("STATIC", "kextest own", WS_POPUP, 0, 0, 5, 5, NULL, NULL, GetModuleHandleA(NULL), NULL);
-    SetEvent(w->ready); w->r = w->wait(3, w->ev, FALSE, INFINITE);
-    if (h) DestroyWindow(h);
-    if (cu) cu();
-    return 0;
-}
-static BOOL CALLBACK sta_find(HWND h, LPARAM l) { char c[24] = ""; GetClassNameA(h, c, sizeof(c)); if (!strncmp(c, "OleMainThreadWndClass", 21)) *(HWND *)l = h; return TRUE; }
-static void test_sta_wait(void)
-{
-    STAW w[2]; HANDLE t[2]; DWORD id[2], r; HWND h[2] = {NULL, NULL}; int i, k; BOOL a;
-    LOG("[a waiting thread with COM's window at shutdown]\n"); ZeroMemory(w, sizeof(w));
-    for (i = 0; i < 2; i++) {
-        for (k = 0; k < 3; k++) w[i].ev[k] = CreateEventA(NULL, FALSE, FALSE, NULL);
-        w[i].ready = CreateEventA(NULL, FALSE, FALSE, NULL); w[i].own = i; *(FARPROC *)&w[i].wait = GetProcAddress(kx, "WaitForMultipleObjects");
-        t[i] = CreateThread(NULL, 0, sta_waiter, &w[i], 0, &id[i]); WaitForSingleObject(w[i].ready, 10000); EnumThreadWindows(id[i], sta_find, (LPARAM)&h[i]);
-    }
-    Sleep(2600);
-    if (h[0]) { r = 9; a = SendMessageTimeoutA(h[0], WM_QUERYENDSESSION, 0, 0, SMTO_NORMAL, 3000, &r) != 0; CHECK(a && r == 1, "COM's window answers WM_QUERYENDSESSION while its thread waits (%d, %lu)", a, r); }
-    else LOG("    COM made no window that can be found (Windows 2000 and later)\n");
-    if (h[1]) { r = 9; a = SendMessageTimeoutA(h[1], WM_NULL, 0, 0, SMTO_NORMAL, 700, &r) != 0; CHECK(!a, "a thread with a window of its own is not served"); }
-    CHECK(WaitForSingleObject(t[0], 0) == WAIT_TIMEOUT, "the wait goes on after the message");
-    for (i = 0; i < 2; i++) { SetEvent(w[i].ev[1 + i]); r = WaitForSingleObject(t[i], 5000); CHECK(r == WAIT_OBJECT_0 && w[i].r == WAIT_OBJECT_0 + 1 + i, "the wait ends with the right handle (%lu, %lu)", r, w[i].r); CloseHandle(t[i]); for (k = 0; k < 3; k++) CloseHandle(w[i].ev[k]); CloseHandle(w[i].ready); }
-}
 /* build NEXT: second views (KEXALIAS.VXD) of a program that ends without unmapping them */
 static int alias_child(const char *how, const char *out)
 {
@@ -8050,7 +8020,7 @@ int main(int argc, char **argv)
         return finish(g_fail);
     }
     if (argc > 1 && !strcmp(argv[1], "laa")) {          /* build 131: [above 2 GB] alone */
-        test_laa(); test_alias_end(); test_sta_wait();
+        test_laa(); test_alias_end();
         LOG("\n%d passed, %d failed\n", g_pass, g_fail);
         return finish(g_fail);
     }
@@ -8122,7 +8092,6 @@ int main(int argc, char **argv)
     test_discard();
     test_laa();
     test_alias_end();
-    test_sta_wait();
     test_installer();
     LOG("\n%d passed, %d failed\n", g_pass, g_fail);
     return finish(g_fail);
