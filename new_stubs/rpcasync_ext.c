@@ -200,8 +200,8 @@ static LONG g_state_lock;                   /* RuntimeInfo -> record and its cou
 typedef struct { void *User; unsigned long UserLength; void *Domain; unsigned long DomainLength; void *Password; unsigned long PasswordLength, Flags; } IDENT;   /* SEC_WINNT_AUTH_IDENTITY */
 typedef struct auth { struct auth *next; LONG refs; DWORD no; unsigned size; int kind; unsigned long lvl, svc, az; BOOL own; void *spn, *id, *qos; union { IDENT i; } i; DWORD q[4]; u8 data[4]; } AUTH;
 typedef struct bauth { struct bauth *next; handle_t b; AUTH *a; } BAUTH;        /* which handle has which */
-typedef struct shadow { struct shadow *next; LONG refs; handle_t key, h; AUTH *a; UUID obj; unsigned int tmo; BOOL ctx; char str[1]; } SHADOW;
-static LONG g_bind_lock; static AUTH *g_auth; static BAUTH *g_bauth; static SHADOW *g_shadow;       /* g_bind_lock guards the lists; RPCRT4 is never called under it */
+typedef struct shadow { struct shadow *next; LONG refs; handle_t key, h; AUTH *a; DWORD no; UUID obj; unsigned int tmo; BOOL ctx; char str[1]; } SHADOW;
+static LONG g_bind_lock; static DWORD g_auth_no; static AUTH *g_auth; static BAUTH *g_bauth; static SHADOW *g_shadow;       /* g_bind_lock guards the lists; RPCRT4 is never called under it */
 long kex_rpc_auth_apply(int kind, void *b, void *spn, unsigned long lvl, unsigned long svc, void *id, unsigned long az, void *qos);      /* rpc_ext.c */
 
 static void auth_release(AUTH *a)
@@ -218,7 +218,7 @@ static void auth_release(AUTH *a)
 }
 static AUTH *auth_new(int kind, void *spn, unsigned long lvl, unsigned long svc, void *id, unsigned long az, void *qos)
 {
-    AUTH *a, *x; IDENT o; unsigned n, w = 0, ls; u8 *d; static LONG no;
+    AUTH *a, *x; IDENT o; unsigned n, w = 0, ls; u8 *d;
     BOOL nt = svc == 9 || svc == 10 || svc == 16 || svc == 0xffffffffUL, wide = !(kind & 1);
     memset(&o, 0, sizeof(o));
     if (id && nt && !IsBadReadPtr(id, sizeof(o))) {
@@ -246,7 +246,7 @@ static AUTH *auth_new(int kind, void *spn, unsigned long lvl, unsigned long svc,
             && (w ? x->i.i.UserLength == o.UserLength && x->i.i.DomainLength == o.DomainLength && x->i.i.PasswordLength == o.PasswordLength && x->i.i.Flags == o.Flags
                     && !x->i.i.User == !o.User && !x->i.i.Domain == !o.Domain && !x->i.i.Password == !o.Password : x->id == a->id)
             && !memcmp(x->data, a->data, n)) break;
-    if (x) x->refs++; else { a->no = ++no; a->next = g_auth; g_auth = a; }
+    if (x) x->refs++; else { a->no = ++g_auth_no; a->next = g_auth; g_auth = a; }
     InterlockedExchange(&g_bind_lock, 0);
     if (!x) return a;
     memset(a->data, 0, n); HeapFree(GetProcessHeap(), 0, a);
@@ -303,6 +303,14 @@ static BOOL is_tcp(const char *s)
 {
     return (s[0] | 32) == 'n' && (s[1] | 32) == 'c' && (s[2] | 32) == 'a' && (s[3] | 32) == 'c' && (s[4] | 32) == 'n' && s[5] == '_' && (s[6] | 32) == 'i';
 }
+/* A call was cancelled while it connected and logged in. RPCRT4 tries once more inside the same I_RpcGetBuffer, takes a connection another call has just
+ * made for the same string and spoils its login (measured: an alter_context with an empty NTLM message, the next call without a user). So calls
+ * made from now on with these credentials get connections of their own. */
+static void auth_renew(AUTH *a)
+{
+    if (!a) return;
+    kex_spin_acquire(&g_bind_lock); a->no = ++g_auth_no; InterlockedExchange(&g_bind_lock, 0);
+}
 /* the handle for a call on the program's handle `key` (str: its string without the object UUID), with a reference; NULL: it cannot be made */
 static SHADOW *shadow_of(handle_t key, const char *str, BOOL ctx)
 {
@@ -314,18 +322,18 @@ static SHADOW *shadow_of(handle_t key, const char *str, BOOL ctx)
     if (it(key, &tmo)) tmo = 5;
     a = auth_of(key);
     kex_spin_acquire(&g_bind_lock);
-    for (s = g_shadow; s; s = s->next) if (s->key == key && s->ctx == ctx && s->a == a && s->tmo == tmo && !memcmp(&s->obj, &obj, sizeof(obj)) && !lstrcmpA(s->str, str)) { s->refs++; break; }
+    for (s = g_shadow; s; s = s->next) if (s->key == key && s->ctx == ctx && s->a == a && s->no == (a ? a->no : 0) && s->tmo == tmo && !memcmp(&s->obj, &obj, sizeof(obj)) && !lstrcmpA(s->str, str)) { s->refs++; break; }
     InterlockedExchange(&g_bind_lock, 0);
     if (s) { auth_release(a); return s; }
     if (a && !a->own) { auth_release(a); return NULL; }                          /* an identity of a kind not known here */
     if (!(n = (SHADOW *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*n) + l)) || !(t = (char *)HeapAlloc(GetProcessHeap(), 0, l + 64))) { if (n) HeapFree(GetProcessHeap(), 0, n); auth_release(a); return NULL; }
-    n->refs = 2; n->key = key; n->a = a; n->obj = obj; n->tmo = tmo; n->ctx = ctx; lstrcpyA(n->str, str);
+    n->refs = 2; n->key = key; n->a = a; n->no = a ? a->no : 0; n->obj = obj; n->tmo = tmo; n->ctx = ctx; lstrcpyA(n->str, str);
     lstrcpyA(t, str);
     if (is_tcp(str)) {
         e = l && t[l - 1] == ']' ? "" : "[";
         if (!*e) t[l - 1] = 0;
         lstrcatA(t, e); lstrcatA(t, ",kexnt=");
-        {   char d[12]; int k = 11; DWORD v = a ? a->no : 0; d[11] = 0; do d[--k] = (char)('0' + v % 10); while (v /= 10); lstrcatA(t, d + k); }
+        {   char d[12]; int k = 11; DWORD v = n->no; d[11] = 0; do d[--k] = (char)('0' + v % 10); while (v /= 10); lstrcatA(t, d + k); }
         lstrcatA(t, ctx ? "c]" : "]");
     }
     if (from(t, &n->h)) n->h = NULL;
@@ -679,6 +687,7 @@ static DWORD WINAPI worker(LPVOID arg)
         if (at >= 0) g_me[at].c = c;
         if (c->tcp && !hook) { ws_hook_set(); hook = TRUE; }
         r = call_run(c);
+        if (c->sh && (r == 1722 || r == 1726 || r == 1727)) shadow_drop(c->sh->key, c->sh->ctx, NULL);      /* the server is gone: the next call looks for its end point again */
         if (at >= 0) g_me[at].c = NULL;
         kex_spin_acquire(&g_qlock);
         unlink_call(&g_run, c); c->where = Q_OFF;
@@ -722,12 +731,13 @@ static void pump(void)
 /* a cancelled call: out of the queue, or its worker gets free as soon as that is possible */
 static void call_off(ACALL *c)
 {
-    BOOL waited;
+    BOOL waited, start;
     kex_spin_acquire(&g_qlock);
-    waited = c->where == Q_WAIT;
+    waited = c->where == Q_WAIT; start = c->where == Q_START;
     if (waited) { unlink_call(&g_q, c); c->where = Q_OFF; }
     else if (c->where == Q_START || c->where == Q_SENT) { static DWORD no; c->cut_no = ++no; c->where = Q_OFF; c->cut_tick = GetTickCount(); c->cut = 1; }
     InterlockedExchange(&g_qlock, 0);
+    if (start && c->sh) auth_renew(c->sh->a);
     if (waited) call_release(c);
     pump();
 }
