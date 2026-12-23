@@ -1821,6 +1821,15 @@ GpStatus WINGDIPAPI GdipCreateBitmapFromScan0(INT width, INT height, INT stride,
     stat = get_screen_resolution(&xres, &yres);
     if (stat != Ok) return stat;
 
+    /* KernelEx-NG (build NEXT): the products could overflow, which gave a picture of 134217729 points a row of 4 bytes */
+    if ((ULONGLONG)width * PIXELFORMATBPP(format) > 0x7fffffe0 ||
+            ((ULONGLONG)width * PIXELFORMATBPP(format) + 31) / 32 * 4 * height > 0x7fffffff ||
+            (!scan0 && stride && (ULONGLONG)abs(stride) * height > 0x7fffffff))
+    {
+        *bitmap = NULL;
+        return InvalidParameter;
+    }
+
     row_size = (width * PIXELFORMATBPP(format)+7) / 8;
     dib_stride = (row_size + 3) & ~3;
 

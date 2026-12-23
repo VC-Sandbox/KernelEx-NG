@@ -794,6 +794,21 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
   GDI32's GdiRealizationInfo (XP) and refuses every DC. PowerPoint draws text of 24 points and more by outlines when it saves a
   slide as a picture: 80004005 and 0 bytes. Only after a failure: glyph from the font's cmap, then GetGlyphOutlineA. GetGlyphIndicesW
   has the same root and is not changed. probes/glyphout.c.
+- GetKerningPairs (gdiguard_ext.c kern_big): Windows 98 reads the number of pairs as a signed word. With 32768 or more (Office 2010's Cambria
+  Italic, Cambria Bold Italic, Constantia) GDI32 reads behind the font file, faults, and marks the font bad for all programs until the
+  next start. The next text call gets a NULL font: characters 0 wide (PowerPoint: slide not saved, 80004005), or a fault in
+  GetTextExtentPoint32W with the Win16 lock held; Office then starts its error report, CreateProcess needs that lock, and all of Windows
+  stands still. Such fonts are answered from their own kern table; all others go to Windows. Checked against Windows with the same code
+  switched on for 13 fonts: same pairs and amounts (Windows lacks 8E / 9E of 1252); +-1 when lfWidth is set. probes/kernpair.c.
+- Not ours: Windows 98 (not the Far East editions) cannot use font collections, so Cambria's upright face (CAMBRIA.TTC) is missing and
+  "Cambria" is drawn with the italic file.
+- gdiplus.dll reads BMP files itself (kx/kxdecode.c bmp_decode, probes/gdipbmp.c). LoadImage of Windows 98, used before, ended the
+  program at files that store their rows from the top down (a normal kind of BMP) and at damaged headers, and refused color masks.
+- gdiplus.dll with damaged files (probes/gdipcut.c, gdipstate.c): metafile records are checked against their size, regions and paths for missing
+  parts and depth, pictures for sizes that overflow. JPEG goes to OLEAUT32's decoder only after jpeg_sane has checked markers, Huffman
+  tables, frame and scans: the decoder never comes back from a wrong one. TIFF strips: total work bounded. A GIF cut short: the missing
+  rows are transparent, or palette entry 0 (Microsoft's). GDI state lives on between the GetDC sections of a metafile, without SaveDC:
+  EnumEnhMetaFile of Windows 98 has a SaveDC level of its own on the same DC.
 - Not ours: Windows 98's GDI draws every pen of ExtCreatePen solid, whatever its style (probes/pendash.c), so Word prints a dashed line
   of a pasted EMF solid. It would take dashes for all of GDI's line functions and its EMF playback.
 - gdiplus.dll had DllCharacteristics 0x140 (ASLR / NX, the linker's default); built without now, like the others.

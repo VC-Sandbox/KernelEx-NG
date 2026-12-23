@@ -200,44 +200,179 @@ out:
     return img;
 }
 
-/* BMP and the other formats Windows 98 itself can read (LoadImage): through a temporary file */
-static KIMG *gdi_decode(const BYTE *d, SIZE_T n)
+static DWORD le16(const BYTE *p) { return p[0] | p[1] << 8; }
+static DWORD le32(const BYTE *p) { return le16(p) | le16(p + 2) << 16; }
+/* Build NEXT: BMP, read here. Windows 98's LoadImage, which did it before, ended the program at files that store their rows from the
+ * top down and at damaged headers, and knew no color masks (probes/gdipbmp.c). Colors as Microsoft's GDI+ has them: always opaque,
+ * indexes behind the palette are black, 5 bits become 8 by repeating them, or by repeating the last bit in files with color masks.
+ * Pixels that an RLE file leaves out get the first color (Microsoft's show whatever was in the memory). */
+static DWORD mask_part(DWORD v, DWORD m, BOOL last)
 {
-    char tmp[MAX_PATH], dir[MAX_PATH]; HANDLE f; DWORD wr; HBITMAP hb; BITMAP bm; KIMG *img = NULL; HDC dc; BITMAPINFO bi;
-    if (n < 2 || d[0] != 'B' || d[1] != 'M') return NULL;
-    if (!GetTempPathA(MAX_PATH, dir) || !GetTempFileNameA(dir, "kgp", 0, tmp)) return NULL;
-    f = CreateFileA(tmp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
-    if (f == INVALID_HANDLE_VALUE) return NULL;
-    WriteFile(f, d, (DWORD)n, &wr, NULL); CloseHandle(f);
-    hb = (HBITMAP)LoadImageA(NULL, tmp, IMAGE_BITMAP, 0, 0, LR_LOADFROMFILE | LR_CREATEDIBSECTION);
-    DeleteFileA(tmp);
-    if (!hb) return NULL;
-    if (GetObjectA(hb, sizeof(bm), &bm) && bm.bmWidth > 0 && bm.bmHeight > 0 && (img = (KIMG *)zalloc(sizeof(KIMG))) &&
-        (img->px = (DWORD *)zalloc((SIZE_T)bm.bmWidth * bm.bmHeight * 4))) {
-        UINT i;
-        img->magic = IMG_MAGIC; img->w = (UINT)bm.bmWidth; img->h = (UINT)bm.bmHeight;
-        ZeroMemory(&bi, sizeof(bi)); bi.bmiHeader.biSize = sizeof(bi.bmiHeader); bi.bmiHeader.biWidth = bm.bmWidth;
-        bi.bmiHeader.biHeight = -bm.bmHeight; bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 32;
-        dc = GetDC(NULL);
-        GetDIBits(dc, hb, 0, (UINT)bm.bmHeight, img->px, &bi, DIB_RGB_COLORS);
-        ReleaseDC(NULL, dc);
-        for (i = 0; i < img->w * img->h; i++) img->px[i] |= 0xFF000000UL;   /* BMPs are opaque */
-    } else if (img) { zfree(img); img = NULL; }
-    DeleteObject(hb);
+    int low = 0, bits = 0; DWORD c, r;
+    if (!m) return 0;
+    while (!(m >> low & 1)) low++;
+    while (low + bits < 32 && (m >> (low + bits) & 1)) bits++;
+    c = (v & m) >> low;
+    if (bits >= 8) return c >> (bits - 8);
+    if (last) return c << (8 - bits) | (c & 1 ? (1u << (8 - bits)) - 1 : 0);
+    for (r = c << (8 - bits); bits < 8; bits *= 2) r |= r >> bits;
+    return r;
+}
+static BOOL mask_ok(DWORD m) { if (!m) return FALSE; while (!(m & 1)) m >>= 1; return !(m & (m + 1)); }
+static KIMG *bmp_decode(const BYTE *d, SIZE_T n)
+{
+    DWORD at, head, bits, planes, how = 0, used = 0, colors = 0, stride, x, y, i, pal[256], mr = 0, mg = 0, mb = 0; LONG w, h; UINT rows; KIMG *img;
+    const BYTE *p; DWORD *row; BOOL down;
+    if (n < 26 || d[0] != 'B' || d[1] != 'M') return NULL;
+    at = le32(d + 10); head = le32(d + 14);
+    if (head == 12) { w = (LONG)le16(d + 18); h = (LONG)le16(d + 20); planes = le16(d + 22); bits = le16(d + 24); }
+    else {
+        if (head < 40 || head > 1024 || n < 54) return NULL;
+        w = (LONG)le32(d + 18); h = (LONG)le32(d + 22); planes = le16(d + 26); bits = le16(d + 28); how = le32(d + 30); used = le32(d + 46);
+    }
+    if (w <= 0 || w > 32767 || !h || h > 32767 || h < -32767 || planes != 1) return NULL;
+    down = h < 0; rows = (UINT)(down ? -h : h);
+    if (bits != 1 && bits != 4 && bits != 8 && bits != 16 && bits != 24 && bits != 32) return NULL;
+    if (how == 1 ? bits != 8 || down : how == 2 ? bits != 4 || down : how == 3 ? bits != 16 && bits != 32 : how) return NULL;
+    if (at >= n || (SIZE_T)14 + head > n || (DWORD)w * rows > 0x4000000) return NULL;
+    for (i = 0; i < 256; i++) pal[i] = 0xFF000000UL;
+    if (bits <= 8) {
+        DWORD entry = head == 12 ? 3 : 4;
+        colors = used && used < 1u << bits ? used : 1u << bits;
+        if ((SIZE_T)14 + head + colors * entry > n) return NULL;
+        for (i = 0; i < colors; i++) { p = d + 14 + head + i * entry; pal[i] |= p[0] | p[1] << 8 | (DWORD)p[2] << 16; }
+    } else if (how == 3) {
+        if (n < 66) return NULL;
+        mr = le32(d + 54); mg = le32(d + 58); mb = le32(d + 62);
+        if (!mask_ok(mr) || !mask_ok(mg) || !mask_ok(mb)) return NULL;
+    } else if (bits == 16) { mr = 0x7C00; mg = 0x3E0; mb = 0x1F; }
+    stride = ((DWORD)w * bits + 31) / 32 * 4;
+    if (how != 1 && how != 2 && (ULONGLONG)stride * rows > n - at) return NULL;
+    if (!(img = (KIMG *)zalloc(sizeof(KIMG)))) return NULL;
+    if (!(img->px = (DWORD *)zalloc((SIZE_T)w * rows * 4))) { zfree(img); return NULL; }
+    img->magic = IMG_MAGIC; img->w = (UINT)w; img->h = rows;
+    if (how == 1 || how == 2) {
+        const BYTE *end = d + n;
+        for (i = 0; i < (DWORD)w * rows; i++) img->px[i] = pal[0];
+        for (p = d + at, x = y = 0; y < rows && end - p >= 2;) {
+            DWORD c = p[0], v = p[1], k; const BYTE *q = NULL;
+            p += 2;
+            if (!c) {
+                if (v == 0) { x = 0; y++; continue; }
+                if (v == 1) break;
+                if (v == 2) { if (end - p < 2) break; x += p[0]; y += p[1]; p += 2; continue; }
+                c = v; q = p; k = how == 1 ? c : (c + 1) / 2;
+                if ((DWORD)(end - p) < k) break;
+                p += k; if ((k & 1) && p < end) p++;
+            }
+            row = img->px + (SIZE_T)(rows - 1 - y) * w;
+            for (k = 0; k < c; k++, x++) {
+                DWORD e = how == 1 ? (q ? q[k] : v) : (q ? q[k / 2] : v) >> (k & 1 ? 0 : 4) & 15;
+                if (x < (DWORD)w) row[x] = pal[e];
+            }
+        }
+        return img;
+    }
+    for (y = 0; y < rows; y++) {
+        p = d + at + (SIZE_T)stride * y; row = img->px + (SIZE_T)(down ? y : rows - 1 - y) * w;
+        for (x = 0; x < (DWORD)w; x++) switch (bits) {
+            case 1: row[x] = pal[p[x >> 3] >> (7 - (x & 7)) & 1]; break;
+            case 4: row[x] = pal[p[x >> 1] >> (x & 1 ? 0 : 4) & 15]; break;
+            case 8: row[x] = pal[p[x]]; break;
+            case 24: row[x] = 0xFF000000UL | p[x * 3] | p[x * 3 + 1] << 8 | (DWORD)p[x * 3 + 2] << 16; break;
+            default: {
+                DWORD v = bits == 16 ? le16(p + x * 2) : le32(p + x * 4);
+                row[x] = 0xFF000000UL | (mr ? mask_part(v, mr, how == 3) << 16 | mask_part(v, mg, how == 3) << 8 | mask_part(v, mb, how == 3) : v);
+            }
+        }
+    }
     return img;
 }
 /* Build 204: JPEG through Windows' own decoder. Without WIC, Wine's GDI+ cannot read JPEG; Groove (Office 2007) drew
  * "Invalid or unsupported image format." for every JPEG of its dialogs (GDIPDBG: all failing streams start FF D8 FF).
  * OleLoadPicture (OLEAUT32, Windows 98 with Internet Explorer) decodes JPEG into a bitmap; GetDIBits copies it out as
  * 32-bit BGRA, opaque. */
+/* Build NEXT: OLEAUT32's decoder never comes back from a file that is cut short, or has a wrong length, an unknown marker or a wrong
+ * Huffman table, frame or scan header in it (probes/gdipcut.c; Microsoft's GDI+ refuses the damaged ones). So all of that is checked
+ * first, what follows a fault behind the first scan is left out, and the file ends in "end of image" markers for longer than one
+ * segment can be. */
+#define JPEG_TAIL 0x20000
+static BOOL jpeg_huffman(const BYTE *d, DWORD len, BYTE *have)
+{
+    DWORD i, total, room;
+    while (len) {
+        if (len < 17 || d[0] > 0x1F || (d[0] & 15) > 3) return FALSE;
+        for (i = 1, total = 0, room = 1; i <= 16; i++) {              /* more codes than their length allows */
+            room *= 2;
+            if (d[i] > room) return FALSE;
+            room -= d[i]; total += d[i];
+        }
+        if (total > 256 || total > len - 17) return FALSE;
+        if (!(d[0] >> 4)) for (i = 0; i < total; i++) if (d[17 + i] > 15) return FALSE;
+        *have |= 1 << ((d[0] >> 4) * 4 + (d[0] & 15));
+        d += 17 + total; len -= 17 + total;
+    }
+    return TRUE;
+}
+/* how many bytes of the file can be given to OleLoadPicture; 0: none */
+static SIZE_T jpeg_sane(const BYTE *d, SIZE_T n)
+{
+    SIZE_T at = 2, good = 0; const BYTE *frame = NULL; BYTE have = 0; BOOL tables = FALSE; DWORD i, k;
+    for (;;) {
+        DWORD len; BYTE m; const BYTE *q;
+        if (at >= n || d[at] != 0xFF) return good;
+        while (at < n && d[at] == 0xFF) at++;
+        if (at >= n) return good;
+        m = d[at++];
+        if (m == 0xD9) return good ? at : 0;
+        if (m == 1 || (m >= 0xD0 && m <= 0xD7)) continue;             /* without a length */
+        if (!m || m == 0xD8 || n - at < 2) return good;
+        len = (DWORD)d[at] << 8 | d[at + 1]; q = d + at;
+        if (len < 2 || len > n - at) return good;
+        if (m == 0xDB) {
+            for (i = 2; i < len; i += k) { k = q[i] >> 4 ? 129 : 65; if (q[i] > 0x1F || (q[i] & 15) > 3 || k > len - i) return good; }
+            tables = TRUE;
+        } else if (m == 0xC4) {
+            if (!jpeg_huffman(q + 2, len - 2, &have)) return good;
+        } else if (m == 0xDD) {
+            if (len != 4) return good;
+        } else if (m >= 0xC0 && m <= 0xCF) {                          /* only Huffman-coded frames in one part */
+            if (m > 0xC2 || frame || len < 11 || q[2] != 8 || !(q[3] | q[4]) || !(q[5] | q[6]) || !q[7] || q[7] > 4 || len != 8u + 3 * q[7]) return good;
+            for (i = 0; i < q[7]; i++) {
+                k = q[9 + 3 * i];
+                if (!(k >> 4) || k >> 4 > 4 || !(k & 15) || (k & 15) > 4 || q[10 + 3 * i] > 3) return good;
+            }
+            i = (DWORD)q[3] << 8 | q[4]; k = (DWORD)q[5] << 8 | q[6];
+            if (i > 32767 || k > 32767 || (ULONGLONG)i * k > 0x4000000) return good;   /* no memory for 7 bytes a pixel */
+            frame = q;
+        } else if (m == 0xDA) {
+            BOOL progressive = frame && frame[-1] == 0xC2;
+            if (!frame || !tables || len < 8 || !q[2] || q[2] > 4 || len != 6u + 2 * q[2] || len >= n - at) return good;
+            for (i = 0; i < q[2]; i++) {
+                BYTE t = q[4 + 2 * i], first = q[len - 3], again = q[len - 1] >> 4;
+                for (k = 0; k < frame[7] && frame[8 + 3 * k] != q[3 + 2 * i]; k++) ;
+                if (k == frame[7] || t >> 4 > 3 || (t & 15) > 3) return good;
+                if ((!progressive || (!first && !again)) && !(have & 1 << (t >> 4))) return good;
+                if ((!progressive || first) && !(have & 16 << (t & 15))) return good;
+            }
+            if (progressive && (q[len - 2] > 63 || q[len - 3] > q[len - 2] || (!q[len - 3] && q[len - 2]) || (q[len - 3] && q[2] != 1))) return good;
+            for (at += len; at < n && !(d[at] == 0xFF && at + 1 < n && d[at + 1] && d[at + 1] != 0xFF && (d[at + 1] < 0xD0 || d[at + 1] > 0xD7)); at++) ;
+            good = at;
+            continue;
+        } else if (m < 0xE0 || (m > 0xEF && m != 0xFE)) return good;  /* no other kind has a place in such a file */
+        at += len;
+    }
+}
 static KIMG *ole_decode(const BYTE *d, SIZE_T n)
 {
     HGLOBAL hg; void *p; IStream *st = NULL; IPicture *pic = NULL; KIMG *img = NULL; OLE_HANDLE h = 0; SHORT type = 0;
     BITMAP bm; BITMAPINFOHEADER bi; HDC dc; UINT i;
-    if (n < 4 || d[0] != 0xFF || d[1] != 0xD8 || d[2] != 0xFF) return NULL;
-    if (!(hg = GlobalAlloc(GMEM_MOVEABLE, n))) return NULL;
+    if (n < 4 || d[0] != 0xFF || d[1] != 0xD8 || d[2] != 0xFF || !(n = jpeg_sane(d, n))) return NULL;
+    if (!(hg = GlobalAlloc(GMEM_MOVEABLE, n + JPEG_TAIL))) return NULL;
     if (!(p = GlobalLock(hg))) { GlobalFree(hg); return NULL; }
-    cpy(p, d, n); GlobalUnlock(hg);
+    cpy(p, d, n);
+    for (i = 0; i < JPEG_TAIL; i++) ((BYTE *)p)[n + i] = i & 1 ? 0xD9 : 0xFF;
+    n += JPEG_TAIL; GlobalUnlock(hg);
     if (FAILED(CreateStreamOnHGlobal(hg, TRUE, &st))) { GlobalFree(hg); return NULL; }
     if (SUCCEEDED(OleLoadPicture(st, (LONG)n, FALSE, &IID_IPicture, (void **)&pic)) && pic
         && SUCCEEDED(IPicture_get_Type(pic, &type)) && type == PICTYPE_BITMAP
@@ -258,7 +393,7 @@ static KIMG *ole_decode(const BYTE *d, SIZE_T n)
     IStream_Release(st);
     return img;
 }
-static KIMG *decode_any(const BYTE *d, SIZE_T n) { KIMG *i = png_decode(d, n); if (!i) i = gdi_decode(d, n); return i ? i : ole_decode(d, n); }
+static KIMG *decode_any(const BYTE *d, SIZE_T n) { KIMG *i = png_decode(d, n); if (!i) i = bmp_decode(d, n); return i ? i : ole_decode(d, n); }
 
 GpStatus kx_tiff_load(const BYTE *d, DWORD n, UINT page, GpBitmap **bitmap, UINT *pages);      /* kxtiff.c */
 GpStatus kx_gif_load(const BYTE *d, DWORD n, GpBitmap **bitmap);

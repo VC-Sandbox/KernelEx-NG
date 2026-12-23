@@ -4420,11 +4420,21 @@ static GpStatus SOFTWARE_GdipDrawThinPath(GpGraphics *graphics, GpPen *pen, GpPa
             {
             case DashStyleCustom:
             {
+                INT dashes = pen->numdashes;
+
                 dash_pattern_size = 0;
 
-                /* KernelEx-NG (build NEXT): dashes longer than any screen need no memory */
-                for (i=0; i < pen->numdashes; i++)
+                /* KernelEx-NG (build NEXT): dashes longer than any screen need no memory, and a pattern of 4 million points
+                 * (two million dashes of a point each, an even number) is more than a line can show */
+                for (i=0; i < dashes; i++)
+                {
                     dash_pattern_size += gdip_round(min(pen->dashes[i], 20000.0));
+                    if (dash_pattern_size > 4000000 && (i & 1))
+                    {
+                        dashes = i + 1;
+                        break;
+                    }
+                }
 
                 if (dash_pattern_size != 0)
                 {
@@ -4433,7 +4443,7 @@ static GpStatus SOFTWARE_GdipDrawThinPath(GpGraphics *graphics, GpPen *pen, GpPa
                     if (dyn_dash_pattern)
                     {
                         int j=0;
-                        for (i=0; i < pen->numdashes; i++)
+                        for (i=0; i < dashes; i++)
                         {
                             int k;
                             for (k=0; k < gdip_round(min(pen->dashes[i], 20000.0)); k++)

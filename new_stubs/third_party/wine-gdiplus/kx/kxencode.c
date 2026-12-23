@@ -360,8 +360,9 @@ static void gif(OUT_ *o, const PIC *p, const ColorPalette *own)
     if (!t || !px || p->w > 65535 || p->h > 65535) { o->err = 1; goto done; }
     t->clear = -1;
     if (own) for (i = 0; i < (int)own->Count && i < 256; i++) {          /* the picture's own palette, in its order */
-        if (color(t, own->Entries[i] & 0xFFFFFF) < 0) add_color(t, own->Entries[i] & 0xFFFFFF); else t->c[t->n++] = own->Entries[i] & 0xFFFFFF;
-        if (own->Entries[i] < 0x80000000 && t->clear < 0) t->clear = i;
+        DWORD c = own->Entries[i] & 0xFFFFFF;
+        if (own->Entries[i] < 0x80000000) { if (t->clear < 0) t->clear = i; t->c[t->n++] = c; }     /* clear: not in the hash, an opaque one may have the same color */
+        else if (color(t, c) < 0) add_color(t, c); else t->c[t->n++] = c;
     }
     for (y = 0; y < p->h && fits; y++) { const BYTE *q = row(p, y); for (x = 0; x < p->w && fits; x++, q += 4) if (p->alpha && q[3] < 128) holes = TRUE; else fits = add_color(t, RGB24(q)); }
     if (!fits || (holes && t->clear < 0 && t->n == 256)) {
@@ -414,7 +415,7 @@ GpStatus kx_to_palette(const BitmapData *d, const ColorPalette *pal, BOOL spread
     p.w = d->Width; p.h = d->Height; p.px = d->Scan0; p.stride = d->Stride; p.alpha = 1; t->clear = -1;
     for (i = 0; i < (int)pal->Count; i++) {
         DWORD c = pal->Entries[i] & 0xFFFFFF;
-        if (pal->Entries[i] < 0x80000000 && t->clear < 0) { t->clear = t->n; t->c[t->n++] = c; }        /* not in the hash */
+        if (pal->Entries[i] < 0x80000000) { if (t->clear < 0) t->clear = t->n; t->c[t->n++] = c; }      /* not in the hash */
         else if (color(t, c) < 0) add_color(t, c); else t->c[t->n++] = c;
     }
     ok = (t->n > 1 || t->clear < 0) && dither(&p, t, out, spread, limit);
