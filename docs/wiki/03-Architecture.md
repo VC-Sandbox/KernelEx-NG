@@ -118,7 +118,8 @@ following:
 ## KEXALIAS.VXD
 
 A small ring-0 helper (`vxd_alias/`, built with Open Watcom). It gives a section a **second view** at another
-address, which Windows 98 cannot do from user mode. Chromium's shared memory needs it. A built copy is kept in
+address, which Windows 98 cannot do from user mode. Chromium's shared memory needs it. The views of a program go when
+it ends, also when it is killed. A built copy is kept in
 the repository so the normal build does not need Watcom.
 
 ## Where a call goes

@@ -92,6 +92,14 @@ Programs built for NT follow it (files, folders, LoadLibrary, CreateProcess, cur
 reparse point. Limits: Explorer, Windows 9x programs and MS-DOS see only the empty folder; uninstalling KernelEx
 leaves the empty folders; at most 64 links.
 
+## What a long session uses up
+
+Some things are gone until the next restart, also with plain Windows 98 programs (`probes/soakcyc.c`, `probes/soakmon.c`):
+- A program that listed or opened a printer and is then **ended by force** leaves 1 MB of the shared arena (0x80000000-0xBFFFFFFF).
+- Every thread that waits for window messages when its program ends costs one of the 8192 selectors of the whole system. At
+  about 7565 used, no program starts any more (`CreateProcess` error 8), although there is plenty of memory. An Office 2010 program
+  costs 1 to 7 per run, so that is far more than a thousand runs.
+
 ## Swap file and commit limit
 
 Measured with `probes/commitx.c` (several processes committing memory until it fails), 98 SE in QEMU, build 171:
