@@ -87,6 +87,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
     case DLL_THREAD_DETACH:
         if (g_init != 2) break;
         { void kex_hang_thread_detach(void); kex_hang_thread_detach(); }   /* hang_ext.c */
+        { void kex_rpc_impersonating(DWORD, BOOL); kex_rpc_impersonating(GetCurrentThreadId(), FALSE); }   /* nttoken_ext.c */
         { void kex_tok_thread_exit(void); kex_tok_thread_exit(); }   /* token_ext.c (M5 S1): its impersonation */
         kex_fls_thread_detach();      /* before the modules' static TLS goes, as on NT (build 216: Edge's callback freed memory with its TLS block gone, msedge.dll+768a8f2) */
         kex_tls_thread_detach();
