@@ -2549,4 +2549,14 @@ Results: WPFSTEP 14/14 (RenderTargetBitmap pixel FFFF0000), WPF 5/5 (PNG), XPS 3
   with Chrome running, 686 MB after a restart). Chrome's setup.exe loads its 443 MB update package so -> error 8. After that
   error the file is read into private memory, handle = address + 1 (res_ext.c reads the resources, kex_FreeLibrary frees it).
   It costs commit memory of the file's size (probes/bigdata.c: 750 MB passes where Windows refuses).
+- fpath_ext.c, moving the file of a running program (NT renames it, Windows 98 refuses): MoveFileEx copies it; for the moving
+  process the old name P counts as gone (DeleteFile TRUE, attributes "not found"), WININIT.INI deletes P at the restart. Moving
+  Q to P leaves Q in place and adds P=Q; moving back takes the entries out. Another process that moves the in-use P while a
+  replacement waits gets error 5 (else Chrome would swap and restart itself without end). Section [kexng] of WININIT.INI marks
+  our entries: a new file moved / copied to P takes them out. KexNG\NoMoveRebootDelete=1: none of it (probes/mvswap.c, mvself.c).
+  Chrome's update: setup.exe --rename-chrome-exe swaps new_chrome.exe in this way; both version folders stay until the restart.
+- kexsetup.c: Chrome's Active Setup helper chrmstp.exe has the WIN10_21H2 rule; without it crashpad did not make its first pipe
+  inheritable and the crash handler died with an error box at the first logon.
+- Freeze seen once, Microsoft's FIOLOG.VXD (Task Monitor's launch log, WINDOWS\APPLOG): it wrote through a log-file record that
+  had been freed and reused; VFAT waited forever holding its global lock. No KernelEx-NG code involved; TaskMonitor off avoids it.
 - setup.exe --uninstall of Edge ends with 93 ("Browser/WebView is sticky, uninstall not allowed"): Edge's own rule, not ours.

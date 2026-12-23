@@ -97,7 +97,13 @@ Build history (most recent first)
     - Programs made for Windows XP that read Windows NT's process block directly no longer crash (Edge's and Google's
       updaters). KernelEx-NG did this for programs made for Windows Vista and later already.
     - Signatures with SHA-384 and SHA-512 certificates are checked (Microsoft and others use them now).
-    - Google Chrome can update itself: its update package (443 MB) did not fit into the memory all Windows 98 programs share.
+    - Google Chrome can update itself: its update package (443 MB) did not fit into the memory all Windows 98 programs share,
+      and Windows 98 does not let a running program's file be replaced. The new version is used after the next restart
+      of Windows; until then Chrome goes on with the old one.
+    - Google Chrome no longer shows an error at the first start of Windows after it was installed.
+    - Known problem, not caused by KernelEx-NG: Windows 98's Task Monitor, which records program starts for the
+      defragmenter, can freeze the whole PC (seen once, 20 seconds after Chrome was opened). If that happens, switch it
+      off: Start, Run, MSCONFIG, Startup, remove the tick at TaskMonitor, restart.
     - Google Chrome: after an uninstall setup.exe is removed at the next restart. Its updater's self-check no longer crashes.
     - Programs that draw their own title bar no longer show the Windows 98 one over it for a moment.
     - Programs can start others with long parameter lists (Windows 98 refused them), and many smaller functions of
