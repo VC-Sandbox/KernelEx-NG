@@ -54,7 +54,7 @@ static FILE *g_log;
 static int g_fail, g_pass, g_scale = 1;
 
 #define LOG(...) do { printf(__VA_ARGS__); if (g_log) { fprintf(g_log, __VA_ARGS__); fflush(g_log); } } while (0)
-#define CHECK(c, ...) do { if (c) g_pass++; else { g_fail++; LOG("  FAIL %s:%d: ", __FILE__, __LINE__); LOG(__VA_ARGS__); LOG("\n"); } } while (0)
+#define CHECK(c, ...) do { if (c) g_pass++; else { DWORD le_ = GetLastError(); g_fail++; LOG("  FAIL %s:%d: ", __FILE__, __LINE__); SetLastError(le_); LOG(__VA_ARGS__); LOG("\n"); } } while (0)
 
 /* ---- function pointers resolved from kexnt.dll ---- */
 static HMODULE kx;
@@ -5567,6 +5567,56 @@ static void laa_child_run(const char *mode)
     LOG("    child %s (exit code %lu): blocks %08lx.. freed %lu of 4 after %lu ms\n", mode, code, b[0], freed, ms);
     CHECK(freed == 4, "laachild %s: its blocks above 2 GB freed after it ended (%lu of 4)", mode, freed);
 }
+/* build NEXT: second views (KEXALIAS.VXD) of a program that ends without unmapping them */
+static int alias_child(const char *how, const char *out)
+{
+    typedef HANDLE (WINAPI *T_CFM)(HANDLE, LPSECURITY_ATTRIBUTES, DWORD, DWORD, DWORD, LPCSTR); typedef LPVOID (WINAPI *T_MV)(HANDLE, DWORD, DWORD, DWORD, SIZE_T);
+    char dll[MAX_PATH], *bs; T_CFM cfm; T_MV mv; HANDLE s; BYTE *a, *b; FILE *f;
+    GetModuleFileNameA(NULL, dll, MAX_PATH); if ((bs = strrchr(dll, '\\'))) { bs[1] = 0; strcat(dll, "kexnt.dll"); }
+    if (!(kx = LoadLibraryA(dll)) || !(cfm = (T_CFM)(void *)GetProcAddress(kx, "CreateFileMappingA")) || !(mv = (T_MV)(void *)GetProcAddress(kx, "MapViewOfFile"))) return 1;
+    s = cfm(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, 0x20000, NULL);
+    if (!s || !(a = (BYTE *)mv(s, FILE_MAP_WRITE, 0, 0, 0)) || !(b = (BYTE *)mv(s, FILE_MAP_WRITE, 0, 0, 0)) || !(f = fopen(out, "w"))) return 1;
+    b[5] = 77; fprintf(f, "%lx %lx %d\n", (DWORD)(ULONG_PTR)a, (DWORD)(ULONG_PTR)b, a[5]); fclose(f);
+    if (!strcmp(how, "wait")) Sleep(60000);
+    ExitProcess(0);
+}
+static void test_alias_end(void)
+{
+    static const char *const how[2] = { "exit", "wait" }; int k;
+    LOG("[second views of an ended program]\n");
+    for (k = 0; k < 2; k++) {
+        char exe[MAX_PATH], cmd[MAX_PATH * 2], tmp[MAX_PATH]; STARTUPINFOA si; PROCESS_INFORMATION pi; DWORD a = 0, b = 0, ms; int v = 0, t, x = 0; FILE *f; MEMORY_BASIC_INFORMATION m;
+        GetModuleFileNameA(NULL, exe, MAX_PATH); GetTempPathA(MAX_PATH, tmp); strcat(tmp, "kxalias.txt"); DeleteFileA(tmp);
+        sprintf(cmd, "\"%s\" aliaschild %s %s", exe, how[k], tmp); ZeroMemory(&si, sizeof(si)); si.cb = sizeof(si);
+        if (!CreateProcessA(NULL, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) { CHECK(0, "aliaschild: CreateProcess %lu", GetLastError()); return; }
+        for (t = 0; t < 100 && v < 3; t++) { DWORD w = WaitForSingleObject(pi.hProcess, 100); if ((f = fopen(tmp, "r"))) { v = fscanf(f, "%lx %lx %d", &a, &b, &x); fclose(f); if (v == 3) break; } if (w == WAIT_OBJECT_0) break; }
+        if (k) TerminateProcess(pi.hProcess, 0);
+        WaitForSingleObject(pi.hProcess, 10000); CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
+        CHECK(v == 3 && x == 77 && a && b, "child made a second view (%lx %lx, %d)", a, b, x);
+        if (a == b) { LOG("    no KEXALIAS.VXD: one address for both\n"); continue; }
+        for (ms = 0; ms < 5000; ms += 100) { if (VirtualQuery((LPCVOID)(ULONG_PTR)b, &m, sizeof(m)) == sizeof(m) && m.State == MEM_FREE) break; Sleep(100); }
+        CHECK(ms < 5000, "second view at %lx is gone after its program %s", b, k ? "was killed" : "ended");
+    }
+}
+/* build NEXT: Windows 98 gives the id of an ended process to the next one; the ended one's blocks must not wait for that one to end */
+static void laa_id_reused(void)
+{
+    char exe[MAX_PATH], cmd[MAX_PATH * 2], tmp[MAX_PATH]; STARTUPINFOA si; PROCESS_INFORMATION pi; HANDLE h[6]; DWORD b[4] = {0, 0, 0, 0}, id, ms, freed = 0; int i, n = 0, same = 0; FILE *f;
+    GetModuleFileNameA(NULL, exe, MAX_PATH); GetTempPathA(MAX_PATH, tmp); strcat(tmp, "kxlaa.txt"); DeleteFileA(tmp);
+    sprintf(cmd, "\"%s\" laachild exit %s", exe, tmp); ZeroMemory(&si, sizeof(si)); si.cb = sizeof(si);
+    if (!CreateProcessA(NULL, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) { CHECK(0, "laachild: CreateProcess %lu", GetLastError()); return; }
+    WaitForSingleObject(pi.hProcess, 30000); id = pi.dwProcessId; CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
+    for (; n < 6 && !same; n++) {
+        sprintf(cmd, "\"%s\" laaidle", exe);
+        if (!CreateProcessA(NULL, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) break;
+        h[n] = pi.hProcess; CloseHandle(pi.hThread); same = pi.dwProcessId == id;
+    }
+    if ((f = fopen(tmp, "r"))) { i = fscanf(f, "%lx %lx %lx %lx", &b[0], &b[1], &b[2], &b[3]); fclose(f); }
+    for (ms = 0; ms <= 12000; ms += 250) { for (freed = 0, i = 0; i < 4; i++) if (b[i] && laa_state(b[i]) == MEM_FREE) freed++; if (freed == 4) break; Sleep(250); }
+    LOG("    %s got the id of the ended child: %lu of 4 blocks freed after %lu ms\n", same ? "a running program" : "no program", freed, ms);
+    CHECK(freed == 4, "blocks above 2 GB freed although another program has the id of their ended owner (%lu of 4)", freed);
+    while (n) { TerminateProcess(h[--n], 0); CloseHandle(h[n]); }
+}
 static volatile LONG g_laa_churn_bad, g_laa_churn_ok;
 static DWORD WINAPI laa_churn(LPVOID p)
 {
@@ -5660,6 +5710,7 @@ static void test_laa(void)
     laa_child_run("selfterm");
     laa_child_run("wait");
     laa_child_run("crash");
+    laa_id_reused();
     fr1 = laa_shared_free();
     LOG("    shared arena free %lu MB before the children, %lu MB after\n", fr0 >> 20, fr1 >> 20);
     CHECK(fr1 + 0x100000 >= fr0, "no shared arena left behind by the children (%lu -> %lu KB)", fr0 >> 10, fr1 >> 10);
@@ -8178,6 +8229,8 @@ int main(int argc, char **argv)
         return job_owner_child();
     }
     if (argc > 3 && !strcmp(argv[1], "laachild")) return laa_child(argv[2], argv[3]);   /* [above 2 GB] */
+    if (argc > 3 && !strcmp(argv[1], "aliaschild")) return alias_child(argv[2], argv[3]);
+    if (argc > 1 && !strcmp(argv[1], "laaidle")) { Sleep(20000); return 0; }
     if (argc > 1 && !strcmp(argv[1], "pipechild")) {      /* child half of the [named pipes] test */
         char dllpath[MAX_PATH], *bs;
         GetModuleFileNameA(NULL, dllpath, MAX_PATH);
@@ -8224,7 +8277,7 @@ int main(int argc, char **argv)
         return finish(g_fail);
     }
     if (argc > 1 && !strcmp(argv[1], "laa")) {          /* build 131: [above 2 GB] alone */
-        test_laa();
+        test_laa(); test_alias_end();
         LOG("\n%d passed, %d failed\n", g_pass, g_fail);
         return finish(g_fail);
     }
@@ -8295,6 +8348,7 @@ int main(int argc, char **argv)
     test_msgwait();
     test_discard();
     test_laa();
+    test_alias_end();
     test_installer();
     LOG("\n%d passed, %d failed\n", g_pass, g_fail);
     return finish(g_fail);

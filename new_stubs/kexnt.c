@@ -75,6 +75,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
         { int kex_trace_wanted(void); void kex_crashlog_arm(void); if (kex_trace_wanted()) kex_crashlog_arm(); }   /* build 144 */
         { void kex_hwbp_init(void); kex_hwbp_init(); }   /* build 170: KexNG\HwBreak diagnostic (hwbp_ext.c), off by default */
         { void kex_tok_process_attach(void); kex_tok_process_attach(); }   /* token_ext.c (M5): entries of an earlier process with this id */
+        { void kex_laa_process_attach(void); kex_laa_process_attach(); }   /* laa_ext.c: memory above 2 GB of ended programs */
         return g_init == 2;           /* PEB patching is driven by the api-ms shells (see peb_ext.c) */
     case DLL_THREAD_ATTACH:
         { void kex_svc_thread_attach(void); kex_svc_thread_attach(); }   /* svcthread_ext.c: threads of the process */

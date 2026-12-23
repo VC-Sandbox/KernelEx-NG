@@ -604,8 +604,32 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
 - Limit of Windows 98: Word 2010 prints a picture through two bitmaps of the whole page (5160 x 6689 x 32, 2107 selectors in a row each). From
   the second or third Word since the Windows start on there is no such row (2060 the longest, 6628 free, while it failed): text and shapes print,
   pictures do not, without a message. PDF export has them. Nothing here gives a broken row back; a Windows restart does.
-- Limit of Windows 98, not of these functions: with 1 GB of RAM only about 25 more threads can be made system-wide, with 512 MB over 400.
 - kextest "prnrepair".
+
+## Build NEXT - long sessions: what is lost for good
+
+- laa_ext.c: blocks above 2 GB of an ended program could stay for ever. The table of lent blocks lived only as long as a program that
+  used it, and "has the owner ended" was asked by process id, which Windows 98 gives to the next program at once. Measured: 8 MB per run
+  when the only large-address-aware program ends; 8 MB as long as a program with the same id runs (probes/laapid.c). Now KERNEL32.DLL's
+  process holds the table, each lender holds an event KXLAA_OWNER_<id>, and every kexnt program sweeps once when it starts. What the last
+  one leaves is given back when the next kexnt program starts.
+- KEXALIAS.VXD 7: a program that ended without unmapping its second views (killed, crashed, or simply not unmapping) left them for
+  ever, 60 KB more than their size each. Measured: SharePoint Workspace 2010 lost about 4 MB of shared arena per end by force
+  (KexNG\FileTrace shows the same addresses). Windows closes the device handle of every process that ends and sends DIOC_CLOSEHANDLE;
+  the VxD now keeps the owner of each alias and removes them then. The section may be gone by that time, so its pages are unlocked
+  only while they are still the ones the alias shows. CloseHandle on kexnt's own device handle is refused. probes/aliasend.c;
+  kextest [second views of an ended program].
+- "This program is not responding" with an empty title at a restart is SharePoint Workspace 2010 (GROOVE.EXE) with one of its dialogs open:
+  it answers WM_QUERYENDSESSION with a message box of its own ("Please close all SharePoint Workspace windows before exiting") and does not
+  return until that is closed. The program's own doing; Cancel, then close its dialog. MSOSYNC.EXE's hidden COM window does not answer either
+  (probes/endask.c; a thread of CSI.DLL that waits without a message loop), but Windows 98 goes on without a box: 17 of 17.
+- CreateProcess error 8 and no more threads: Windows' table of 8192 selectors is full, about 4.3 selectors per thread (probes/thrmax.c).
+  About 1545 more threads after a start, 970 to 1275 with Office and a browser open; the same with 512 MB and 1 GB of RAM (without
+  MaxFileCache, full disk cache; the limit with that line set was not measured).
+- Windows 98's own losses, the same with plain Windows 98 programs: 1 MB of shared arena for every program that is killed after it opened
+  or listed printers; one LDT selector for every thread that waits in GetMessage when its process ends. The LDT has 8192 entries for the
+  whole system: with about 7565 in use every CreateProcess failed with error 8 (probes/selleak.c).
+- probes/soakmon.c logs arena, LDT, resources, memory, processes; probes/soakcyc.c runs a program N times and ends or kills it.
 
 ## Build NEXT - printing, second part: names, print dialogs, keys
 

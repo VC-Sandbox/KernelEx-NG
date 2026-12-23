@@ -717,6 +717,9 @@ static HANDLE alias_dev(void)
     }
     return g_alias_dev;
 }
+/* sec_ext.c CloseHandle: since version 7 the VxD removes a process's second views when this handle is closed (that is how it
+ * learns that the process has ended), so a program's stray CloseHandle of a number it no longer owns must not reach it. */
+BOOL kex_alias_is_dev(HANDLE h) { return h && h != INVALID_HANDLE_VALUE && h == g_alias_dev; }
 /* KEXALIAS.VXD version (IOCTL 3), 0 if unknown */
 static DWORD alias_version(void)
 {

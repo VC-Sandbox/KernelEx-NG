@@ -26,9 +26,17 @@
  *   - every change of the table and the matching VirtualAlloc/VirtualFree happen under the mutex.
  * Sweeps: once when a program first reserves 1 MB+ (start of every Chrome process), every 3 s from a small thread
  * in each eligible program, and right after kexnt's TerminateProcess of another process has ended it.
+ * Build NEXT: two ways in which blocks outlived their program for ever or for long (probe laapid.c):
+ *   - the table was gone with the last large-address-aware program, and with it all knowledge of the blocks that program still had: 8 MB of the
+ *     shared arena lost per run of kextest's "laachild exit" on its own, until Windows is restarted. A handle to the table now
+ *     belongs to Windows' own KERNEL32.DLL process once a block has been lent, and every program kexnt works for looks through
+ *     the table when it starts;
+ *   - Windows 98 gives the id of an ended process to the next one that starts. While that one ran, the blocks counted as those of a living
+ *     process. A lender now holds a named event (KXLAA_OWNER_<id>); no such event means the owner has ended, whoever has its id.
  * Everything is noted in KEXCRASH (lent blocks, refusals, sweeps) - see the notes' texts below.
  */
 #include "kexnt_common.h"
+#include <tlhelp32.h>
 
 void kex_crashnote(const char *what, DWORD a, DWORD b, DWORD c, DWORD d);
 BOOL kex_peb_active(void);
@@ -41,11 +49,11 @@ BOOL kex_peb_active(void);
 #define VA_SHARED_K  0x08000000UL
 
 typedef struct { DWORD base, size, pid, state; } LENT;     /* state: 0 free slot, 1 in use, 2 being released */
-typedef struct { DWORD magic, version, count, lent_bytes; LENT e[LAA_MAX]; } LTABLE;
+typedef struct { DWORD magic, version, count, lent_bytes, kept; LENT e[LAA_MAX]; } LTABLE;   /* kept: a handle belongs to KERNEL32's process */
 #define LAA_MAGIC 0x4141414CUL                             /* 'LAAA' */
 
 static LTABLE *g_t;
-static HANDLE g_mx;
+static HANDLE g_mx, g_map;
 static volatile LONG g_tinit, g_elig = -1, g_thread;
 /* this process's own blocks (only it adds/removes them while it lives): lookups without the global mutex */
 static DWORD g_own_base[LAA_MAX], g_own_size[LAA_MAX];
@@ -63,9 +71,9 @@ static BOOL table(void)
             LTABLE *t = (LTABLE *)MapViewOfFile(m, FILE_MAP_ALL_ACCESS, 0, 0, 0);
             if (t) {
                 WaitForSingleObject(x, INFINITE);
-                if (t->magic != LAA_MAGIC || t->version != 1) { ZeroMemory(t, sizeof(*t)); t->magic = LAA_MAGIC; t->version = 1; }
+                if (t->magic != LAA_MAGIC || t->version != 2) { ZeroMemory(t, sizeof(*t)); t->magic = LAA_MAGIC; t->version = 2; }
                 ReleaseMutex(x);
-                g_mx = x; g_t = t;                       /* mapping handle kept for the life of the process */
+                g_mx = x; g_map = m; g_t = t;                       /* mapping handle kept for the life of the process */
             }
         }
     }
@@ -174,16 +182,34 @@ static BOOL pid_alive(DWORD pid)
     return code == STILL_ACTIVE;
 }
 
-/* free the blocks of ended processes (only_pid != 0: only that process, known to have ended) */
-static void sweep(DWORD only_pid)
+static void owner_name(char *n, DWORD pid)
 {
-    int i; DWORD freed = 0, kb = 0, dropped = 0, last_pid = 0;
-    if (!table() || !g_t->count) return;
-    tlock();
+    int b; lstrcpyA(n, "KXLAA_OWNER_"); n += 12;
+    for (b = 28; b >= 0; b -= 4) *n++ = "0123456789ABCDEF"[(pid >> b) & 15];
+    *n = 0;
+}
+/* an event of this name exists: the lender with this id is alive (or the question could not be answered) */
+static BOOL owner_known(DWORD pid)
+{
+    char n[32]; HANDLE h; DWORD e;
+    owner_name(n, pid);
+    if ((h = OpenEventA(SYNCHRONIZE, FALSE, n)) != NULL) { CloseHandle(h); return TRUE; }
+    e = GetLastError();
+    return e == ERROR_NOT_ENOUGH_MEMORY || e == ERROR_OUTOFMEMORY || e == ERROR_NO_SYSTEM_RESOURCES;
+}
+static BOOL owner_alive(DWORD pid) { return pid_alive(pid) && owner_known(pid); }
+
+/* free the blocks of ended processes (only_pid != 0: only that process, known to have ended) */
+static void sweep_locked(DWORD only_pid)
+{
+    int i; DWORD freed = 0, kb = 0, dropped = 0, last_pid = 0, asked = 0; BOOL alive = TRUE;
     for (i = 0; i < LAA_MAX; i++) {
         LENT *e = &g_t->e[i];
-        if (!e->state || e->pid == GetCurrentProcessId()) continue;
-        if (only_pid ? e->pid != only_pid : pid_alive(e->pid)) continue;
+        if (!e->state || (only_pid && e->pid != only_pid)) continue;
+        if (!only_pid || e->pid == GetCurrentProcessId()) {
+            if (e->pid != asked) { asked = e->pid; alive = owner_alive(asked); }
+            if (alive) continue;
+        }
         if (e->state == 1 && region_is(e->base, e->size) && VirtualFree((LPVOID)(ULONG_PTR)e->base, 0, MEM_RELEASE)) {
             freed++; kb += e->size >> 10;
         } else dropped++;                     /* not exactly ours any more (or half released): leave it alone */
@@ -191,13 +217,57 @@ static void sweep(DWORD only_pid)
         g_t->lent_bytes -= e->size; g_t->count--;
         e->state = 0; e->base = e->size = e->pid = 0;
     }
-    tunlock();
     if (freed || dropped) {
         static LONG k;
         if (InterlockedIncrement(&k) <= 40)
             kex_crashnote("LAA: blocks above 2 GB of an ended process freed (blocks freed, KB, entries dropped without freeing, process)",
                           freed, kb, dropped, last_pid);
     }
+}
+static void sweep(DWORD only_pid)
+{
+    if (!table() || !g_t->count) return;
+    tlock(); sweep_locked(only_pid); tunlock();
+}
+/* a program starts (DllMain): blocks of ended programs, when no large-address-aware one is left to look after them */
+void kex_laa_process_attach(void)
+{
+    HANDLE m = OpenFileMappingA(FILE_MAP_READ, FALSE, "KXLAA_TABLE"), x; LTABLE *t; DWORD n = 0, w;
+    if (!m) return;
+    if ((t = (LTABLE *)MapViewOfFile(m, FILE_MAP_READ, 0, 0, 0)) != NULL) { n = t->magic == LAA_MAGIC ? t->count : 0; UnmapViewOfFile(t); }
+    if (n && table() && (x = g_mx) != NULL) {
+        w = WaitForSingleObject(x, 2000);                    /* no longer: Windows' loader waits for us */
+        if (w == WAIT_OBJECT_0 || w == WAIT_ABANDONED) { sweep_locked(0); ReleaseMutex(x); }
+    }
+    CloseHandle(m);
+}
+/* this process is about to lend its first block (table locked): the event that says it is alive, and the table outlives us */
+static BOOL lender_locked(void)
+{
+    static HANDLE ev; char n[32];
+    if (!ev) {
+        sweep_locked(0);                                     /* entries of an ended process with our id, before our event exists */
+        owner_name(n, GetCurrentProcessId());
+        if (!(ev = CreateEventA(NULL, TRUE, FALSE, n))) return FALSE;       /* never closed: Windows does it when the process ends */
+    }
+    if (!g_t->kept) {
+        HANDLE s = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0), p, d = NULL; PROCESSENTRY32 e; DWORD pid = 0;
+        e.dwSize = sizeof(e);
+        if (s != INVALID_HANDLE_VALUE) {
+            if (Process32First(s, &e)) do {
+                const char *b = e.szExeFile + lstrlenA(e.szExeFile);
+                while (b > e.szExeFile && b[-1] != '\\') b--;
+                if (!lstrcmpiA(b, "KERNEL32.DLL")) pid = e.th32ProcessID;
+            } while (!pid && Process32Next(s, &e));
+            CloseHandle(s);
+        }
+        if (pid && (p = OpenProcess(PROCESS_DUP_HANDLE, FALSE, pid)) != NULL) {
+            if (DuplicateHandle(GetCurrentProcess(), g_map, p, &d, 0, FALSE, DUPLICATE_SAME_ACCESS)) g_t->kept = 1;
+            CloseHandle(p);
+        }
+        if (!g_t->kept) { static LONG k; if (InterlockedIncrement(&k) <= 3) kex_crashnote("LAA: the table could not be given to KERNEL32's process (process, error)", pid, GetLastError(), 0, 0); }
+    }
+    return TRUE;
 }
 static DWORD WINAPI sweeper(LPVOID p)
 {
@@ -258,6 +328,7 @@ LPVOID kex_laa_lend(SIZE_T n, DWORD type, DWORD prot)
     fr = shared_free();
     if (fr < sz + align || fr - sz - align < LAA_KEEP) { tunlock(); note_refused(sz, 2, fr); return NULL; }
     if (g_t->count >= LAA_MAX - 1) { tunlock(); note_refused(sz, 3, fr); return NULL; }
+    if (!lender_locked()) { tunlock(); note_refused(sz, 4, fr); return NULL; }
     for (k = 0; k < 4 && !r; k++) {
         BYTE *big = (BYTE *)VirtualAlloc(NULL, sz + align, MEM_RESERVE | VA_SHARED_K, PAGE_NOACCESS);
         DWORD al;
@@ -298,6 +369,7 @@ LPVOID kex_laa_lend_at(LPVOID a, SIZE_T n, DWORD type, DWORD prot)
     tlock();
     fr = shared_free();
     if (fr < sz || fr - sz < LAA_KEEP || g_t->count >= LAA_MAX - 1) { tunlock(); note_refused(sz, fr < sz || fr - sz < LAA_KEEP ? 2 : 3, fr); return NULL; }
+    if (!lender_locked()) { tunlock(); note_refused(sz, 4, fr); return NULL; }
     r = VirtualAlloc(a, sz, (type & (MEM_RESERVE | MEM_COMMIT)) | VA_SHARED_K, prot);
     if (!r || r != a) { if (r) VirtualFree(r, 0, MEM_RELEASE); tunlock(); note_refused(sz, 7, fr); return NULL; }
     if (t_add_locked(x, sz) < 0) { VirtualFree(r, 0, MEM_RELEASE); tunlock(); note_refused(sz, 3, fr); return NULL; }
