@@ -923,7 +923,7 @@ static void METAFILE_AdjustFrame(GpMetafile* metafile, const GpPointF *points,
 }
 
 /* KernelEx-NG (build NEXT): Microsoft's GDI+ counts everything that is drawn, a line with its whole width on both sides
- * (measured, probes/gdipemf.c); only filled rectangles were counted, and PowerPoint 2010 measures its shapes this way */
+ * (measured, probes/gdipframe.c); only filled rectangles were counted, and PowerPoint 2010 measures its shapes this way */
 static void metafile_add_rect(GpMetafile *metafile, const GpRectF *rect, const GpPen *pen)
 {
     GpPointF corners[4];
@@ -4721,7 +4721,7 @@ GpStatus WINGDIPAPI GdipGetMetafileHeaderFromEmf(HENHMETAFILE hemf,
     header->DpiY = (REAL)emfheader.szlDevice.cy * 25.4 / emfheader.szlMillimeters.cy;
     header->X = gdip_round((REAL)emfheader.rclFrame.left / 2540.0 * header->DpiX);
     header->Y = gdip_round((REAL)emfheader.rclFrame.top / 2540.0 * header->DpiY);
-    /* KernelEx-NG (build NEXT): the frame includes its last pixel (measured, probes/gdipemf.c) */
+    /* KernelEx-NG (build NEXT): the frame includes its last pixel (measured, probes/gdipframe.c) */
     header->Width = gdip_round((REAL)(emfheader.rclFrame.right - emfheader.rclFrame.left) / 2540.0 * header->DpiX + 1.0);
     header->Height = gdip_round((REAL)(emfheader.rclFrame.bottom - emfheader.rclFrame.top) / 2540.0 * header->DpiY + 1.0);
     header->EmfHeader = emfheader;
@@ -5200,7 +5200,7 @@ static HENHMETAFILE metafile_as_gdi(HENHMETAFILE hemf, const MetafileHeader *hea
 }
 
 /* KernelEx-NG (build NEXT): PowerPoint 2010 writes WMF files with it; it was not implemented and there was no file. Sizes, results
- * and the placeable header are as measured with Microsoft's GDI+ (probes/gdipemf.c). That one turns a file with EMF+ records only
+ * and the placeable header are as measured with Microsoft's GDI+ (probes/gdipwmf.c). That one turns a file with EMF+ records only
  * into an empty WMF; here its drawing is kept, because the "dual" files of this DLL have no records of GDI. */
 UINT WINGDIPAPI GdipEmfToWmfBits(HENHMETAFILE hemf, UINT cbData16,
     LPBYTE pData16, INT iMapMode, INT eFlags)
@@ -5309,7 +5309,7 @@ GpStatus WINGDIPAPI GdipRecordMetafileFileName(GDIPCONST WCHAR* fileName,
         }
 
         /* KernelEx-NG (build NEXT): rounded, and the frame's last pixel belongs to it, except in GDI's own unit (measured,
-         * probes/gdipemf.c) */
+         * probes/gdipframe.c) */
         rc.left = gdip_round(framerect_factor_x * pFrameRect->X);
         rc.top = gdip_round(framerect_factor_y * pFrameRect->Y);
         rc.right = gdip_round(framerect_factor_x * (pFrameRect->X + pFrameRect->Width) -

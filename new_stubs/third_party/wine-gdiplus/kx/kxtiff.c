@@ -1,7 +1,7 @@
 /* kxtiff.c - KernelEx-NG (build NEXT): TIFF and GIF files for Wine's gdiplus when Windows has no Windows Imaging Component
  * (LGPL 2.1+ like the rest of this folder). Own code, from TIFF 6.0 (baseline, tiles, LZW, PackBits, differencing), Adobe's
- * Deflate compression of TIFF and the GIF89a specification. Not read: fax (CCITT), JPEG and old LZW compression, CMYK and
- * YCbCr. Of a GIF the first picture is read. */
+ * Deflate compression of TIFF and the GIF89a specification. Not read: fax (CCITT), JPEG and old LZW compression, YCbCr.
+ * Of a GIF the first picture is read. */
 #include <windows.h>
 #include <objidl.h>
 #include "gdiplus.h"

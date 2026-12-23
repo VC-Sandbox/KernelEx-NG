@@ -1,7 +1,7 @@
 /* kxstream.c - KernelEx-NG (build NEXT): the file stream of Wine's gdiplus (LGPL 2.1+ like the rest of this folder).
  * Wine uses SHLWAPI's SHCreateStreamOnFileW. The one of Windows 98 with Internet Explorer 5 or 6 answers IStream::Stat with
  * E_NOTIMPL, and Microsoft's Windows Imaging Component asks Stat for the size before it reads: with .NET 3.x installed, GDI+
- * could not load any BMP, PNG, JPEG or TIFF file (probes/gdipload.c shows the calls). Own code. */
+ * could not load any BMP, PNG, JPEG or TIFF file (probes/gdipwic.c shows the calls). Own code. */
 #include <windows.h>
 #include <objidl.h>
 

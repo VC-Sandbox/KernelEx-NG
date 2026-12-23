@@ -2228,7 +2228,7 @@ GpStatus WINGDIPAPI GdipGetImageDimension(GpImage *image, REAL *width,
         return InvalidParameter;
 
     if(image->type == ImageTypeMetafile){
-        /* KernelEx-NG (build NEXT): in 0.01 mm, as Microsoft's (probes/gdipemf.c) */
+        /* KernelEx-NG (build NEXT): in 0.01 mm, as Microsoft's (probes/gdipframe.c) */
         *height = units_to_pixels(((GpMetafile*)image)->bounds.Height, ((GpMetafile*)image)->unit,
                                   image->yres, ((GpMetafile*)image)->printer_display) * 2540.0 / image->yres;
         *width = units_to_pixels(((GpMetafile*)image)->bounds.Width, ((GpMetafile*)image)->unit,
