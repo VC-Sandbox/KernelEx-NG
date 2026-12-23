@@ -574,6 +574,39 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
 - prof_ext.c: Gecko child processes ("-contentproc ... <type>") write KEXPROF_<exe>_<type>_<pid>.LOG; before, every
   Firefox/Mypal/Basilisk child overwrote KEXPROF_<exe>.LOG.
 
+## Build NEXT - printing and PDF export, repairs after an independent check
+
+- PDF export lost every rotated shape: MSO.DLL inverts the DC's matrix with GDI+ in EMU (1/1524 pixel at 600 dpi, determinant 4e-7), and
+  KernelEx-NG's gdiplus.dll called everything below 1e-5 singular; the clip region then stayed untransformed, half a point wide. Microsoft's
+  inverts every determinant but 0 (probes/gdipinv.c). matrix.c GdipInvertMatrix, GdipIsMatrixInvertible, in double.
+- Notes pages lost their slide pictures after two or three prints: each DIB section needs an unbroken row of 64 KB selectors in Windows 98's
+  one LDT of 8192, a 3000 x 2250 slide 412 of them. When it goes away, small allocations settle in the row, and the next one finds 411: nothing
+  is used up, the rows are broken (probes/dibsel.c, the LDT read in the failing state). There is no way to give a row back whole, so
+  gdiguard_ext.c keeps up to three deleted DIB sections of 8 MB and more and gives them out again, cleared, for the same size and format
+  (bd_*, g_bdk); when a new one fails, the kept ones go first. Not kept: selected ones, file mappings, more
+  than a quarter of the RAM together, with less than 96 MB of page file left.
+  GetDIBits maps the whole bitmap a second time however few lines are wanted: from such a section the pixels are copied (bd_copy;
+  what it answers in the header: probes/gdibmask.c), other bitmaps come in strips (big_getdib, probes/gdib.c). gdiplus.dll blends in
+  strips too, and GdipCreateBitmapFromScan0 falls back to plain memory. On a printer every second strip goes
+  first: Windows 98's PostScript driver joins strips that touch and loses the earlier ones (as in big_print).
+- Endless recursion em_a -> guarded_in -> wx_text -> em_text for text outside the code page or glyph numbers under a transform (stack fault in
+  Excel's PDF export of a chart with Greek labels): em_a's own call is marked EM_RAW.
+- Text at the current position (TA_UPDATECP) under a transform was refused by wx_text outside metafiles, and Windows 98 drew it untransformed:
+  Greek and Cyrillic pieces of a line, and the euro sign, are drawn so by Uniscribe. wx_text draws them and moves the position itself.
+- bo_*: the entry for a window origin knows how deep the DC was saved; RestoreDC, ReleaseDC and EndPaint drop it, and
+  bo_high one left over from a RestoreDC that did not come through kexnt. Before, 0,65536 also matched 0,0.
+- big_print works out its strips in device pixels, uses the printer DC's text and background colours for one-bit pictures and counts their real depth.
+- Metafiles with a screen DC as reference keep Unicode text; one made for a printer's memory DC has the printer's resolution;
+  EnumEnhMetaFile past 16 bits scales the viewport (probes/emfwide.c), so LPtoDP keeps the DC's origin. GdiRealizationInfo numbers fonts by their file data, too.
+- PrintDlgEx has "Current page" as a radio button of its own in Windows 98's dialog (prndlg_ext.c).
+- fontsub.c: sizes that wrap at 32 bits and an empty last table are refused; cmap formats 0, 6, 12 are read (65,000 damaged fonts on the host
+  with AddressSanitizer).
+- Limit of Windows 98: Word 2010 prints a picture through two bitmaps of the whole page (5160 x 6689 x 32, 2107 selectors in a row each). From
+  the second or third Word since the Windows start on there is no such row (2060 the longest, 6628 free, while it failed): text and shapes print,
+  pictures do not, without a message. PDF export has them. Nothing here gives a broken row back; a Windows restart does.
+- Limit of Windows 98, not of these functions: with 1 GB of RAM only about 25 more threads can be made system-wide, with 512 MB over 400.
+- kextest "prnrepair".
+
 ## Build NEXT - printing, second part: names, print dialogs, keys
 
 - spool_ext.c: dmDeviceName is the printer's name for a modern program (Windows 98 has the driver's there; the common print dialog then

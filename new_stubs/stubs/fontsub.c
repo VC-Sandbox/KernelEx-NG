@@ -60,8 +60,8 @@ static TAB glyph(const PARTS *q, U32 g)
 /* the parts of the composite glyphs, until nothing is added any more */
 static void close_set(const PARTS *q, U8 *set)
 {
-    U32 g; int more = 1;
-    while (more) {
+    U32 g; int more = 1, pass;
+    for (pass = 0; more && pass < 64; pass++) {                       /* real fonts nest two or three deep */
         more = 0;
         for (g = 0; g < q->glyphs; g++) {
             TAB t; U32 at = 10, fl;
@@ -75,7 +75,18 @@ static void close_set(const PARTS *q, U8 *set)
         }
     }
 }
-/* the character table to use: Windows' own for the wanted encoding, else any of Windows', else any with format 4 */
+/* the character table to use: Windows' own for the wanted encoding, else any of Windows', else any that can be read here: format 4, 12
+ * (its first 65536 characters), 6 and 0. The first 10 bytes of each table are there, find_cmap has seen to that. */
+static U32 cm_len(const U8 *p, U32 l)                                /* the bytes a table needs, 0: not readable */
+{
+    U32 f = g16(p), n;
+    if (f == 4) n = 16 + 4 * g16(p + 6);                             /* the glyph array behind is checked for each character */
+    else if (f == 0) n = 262;
+    else if (f == 6) n = 10 + 2 * g16(p + 8);
+    else if (f == 12) { if (l < 16) return 0; n = g32(p + 12); if (n > (l - 16) / 12) return 0; n = 16 + 12 * n; }
+    else return 0;
+    return n <= l ? n : 0;
+}
 static TAB find_cmap(const PARTS *q, U32 plat, U32 enc, U32 *gotp, U32 *gote)
 {
     TAB t = { NULL, 0 }; U32 i, k, best = 0;
@@ -83,11 +94,13 @@ static TAB find_cmap(const PARTS *q, U32 plat, U32 enc, U32 *gotp, U32 *gote)
     k = g16(q->cmap.p + 2);
     for (i = 0; i < k && 12 + 8 * i <= q->cmap.n; i++) {
         const U8 *e = q->cmap.p + 4 + 8 * i; U32 p = g16(e), n = g16(e + 2), o = g32(e + 4), l, rank;
-        if (o > q->cmap.n || q->cmap.n - o < 16 || g16(q->cmap.p + o) != 4) continue;
-        l = q->cmap.n - o; if (16 + 4 * g16(q->cmap.p + o + 6) > l) continue;
-        rank = p == plat && n == enc ? 4 : p == 3 && n <= 1 ? 3 : p == 3 ? 2 : 1;
+        if (o > q->cmap.n || q->cmap.n - o < 10) continue;
+        l = q->cmap.n - o; if (!cm_len(q->cmap.p + o, l)) continue;
+        rank = p == plat && n == enc ? 10 : p == 3 && n <= 1 ? 8 : p == 3 && n == 10 ? 6 : p == 3 ? 4 : 2;
+        if (g16(q->cmap.p + o) == 4) rank++;
         if (rank > best) { best = rank; t.p = q->cmap.p + o; t.n = l; *gotp = p; *gote = n; }
     }
+    if (*gotp == 3 && *gote == 10) *gote = 1;                        /* written as format 4: 16-bit characters */
     return t;
 }
 static U32 lookup4(const TAB *t, U32 s, U32 c)                      /* s: the segment c lies in */
@@ -97,15 +110,21 @@ static U32 lookup4(const TAB *t, U32 s, U32 c)                      /* s: the se
     at += o + 2 * (c - g16(t->p + 16 + seg2 + 2 * s)); if (at + 2 > t->n) return 0;
     g = g16(t->p + at); return g ? (g + d) & 0xFFFF : 0;
 }
-/* walk over all characters of a format 4 table: keep the glyphs of the wanted ones (map NULL), or write down the glyph of each */
-static void walk4(const TAB *t, const U8 *want, U8 *glyphs, U16 *map, U32 count)
+/* walk over all characters of a table: keep the glyphs of the wanted ones (map NULL), or write down the glyph of each. The ranges of formats
+ * 4 and 12 are in order; one that goes back belongs to a damaged font and would only cost time. */
+static void walk(const TAB *t, const U8 *want, U8 *glyphs, U16 *map, U32 count)
 {
-    U32 s, segs = g16(t->p + 6) / 2, c, g;
-    for (s = 0; s < segs; s++) {
-        U32 hi = g16(t->p + 14 + 2 * s), lo = g16(t->p + 16 + 2 * segs + 2 * s);
-        if (lo > hi) continue;
-        for (c = lo; c <= hi && c != 0xFFFF; c++) {
-            g = lookup4(t, s, c); if (!g || g >= count) continue;
+    U32 f = g16(t->p), s, segs = f == 4 ? g16(t->p + 6) / 2 : f == 12 ? g32(t->p + 12) : 1, c, g, lo, hi, next = 0;
+    for (s = 0; s < segs && next < 0x10000; s++) {
+        if (f == 4) { hi = g16(t->p + 14 + 2 * s); lo = g16(t->p + 16 + (g16(t->p + 6) & ~1U) + 2 * s); }
+        else if (f == 12) { lo = g32(t->p + 16 + 12 * s); hi = g32(t->p + 20 + 12 * s); if (lo > 0xFFFE) break; }
+        else if (f == 6) { lo = g16(t->p + 6); if (!g16(t->p + 8)) break; hi = lo + g16(t->p + 8) - 1; }
+        else { lo = 0; hi = 255; }
+        if (lo > hi || lo < next) continue;
+        next = hi < 0xFFFF ? hi + 1 : 0x10000;
+        for (c = lo; c <= hi && c < 0xFFFF; c++) {
+            g = f == 4 ? lookup4(t, s, c) : f == 12 ? g32(t->p + 24 + 12 * s) + (c - lo) : f == 6 ? g16(t->p + 10 + 2 * (c - lo)) : t->p[6 + c];
+            if (!g || g >= count) continue;
             if (map) { if (has(glyphs, g) && (!want || has(want, c)) && !map[c]) map[c] = (U16)g; }
             else if (has(want, c)) add(glyphs, g);
         }
@@ -146,7 +165,7 @@ ULONG __cdecl CreateFontPackage(const U8 *src, ULONG src_len, U8 **dest, ULONG *
     if (dest_len) *dest_len = 0;
     if (written) *written = 0;
     if (!src) return ERR_PARAMETER0;
-    if (src_len < 12) return ERR_PARAMETER0 + 1;
+    if (src_len < 12 || src_len > 0x08000000) return ERR_PARAMETER0 + 1;     /* 15 tables of that size still fit into 32 bits */
     if (!dest) return ERR_PARAMETER0 + 2;
     if (!dest_len) return ERR_PARAMETER0 + 3;
     if (!written) return ERR_PARAMETER0 + 4;
@@ -172,21 +191,23 @@ ULONG __cdecl CreateFontPackage(const U8 *src, ULONG src_len, U8 **dest, ULONG *
         if (flags & F_GLYPHLIST) { for (i = 0; i < count; i++) if (list[i] < q.glyphs) add(set, list[i]); }
         else {
             for (i = 0; i < count; i++) { add(want, list[i]); if (cp == 3 && ce == 0 && list[i] < 0x100) add(want, 0xF000 + list[i]); }
-            if (cm.p) walk4(&cm, want, set, NULL, q.glyphs);
+            if (cm.p) walk(&cm, want, set, NULL, q.glyphs);
         }
         for (i = 0; i < q.glyphs && !has(set, i); i++) ;
         if (i == q.glyphs) { err = ERR_NO_GLYPHS; goto done; }
         add(set, 0); close_set(&q, set);                               /* 0: the box for a missing character */
     }
-    if (sub && cm.p) { walk4(&cm, flags & F_GLYPHLIST ? NULL : want, set, map, q.glyphs); cmn = make_cmap(map, cp, ce, NULL); }
-    for (g = 0; g < q.glyphs; g++) if (has(set, g)) gl += (glyph(&q, g).n + 3) & ~3UL;
+    if (sub && cm.p) { walk(&cm, flags & F_GLYPHLIST ? NULL : want, set, map, q.glyphs); cmn = make_cmap(map, cp, ce, NULL); }
+    for (g = 0; g < q.glyphs; g++) if (has(set, g)) {                     /* a damaged font can name the same megabytes for every glyph */
+        gl += (glyph(&q, g).n + 3) & ~3UL; if (gl > 0x10000000) { err = ERR_FORMAT; goto done; }
+    }
     wide = gl >= 0x20000;
     for (i = k = 0, size = 12; i < 15; i++) {
         t[i] = table(&f, keep[i]);
         if (keep[i] == TAG('g','l','y','f')) t[i].n = gl;
         if (keep[i] == TAG('l','o','c','a')) t[i].n = (q.glyphs + 1) * (wide ? 4 : 2);
         if (keep[i] == TAG('c','m','a','p') && cmn) t[i].n = cmn;
-        if (keep[i] == TAG('p','o','s','t') && t[i].n > 32) t[i].n = 32;
+        if (keep[i] == TAG('p','o','s','t')) { if (t[i].n < 32) t[i].p = NULL; else t[i].n = 32; }
         if (t[i].p) { k++; size += 16 + ((t[i].n + 3) & ~3UL); }
     }
     if (!(out = (U8 *)alloc(size))) goto done;

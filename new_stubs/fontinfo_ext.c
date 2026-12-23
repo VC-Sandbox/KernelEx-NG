@@ -9,24 +9,29 @@
  * bring along (Office 2010's USP10.DLL) ask for it before anything else and give up on FALSE: every Script* call failed with
  * ERROR_PROC_NOT_FOUND, and with them KernelEx's own glyph functions, which use whatever USP10.DLL is loaded (GetGlyphIndicesW
  * answered GDI_ERROR, GetCharWidthI rubbish; probes/glyphi.c). The program needs a number that is the same only for the same font
- * at the same size: the font's description and all that scales it are remembered, numbers are never used twice. */
-typedef struct { LOGFONTA lf; int tech, dpix, dpiy, mode; SIZE w, v; } GRKEY;
+ * at the same size: the font's description and all that scales it are remembered, numbers are never used twice. The description names
+ * the font that is wanted; the one Windows took for it (another one after AddFontResource) is known by its face name and its 'head' table,
+ * which holds the file's checksum. */
+typedef struct { LOGFONTA lf; int tech, dpix, dpiy, mode; SIZE w, v; char face[LF_FACESIZE]; BYTE head[54]; } GRKEY;
 BOOL KEXAPI kex_GdiRealizationInfo(HDC dc, DWORD *info)
 {
     static struct { GRKEY k; DWORD id; } tab[64]; static DWORD n; static volatile LONG lock;
     typedef HGDIOBJ (WINAPI *T_CO)(HDC, UINT); typedef int (WINAPI *T_GO)(HGDIOBJ, int, LPVOID); typedef int (WINAPI *T_DC)(HDC, int); typedef int (WINAPI *T_MM)(HDC); typedef BOOL (WINAPI *T_EX)(HDC, LPSIZE);
-    typedef BOOL (WINAPI *T_TM)(HDC, LPTEXTMETRICA);
+    typedef BOOL (WINAPI *T_TM)(HDC, LPTEXTMETRICA); typedef int (WINAPI *T_TF)(HDC, int, LPSTR); typedef DWORD (WINAPI *T_FD)(HDC, DWORD, DWORD, LPVOID, DWORD); static T_TF tf; static T_FD fd;
     static T_CO co; static T_GO go; static T_DC cap; static T_MM mm; static T_EX we, ve; static T_TM tm; GRKEY k; HGDIOBJ f; TEXTMETRICA t; DWORD i, id = 0;
     if (!tm) {
         co = (T_CO)(void *)kex_sysproc("GDI32.DLL", "GetCurrentObject"); go = (T_GO)(void *)kex_sysproc("GDI32.DLL", "GetObjectA"); cap = (T_DC)(void *)kex_sysproc("GDI32.DLL", "GetDeviceCaps");
         mm = (T_MM)(void *)kex_sysproc("GDI32.DLL", "GetMapMode"); we = (T_EX)(void *)kex_sysproc("GDI32.DLL", "GetWindowExtEx"); ve = (T_EX)(void *)kex_sysproc("GDI32.DLL", "GetViewportExtEx");
+        tf = (T_TF)(void *)kex_sysproc("GDI32.DLL", "GetTextFaceA"); fd = (T_FD)(void *)kex_sysproc("GDI32.DLL", "GetFontData");
         tm = (T_TM)(void *)kex_sysproc("GDI32.DLL", "GetTextMetricsA");
     }
-    if (!tm || !co || !go || !cap || !mm || !we || !ve) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
+    if (!tm || !co || !go || !cap || !mm || !we || !ve || !tf || !fd) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
     memset(&k, 0, sizeof k);
     if (!info || !(f = co(dc, OBJ_FONT)) || !go(f, sizeof k.lf, &k.lf) || !tm(dc, &t)) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
     for (i = 0; i < LF_FACESIZE && k.lf.lfFaceName[i]; i++) ; for (; i < LF_FACESIZE; i++) k.lf.lfFaceName[i] = 0;
     k.tech = cap(dc, TECHNOLOGY); k.dpix = cap(dc, LOGPIXELSX); k.dpiy = cap(dc, LOGPIXELSY); k.mode = mm(dc); if (k.mode != MM_TEXT) { we(dc, &k.w); ve(dc, &k.v); }
+    {   char face[256]; memset(face, 0, sizeof face); tf(dc, sizeof face, face); memcpy(k.face, face, LF_FACESIZE - 1); }
+    if ((t.tmPitchAndFamily & TMPF_TRUETYPE) && fd(dc, 0x64616568 /* 'head' */, 0, k.head, sizeof k.head) == GDI_ERROR) memset(k.head, 0, sizeof k.head);
     while (InterlockedExchange(&lock, 1)) Sleep(0);
     for (i = 0; i < 64; i++) if (tab[i].id && !memcmp(&tab[i].k, &k, sizeof k)) { id = tab[i].id; break; }
     if (!id) { id = ++n; i = id & 63; tab[i].k = k; tab[i].id = id; }

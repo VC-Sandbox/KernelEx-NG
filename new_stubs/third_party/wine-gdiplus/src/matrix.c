@@ -51,9 +51,12 @@ static inline void matrix_multiply(GDIPCONST REAL * left, GDIPCONST REAL * right
     memcpy(out, temp, 6 * sizeof(REAL));
 }
 
-static REAL matrix_det(GDIPCONST GpMatrix *matrix)
+/* KernelEx-NG (build NEXT): Microsoft's GDI+ inverts every matrix whose determinant is not 0 (probes/gdipinv.c). Here one below 1e-5
+ * was refused unless it only scaled. Office 2010 draws in EMU: the clip of a turned shape could not be taken back to its coordinates,
+ * and PowerPoint's and Excel's PDF export lost the shape. */
+static double matrix_det(GDIPCONST GpMatrix *matrix)
 {
-    return matrix->matrix[0]*matrix->matrix[3] - matrix->matrix[1]*matrix->matrix[2];
+    return (double)matrix->matrix[0]*matrix->matrix[3] - (double)matrix->matrix[1]*matrix->matrix[2];
 }
 
 GpStatus WINGDIPAPI GdipCreateMatrix2(REAL m11, REAL m12, REAL m21, REAL m22,
@@ -181,7 +184,7 @@ GpStatus WINGDIPAPI GdipGetMatrixElements(GDIPCONST GpMatrix *matrix,
 GpStatus WINGDIPAPI GdipInvertMatrix(GpMatrix *matrix)
 {
     GpMatrix copy;
-    REAL det;
+    double det;
 
     TRACE("(%s)\n", debugstr_matrix(matrix));
 
@@ -204,7 +207,7 @@ GpStatus WINGDIPAPI GdipInvertMatrix(GpMatrix *matrix)
             return InvalidParameter;
     }
     det = matrix_det(matrix);
-    if (!(fabs(det) >= 1e-5))
+    if (!(fabs(det) > 0))
         return InvalidParameter;
 
     det = 1 / det;
@@ -231,7 +234,7 @@ GpStatus WINGDIPAPI GdipIsMatrixInvertible(GDIPCONST GpMatrix *matrix, BOOL *res
     if(matrix->matrix[1] == 0 && matrix->matrix[2] == 0)
         *result = matrix->matrix[0] != 0 && matrix->matrix[3] != 0;
     else
-        *result = (fabs(matrix_det(matrix)) >= 1e-5);
+        *result = (fabs(matrix_det(matrix)) > 0);
 
     return Ok;
 }

@@ -136,6 +136,7 @@ extern volatile LONG kex_st_paint;
 static LONG g_guard_logs;
 void kex_crashnote(const char *what, DWORD a, DWORD b, DWORD c, DWORD d);   /* crashlog_ext.c */
 static DWORD guarded_at(const char *dll, const char *name, FARPROC *cache, int nargs, const DWORD *args, DWORD caller);
+#define EM_RAW 1                                                  /* as caller: em_a's text, its transform is already in it (build NEXT) */
 static DWORD guarded_in(const char *dll, const char *name, FARPROC *cache, int nargs, const DWORD *args)
 {
     return guarded_at(dll, name, cache, nargs, args, 0);
@@ -643,30 +644,63 @@ static int r16(int v) { return v > 32767 ? 32767 : v < -32767 ? -32767 : v; }
 /* build NEXT: a window origin beyond 16 bits. Windows 98 keeps the low 16 bits and draws rightly all the same, because it takes the
  * program's coordinates modulo 65536 too (probes/bigorg.c); only what it answers is short of the high part: GetWindowOrgEx, GetClipBox,
  * DPtoLP. Publisher 2010 prints pictures after SetWindowOrgEx(69900, 69150); its GDI+ asked for the origin, got (4364, 3614), found
- * the picture outside the clip box and drew nothing. kexnt remembers the origins it was given and completes the answers. An entry
- * counts only while its low words are what Windows 98 has for the DC, so SaveDC/RestoreDC and reused handles need no care. */
-typedef struct { volatile DWORD dc; int x, y; } BIGORG;
+ * the picture outside the clip box and drew nothing. kexnt remembers the origins it was given and completes the answers. The low words
+ * alone do not tell 0, 65536 from 0, 0, so an entry also knows how many times the DC was saved when it was set: the deepest one counts,
+ * RestoreDC drops those below it, ReleaseDC and EndPaint all of them (bo_after). */
+typedef struct { volatile DWORD dc; int x, y, depth; } BIGORG;
 static BIGORG g_bo[32]; static volatile LONG g_bo_any, g_bo_next;
+static int bo_depth(DWORD dc)                                       /* the number SaveDC would answer now */
+{
+    typedef int (WINAPI *T_S)(HDC); typedef BOOL (WINAPI *T_R)(HDC, int); static T_S sv; static T_R rs; int d;
+    if (!rs) { sv = (T_S)(void *)kex_sysproc("GDI32.DLL", "SaveDC"); rs = (T_R)(void *)kex_sysproc("GDI32.DLL", "RestoreDC"); }
+    d = sv && rs ? sv((HDC)(ULONG_PTR)dc) : 0; if (d) rs((HDC)(ULONG_PTR)dc, -1);
+    return d;
+}
+static int bo_find(DWORD dc) { int i, b = -1; for (i = 0; i < 32; i++) if (dc && g_bo[i].dc == dc && (b < 0 || g_bo[i].depth > g_bo[b].depth)) b = i; return b; }
 static void bo_set(DWORD dc, int x, int y)
 {
-    int i, big = x != (short)x || y != (short)y;
-    for (i = 0; i < 32; i++) if (g_bo[i].dc == dc && (short)g_bo[i].x == (short)x && (short)g_bo[i].y == (short)y) { if (big) { g_bo[i].x = x; g_bo[i].y = y; } else g_bo[i].dc = 0; return; }
-    if (!big) return;
-    i = (int)(InterlockedIncrement(&g_bo_next) & 31);
-    g_bo[i].dc = 0; g_bo[i].x = x; g_bo[i].y = y; g_bo[i].dc = dc; g_bo_any = 1;
+    int i, others = 0, at = -1, big = x != (short)x || y != (short)y, d;
+    if (!big && bo_find(dc) < 0) return;
+    d = bo_depth(dc);
+    for (i = 0; i < 32; i++) if (g_bo[i].dc == dc) { if (g_bo[i].depth == d) at = i; else if (g_bo[i].depth > d) g_bo[i].dc = 0; else others = 1; }
+    if (!big && !others) { if (at >= 0) g_bo[at].dc = 0; return; }
+    if (at < 0) for (i = 0; i < 32; i++) if (!g_bo[i].dc) { at = i; break; }
+    if (at < 0) at = (int)(InterlockedIncrement(&g_bo_next) & 31);
+    g_bo[at].dc = 0; g_bo[at].x = x; g_bo[at].y = y; g_bo[at].depth = d; g_bo[at].dc = dc; g_bo_any = 1;
 }
 static void bo_gone(DWORD dc) { int i; for (i = 0; i < 32; i++) if (g_bo[i].dc == dc) g_bo[i].dc = 0; }
+/* after RestoreDC, ReleaseDC, EndPaint: a window or class with its own DC keeps the origin */
+static void bo_after(const char *name, int nargs, const DWORD *args)
+{
+    typedef DWORD (WINAPI *T)(HWND, int); static T gcl; DWORD dc; int i, d;
+    if (nargs != 2) return;
+    if (name[0] == 'R' && !lstrcmpA(name, "RestoreDC")) {
+        if (bo_find(args[0]) < 0) return;
+        d = bo_depth(args[0]); for (i = 0; i < 32; i++) if (g_bo[i].dc == args[0] && g_bo[i].depth > d) g_bo[i].dc = 0;
+        return;
+    }
+    if (name[0] == 'R' && !lstrcmpA(name, "ReleaseDC")) dc = args[1];
+    else if (name[0] == 'E' && !lstrcmpA(name, "EndPaint") && args[1] && !IsBadReadPtr((const void *)(ULONG_PTR)args[1], sizeof(PAINTSTRUCT))) dc = (DWORD)(ULONG_PTR)((const PAINTSTRUCT *)(ULONG_PTR)args[1])->hdc;
+    else return;
+    if (bo_find(dc) < 0) return;
+    if (!gcl) gcl = (T)(void *)kex_sysproc("USER32.DLL", "GetClassLongA");
+    if (!args[0] || !gcl || !(gcl((HWND)(ULONG_PTR)args[0], GCL_STYLE) & (CS_OWNDC | CS_CLASSDC))) bo_gone(dc);
+}
 /* the origin Windows 98 has (o) and the high part that is missing from it (hi, multiples of 65536) */
 static int bo_high(DWORD dc, POINT *o, POINT *hi)
 {
-    typedef BOOL (WINAPI *T)(HDC, LPPOINT); static T f; int i;
-    for (i = 0; i < 32; i++) if (g_bo[i].dc == dc && dc) break;
-    if (i == 32) return 0;
+    typedef BOOL (WINAPI *T)(HDC, LPPOINT); static T f; int i, k, d;
+    if ((i = bo_find(dc)) < 0) return 0;
     if (!f) f = (T)(void *)kex_sysproc("GDI32.DLL", "GetWindowOrgEx");
     if (!f || !f((HDC)(ULONG_PTR)dc, o)) return 0;
     o->x = (short)o->x; o->y = (short)o->y;                         /* already whole when another kexnt answers below (kextest has its own copy) */
-    for (; i < 32; i++) if (g_bo[i].dc == dc && (short)g_bo[i].x == (short)o->x && (short)g_bo[i].y == (short)o->y) { hi->x = g_bo[i].x - o->x; hi->y = g_bo[i].y - o->y; return 1; }
-    return 0;
+    hi->x = g_bo[i].x - o->x; hi->y = g_bo[i].y - o->y;
+    if (((hi->x | hi->y) & 0xFFFF) && g_bo[i].depth > 1) {          /* a RestoreDC that did not come through here (a Windows DLL's): drop what was set below it */
+        d = bo_depth(dc); for (k = 0; k < 32; k++) if (g_bo[k].dc == dc && g_bo[k].depth > d) g_bo[k].dc = 0;
+        if ((i = bo_find(dc)) < 0) return 0;
+        hi->x = g_bo[i].x - o->x; hi->y = g_bo[i].y - o->y;
+    }
+    return !(hi->x & 0xFFFF) && !(hi->y & 0xFFFF) && (hi->x || hi->y);       /* else the origin was changed past kexnt */
 }
 static int bo_near(int v, int o, int hi) { return o + hi + (short)(v - o); }          /* the value of v modulo 65536 that is closest to the full origin */
 static int bo_cut(int v, int o, int hi)                                                /* a coordinate for Windows 98, not farther than 32767 from the origin */
@@ -950,7 +984,8 @@ static void wx_gone(DWORD dc) { int i; wx_forget(dc); for (i = 0; i < g_wxsn; i+
 static double x87_atan2(double y, double x) { double r; __asm__("fpatan" : "=t"(r) : "0"(x), "u"(y) : "st(1)"); return r; }
 static double x87_sqrt(double v);
 static int wx_round(double v) { return (int)(v < 0 ? v - 0.5 : v + 0.5); }
-int kex_own_emf(HDC dc); static DWORD em_text(const DWORD *a);
+int kex_any_emf(HDC dc); static DWORD em_text(const DWORD *a);
+static BOOL em_glyphs(HDC dc, const WCHAR *w, int n, WORD *g, INT *dx);
 static int wx_text(const WXREC *w, const DWORD *a, DWORD *r)   /* ExtTextOutW(dc, x, y, opt, rect, str, n, dx) */
 {
     typedef HGDIOBJ (WINAPI *T_GCO)(HDC, UINT); typedef int (WINAPI *T_GOA)(HGDIOBJ, int, LPVOID); typedef HFONT (WINAPI *T_CFI)(const LOGFONTA *);
@@ -960,7 +995,7 @@ static int wx_text(const WXREC *w, const DWORD *a, DWORD *r)   /* ExtTextOutW(dc
     static LONG nn;
     HDC dc = (HDC)(ULONG_PTR)a[0]; UINT opt = (UINT)a[3], n = (UINT)a[6]; const INT *dx = (const INT *)(ULONG_PTR)a[7];
     double x = (double)(int)a[1], y = (double)(int)a[2], sx, sy, ang, X, Y; LOGFONTA lf; HFONT f, of; INT *ndx = NULL, sdx[64]; UINT i;
-    RECT wrc; const RECT *prc = NULL; int ox = 0, oy = 0, upd = 0; UINT al = 0; POINT cp = { 0, 0 };
+    RECT wrc; const RECT *prc = NULL; int ox = 0, oy = 0, upd = 0, pen = 0; UINT al = 0; POINT cp = { 0, 0 };
     if (!gco) { smm = (T_SMM)(void *)kex_sysproc("GDI32.DLL", "SetMapMode"); gco = (T_GCO)(void *)kex_sysproc("GDI32.DLL", "GetCurrentObject"); goa = (T_GOA)(void *)kex_sysproc("GDI32.DLL", "GetObjectA");
                 cfi = (T_CFI)(void *)kex_sysproc("GDI32.DLL", "CreateFontIndirectA"); so = (T_SO)(void *)kex_sysproc("GDI32.DLL", "SelectObject");
                 dlo = (T_DO)(void *)kex_sysproc("GDI32.DLL", "DeleteObject"); sdc = (T_SDC)(void *)kex_sysproc("GDI32.DLL", "SaveDC");
@@ -970,9 +1005,19 @@ static int wx_text(const WXREC *w, const DWORD *a, DWORD *r)   /* ExtTextOutW(dc
     if (n == 0 || n > 4096) return 0;
     {   typedef UINT (WINAPI *T_GTA)(HDC); static T_GTA gta; int vx, vy, wx, wy;         /* build 215 */
         if (!gta) gta = (T_GTA)(void *)kex_sysproc("GDI32.DLL", "GetTextAlign");
-        if (gta && ((al = gta(dc)) & TA_UPDATECP)) {                      /* drawn at the current position: Windows' way ... */
+        if (gta && ((al = gta(dc)) & TA_UPDATECP)) {                      /* drawn at the current position (build NEXT) */
+            /* Uniscribe draws the pieces of a line with several fonts so. The DC does not have the transform: left to Windows, PowerPoint's
+             * Greek and Cyrillic words and Excel's chart titles were printed off the page and the euro sign on another line. */
             typedef BOOL (WINAPI *T_GCP)(HDC, POINT *); T_GCP gcp = (T_GCP)(void *)kex_sysproc("GDI32.DLL", "GetCurrentPositionEx");
-            if (!kex_own_emf(dc) || !dx || !gcp || !gcp(dc, &cp)) return 0;   /* ... but a metafile does not carry the transform (build NEXT; Uniscribe's second and later pieces) */
+            if (!gcp || !gcp(dc, &cp)) return 0;
+            if (dx) { int st = (opt & 0x2000) ? 2 : 1; if (IsBadReadPtr(dx, n * st * sizeof(INT))) return 0; for (i = 0; i < n; i++) pen += dx[i * st]; }
+            else {
+                INT *wd = (INT *)HeapAlloc(GetProcessHeap(), 0, n * (sizeof(INT) + sizeof(WORD))); int gl = (opt & ETO_GLYPH_INDEX) != 0; BOOL ok = wd && !IsBadReadPtr((const void *)(ULONG_PTR)a[5], n * sizeof(WCHAR)) &&
+                    em_glyphs(dc, gl ? NULL : (const WCHAR *)(ULONG_PTR)a[5], (int)n, gl ? (WORD *)(ULONG_PTR)a[5] : (WORD *)(wd + n), wd);
+                for (i = 0; ok && i < n; i++) pen += wd[i];
+                if (wd) HeapFree(GetProcessHeap(), 0, wd);
+                if (!ok) return 0;
+            }
             x = cp.x; y = cp.y; upd = 1;
         }
         wx_origins(a[0], &vx, &vy, &wx, &wy); ox = (vx - w->vx) - (wx - w->wx); oy = (vy - w->vy) - (wy - w->wy);   /* a scrolled page moves its text, too */
@@ -1008,16 +1053,16 @@ static int wx_text(const WXREC *w, const DWORD *a, DWORD *r)   /* ExtTextOutW(dc
     if ((f = cfi(&lf)) == NULL) { if (ndx && ndx != sdx) HeapFree(GetProcessHeap(), 0, ndx); return 0; }
     sdc(dc); smm(dc, MM_TEXT); vorg(dc, 0, 0, NULL); worg(dc, 0, 0, NULL);                         /* device coordinates for this call */
     of = (HFONT)so(dc, f);
-    if (kex_own_emf(dc)) {                                       /* build NEXT: a metafile for a printer: Windows 98 dies on ExtTextOutW there */
+    if (upd) { typedef UINT (WINAPI *T_STA)(HDC, UINT); T_STA sta = (T_STA)(void *)kex_sysproc("GDI32.DLL", "SetTextAlign"); if (sta) sta(dc, al & ~TA_UPDATECP); }   /* until RestoreDC below */
+    if (kex_any_emf(dc)) {                                       /* build NEXT: a metafile for a printer: Windows 98 dies on ExtTextOutW there */
         DWORD b[8]; b[0] = a[0]; b[1] = (DWORD)wx_round(X); b[2] = (DWORD)wx_round(Y); b[3] = opt & ~0x2000u; b[4] = (DWORD)(ULONG_PTR)prc; b[5] = a[5]; b[6] = n; b[7] = (DWORD)(ULONG_PTR)ndx;
-        if (upd) { typedef UINT (WINAPI *T_STA)(HDC, UINT); T_STA sta = (T_STA)(void *)kex_sysproc("GDI32.DLL", "SetTextAlign"); if (sta) sta(dc, al & ~TA_UPDATECP); }   /* until RestoreDC below */
         *r = em_text(b);
     } else
     *r = (DWORD)eto(dc, wx_round(X), wx_round(Y), opt & ~0x2000u, prc, (LPCWSTR)(ULONG_PTR)a[5], n, ndx);
     so(dc, of); rdc(dc, -1); dlo(f);
     if (upd) {                                                  /* the position moves on by the widths, as Windows does it */
-        T_ORG mv = (T_ORG)(void *)kex_sysproc("GDI32.DLL", "MoveToEx"); int w1 = 0, st = (opt & 0x2000) ? 2 : 1; for (i = 0; i < n; i++) w1 += dx[i * st];
-        if (mv) mv(dc, cp.x + ((al & TA_CENTER) == TA_RIGHT ? -w1 : (al & TA_CENTER) == TA_CENTER ? 0 : w1), cp.y, NULL);
+        T_ORG mv = (T_ORG)(void *)kex_sysproc("GDI32.DLL", "MoveToEx");
+        if (mv) mv(dc, cp.x + ((al & TA_CENTER) == TA_RIGHT ? -pen : (al & TA_CENTER) == TA_CENTER ? 0 : pen), cp.y, NULL);
     }
     if (ndx && ndx != sdx) HeapFree(GetProcessHeap(), 0, ndx);
     if (InterlockedIncrement(&nn) <= 12) {
@@ -1277,7 +1322,7 @@ static DWORD swt_call(const DWORD *args)
     if (w && w->in) { bx -= w->vx; by -= w->vy; }
     y = *x; y.eDx = (FLOAT)((int)x->eDx + bx); y.eDy = (FLOAT)((int)x->eDy + by);
     a[0] = dc; a[1] = (DWORD)(ULONG_PTR)&y;
-    if (kex_own_emf((HDC)(ULONG_PTR)dc)) {   /* KernelEx sets the map mode behind Windows' back: the metafile had the extents without it, and a scale was lost */
+    if (kex_any_emf((HDC)(ULONG_PTR)dc)) {   /* KernelEx sets the map mode behind Windows' back: the metafile had the extents without it, and a scale was lost */
         typedef int (WINAPI *T_SMM)(HDC, int); static T_SMM smm;
         if (!smm) smm = (T_SMM)(void *)kex_sysproc("GDI32.DLL", "SetMapMode");
         if (smm) smm((HDC)(ULONG_PTR)dc, MM_ANISOTROPIC);
@@ -1446,7 +1491,7 @@ static DWORD guarded_at(const char *dll, const char *name, FARPROC *cache, int n
     }
     if (g_wx_any && args && nargs == 1 && (!lstrcmpA(name, "DeleteDC") ||             /* build 167 */
         !lstrcmpA(name, "CloseEnhMetaFile") || !lstrcmpA(name, "CloseMetaFile"))) wx_gone(args[0]);   /* NEXT: the next metafile often gets the same handle */
-    if (g_wx_any && args && nargs == 8 && name[0] == 'E' && !lstrcmpA(name, "ExtTextOutW")) {
+    if (g_wx_any && args && nargs == 8 && caller != EM_RAW && name[0] == 'E' && !lstrcmpA(name, "ExtTextOutW")) {
         WXREC *w = wx_find(args[0]); DWORD le = GetLastError();
         if (w && wx_text(w, args, &r)) return r;
         SetLastError(le);
@@ -1636,6 +1681,7 @@ static DWORD guarded_at(const char *dll, const char *name, FARPROC *cache, int n
         if (name[0] == 'S' && nargs == 1 && !lstrcmpA(name, "SaveDC")) wx_saved(args[0], (int)r);
         else if (name[0] == 'R' && nargs == 2 && !lstrcmpA(name, "RestoreDC")) wx_restored(args[0], (int)args[1]);
     }
+    if (g_bo_any && args && r && (name[0] == 'R' || name[0] == 'E')) { DWORD le = GetLastError(); bo_after(name, nargs, args); SetLastError(le); }   /* build NEXT */
     if (args && (name[0] == 'R' || name[0] == 'G' || name[0] == 'B')) rel_after(name, nargs, args, r);   /* build 165 */
     if (args && nargs == 7 && r == GDI_ERROR && name[0] == 'G' && !(args[2] & GGO_GLYPH_INDEX) && !lstrcmpA(name, "GetGlyphOutlineW")) {   /* build NEXT */
         DWORD le = GetLastError(); r = outline_by_glyph(args); SetLastError(le);
@@ -1682,11 +1728,90 @@ static DWORD guarded_at(const char *dll, const char *name, FARPROC *cache, int n
 static FARPROC c_sel, c_dib, c_flush, c_cdc;
 HGDIOBJ KEXAPI kex_SelectObject(HDC dc, HGDIOBJ o)
 { DWORD a[2]; a[0] = (DWORD)(ULONG_PTR)dc; a[1] = (DWORD)(ULONG_PTR)o; return (HGDIOBJ)(ULONG_PTR)guarded("SelectObject", &c_sel, 2, a); }
+/* build NEXT: large DIB sections are used again. Windows 98 maps the pixels of each with a row of 64 KB selectors, in one table of 8192 for
+ * the whole system (probes/dibsel.c). A slide at the resolution of a laser printer takes 412 in a row, and every row such a bitmap gave
+ * back lost an entry to the next small object: after two or three prints 5993 entries were free, but no more than 411 in a row, and
+ * PowerPoint 2010 left the pictures out of the pages. So of the bitmaps from 8 MB on that a program deletes, up to three are kept (a minute
+ * at most, and only while memory is plentiful) and given out, cleared, when it asks for the same size and format. */
+#define BD_MIN 0x800000UL
+#define BD_N 3
+static struct { HBITMAP b; void *bits; LONG w, h; DWORD fmt, tick, mask[3]; } g_bdk[BD_N], g_bdl[32];   /* kept, in use */
+static LONG g_bd_lock, g_bd_live;
+static ULONGLONG bd_bytes(LONG w, LONG h, DWORD bpp) { return ((((ULONGLONG)w * bpp + 31) >> 5) * 4) * (DWORD)(h < 0 ? -h : h); }
+static DWORD bd_size(const BITMAPINFO *bi, UINT use, HANDLE sec)
+{
+    const BITMAPINFOHEADER *h = &bi->bmiHeader; ULONGLONG z;
+    if (sec || use != DIB_RGB_COLORS || !bi || IsBadReadPtr(bi, sizeof *h) || h->biSize < sizeof *h || (h->biCompression != BI_RGB && (h->biCompression != BI_BITFIELDS || IsBadReadPtr(h + 1, 12))) || h->biBitCount < 16 || h->biWidth <= 0 || !h->biHeight) return 0;
+    z = bd_bytes(h->biWidth, h->biHeight, h->biBitCount);
+    return z >= BD_MIN && z < 0x7FFFFFFF ? (DWORD)z : 0;
+}
+static BOOL bd_real(HBITMAP b) { typedef BOOL (WINAPI *T_D)(HGDIOBJ); T_D d = (T_D)(void *)kex_sysproc("GDI32.DLL", "DeleteObject"); return d && d(b); }
+static void bd_mask(const BITMAPINFO *bi, DWORD m[3])              /* 0 0 0: BI_RGB */
+{
+    if (bi->bmiHeader.biCompression == BI_BITFIELDS) memcpy(m, &bi->bmiHeader + 1, 12); else m[0] = m[1] = m[2] = 0;
+}
+static HBITMAP bd_get(const BITMAPINFO *bi, void **bits)
+{
+    DWORD m[3];
+    const BITMAPINFOHEADER *h = &bi->bmiHeader; HBITMAP r = NULL; int i;
+    for (i = 0; InterlockedExchange(&g_bd_lock, 1); i++) { if (i == 100) return NULL; Sleep(1); }   /* not for ever: the other thread may be waiting for GDI, and this one may keep it */
+    bd_mask(bi, m);
+    for (i = 0; i < BD_N && !r; i++)
+        if (!memcmp(m, g_bdk[i].mask, sizeof m) && g_bdk[i].b && g_bdk[i].w == h->biWidth && g_bdk[i].h == h->biHeight && g_bdk[i].fmt == h->biBitCount) { r = g_bdk[i].b; *bits = g_bdk[i].bits; g_bdk[i].b = NULL; }
+    InterlockedExchange(&g_bd_lock, 0);
+    return r;
+}
+static BOOL bd_free(DWORD age)                                     /* deletes the kept ones that old: were there any? */
+{
+    int i; BOOL any = FALSE; DWORD now = GetTickCount(), le;
+#define BD_OLD(i) (g_bdk[i].b && (LONG)(now - g_bdk[i].tick) >= (LONG)age)   /* signed: kept a moment ago by another thread is not old */
+    for (i = 0; i < BD_N && !BD_OLD(i); i++) ;
+    if (i == BD_N) return FALSE;
+    le = GetLastError();
+    if (InterlockedExchange(&g_bd_lock, 1)) return FALSE;
+    for (i = 0; i < BD_N; i++) if (BD_OLD(i)) { HBITMAP b = g_bdk[i].b; g_bdk[i].b = NULL; bd_real(b); any = TRUE; }
+    InterlockedExchange(&g_bd_lock, 0); SetLastError(le);
+    return any;
+}
+#undef BD_OLD
+static void bd_note(HBITMAP b, const BITMAPINFO *bi, void *bits)
+{
+    int i, k = -1;
+    if (InterlockedExchange(&g_bd_lock, 1)) return;
+    for (i = 0; i < 32; i++) if (g_bdl[i].b == b) { k = i; break; } else if (k < 0 && !g_bdl[i].b) k = i;
+    if (k >= 0) { g_bdl[k].b = b; g_bdl[k].bits = bits; g_bdl[k].w = bi->bmiHeader.biWidth; g_bdl[k].h = bi->bmiHeader.biHeight; g_bdl[k].fmt = bi->bmiHeader.biBitCount; bd_mask(bi, g_bdl[k].mask); g_bd_live = 1; }
+    InterlockedExchange(&g_bd_lock, 0);
+}
+/* DeleteObject(b): TRUE when the bitmap was kept */
+static BOOL bd_keep(HBITMAP b)
+{
+    typedef HDC (WINAPI *T_CDC)(HDC); typedef HGDIOBJ (WINAPI *T_SO)(HDC, HGDIOBJ); typedef BOOL (WINAPI *T_DDC)(HDC); typedef int (WINAPI *T_GO)(HGDIOBJ, int, void *);
+    T_CDC cdc; T_SO so; T_DDC ddc; T_GO go; HDC d; HGDIOBJ o = NULL; int i, k = 0; DWORD le = GetLastError(); MEMORYSTATUS ms; DIBSECTION ds; BOOL ok = FALSE, full;
+    for (i = 0; i < 32 && g_bdl[i].b != b; i++) ;
+    if (i == 32 || InterlockedExchange(&g_bd_lock, 1)) return FALSE;
+    cdc = (T_CDC)(void *)kex_sysproc("GDI32.DLL", "CreateCompatibleDC"); so = (T_SO)(void *)kex_sysproc("GDI32.DLL", "SelectObject"); ddc = (T_DDC)(void *)kex_sysproc("GDI32.DLL", "DeleteDC"); go = (T_GO)(void *)kex_sysproc("GDI32.DLL", "GetObjectA");
+    ms.dwLength = sizeof ms; GlobalMemoryStatus(&ms);
+    /* all kept ones together: not more than a quarter of the RAM. Word 2010 prints a picture through two bitmaps of the whole page, 138 MB each. */
+    { ULONGLONG z = bd_bytes(g_bdl[i].w, g_bdl[i].h, g_bdl[i].fmt); int j; for (j = 0; j < BD_N; j++) if (g_bdk[j].b) z += bd_bytes(g_bdk[j].w, g_bdk[j].h, g_bdk[j].fmt); full = z > ms.dwTotalPhys / 4; }
+    if (g_bdl[i].b == b && !full && ms.dwAvailPageFile > 0x6000000 && go && go(b, sizeof ds, &ds) == sizeof ds && ds.dsBm.bmBits == g_bdl[i].bits && cdc && so && ddc && (d = cdc(NULL)) != NULL) {
+        o = so(d, b); if (o) so(d, o); ddc(d);                     /* a bitmap still selected in a DC cannot be selected: not that one */
+        if (o) {
+            for (k = 0; k < BD_N && g_bdk[k].b; k++) ;
+            if (k == BD_N) { int j; for (k = 0, j = 1; j < BD_N; j++) if ((LONG)(g_bdk[j].tick - g_bdk[k].tick) < 0) k = j; bd_real(g_bdk[k].b); }
+            g_bdk[k] = g_bdl[i]; g_bdk[k].tick = GetTickCount(); ok = TRUE;
+        }
+    }
+    g_bdl[i].b = NULL; InterlockedExchange(&g_bd_lock, 0); SetLastError(le);
+    return ok;
+}
 HBITMAP KEXAPI kex_CreateDIBSection(HDC dc, const BITMAPINFO *bi, UINT use, VOID **bits, HANDLE sec, DWORD off)
 { VOID *own = NULL; DWORD a[6];
   if (!bits) bits = &own;                            /* build 214: cleared below for a caller that does not want the pointer, too */
    a[0] = (DWORD)(ULONG_PTR)dc; a[1] = (DWORD)(ULONG_PTR)bi; a[2] = use; a[3] = (DWORD)(ULONG_PTR)bits; a[4] = (DWORD)(ULONG_PTR)sec; a[5] = off;
-  { HBITMAP r = (HBITMAP)(ULONG_PTR)guarded("CreateDIBSection", &c_dib, 6, a);
+  { DWORD big = bd_size(bi, use, sec); HBITMAP r = big && g_bd_live ? bd_get(bi, bits) : NULL;   /* build NEXT: see g_bdk */
+    if (!r) r = (HBITMAP)(ULONG_PTR)guarded("CreateDIBSection", &c_dib, 6, a);
+    if (!r && big && g_bd_live && bd_free(0x80000000UL)) r = (HBITMAP)(ULONG_PTR)guarded("CreateDIBSection", &c_dib, 6, a);
+    if (r && big) bd_note(r, bi, *bits);
     void kex_shm_note_dib(HBITMAP b, const BITMAPINFO *bi, void *bits, HANDLE sec);   /* shm_ext.c (build 37) */
     /* build 132: NT hands out a new DIB section's pixels zero-filled; Windows 98 does not for small ones (probe
      * probes/dibz.c: 16x16 and 24x24 32-bit DIBs came back full of old data, 64x64+ zeroed). Gecko/cairo
@@ -1704,7 +1829,13 @@ HBITMAP KEXAPI kex_CreateDIBSection(HDC dc, const BITMAPINFO *bi, UINT use, VOID
     if (r && bits) kex_shm_note_dib(r, bi, *bits, sec);
     return r; } }
 BOOL KEXAPI kex_GdiFlush(void) { return (BOOL)guarded("GdiFlush", &c_flush, 0, NULL); }
-HDC KEXAPI kex_CreateCompatibleDC(HDC dc) { DWORD a[1]; a[0] = (DWORD)(ULONG_PTR)dc; return (HDC)(ULONG_PTR)guarded("CreateCompatibleDC", &c_cdc, 1, a); }
+static void md_note(DWORD mem, DWORD prn);
+HDC KEXAPI kex_CreateCompatibleDC(HDC dc)
+{
+    DWORD a[1], r; a[0] = (DWORD)(ULONG_PTR)dc; r = guarded("CreateCompatibleDC", &c_cdc, 1, a);
+    if (r && dc) { DWORD le = GetLastError(); md_note(r, a[0]); SetLastError(le); }   /* build NEXT: a printer's memory DC as reference of a metafile */
+    return (HDC)(ULONG_PTR)r;
+}
 
 /* ---- USER32 message functions (2026-11-02): Mypal's main thread crashed at XUL+14c8305 - first seen while dragging
  * the window, now after five minutes of YouTube - right after nsAppShell::ProcessNextNativeEvent returned with EBX
@@ -2121,7 +2252,7 @@ extern FARPROC kexg_cache[];
 extern const int kexg_count;
 static int g_ix_setcap = -1, g_ix_relcap = -1, g_ix_gmei = -1;
 static int g_ix_sdib = -1;                                    /* StretchDIBits (big_print) */
-static int g_ix_bblt = -1, g_ix_sblt = -1;
+static int g_ix_bblt = -1, g_ix_sblt = -1, g_ix_delo = -1, g_ix_gdib = -1;
 static int g_ix_enw = -1, g_ix_gqs = -1, g_ix_gsm = -1, g_ix_sb[6] = { -1, -1, -1, -1, -1, -1 }, g_ix_bo[6] = { -1, -1, -1, -1, -1, -1 }, g_ix_otm[2] = { -1, -1 }, g_ix_eem = -1, g_ix_l2d = -1, g_ix_em[6] = { -1, -1, -1, -1, -1, -1 }, g_ix_emi = -1, g_ix_dfa = -1, g_ix_dfw = -1, g_ix_liw = -1, g_ix_lia = -1, g_ix_lbw = -1, g_ix_lba = -1, g_ix_wpos[5], g_ix_gwdc = -1, g_ix_gdc = -1, g_ix_gdcx = -1;
 static int g_ix_anim = -1, g_ix_cwa = -2, g_ix_cww, g_ix_setp, g_ix_fwa, g_ix_fww, g_ix_rcw, g_ix_rcxw, g_ix_rca, g_ix_rcxa, g_ix_eds[4];
 static int g_ix_ef[6] = { -1, -1, -1, -1, -1, -1 };   /* build 162: EnumFontFamiliesA/W, ExA/ExW, EnumFontsA/W */
@@ -2246,6 +2377,8 @@ static void ix_init(void)
         else if (!lstrcmpA(n, "DefFrameProcW")) g_ix_dfw = i;
         else if (!lstrcmpA(n, "BitBlt")) g_ix_bblt = i;
         else if (!lstrcmpA(n, "StretchBlt")) g_ix_sblt = i;
+        else if (!lstrcmpA(n, "DeleteObject")) g_ix_delo = i;
+        else if (!lstrcmpA(n, "GetDIBits")) g_ix_gdib = i;
         else if (!lstrcmpA(n, "StretchDIBits")) g_ix_sdib = i;
         else if (!lstrcmpA(n, "GetWindowDC")) g_ix_gwdc = i;
         else if (!lstrcmpA(n, "GetDC")) g_ix_gdc = i;
@@ -2532,16 +2665,17 @@ static BOOL own_scrollbar(HWND h)
  * characters of the font's code page where nothing is lost by that, else as glyph indices. */
 DWORD KEXAPI kex_GetGlyphIndicesW(HDC, LPCWSTR, int, LPWORD, DWORD);
 BOOL KEXAPI kex_GetCharWidthI(HDC, UINT, UINT, LPWORD, LPINT);
-static DWORD g_em_dc[16]; static volatile LONG g_em_any, g_em_next;
+static DWORD g_em_dc[16]; static char g_em_prn[16]; static volatile LONG g_em_any, g_em_next;
                                                                  /* g_ix_em: CreateEnhMetaFileA, W, CloseEnhMetaFile, ExtTextOutW, TextOutW, PolyTextOutW */
 static int em_find(DWORD dc) { int i; for (i = 0; i < 16; i++) if (dc && g_em_dc[i] == dc) return i; return -1; }
-int kex_own_emf(HDC dc) { return em_find((DWORD)(ULONG_PTR)dc) >= 0; }                 /* a metafile this program made for a printer (GdiIsMetaPrintDC) */
+int kex_any_emf(HDC dc) { return g_em_any && em_find((DWORD)(ULONG_PTR)dc) >= 0; }         /* a metafile this program is making */
+int kex_own_emf(HDC dc) { int i = g_em_any ? em_find((DWORD)(ULONG_PTR)dc) : -1; return i >= 0 && g_em_prn[i]; }   /* ... for a printer (GdiIsMetaPrintDC) */
 static DWORD em_a(const DWORD *a, DWORD opt, const void *str)
 {
     static FARPROC ca, cw; DWORD b[8]; int g = (opt & ETO_GLYPH_INDEX) != 0; memcpy(b, a, sizeof b); b[3] = opt; b[5] = (DWORD)(ULONG_PTR)str;
     if (!g) return guarded_in("GDI32.DLL", "ExtTextOutA", &ca, 8, b);
     if ((int)b[6] <= 0 || IsBadReadPtr(str, b[6] * sizeof(WORD))) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
-    guarded_in("GDI32.DLL", "ExtTextOutW", &cw, 8, b);           /* ExtTextOutA leaves glyph indices out of the metafile */
+    guarded_at("GDI32.DLL", "ExtTextOutW", &cw, 8, b, EM_RAW);   /* ExtTextOutA leaves glyph indices out of the metafile */
     return TRUE;                                                 /* the record is written, yet Windows 98 answers FALSE: Word took that for a failed PDF export */
 }
 /* the string in the code page of the DC's font, one byte for each character; FALSE when a character is not in it */
@@ -2571,6 +2705,7 @@ static BOOL em_glyphs(HDC dc, const WCHAR *w, int n, WORD *g, INT *dx)   /* w NU
 static DWORD em_text(const DWORD *a)                                /* a: ExtTextOutW's arguments */
 {
     const WCHAR *w = (const WCHAR *)(ULONG_PTR)a[5]; int n = (int)a[6]; HDC dc = (HDC)(ULONG_PTR)a[0]; WORD sb[256], *b = sb; DWORD r, le, a2[8]; INT *dx = NULL;
+    if (!kex_own_emf(dc)) { static FARPROC cw; return guarded_at("GDI32.DLL", "ExtTextOutW", &cw, 8, a, EM_RAW); }   /* the screen's: Windows 98 stores Unicode */
     if (n <= 0 || ((a[3] & ETO_GLYPH_INDEX) && (a[7] || n > 8192))) return em_a(a, a[3], w);
     if (n > 8192 || IsBadReadPtr(w, n * sizeof(WCHAR))) { SetLastError(ERROR_INVALID_PARAMETER); return 0; }
     if (n > 256 && !(b = (WORD *)HeapAlloc(GetProcessHeap(), 0, n * sizeof(WORD)))) { SetLastError(ERROR_NOT_ENOUGH_MEMORY); return 0; }
@@ -2587,11 +2722,73 @@ static DWORD em_text(const DWORD *a)                                /* a: ExtTex
     le = GetLastError(); if (b != sb) HeapFree(GetProcessHeap(), 0, b); if (dx) HeapFree(GetProcessHeap(), 0, dx); SetLastError(le);
     return r;
 }
-/* the metafile has a world transform (Excel 2010 draws a chart's labels so): it reaches the text through wx_text, which comes back to em_text */
-static DWORD em_out(const DWORD *a) { WXREC *w = wx_find(a[0]); DWORD r; return w && wx_text(w, a, &r) ? r : em_text(a); }
+/* the box of ETO_OPAQUE / ETO_CLIPPED under a transform: Windows 98 has upright boxes only */
+static void em_box(HDC dc, const WXREC *w, const RECT *rc, DWORD opt)
+{
+    typedef HRGN (WINAPI *T_PR)(const POINT *, int, int); typedef int (WINAPI *T_EX)(HDC, HRGN, int); typedef COLORREF (WINAPI *T_BC)(HDC); typedef HBRUSH (WINAPI *T_SB)(COLORREF); typedef HGDIOBJ (WINAPI *T_ST)(int);
+    typedef HGDIOBJ (WINAPI *T_SO)(HDC, HGDIOBJ); typedef BOOL (WINAPI *T_DO)(HGDIOBJ); typedef BOOL (WINAPI *T_PO)(HDC, const POINT *, int); typedef int (WINAPI *T_SM)(HDC, int); typedef BOOL (WINAPI *T_RD)(HDC, int); typedef BOOL (WINAPI *T_OR)(HDC, int, int, LPPOINT);
+#define F(t, n) ((t)(void *)kex_sysproc("GDI32.DLL", n))
+    T_SO so = F(T_SO, "SelectObject"); T_DO dl = F(T_DO, "DeleteObject"); T_SM sm = F(T_SM, "SetMapMode"), sv = F(T_SM, "SaveDC"); POINT p[4]; HRGN g; HBRUSH b; HGDIOBJ ob, op; int i, vx, vy, wx, wy, ox, oy;
+    wx_origins((DWORD)(ULONG_PTR)dc, &vx, &vy, &wx, &wy); ox = (vx - w->vx) - (wx - w->wx); oy = (vy - w->vy) - (wy - w->wy);
+    for (i = 0; i < 4; i++) { double x = i == 1 || i == 2 ? rc->right : rc->left, y = i >= 2 ? rc->bottom : rc->top; p[i].x = wx_round(x * w->m[0] + y * w->m[2] + w->m[4]) + ox; p[i].y = wx_round(x * w->m[1] + y * w->m[3] + w->m[5]) + oy; }
+    if (opt & ETO_OPAQUE) {
+        ((int (WINAPI *)(HDC))sv)(dc); sm(dc, MM_TEXT); F(T_OR, "SetViewportOrgEx")(dc, 0, 0, NULL); F(T_OR, "SetWindowOrgEx")(dc, 0, 0, NULL);
+        b = F(T_SB, "CreateSolidBrush")(F(T_BC, "GetBkColor")(dc)); ob = so(dc, b); op = so(dc, F(T_ST, "GetStockObject")(NULL_PEN));
+        F(T_PO, "Polygon")(dc, p, 4); so(dc, op); so(dc, ob); dl(b); F(T_RD, "RestoreDC")(dc, -1);
+    }
+    if ((opt & ETO_CLIPPED) && (g = F(T_PR, "CreatePolygonRgn")(p, 4, ALTERNATE)) != NULL) { F(T_EX, "ExtSelectClipRgn")(dc, g, RGN_AND); dl(g); }
+#undef F
+}
+/* the metafile has a world transform (Excel 2010 draws a chart's labels so): it reaches the text through wx_text, which comes back to em_text.
+ * What wx_text leaves to Windows - a turned box, text at the current position without widths, a box without text - would lose the
+ * transform in a metafile, so it is made into something wx_text can draw. */
+static DWORD em_out(const DWORD *a)
+{
+    typedef UINT (WINAPI *T_TA)(HDC); typedef int (WINAPI *T_SD)(HDC); typedef BOOL (WINAPI *T_RD)(HDC, int); typedef BOOL (WINAPI *T_CP)(HDC, POINT *); typedef BOOL (WINAPI *T_MV)(HDC, int, int, POINT *); static T_TA ta; static T_SD sd; static T_RD rd; static T_CP cp; static T_MV mv;
+    WXREC *w = wx_find(a[0]), rec; DWORD r = 0, b[8], le; int n = (int)a[6], saved = 0, done; HDC dc = (HDC)(ULONG_PTR)a[0]; INT *dx = NULL; WORD *g = NULL; const RECT *rc = (const RECT *)(ULONG_PTR)a[4]; POINT p;
+    if (!w) return em_text(a);
+    rec = *w; memcpy(b, a, sizeof b);
+    if (!mv) { ta = (T_TA)(void *)kex_sysproc("GDI32.DLL", "GetTextAlign"); sd = (T_SD)(void *)kex_sysproc("GDI32.DLL", "SaveDC"); rd = (T_RD)(void *)kex_sysproc("GDI32.DLL", "RestoreDC"); cp = (T_CP)(void *)kex_sysproc("GDI32.DLL", "GetCurrentPositionEx"); mv = (T_MV)(void *)kex_sysproc("GDI32.DLL", "MoveToEx"); }
+    if ((a[3] & (ETO_OPAQUE | ETO_CLIPPED)) && rc && !IsBadReadPtr(rc, sizeof *rc) && (n <= 0 || rec.m[1] > 1e-4f || rec.m[1] < -1e-4f || rec.m[2] > 1e-4f || rec.m[2] < -1e-4f)) {
+        if (n > 0 && (a[3] & ETO_CLIPPED)) saved = sd(dc);
+        em_box(dc, &rec, rc, n > 0 ? a[3] : a[3] & ~ETO_CLIPPED);
+        if (n <= 0) return TRUE;
+        b[3] &= ~(DWORD)(ETO_OPAQUE | ETO_CLIPPED); b[4] = 0;
+    }
+    if (n > 0 && n <= 4096 && !a[7] && (ta(dc) & TA_UPDATECP) && !IsBadReadPtr((const void *)(ULONG_PTR)a[5], n * sizeof(WCHAR)) &&
+        (dx = (INT *)HeapAlloc(GetProcessHeap(), 0, n * (sizeof(INT) + sizeof(WORD)))) != NULL) {
+        g = (WORD *)(dx + n); done = a[3] & ETO_GLYPH_INDEX;
+        if (em_glyphs(dc, done ? NULL : (const WCHAR *)(ULONG_PTR)a[5], n, done ? (WORD *)(ULONG_PTR)a[5] : g, dx)) { b[7] = (DWORD)(ULONG_PTR)dx; b[3] &= ~0x2000UL; }
+    }
+    if (!wx_text(&rec, b, &r)) r = em_text(b);
+    le = GetLastError(); if (dx) HeapFree(GetProcessHeap(), 0, dx);
+    if (saved) { done = cp(dc, &p); rd(dc, saved); if (done) mv(dc, p.x, p.y, NULL); }
+    SetLastError(le);
+    return r;
+}
+static int is_printer(DWORD dc) { typedef int (WINAPI *T)(HDC, int); static T f; if (!f) f = (T)(void *)kex_sysproc("GDI32.DLL", "GetDeviceCaps"); return f && f((HDC)(ULONG_PTR)dc, TECHNOLOGY) != DT_RASDISPLAY; }
+/* memory DCs made for a printer, with that printer's DC (it may be gone or another one by now) */
+static struct { DWORD mem, prn; } g_md[8]; static volatile LONG g_md_next;
+static DWORD md_printer(DWORD mem)
+{
+    typedef DWORD (WINAPI *T_OT)(HGDIOBJ); typedef int (WINAPI *T_GC)(HDC, int); static T_OT ot; static T_GC gc; int i; static const int caps[] = { LOGPIXELSX, LOGPIXELSY, HORZRES, VERTRES }; HDC p;
+    if (!gc) { ot = (T_OT)(void *)kex_sysproc("GDI32.DLL", "GetObjectType"); gc = (T_GC)(void *)kex_sysproc("GDI32.DLL", "GetDeviceCaps"); }
+    for (i = 0; i < 8; i++) if (g_md[i].mem == mem) break;
+    if (i == 8 || !is_printer(mem)) return 0;
+    p = (HDC)(ULONG_PTR)g_md[i].prn; if (ot(p) != OBJ_DC || !is_printer(g_md[i].prn)) return 0;
+    for (i = 0; i < 4; i++) if (gc(p, caps[i]) != gc((HDC)(ULONG_PTR)mem, caps[i])) return 0;
+    return (DWORD)(ULONG_PTR)p;
+}
+static void md_note(DWORD mem, DWORD prn)
+{
+    int i; for (i = 0; i < 8; i++) if (g_md[i].mem == mem) { g_md[i].mem = 0; break; }
+    if (!is_printer(prn)) return;
+    if (i == 8) i = (int)(InterlockedIncrement(&g_md_next) & 7);
+    g_md[i].mem = 0; g_md[i].prn = prn; g_md[i].mem = mem;
+}
 static DWORD em_call(int idx, const char *n, const DWORD *args)
 {
-    DWORD r, le, b[8]; int i;
+    DWORD r, le, b[8]; int i, prn;
     if (idx == g_ix_em[3]) return em_out(args);
     memset(b, 0, sizeof b); b[0] = args[0];
     if (idx == g_ix_em[4]) { b[1] = args[1]; b[2] = args[2]; b[5] = args[3]; b[6] = args[4]; return em_out(b); }
@@ -2602,16 +2799,18 @@ static DWORD em_call(int idx, const char *n, const DWORD *args)
     }
     if (idx == g_ix_em[2]) { i = em_find(args[0]); if (i >= 0) g_em_dc[i] = 0; }
     memcpy(b, args, kexg_nargs[idx] * sizeof(DWORD));
-    if (idx != g_ix_em[2]) {                                       /* a memory DC as reference: there every text call faults, the screen (which it is made for) works */
+    prn = 0;
+    if (idx != g_ix_em[2] && args[0]) {                            /* a memory DC as reference: there every text call faults. The printer it was made for, else the screen */
         typedef DWORD (WINAPI *T_OT)(HGDIOBJ); static T_OT ot; if (!ot) ot = (T_OT)(void *)kex_sysproc("GDI32.DLL", "GetObjectType");
-        if (ot && ot((HGDIOBJ)(ULONG_PTR)args[0]) == OBJ_MEMDC) b[0] = 0;
+        if (ot && ot((HGDIOBJ)(ULONG_PTR)args[0]) == OBJ_MEMDC) b[0] = md_printer(args[0]);
+        prn = b[0] && is_printer(b[0]);
     }
     r = guarded_in(kexg_dlls[kexg_dll[idx]], n, &kexg_cache[idx], kexg_nargs[idx], b);
-    if (r && b[0] && idx != g_ix_em[2]) {
+    if (r && idx != g_ix_em[2]) {
         le = GetLastError();
         for (i = 0; i < 16; i++) if (!InterlockedCompareExchange((LONG *)&g_em_dc[i], (LONG)r, 0)) break;
-        if (i == 16) g_em_dc[InterlockedIncrement(&g_em_next) & 15] = r;
-        g_em_any = 1; SetLastError(le);
+        if (i == 16) g_em_dc[i = InterlockedIncrement(&g_em_next) & 15] = r;
+        g_em_prn[i] = (char)prn; g_em_any = 1; SetLastError(le);
     }
     return r;
 }
@@ -2621,11 +2820,11 @@ static DWORD em_call(int idx, const char *n, const DWORD *args)
  *   text came out at a fifth of its size. The pen position, played as a record before the program's callback after each change of the
  *   mapping, makes Windows 98 apply it and changes nothing else.
  * - a rectangle beyond 16 bits: Windows 98 answers ERROR_INVALID_DATA without one callback (a Letter page of that writer is
- *   25495 x 32995). It gets the rectangle divided by k, and LPtoDP / DPtoLP on that DC count k in (map_call). What the callback itself
- *   draws with PlayEnhMetaFileRecord is smaller by k. PlayEnhMetaFile keeps its error. */
-static struct { DWORD dc; int k; } g_en[8]; static volatile LONG g_en_any;
+ *   25495 x 32995). It gets the rectangle divided by k, and the DC's viewport k times as large while the call runs: that gives the same
+ *   picture (probes/emfwide.c). LPtoDP stops at 32767 there, so it is computed (map_call). PlayEnhMetaFile keeps its error. */
+static volatile DWORD g_en[8]; static volatile LONG g_en_any;
 typedef struct { int (CALLBACK *cb)(HDC, HANDLETABLE *, const ENHMETARECORD *, int, LPARAM); LPARAM lp; int dirty; } ENCTX;
-static int en_scale(DWORD dc) { int i; if (g_en_any) for (i = 0; i < 8; i++) if (g_en[i].dc == dc && g_en[i].k > 1) return g_en[i].k; return 1; }
+static int en_wide(DWORD dc) { int i; if (g_en_any) for (i = 0; i < 8; i++) if (g_en[i] == dc) return 1; return 0; }
 static int CALLBACK en_cb(HDC dc, HANDLETABLE *t, const ENHMETARECORD *r, int n, LPARAM l)
 {
     typedef BOOL (WINAPI *T_PR)(HDC, HANDLETABLE *, const ENHMETARECORD *, UINT); typedef BOOL (WINAPI *T_GP)(HDC, POINT *); static T_PR pr; static T_GP gp; ENCTX *c = (ENCTX *)l; EMRMOVETOEX m; POINT p; DWORD ty = r->iType;
@@ -2638,14 +2837,28 @@ static int CALLBACK en_cb(HDC dc, HANDLETABLE *t, const ENHMETARECORD *r, int n,
 }
 static DWORD emenum_call(int idx, const char *n, const DWORD *args)
 {
+    typedef BOOL (WINAPI *T_GX)(HDC, LPSIZE); typedef BOOL (WINAPI *T_SX)(HDC, int, int, LPSIZE); typedef int (WINAPI *T_GM)(HDC); typedef int (WINAPI *T_SM)(HDC, int); T_GX gx, gv; T_SX sx = NULL, sv = NULL; T_GM gm; T_SM sm = NULL; SIZE we, ve, w2, v2; int mode = 0; HDC dc = (HDC)(ULONG_PTR)args[0];
     RECT q = *(const RECT *)(ULONG_PTR)args[4]; DWORD b[5], r, le; ENCTX c; int k = 1, i = 8;
     while (r16_out(q.left / k) || r16_out(q.top / k) || r16_out(q.right / k) || r16_out(q.bottom / k)) k *= 2;
     q.left /= k; q.top /= k; q.right /= k; q.bottom /= k;
     c.cb = (int (CALLBACK *)(HDC, HANDLETABLE *, const ENHMETARECORD *, int, LPARAM))(ULONG_PTR)args[2]; c.lp = (LPARAM)args[3]; c.dirty = 1;
-    if (k > 1) for (i = 0; i < 8; i++) if (!InterlockedCompareExchange((LONG *)&g_en[i].dc, (LONG)args[0], 0)) { g_en[i].k = k; InterlockedIncrement(&g_en_any); break; }
+    if (k > 1) {
+        gx = (T_GX)(void *)kex_sysproc("GDI32.DLL", "GetWindowExtEx"); gv = (T_GX)(void *)kex_sysproc("GDI32.DLL", "GetViewportExtEx"); sx = (T_SX)(void *)kex_sysproc("GDI32.DLL", "SetWindowExtEx");
+        sv = (T_SX)(void *)kex_sysproc("GDI32.DLL", "SetViewportExtEx"); gm = (T_GM)(void *)kex_sysproc("GDI32.DLL", "GetMapMode"); sm = (T_SM)(void *)kex_sysproc("GDI32.DLL", "SetMapMode");
+        if (!gx || !gv || !sx || !sv || !gm || !sm || !(mode = gm(dc)) || !gx(dc, &we) || !gv(dc, &ve)) { SetLastError(ERROR_INVALID_DATA); return 0; }
+        w2 = we; v2.cx = ve.cx * k; v2.cy = ve.cy * k;
+        while (r16_out(v2.cx) && w2.cx / 2) { v2.cx /= 2; w2.cx /= 2; }
+        while (r16_out(v2.cy) && w2.cy / 2) { v2.cy /= 2; w2.cy /= 2; }
+        sm(dc, MM_ANISOTROPIC); sx(dc, w2.cx, w2.cy, NULL); sv(dc, v2.cx, v2.cy, NULL);
+        for (i = 0; i < 8; i++) if (!InterlockedCompareExchange((LONG *)&g_en[i], (LONG)args[0], 0)) { InterlockedIncrement(&g_en_any); break; }
+    }
     memcpy(b, args, sizeof b); b[2] = (DWORD)(ULONG_PTR)en_cb; b[3] = (DWORD)(ULONG_PTR)&c; b[4] = (DWORD)(ULONG_PTR)&q;
     r = guarded_in(kexg_dlls[kexg_dll[idx]], n, &kexg_cache[idx], kexg_nargs[idx], b);
-    if (i < 8) { le = GetLastError(); g_en[i].k = 0; g_en[i].dc = 0; InterlockedDecrement(&g_en_any); SetLastError(le); }
+    if (k > 1) {
+        le = GetLastError(); if (i < 8) { g_en[i] = 0; InterlockedDecrement(&g_en_any); }
+        sm(dc, mode); if (mode == MM_ANISOTROPIC || mode == MM_ISOTROPIC) { sx(dc, we.cx, we.cy, NULL); sv(dc, ve.cx, ve.cy, NULL); }
+        SetLastError(le);
+    }
     return r;
 }
 /* build NEXT: LPtoDP and DPtoLP beyond 16 bits. Windows 98 uses the low 16 bits of each coordinate; Word 2010 opens the clip region of a
@@ -2655,19 +2868,19 @@ static int map_wide(const DWORD *a)
 {
     const POINT *p = (const POINT *)(ULONG_PTR)a[1]; int i, n = (int)a[2];
     if (!a[0] || !p || n <= 0 || n > 0x100000 || IsBadWritePtr((void *)p, (UINT)n * sizeof(POINT))) return 0;
-    if (en_scale(a[0]) > 1) return 1;
+    if (en_wide(a[0])) return 1;
     for (i = 0; i < n; i++) if (p[i].x != (short)p[i].x || p[i].y != (short)p[i].y) return 1;
     return 0;
 }
 static DWORD map_call(int idx, const char *n, const DWORD *args)
 {
-    typedef BOOL (WINAPI *T_G)(HDC, void *); static T_G wo, we, vo, ve; HDC dc = (HDC)(ULONG_PTR)args[0]; POINT *p = (POINT *)(ULONG_PTR)args[1], w, v, o, hi = { 0, 0 }; SIZE x, y; int i, k = en_scale(args[0]);
+    typedef BOOL (WINAPI *T_G)(HDC, void *); static T_G wo, we, vo, ve; HDC dc = (HDC)(ULONG_PTR)args[0]; POINT *p = (POINT *)(ULONG_PTR)args[1], w, v, o, hi = { 0, 0 }; SIZE x, y; int i;
     if (!wo) { ve = (T_G)(void *)kex_sysproc("GDI32.DLL", "GetViewportExtEx"); vo = (T_G)(void *)kex_sysproc("GDI32.DLL", "GetViewportOrgEx"); we = (T_G)(void *)kex_sysproc("GDI32.DLL", "GetWindowExtEx"); wo = (T_G)(void *)kex_sysproc("GDI32.DLL", "GetWindowOrgEx"); }
     if (!wo || !we || !vo || !ve || !we(dc, &x) || !ve(dc, &y) || !vo(dc, &v) || !wo(dc, &w)) return guarded_in(kexg_dlls[kexg_dll[idx]], n, &kexg_cache[idx], kexg_nargs[idx], args);
     if (g_bo_any && bo_high(args[0], &o, &hi)) { w.x += hi.x; w.y += hi.y; }
     for (i = 0; i < (int)args[2]; i++) {
-        if (idx == g_ix_l2d) { p[i].x = map1(p[i].x, w.x, y.cx * k, x.cx, v.x * k); p[i].y = map1(p[i].y, w.y, y.cy * k, x.cy, v.y * k); }
-        else { p[i].x = map1(p[i].x, v.x * k, x.cx, y.cx * k, w.x); p[i].y = map1(p[i].y, v.y * k, x.cy, y.cy * k, w.y); }
+        if (idx == g_ix_l2d) { p[i].x = map1(p[i].x, w.x, y.cx, x.cx, v.x); p[i].y = map1(p[i].y, w.y, y.cy, x.cy, v.y); }
+        else { p[i].x = map1(p[i].x, v.x, x.cx, y.cx, w.x); p[i].y = map1(p[i].y, v.y, x.cy, y.cy, w.y); }
     }
     return TRUE;
 }
@@ -2720,46 +2933,114 @@ DWORD kexg_dispatch(int idx, const DWORD *args);
  * driver gives the page up (EndPage -1), and its PostScript driver answers success and writes the picture's frame without data - the printer
  * then takes the rest of the job for it. PowerPoint 2010 prints a notes page's slide so (3006 x 2256, 24 bits). NT has no such limit: given
  * in strips of about 2 MB, every second one first: the PostScript driver joins strips that touch and loses the earlier ones, and answers 0
- * for one strip although it prints it (probes/prnband.c), so only a picture of which nothing arrived is an error. Pieces are never large themselves, so the calls below come through here once more and pass. */
+ * for one strip although it prints it (probes/prnband.c), so only a picture of which nothing arrived is an error. The strips are placed in
+ * device pixels: in coarse logical units their borders fell together. A bitmap keeps its depth (up to 8 bits), and a monochrome one takes
+ * the printer DC's text and background colour, as StretchBlt does it. */
 static int big_print(int idx, const DWORD *args, DWORD *ret)
 {
     typedef int (WINAPI *T_GDC)(HDC, int); typedef HDC (WINAPI *T_CDC)(HDC); typedef HBITMAP (WINAPI *T_CDS)(HDC, const BITMAPINFO *, UINT, void **, HANDLE, DWORD);
-    typedef HGDIOBJ (WINAPI *T_SO)(HDC, HGDIOBJ); typedef BOOL (WINAPI *T_DEL)(HANDLE); typedef DWORD (WINAPI *T_OT)(HGDIOBJ);
-    typedef BOOL (WINAPI *T_BB)(HDC, int, int, int, int, HDC, int, int, DWORD); typedef BOOL (WINAPI *T_GF)(void);
-    static T_GDC gdc; static T_CDC cdc; static T_CDS cds; static T_SO so; static T_DEL ddc, dob; static T_BB bb; static T_GF gf; static T_OT ot;
-    BOOL blt = idx == g_ix_sblt; int sw = (int)args[blt ? 8 : 7], sh = (int)args[blt ? 9 : 8], y = (int)args[2], h = (int)args[4], row, n, ok = 0, i, nb; DWORD st, b[14];
-    BITMAPINFO bi; HDC m = NULL; HBITMAP bm = NULL; HGDIOBJ old = NULL; BYTE *bits = NULL; const BITMAPINFOHEADER *ih = NULL;
+    typedef HGDIOBJ (WINAPI *T_SO)(HDC, HGDIOBJ); typedef BOOL (WINAPI *T_DEL)(HANDLE); typedef DWORD (WINAPI *T_OT)(HGDIOBJ); typedef int (WINAPI *T_GO)(HGDIOBJ, int, LPVOID); typedef HGDIOBJ (WINAPI *T_CO)(HDC, UINT);
+    typedef BOOL (WINAPI *T_BB)(HDC, int, int, int, int, HDC, int, int, DWORD); typedef BOOL (WINAPI *T_GF)(void); typedef BOOL (WINAPI *T_LP)(HDC, POINT *, int); typedef BOOL (WINAPI *T_RD)(HDC, int); typedef BOOL (WINAPI *T_OR)(HDC, int, int, POINT *);
+    typedef UINT (WINAPI *T_CT)(HDC, UINT, UINT, RGBQUAD *); typedef COLORREF (WINAPI *T_CR)(HDC);
+    static T_GDC gdc, sm; static T_CDC cdc; static T_CDS cds; static T_SO so; static T_DEL ddc, dob; static T_BB bb; static T_GF gf; static T_OT ot, sv; static T_GO go; static T_CO co; static T_LP lp; static T_RD rd; static T_OR vo, wo; static T_CT ct; static T_CR tc, bc;
+    BOOL blt = idx == g_ix_sblt; int sw = (int)args[blt ? 8 : 7], sh = (int)args[blt ? 9 : 8], row, n, ok = 0, i, nb, bpp = 24, d0, s0 = 0, H, mono = 0; DWORD st, b[14]; HDC dc = (HDC)(ULONG_PTR)args[0], src = NULL;
+    struct { BITMAPINFOHEADER h; RGBQUAD c[256]; } bi; HDC m = NULL; HBITMAP bm = NULL; HGDIOBJ old = NULL; BYTE *bits = NULL; const BITMAPINFOHEADER *ih = NULL; POINT q[2], z[2] = { { 0, 0 }, { 0, 0 } }; BITMAP bmp;
     if (sw <= 0 || sh <= 0 || sw > 32767 || sh > 32767 || (blt && args[10] != SRCCOPY)) return 0;
     if ((DWORD)sw * 4 * (DWORD)sh < 0x800000) return 0;             /* cheap: nearly every call ends here */
-    if (!gdc) { gdc = (T_GDC)(void *)kex_sysproc("GDI32.DLL", "GetDeviceCaps"); cdc = (T_CDC)(void *)kex_sysproc("GDI32.DLL", "CreateCompatibleDC");
-        cds = (T_CDS)(void *)kex_sysproc("GDI32.DLL", "CreateDIBSection"); so = (T_SO)(void *)kex_sysproc("GDI32.DLL", "SelectObject");
-        ddc = (T_DEL)(void *)kex_sysproc("GDI32.DLL", "DeleteDC"); dob = (T_DEL)(void *)kex_sysproc("GDI32.DLL", "DeleteObject");
-        bb = (T_BB)(void *)kex_sysproc("GDI32.DLL", "BitBlt"); gf = (T_GF)(void *)kex_sysproc("GDI32.DLL", "GdiFlush"); ot = (T_OT)(void *)kex_sysproc("GDI32.DLL", "GetObjectType"); }
-    if (!gdc || !cdc || !cds || !so || !ddc || !dob || !bb || !gf || !ot || ((st = ot((HGDIOBJ)(ULONG_PTR)args[0])) != OBJ_DC && st != OBJ_ENHMETADC /* a page Windows 98 spools as EMF */) || gdc((HDC)(ULONG_PTR)args[0], TECHNOLOGY) != DT_RASPRINTER) return 0;
-    if (blt) {                                                      /* any kind of bitmap: copied strip by strip into 24 bits */
-        st = ((DWORD)sw * 3 + 3) & ~3U; n = (int)(0x200000 / st); if (n < 1) n = 1;
-        ZeroMemory(&bi, sizeof(bi)); bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER); bi.bmiHeader.biWidth = sw; bi.bmiHeader.biHeight = n; bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 24;
-        if (!(m = cdc(NULL))) return 0;
-        if (!(bm = cds(m, &bi, DIB_RGB_COLORS, (void **)&bits, NULL, 0)) || !(old = so(m, bm))) { if (bm) dob(bm); ddc(m); return 0; }
+#define F(v, t, n) v = (t)(void *)kex_sysproc("GDI32.DLL", n)
+    if (!bc) { F(gdc, T_GDC, "GetDeviceCaps"); F(sm, T_GDC, "SetMapMode"); F(cdc, T_CDC, "CreateCompatibleDC"); F(cds, T_CDS, "CreateDIBSection"); F(so, T_SO, "SelectObject"); F(ddc, T_DEL, "DeleteDC"); F(dob, T_DEL, "DeleteObject");
+        F(bb, T_BB, "BitBlt"); F(gf, T_GF, "GdiFlush"); F(ot, T_OT, "GetObjectType"); F(sv, T_OT, "SaveDC"); F(go, T_GO, "GetObjectA"); F(co, T_CO, "GetCurrentObject"); F(lp, T_LP, "LPtoDP"); F(rd, T_RD, "RestoreDC");
+        F(vo, T_OR, "SetViewportOrgEx"); F(wo, T_OR, "SetWindowOrgEx"); F(ct, T_CT, "GetDIBColorTable"); F(tc, T_CR, "GetTextColor"); F(bc, T_CR, "GetBkColor"); }
+#undef F
+    if (!bc || ((st = ot(dc)) != OBJ_DC && st != OBJ_ENHMETADC /* a page Windows 98 spools as EMF */) || gdc(dc, TECHNOLOGY) != DT_RASPRINTER) return 0;
+    ZeroMemory(&bi, sizeof bi);
+    if (blt) {                                                      /* any kind of bitmap: copied strip by strip */
+        src = (HDC)(ULONG_PTR)args[5];
+        if (!go(co(src, OBJ_BITMAP), sizeof bmp, &bmp)) return 0;
+        i = bmp.bmPlanes * bmp.bmBitsPixel;
+        if ((((DWORD)sw * i + 31) >> 5) * 4 * (DWORD)sh < 0x800000) return 0;
+        if (i == 1 && !bmp.bmBits) { mono = 1; bpp = 1; bi.c[1].rgbRed = bi.c[1].rgbGreen = bi.c[1].rgbBlue = 255; }
+        else if (i <= 8 && bmp.bmBits && ct(src, 0, 1U << i, bi.c)) bpp = i;
+        z[0].x = (int)args[6]; z[0].y = (int)args[7]; z[1].x = z[0].x + sw; z[1].y = z[0].y + sh;
+        if (!lp(src, z, 2) || z[1].x <= z[0].x || z[1].y <= z[0].y) return 0;
+        sw = z[1].x - z[0].x; sh = z[1].y - z[0].y;                 /* the source in pixels, whatever its mapping */
+        bi.h.biSize = sizeof bi.h; bi.h.biWidth = sw; bi.h.biPlanes = 1; bi.h.biBitCount = (WORD)bpp;
+        st = (((DWORD)sw * bpp + 31) >> 5) * 4;
     } else {
         ih = (const BITMAPINFOHEADER *)(ULONG_PTR)args[10];
         if (IsBadReadPtr(ih, sizeof(*ih)) || ih->biSize < sizeof(*ih) || (ih->biBitCount != 24 && ih->biBitCount != 32) || ih->biCompression != BI_RGB || args[6] || !args[9]
             || (ih->biHeight != sh && ih->biHeight != -sh) || ih->biWidth <= 0 || ih->biWidth > 32767) return 0;
-        st = (((DWORD)ih->biWidth * ih->biBitCount + 31) >> 5) * 4; n = (int)(0x200000 / st); if (n < 1) n = 1;
-        CopyMemory(&bi, ih, sizeof(*ih)); bi.bmiHeader.biSize = sizeof(*ih); bi.bmiHeader.biSizeImage = 0;
+        st = (((DWORD)ih->biWidth * ih->biBitCount + 31) >> 5) * 4;
+        if (st * (DWORD)sh < 0x800000) return 0;
+        bi.h = *ih; bi.h.biSize = sizeof(*ih); bi.h.biSizeImage = 0;
     }
+    q[0].x = (int)args[1]; q[0].y = (int)args[2]; q[1].x = q[0].x + (int)args[3]; q[1].y = q[0].y + (int)args[4];
+    if (!lp(dc, q, 2) || !(H = q[1].y - q[0].y) || q[1].x == q[0].x) return 0;
+    n = (int)(0x200000 / st); if (n < 1) n = 1;
+    i = H < 0 ? -H : H; if ((sh + n - 1) / n > i) n = (sh + i - 1) / i;     /* a strip is at least a pixel high */
+    if (blt) {
+        bi.h.biHeight = n;
+        if (!(m = cdc(NULL))) return 0;
+        if (!(bm = cds(m, (BITMAPINFO *)&bi, DIB_RGB_COLORS, (void **)&bits, NULL, 0)) || !(old = so(m, bm))) { if (bm) dob(bm); ddc(m); return 0; }
+        if (mono) { COLORREF c = tc(dc); bi.c[0].rgbRed = GetRValue(c); bi.c[0].rgbGreen = GetGValue(c); bi.c[0].rgbBlue = GetBValue(c); c = bc(dc); bi.c[1].rgbRed = GetRValue(c); bi.c[1].rgbGreen = GetGValue(c); bi.c[1].rgbBlue = GetBValue(c); }
+        s0 = (int)sv(src); sm(src, MM_TEXT); vo(src, 0, 0, NULL); wo(src, 0, 0, NULL);
+    }
+    d0 = (int)sv(dc); sm(dc, MM_TEXT); vo(dc, 0, 0, NULL); wo(dc, 0, 0, NULL);
     nb = (sh + n - 1) / n;
     for (i = 0; i < nb; i++) {
-        int k, y0, y1; row = (i * 2 < nb ? i * 2 : (i - (nb + 1) / 2) * 2 + 1) * n; k = sh - row < n ? sh - row : n; y0 = y + MulDiv(h, row, sh); y1 = y + MulDiv(h, row + k, sh);
+        int k, y0, y1; row = (i * 2 < nb ? i * 2 : (i - (nb + 1) / 2) * 2 + 1) * n; k = sh - row < n ? sh - row : n; y0 = q[0].y + MulDiv(H, row, sh); y1 = q[0].y + MulDiv(H, row + k, sh);
         if (y1 == y0) continue;
-        b[0] = args[-1]; b[1] = args[0]; b[2] = args[1]; b[3] = (DWORD)y0; b[4] = args[3]; b[5] = (DWORD)(y1 - y0); b[6] = blt ? 0 : args[5]; b[7] = 0; b[8] = (DWORD)sw; b[9] = (DWORD)k;
-        if (blt) { if (!bb(m, 0, n - k, sw, k, (HDC)(ULONG_PTR)args[5], (int)args[6], (int)args[7] + row, SRCCOPY)) continue; gf(); b[10] = (DWORD)(ULONG_PTR)bits; bi.bmiHeader.biHeight = k; }
-        else { b[10] = args[9] + st * (DWORD)(ih->biHeight > 0 ? sh - row - k : row); bi.bmiHeader.biHeight = ih->biHeight > 0 ? k : -k; }
+        b[0] = args[-1]; b[1] = args[0]; b[2] = (DWORD)q[0].x; b[3] = (DWORD)y0; b[4] = (DWORD)(q[1].x - q[0].x); b[5] = (DWORD)(y1 - y0); b[6] = blt ? 0 : args[5]; b[7] = 0; b[8] = (DWORD)sw; b[9] = (DWORD)k;
+        if (blt) { if (!bb(m, 0, n - k, sw, k, src, z[0].x, z[0].y + row, SRCCOPY)) continue; gf(); b[10] = (DWORD)(ULONG_PTR)bits; bi.h.biHeight = k; }
+        else { b[10] = args[9] + st * (DWORD)(ih->biHeight > 0 ? sh - row - k : row); bi.h.biHeight = ih->biHeight > 0 ? k : -k; }
         b[11] = (DWORD)(ULONG_PTR)&bi; b[12] = DIB_RGB_COLORS; b[13] = blt ? SRCCOPY : args[12];      /* also the second half of a masked picture: the strips do not overlap */
-        if ((int)kexg_dispatch(g_ix_sdib, b + 1) > 0) ok++;
+        if ((int)guarded_in("GDI32.DLL", "StretchDIBits", &kexg_cache[g_ix_sdib], 13, b + 1) > 0) ok++;
     }
-    if (m) { so(m, old); dob(bm); ddc(m); }
+    rd(dc, d0);
+    if (m) { rd(src, s0); so(m, old); dob(bm); ddc(m); }
     *ret = ok ? (blt ? 1 : (DWORD)sh) : 0;
+    return 1;
+}
+/* build NEXT: GetDIBits of a large DIB section (see g_bdk). Windows 98 maps the whole bitmap once more for it, with a second row of
+ * selectors, however few lines are wanted, and answers 0 where none is long enough any more: PowerPoint 2010 fetches every slide
+ * so, and the pictures were missing on the page. In the format it is stored in the pixels are copied, without GDI. Of any other
+ * bitmap 4 MB and more are fetched in strips of 1 MB, for the caller's buffer is mapped, too. Lines count from the bottom; into
+ * a top-down buffer the strips go from its end (probes/gdib.c). */
+static void bd_norm(DWORD m[3], DWORD bpp) { if (!m[0]) { m[0] = bpp == 16 ? 0x7C00 : 0xFF0000; m[1] = bpp == 16 ? 0x3E0 : 0xFF00; m[2] = bpp == 16 ? 0x1F : 0xFF; } }
+static int bd_copy(HBITMAP b, DWORD start, DWORD n, BYTE *out, BITMAPINFOHEADER *h, DWORD st)
+{
+    int i; DWORD m[3], q[3], k, H, src; LONG sh; const BYTE *bits;
+    for (i = 0; i < 32 && g_bdl[i].b != b; i++) ;
+    if (i == 32 || g_bdl[i].w != h->biWidth || g_bdl[i].fmt != h->biBitCount) return 0;
+    m[0] = 0; bd_norm(m, h->biBitCount); memcpy(q, g_bdl[i].mask, sizeof q); bd_norm(q, h->biBitCount);
+    sh = g_bdl[i].h; bits = (const BYTE *)g_bdl[i].bits; H = sh < 0 ? -sh : sh;
+    if ((h->biCompression == BI_RGB && memcmp(m, q, sizeof m)) || g_bdl[i].b != b || start >= H || (h->biHeight != (LONG)H && h->biHeight != -(LONG)H)) return 0;
+    if (n > H - start) n = H - start;
+    if (IsBadWritePtr(out, n * st)) return 0;
+    kex_GdiFlush();
+    for (k = 0; k < n; k++) {
+        src = sh < 0 ? H - 1 - (start + k) : start + k;
+        memcpy(out + (h->biHeight < 0 ? n - 1 - k : k) * st, bits + src * st, st);
+    }
+    if (h->biCompression == BI_BITFIELDS) memcpy(h + 1, q, sizeof q);   /* the bitmap's masks are an answer, not a wish */
+    return (int)n;
+}
+static int big_getdib(int idx, const DWORD *args, DWORD *ret)
+{
+    BITMAPINFOHEADER *h = (BITMAPINFOHEADER *)(ULONG_PTR)args[5]; DWORD st, start = args[2], n = args[3], i, m, step, b[8]; ULONGLONG z;
+    if (!args[4] || !n || n > 0x100000 || !h || IsBadReadPtr(h, sizeof *h) || h->biSize < sizeof *h || h->biWidth <= 0 || (h->biCompression != BI_RGB && h->biCompression != BI_BITFIELDS)) return 0;
+    z = (((ULONGLONG)h->biWidth * h->biBitCount + 31) >> 5) * 4;
+    if (g_bd_live && args[6] == DIB_RGB_COLORS && h->biBitCount >= 16 && (h->biCompression == BI_RGB || !IsBadWritePtr(h + 1, 12)) &&
+        (i = bd_copy((HBITMAP)(ULONG_PTR)args[1], start, n, (BYTE *)(ULONG_PTR)args[4], h, (DWORD)z)) != 0) { *ret = i; return 1; }
+    if (z * n < 0x400000 || z * n > 0x7FFFFFFF) return 0;
+    st = (DWORD)z; step = 0x100000 / st; if (!step) step = 1;
+    b[0] = args[-1]; memcpy(b + 1, args, 7 * sizeof(DWORD)); *ret = 0;
+    for (i = 0; i < n; i += m) {
+        DWORD k; m = n - i < step ? n - i : step;
+        b[3] = start + i; b[4] = m; b[5] = args[4] + (h->biHeight < 0 ? n - i - m : i) * st;
+        k = guarded_in(kexg_dlls[kexg_dll[idx]], kexg_names[idx], &kexg_cache[idx], kexg_nargs[idx], b + 1);
+        *ret += k; if (k != m) break;
+    }
     return 1;
 }
 DWORD kexg_dispatch(int idx, const DWORD *args)
@@ -2774,6 +3055,8 @@ DWORD kexg_dispatch(int idx, const DWORD *args)
         if (kex_job_ui() && kex_ui_dispatch(idx, (DWORD *)args, &ur, ui_call)) return ur;
     }
     if (g_ix_cwa == -2) ix_init();
+    if (idx == g_ix_gdib && args) { DWORD br; if (big_getdib(idx, args, &br)) return br; }   /* build NEXT */
+    if (idx == g_ix_delo && args && g_bd_live && args[0]) { if (bd_keep((HBITMAP)(ULONG_PTR)args[0])) return TRUE; bd_free(60000); }   /* build NEXT */
     if (idx == g_ix_swl[0] || idx == g_ix_swl[1]) {      /* build NEXT: a window of another process */
         int kex_xwnd_setlong(const DWORD *args, DWORD *ret);
         if (kex_xwnd_setlong(args, &r)) return r;
@@ -2882,7 +3165,7 @@ DWORD kexg_dispatch(int idx, const DWORD *args)
     if (args && idx == g_ix_eem && args[0] && args[1] && args[2] && args[4] && !IsBadReadPtr((const void *)(ULONG_PTR)args[4], sizeof(RECT))) return emenum_call(idx, n, args);   /* build NEXT */
     if (args && idx >= 0 && (idx == g_ix_sblt || idx == g_ix_sdib)) { DWORD br; if (big_print(idx, args, &br)) return br; }   /* build NEXT */
     if (args && (idx == g_ix_l2d || idx == g_ix_bo[4]) && map_wide(args)) return map_call(idx, n, args);  /* build NEXT */
-    if (args && (((idx == g_ix_em[0] || idx == g_ix_em[1]) && args[0]) ||
+    if (args && (idx == g_ix_em[0] || idx == g_ix_em[1] ||
         (g_em_any && (idx == g_ix_em[2] || idx == g_ix_em[3] || idx == g_ix_em[4] || idx == g_ix_em[5]) && em_find(args[0]) >= 0))) return em_call(idx, n, args);   /* build NEXT */
     if (args && ((idx == g_ix_bo[0] && (g_bo_any || (int)args[1] != (short)args[1] || (int)args[2] != (short)args[2])) ||
         (g_bo_any && (idx == g_ix_bo[1] || idx == g_ix_bo[2] || idx == g_ix_bo[3] || idx == g_ix_bo[4] || idx == g_ix_bo[5])))) return bigorg_call(idx, n, args);   /* build NEXT */

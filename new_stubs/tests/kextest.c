@@ -6937,6 +6937,144 @@ static void test_bigprint(void)
     DeleteFileA(f); SelectObject(m, old); DeleteObject(b); DeleteDC(m);
 }
 
+/* build NEXT: repairs to printing and PDF export (big_print, wx_text, bo_*, EnumEnhMetaFile, g_bdk, fontsub, GDI+'s matrices) */
+typedef struct { int n; WORD s[4]; long x, y; } PRREC;
+static int CALLBACK prrep_rec(HDC d, HANDLETABLE *t, const ENHMETARECORD *r, int n, LPARAM l)
+{
+    PRREC *p = (PRREC *)l; (void)d; (void)t; (void)n;
+    if (r->iType == EMR_EXTTEXTOUTW || r->iType == EMR_EXTTEXTOUTA) { const EMREXTTEXTOUTW *e = (const void *)r; if (!p->n++) { p->x = e->emrtext.ptlReference.x; p->y = e->emrtext.ptlReference.y; memcpy(p->s, (const char *)r + e->emrtext.offString, e->emrtext.nChars > 3 ? 8 : e->emrtext.nChars * 2); } }
+    return 1;
+}
+static int CALLBACK prrep_play(HDC d, HANDLETABLE *t, const ENHMETARECORD *r, int n, LPARAM l) { (void)l; PlayEnhMetaFileRecord(d, t, r, n); return 1; }
+static DWORD WINAPI prrep_click(void *v)
+{
+    HWND h; int i; for (i = 0; i < 60; i++) { Sleep(250); h = GetLastActivePopup((HWND)v); if (h != (HWND)v && IsWindowVisible(h) && GetDlgItem(h, 0x4F0)) { Sleep(300); PostMessageA(GetDlgItem(h, 0x4F0), BM_CLICK, 0, 0); Sleep(500); PostMessageA(h, WM_COMMAND, IDOK, 0); return 1; } }
+    if ((h = GetLastActivePopup((HWND)v)) != (HWND)v) PostMessageA(h, WM_COMMAND, IDCANCEL, 0);
+    return 0;
+}
+static DWORD prrep_spool(HDC (WINAPI *cr)(LPCSTR, LPCSTR, LPCSTR, const DEVMODEA *), BOOL (WINAPI *sb)(HDC, int, int, int, int, HDC, int, int, int, int, DWORD), const char *dev, HDC m, int sw, int sh, int coarse)
+{
+    char f[MAX_PATH]; DOCINFOA di; HDC p = cr(NULL, dev, NULL, NULL); DWORD k, size = 0; HANDLE h; int W, H, r; if (!p) return 0;
+    GetTempPathA(sizeof(f) - 12, f); strcat(f, "KXREP.PRN"); DeleteFileA(f); ZeroMemory(&di, sizeof di); di.cbSize = sizeof di; di.lpszDocName = "kextest"; di.lpszOutput = f;
+    W = GetDeviceCaps(p, HORZRES) / 8 * 8; H = GetDeviceCaps(p, VERTRES) / 11 * 11; if (StartDocA(p, &di) <= 0) { DeleteDC(p); return 0; } StartPage(p); SetTextColor(p, RGB(255, 0, 0)); SetBkColor(p, RGB(255, 255, 0));
+    if (coarse) { SetMapMode(p, MM_ANISOTROPIC); SetWindowExtEx(p, 8, 11, NULL); SetViewportExtEx(p, W, H, NULL); r = sb(p, 1, 1, 6, 3, m, 0, 0, sw, sh, SRCCOPY); } else r = sb(p, W / 8, H / 11, W * 6 / 8, H * 3 / 11, m, 0, 0, sw, sh, SRCCOPY);
+    EndPage(p); EndDoc(p); DeleteDC(p); for (k = 0; r && k < 40 && !size; k++) { h = CreateFileA(f, GENERIC_READ, 0, NULL, OPEN_EXISTING, 0, NULL); if (h != INVALID_HANDLE_VALUE) { size = GetFileSize(h, NULL); CloseHandle(h); } if (!size) Sleep(250); }
+    DeleteFileA(f); return size;
+}
+static BYTE *prrep_font(DWORD *n)   /* Windows' Arial, read from its folder */
+{
+    char p[MAX_PATH]; HANDLE h; BYTE *b; DWORD k; GetWindowsDirectoryA(p, 200); strcat(p, "\\FONTS\\ARIAL.TTF"); h = CreateFileA(p, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL); if (h == INVALID_HANDLE_VALUE) return NULL;
+    *n = GetFileSize(h, NULL); b = calloc(1, *n + 4096); if (b && !ReadFile(h, b, *n, &k, NULL)) { free(b); b = NULL; } CloseHandle(h); return b;
+}
+static BYTE *prrep_dir(BYTE *b, const char *tag) { int i, c = b[4] << 8 | b[5]; for (i = 0; i < c; i++) if (!memcmp(b + 12 + 16 * i, tag, 4)) return b + 12 + 16 * i; return NULL; }
+#define BE32(p, v) ((p)[0] = (BYTE)((v) >> 24), (p)[1] = (BYTE)((v) >> 16), (p)[2] = (BYTE)((v) >> 8), (p)[3] = (BYTE)(v))
+static void *prrep_al(size_t n) { return malloc(n); }
+static void *prrep_re(void *p, size_t n) { return realloc(p, n); }
+static void prrep_fr(void *p) { free(p); }
+static void test_prnrepair(void)
+{
+    HMODULE k = GetModuleHandleA("KEXNT.DLL"), u; int i, j, n, r; HDC s, d, m, m2; HENHMETAFILE e; char dev[200] = "", *c; HWND w1; POINT p, q; RECT rc; HBITMAP b, old; BYTE *bits, *buf, *buf2; BITMAPINFO bi; DWORD t, sz1, sz2; PRREC pr;
+    struct { BITMAPINFOHEADER h; DWORD m[3]; } bf;
+    static const WCHAR gc[3] = { 0x394, 0x2212, 0x416 }; static const WORD gl[3] = { 36, 37, 38 }; INT dx[3] = { 60, 60, 60 };
+#define KF(ret, v, name, args) ret (WINAPI *v) args = (void *)GetProcAddress(k, name)
+    KF(HDC, ce, "CreateEnhMetaFileA", (HDC, LPCSTR, const RECT *, LPCSTR)); KF(HENHMETAFILE, cl, "CloseEnhMetaFile", (HDC)); KF(BOOL, wt, "ModifyWorldTransform", (HDC, const XFORM *, DWORD)); KF(BOOL, tx, "ExtTextOutW", (HDC, int, int, UINT, const RECT *, LPCWSTR, UINT, const INT *));
+    KF(BOOL, so, "SetWindowOrgEx", (HDC, int, int, POINT *)); KF(BOOL, go, "GetWindowOrgEx", (HDC, POINT *)); KF(int, sv, "SaveDC", (HDC)); KF(BOOL, rs, "RestoreDC", (HDC, int)); KF(int, cb, "GetClipBox", (HDC, RECT *)); KF(HDC, gd, "GetDC", (HWND)); KF(int, rd, "ReleaseDC", (HWND, HDC));
+    KF(BOOL, ee, "EnumEnhMetaFile", (HDC, HENHMETAFILE, ENHMFENUMPROC, LPVOID, const RECT *)); KF(HDC, cc, "CreateCompatibleDC", (HDC)); KF(HDC, cr, "CreateDCA", (LPCSTR, LPCSTR, LPCSTR, const DEVMODEA *)); KF(BOOL, sb, "StretchBlt", (HDC, int, int, int, int, HDC, int, int, int, int, DWORD));
+    KF(HBITMAP, cd, "CreateDIBSection", (HDC, const BITMAPINFO *, UINT, void **, HANDLE, DWORD)); KF(BOOL, dob, "DeleteObject", (HGDIOBJ)); KF(int, gb, "GetDIBits", (HDC, HBITMAP, UINT, UINT, void *, BITMAPINFO *, UINT)); KF(BOOL, gri, "GdiRealizationInfo", (HDC, DWORD *));
+    KF(HRESULT, px, "PrintDlgExW", (PRINTDLGEXW *)); KF(HDC, bp, "BeginPaint", (HWND, PAINTSTRUCT *)); KF(BOOL, ep, "EndPaint", (HWND, const PAINTSTRUCT *)); KF(BOOL, sw, "SetWorldTransform", (HDC, const XFORM *));
+#undef KF
+    LOG("[repairs to printing and PDF export]\n");
+    CHECK(ce && cl && wt && tx && so && go && sv && rs && cb && gd && rd && ee && cc && cr && sb && cd && dob && gb && gri && px && bp && ep && sw, "functions exported by kexnt");
+    if (!(ce && cl && wt && tx && so && go && sv && rs && cb && gd && rd && ee && cc && cr && sb && cd && dob && gb && gri && px && bp && ep && sw)) return;
+    GetProfileStringA("windows", "device", "", dev, sizeof dev); if ((c = strchr(dev, ',')) != NULL) *c = 0;
+    s = GetDC(NULL);
+    /* text the code page does not have, and glyph numbers, with and without a transform; reference: screen and printer */
+    for (i = 0; i < 12; i++) {
+        XFORM x = { 0.27f, 0, 0, 0.27f, 100, 50 }, x90 = { 0, -1, 1, 0, 500, 500 }; HDC ref = i < 6 ? s : dev[0] ? cr(NULL, dev, NULL, NULL) : NULL; HFONT f; if (!ref) break;
+        d = ce(ref, NULL, NULL, NULL); f = CreateFontA(-80, 0, 0, 0, 400, 0, 0, 0, ANSI_CHARSET, 0, 0, 0, 0, "Arial"); SelectObject(d, f); SetGraphicsMode(d, GM_ADVANCED); if (i % 3) wt(d, i % 3 == 1 ? &x : &x90, MWT_LEFTMULTIPLY);
+        r = i / 3 & 1 ? tx(d, 10, 20, ETO_GLYPH_INDEX, NULL, (LPCWSTR)gl, 3, dx) : tx(d, 10, 20, 0, NULL, gc, 3, dx); e = cl(d); memset(&pr, 0, sizeof pr); EnumEnhMetaFile(NULL, e, prrep_rec, &pr, NULL); DeleteEnhMetaFile(e); DeleteObject(f); if (i >= 6) DeleteDC(ref);
+        CHECK(r && pr.n == 1, "%s metafile, %s, transform %d: returned %d, %d texts", i < 6 ? "screen" : "printer", i / 3 & 1 ? "glyphs" : "wide text", i % 3, r, pr.n);
+        if (i < 3) CHECK(!memcmp(pr.s, gc, 6), "Unicode text in a screen metafile, transform %d: %04x %04x %04x", i, pr.s[0], pr.s[1], pr.s[2]);
+    }
+    /* a window origin that is a multiple of 65536 goes away with RestoreDC and with the DC */
+    d = cc(NULL); sv(d); so(d, 0, 65536, NULL); go(d, &p); n = p.y; rs(d, -1); go(d, &p); q.x = 50; q.y = 60; DPtoLP(d, &q, 1);
+    CHECK(n == 65536 && p.x == 0 && p.y == 0 && q.x == 50 && q.y == 60, "origin 65536: %d, after RestoreDC %ld,%ld and 50,60 is %ld,%ld", n, p.x, p.y, q.x, q.y); DeleteDC(d);
+    w1 = CreateWindowA("STATIC", "KexNG", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 20, 20, 300, 200, NULL, NULL, NULL, NULL);
+    for (i = 0; i < 6; i++) {
+        PAINTSTRUCT ps; if (i & 1) { InvalidateRect(w1, NULL, TRUE); d = bp(w1, &ps); } else d = gd(w1); so(d, 0, 65536, NULL); if (i & 1) ep(w1, &ps); else rd(w1, d);
+        for (j = 0; j < 6; j++) { m = gd(w1); if (m == d) { go(m, &p); cb(m, &rc); CHECK(p.y == 0 && rc.top < 1000, "same DC again: origin %ld, clip %ld", p.y, rc.top); rd(w1, m); break; } rd(w1, m); }
+    }
+    /* a metafile frame past 16 bits, enumerated: black square on pixels 1 and 2 of 160 mm; Windows 98 leaves the last one out when it is scaled */
+    { RECT f = { 0, 0, 16000, 16000 }, big = { 0, 0, 40000, 40000 }; HDC md = cc(s); HBITMAP cm = CreateCompatibleBitmap(s, 700, 700); int px0 = 160 * GetDeviceCaps(s, HORZRES) / GetDeviceCaps(s, HORZSIZE), a, z, in, out;
+      d = ce(s, NULL, &f, NULL); SelectObject(d, GetStockObject(BLACK_BRUSH)); Rectangle(d, 1, 1, 3, 3); e = cl(d); old = SelectObject(md, cm); PatBlt(md, 0, 0, 700, 700, WHITENESS); ee(md, e, prrep_play, NULL, &big); a = 40000 / px0; z = 80000 / px0;
+      in = GetPixel(md, (a + z) / 2, (a + z) / 2) == 0; out = z + 20 < 700 && GetPixel(md, z + 12, z + 12) != 0 && GetPixel(md, z - 12, z - 12) == 0 && GetPixel(md, a + 12, a + 12) == 0 && GetPixel(md, a - 12, a - 12) != 0;
+      CHECK(in && out, "EnumEnhMetaFile to 40000: square %d..%d: %d %d", a, z, in, out); DeleteEnhMetaFile(e); SelectObject(md, old); DeleteObject(cm); DeleteDC(md); }
+    /* text at the current position under a transform (Uniscribe draws font-fallback pieces so) */
+    { XFORM x = { 2, 0, 0, 2, 100, 50 }; HFONT f = CreateFontA(-40, 0, 0, 0, 700, 0, 0, 0, ANSI_CHARSET, 0, 0, 0, 0, "Arial"); int x0 = 999, x1 = -1, y0 = 999, y1 = -1, X, Y; m = cc(s); b = CreateCompatibleBitmap(s, 600, 300); old = SelectObject(m, b); PatBlt(m, 0, 0, 600, 300, WHITENESS); SelectObject(m, f);
+      SetGraphicsMode(m, GM_ADVANCED); sw(m, &x); MoveToEx(m, 30, 20, NULL); SetTextAlign(m, TA_UPDATECP); tx(m, 0, 0, 0, NULL, L"HH", 2, dx); GetCurrentPositionEx(m, &p); GdiFlush();
+      { XFORM id = { 1, 0, 0, 1, 0, 0 }; sw(m, &id); } for (Y = 0; Y < 300; Y += 3) for (X = 0; X < 600; X += 3) if (!GetPixel(m, X, Y)) { if (X < x0) x0 = X; if (X > x1) x1 = X; if (Y < y0) y0 = Y; if (Y > y1) y1 = Y; }
+      CHECK(p.x == 150 && p.y == 20 && x0 >= 158 && x0 < 180 && x1 > 280 && x1 < 400 && y0 >= 90 && y1 - y0 > 40, "TA_UPDATECP under a transform: ink %d,%d-%d,%d, position %ld,%ld", x0, y0, x1, y1, p.x, p.y); SelectObject(m, old); DeleteDC(m); DeleteObject(b); DeleteObject(f); }
+    /* 27 MB DIB sections one after another, with small ones between: always there, empty at first, and read back in both directions */
+    ZeroMemory(&bi, sizeof bi); bi.bmiHeader.biSize = 40; bi.bmiHeader.biWidth = 3000; bi.bmiHeader.biHeight = 2250; bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 32; m = cc(NULL); m2 = cc(NULL); buf = malloc(48000); buf2 = malloc(48000);
+    for (i = r = n = 0; i < 10; i++) {
+        HBITMAP sm[6]; void *v; bits = NULL; b = cd(m, &bi, DIB_RGB_COLORS, (void **)&bits, NULL, 0); if (!b || !bits) break;
+        for (t = 0, j = 0; j < 27000000; j += 4096) t |= *(DWORD *)(bits + j); if (t) n++;
+        for (j = 0; j < 27000000; j += 4096) *(DWORD *)(bits + j) = j + 1; for (j = 0; j < 12000; j++) bits[12000 + j] = (BYTE)(j / 4); old = SelectObject(m, b);
+        for (j = 0; j < 6; j++) { bi.bmiHeader.biWidth = 200 + 90 * j; bi.bmiHeader.biHeight = 200; sm[j] = cd(m, &bi, DIB_RGB_COLORS, &v, NULL, 0); } bi.bmiHeader.biWidth = 3000; bi.bmiHeader.biHeight = 2250;
+        SelectObject(m, old); memset(&bf, 0, sizeof bf); bf.h = bi.bmiHeader; j = gb(m2, b, 0, 4, buf, (BITMAPINFO *)&bf, DIB_RGB_COLORS); bf.h.biHeight = -2250; bf.h.biCompression = BI_BITFIELDS; j += gb(m2, b, 0, 4, buf2, (BITMAPINFO *)&bf, DIB_RGB_COLORS);
+        if (j == 8 && !memcmp(buf + 12000, bits + 12000, 12000) && !memcmp(buf2 + 24000, bits + 12000, 12000) && bf.m[0] == 0xFF0000 && bf.m[2] == 0xFF) r++;
+        dob(b); for (j = 0; j < 6; j++) if (sm[j]) dob(sm[j]);
+    }
+    CHECK(i == 10 && !n && r == 10, "27 MB DIB sections: %d of 10 made, %d not empty, %d read back", i, n, r);
+    b = cd(m, &bi, DIB_RGB_COLORS, (void **)&bits, NULL, 0); if (b) { HBITMAP b2; BYTE *v2 = NULL; old = SelectObject(m, b); *(DWORD *)bits = 0x123456; dob(b); b2 = cd(m2, &bi, DIB_RGB_COLORS, (void **)&v2, NULL, 0); CHECK(b2 != b && v2 != bits, "a selected bitmap is not given out again"); if (b2) dob(b2); SelectObject(m, old); dob(b); }
+    free(buf); free(buf2); DeleteDC(m); DeleteDC(m2);
+    /* GDI+: the inverse of a turned matrix in Office's units */
+    u = LoadLibraryA("gdiplus.dll");
+    if (u) {
+        struct { UINT32 v; void *cb; BOOL a, b; } gs = { 1, NULL, 0, 0 }; ULONG_PTR tk; int (WINAPI *st)(ULONG_PTR *, void *, void *) = (void *)GetProcAddress(u, "GdiplusStartup"); void (WINAPI *sh)(ULONG_PTR) = (void *)GetProcAddress(u, "GdiplusShutdown"); int (WINAPI *cm)(FLOAT, FLOAT, FLOAT, FLOAT, FLOAT, FLOAT, void **) = (void *)GetProcAddress(u, "GdipCreateMatrix2");
+        int (WINAPI *in)(void *) = (void *)GetProcAddress(u, "GdipInvertMatrix"), (WINAPI *ge)(void *, FLOAT *) = (void *)GetProcAddress(u, "GdipGetMatrixElements"), (WINAPI *dm)(void *) = (void *)GetProcAddress(u, "GdipDeleteMatrix"); void *mx = NULL; FLOAT el[6] = { 0 };
+        if (st && sh && cm && in && ge && dm && !st(&tk, &gs, NULL)) { cm(0.0005f, 0.0005f, -0.0005f, 0.0005f, 5, 7, &mx); r = in(mx); ge(mx, el); CHECK(!r && el[0] > 999 && el[0] < 1001 && el[1] < -999 && el[2] > 999, "GdipInvertMatrix: %d, %ld %ld %ld", r, (long)el[0], (long)el[1], (long)el[2]); dm(mx); cm(1, 1, 1, 1, 0, 0, &mx); r = in(mx); CHECK(r == 2, "singular matrix: %d", r); dm(mx); sh(tk); }
+    }
+    /* a font added under a name that another font stood in for: another number */
+    buf = prrep_font(&t);
+    if (buf) {
+        BYTE *nd = prrep_dir(buf, "name"), *cd1 = prrep_dir(buf, "cmap"); DWORD at = nd ? nd[8] << 24 | nd[9] << 16 | nd[10] << 8 | nd[11] : 0, len = nd ? nd[12] << 24 | nd[13] << 16 | nd[14] << 8 | nd[15] : 0, x, wr, a[4] = { 0 }, z[4] = { 0 }; char f[MAX_PATH]; HANDLE h; HFONT ft, o; BYTE save[16];
+        GetTempPathA(200, f); strcat(f, "KXFNT.TTF");
+        if (at && at + len <= t) {
+            BYTE *nb = malloc(t); memcpy(nb, buf, t); for (x = at; x + 10 <= at + len; x++) { if (!memcmp(nb + x, "Arial", 5)) memcpy(nb + x, "Kxrep", 5); if (!memcmp(nb + x, "\0A\0r\0i\0a\0l", 10)) memcpy(nb + x, "\0K\0x\0r\0e\0p", 10); }
+            h = CreateFileA(f, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL); WriteFile(h, nb, t, &wr, NULL); CloseHandle(h); free(nb);
+            ft = CreateFontA(-30, 0, 0, 0, 400, 0, 0, 0, 0, 0, 0, 0, 0, "Kxrep"); o = SelectObject(s, ft); gri(s, a); SelectObject(s, o); DeleteObject(ft);
+            if (AddFontResourceA(f)) { char face[64] = ""; ft = CreateFontA(-30, 0, 0, 0, 400, 0, 0, 0, 0, 0, 0, 0, 0, "Kxrep"); o = SelectObject(s, ft); GetTextFaceA(s, 64, face); gri(s, z); SelectObject(s, o); DeleteObject(ft); CHECK(a[1] && z[1] && a[1] != z[1], "GdiRealizationInfo before and after AddFontResource: %lu %lu (%s)", a[1], z[1], face); RemoveFontResourceA(f); } else LOG("  font not added: skipped\n");
+            DeleteFileA(f);
+        }
+        /* CreateFontPackage: characters of a font with a cmap of format 0, 6 or 12; damaged outlines */
+        u = LoadLibraryA("fontsub.dll");
+        if (u && cd1) {
+            typedef ULONG (__cdecl *T_FP)(const BYTE *, ULONG, BYTE **, ULONG *, ULONG *, USHORT, USHORT, USHORT, USHORT, USHORT, USHORT, const USHORT *, USHORT, void *(*)(size_t), void *(*)(void *, size_t), void (*)(void *), void *); T_FP fp = (T_FP)GetProcAddress(u, "CreateFontPackage"); static const USHORT keep[2] = { 65, 66 }; static const int F[3] = { 0, 6, 12 };
+            for (i = 0; fp && i < 5; i++) {
+                BYTE *cp = buf + ((t + 3) & ~3), *out = NULL; ULONG ol = 0, owr = 0, ln; ZeroMemory(cp, 600); cp[3] = 1; cp[5] = 3; cp[7] = i == 2 ? 10 : 1; cp[11] = 12; memcpy(save, cd1, 16);
+                if (i == 0) { cp[14] = 1; cp[15] = 6; cp[12 + 6 + 65] = 36; cp[12 + 6 + 66] = 37; ln = 12 + 262; }
+                else if (i == 1) { cp[13] = 6; cp[15] = 14; cp[19] = 65; cp[21] = 2; cp[23] = 36; cp[25] = 37; ln = 26; }
+                else { cp[13] = 12; cp[19] = 28; cp[27] = 1; cp[31] = 65; cp[35] = 66; cp[39] = 36; ln = 40; }
+                if (i < 3) { BE32(cd1 + 8, (DWORD)(cp - buf)); BE32(cd1 + 12, ln); } else { BYTE *lo = prrep_dir(buf, i == 3 ? "loca" : "post"); if (lo) { DWORD lat = lo[8] << 24 | lo[9] << 16 | lo[10] << 8 | lo[11]; if (i == 3) memset(buf + lat + 40, 0xFF, 400); else BE32(lo + 12, 0); } }
+                r = fp(buf, (ULONG)(cp - buf) + 600, &out, &ol, &owr, 1, 0, 0, 0, 3, 1, keep, 2, prrep_al, prrep_re, prrep_fr, NULL);
+                if (i < 3) CHECK(!r && out && owr > 500 && owr < t / 2, "CreateFontPackage, cmap format %d: %d, %lu bytes", F[i], r, owr); else CHECK(HeapValidate(GetProcessHeap(), 0, NULL), "CreateFontPackage, damaged font %d: %d, heap", i, r);
+                if (!r && out) free(out); memcpy(cd1, save, 16);
+            }
+        }
+        free(buf);
+    }
+    if (!dev[0]) { LOG("  no default printer: rest skipped\n"); DestroyWindow(w1); ReleaseDC(NULL, s); return; }
+    /* a memory DC for the printer as a metafile's reference has the printer's resolution */
+    { HDC pd = cr(NULL, dev, NULL, NULL); if (pd) { m = cc(pd); d = ce(m, NULL, NULL, NULL); i = GetDeviceCaps(pd, LOGPIXELSX); j = GetDeviceCaps(d, LOGPIXELSX); DeleteEnhMetaFile(cl(d)); CHECK(i == j, "metafile for the printer's memory DC: %d dpi, printer %d", j, i); DeleteDC(m); DeleteDC(pd); } }
+    /* a large picture in coarse logical units is as complete as in pixels; a black and white one stays small */
+    m = cc(NULL); bi.bmiHeader.biBitCount = 24; bi.bmiHeader.biWidth = 2400; bi.bmiHeader.biHeight = -2300; b = cd(m, &bi, DIB_RGB_COLORS, (void **)&bits, NULL, 0);
+    if (b) { for (i = 0; i < 7200 * 2300; i++) bits[i] = (BYTE)(i * 7 + i / 7200 * 13); old = SelectObject(m, b); sz1 = prrep_spool(cr, sb, dev, m, 2400, 2300, 0); sz2 = prrep_spool(cr, sb, dev, m, 2400, 2300, 1); CHECK(sz1 && sz2 > sz1 / 10 * 9 && sz2 < sz1 / 10 * 11 + 2000, "coarse units: %lu bytes, in pixels %lu", sz2, sz1); SelectObject(m, old); dob(b); }
+    b = CreateBitmap(2480, 3508, 1, 1, NULL); if (b) { old = SelectObject(m, b); PatBlt(m, 0, 0, 2480, 3508, WHITENESS); PatBlt(m, 300, 300, 900, 900, BLACKNESS); sz1 = prrep_spool(cr, sb, dev, m, 2480, 3508, 0); CHECK(sz1 && sz1 < 4000000, "2480x3508 black and white: %lu bytes", sz1); SelectObject(m, old); DeleteObject(b); } DeleteDC(m);
+    { PRINTDLGEXW x; HANDLE th; DWORD id; HRESULT hr; ZeroMemory(&x, sizeof x); x.lStructSize = sizeof x; x.hwndOwner = w1; x.Flags = PD_CURRENTPAGE | PD_NOPAGENUMS; x.nStartPage = START_PAGE_GENERAL; x.nCopies = 1; th = CreateThread(NULL, 0, prrep_click, w1, 0, &id);
+      hr = px(&x); CHECK(hr == S_OK && x.dwResultAction == PD_RESULT_PRINT && (x.Flags & PD_CURRENTPAGE), "PrintDlgEx, current page: %08lx action %lu flags %lx", (unsigned long)hr, x.dwResultAction, x.Flags); WaitForSingleObject(th, 20000); CloseHandle(th); if (x.hDevMode) GlobalFree(x.hDevMode); if (x.hDevNames) GlobalFree(x.hDevNames); }
+    DestroyWindow(w1); ReleaseDC(NULL, s);
+}
 static void test_pdfpages(void)
 {
     typedef BOOL (WINAPI *T_RI)(HDC, DWORD *); typedef DWORD (WINAPI *T_UR)(HDC, LPGLYPHSET); typedef UINT (WINAPI *T_OT)(HDC, UINT, LPOUTLINETEXTMETRICA); typedef BOOL (WINAPI *T_LP)(HDC, POINT *, int);
@@ -7876,7 +8014,7 @@ static const struct { const char *n; void (*f)(void); } g_only[] = {
     { "svcshape", test_svcshape },
     { "ntobj", test_ntobj },
     { "mitig", test_mitig },
-    { "pids", test_pids }, { "aes", test_aes }, { "oddio", test_oddio }, { "emfxform", test_emfxform }, { "wxorigin", test_wxorigin }, { "drawtextbig", test_drawtextbig }, { "enumraster", test_enumraster }, { "printing", test_printing }, { "ndrptrs", test_ndrptrs }, { "publisher", test_publisher }, { "pdfpages", test_pdfpages }, { "bigprint", test_bigprint }, { "queuewait", test_queuewait }, { "blkconnect", test_blkconnect }, { "imgmany", test_imgmany }, { "manyobj", test_manyobj }, { "variant64", test_variant64 },
+    { "pids", test_pids }, { "aes", test_aes }, { "oddio", test_oddio }, { "emfxform", test_emfxform }, { "wxorigin", test_wxorigin }, { "drawtextbig", test_drawtextbig }, { "enumraster", test_enumraster }, { "printing", test_printing }, { "ndrptrs", test_ndrptrs }, { "publisher", test_publisher }, { "pdfpages", test_pdfpages }, { "bigprint", test_bigprint }, { "prnrepair", test_prnrepair }, { "queuewait", test_queuewait }, { "blkconnect", test_blkconnect }, { "imgmany", test_imgmany }, { "manyobj", test_manyobj }, { "variant64", test_variant64 },
     { "shm", test_shm },
     { "stubs", test_stubs },
     { "spawn", test_spawn },
@@ -8070,7 +8208,7 @@ int main(int argc, char **argv)
     test_ntreg();
     test_svcshape();
     test_ntobj();
-    test_pids(); test_aes(); test_oddio(); test_printing(); test_ndrptrs(); test_publisher(); test_pdfpages(); test_bigprint(); test_emfxform(); test_wxorigin(); test_drawtextbig(); test_enumraster(); test_queuewait(); test_blkconnect();
+    test_pids(); test_aes(); test_oddio(); test_printing(); test_ndrptrs(); test_publisher(); test_pdfpages(); test_bigprint(); test_prnrepair(); test_emfxform(); test_wxorigin(); test_drawtextbig(); test_enumraster(); test_queuewait(); test_blkconnect();
     test_office2010net(); test_office2010misc(); test_stgex(); test_gdipic(); test_envblock(); test_xwnd(); test_shcrdir(); test_imgmany(); test_manyobj(); test_variant64();
     test_shm();
     test_stubs();
