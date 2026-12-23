@@ -2292,7 +2292,7 @@ static void stat_tick(void)
  * fallback (Mypal drew "5" in its tab titles with html5test's logo font). The program's callback sees every other face. */
 int kex_webfont_hidden(const char *face); void kex_webfont_cleanup(void);
 typedef int (CALLBACK *T_EFP)(const void *, const void *, DWORD, LPARAM);
-typedef struct { T_EFP real; LPARAM lp; int wide; } EFCTX;
+typedef struct { T_EFP real; LPARAM lp; int wide, ex; } EFCTX;
 static int CALLBACK ef_filter(const void *lf, const void *tm, DWORD type, LPARAM lp)
 {
     EFCTX *c = (EFCTX *)lp; char face[64];
@@ -2300,6 +2300,20 @@ static int CALLBACK ef_filter(const void *lf, const void *tm, DWORD type, LPARAM
         if (c->wide) { const WCHAR *w = (const WCHAR *)((const BYTE *)lf + 28); int i; for (i = 0; i < 31 && w[i]; i++) face[i] = w[i] < 0x80 ? (char)w[i] : '?'; face[i] = 0; }
         else lstrcpynA(face, (const char *)lf + 28, 32);
         if (face[0] == 'u' && face[1] == 'f' && kex_webfont_hidden(face)) return 1;   /* skip, keep enumerating */
+    }
+    /* build NEXT: for a raster font Windows 98 hands over the LOGFONT and nothing behind it (probes/enumraster.c), and KernelEx copied whatever
+     * followed as the full name and the style. Mypal takes a font's name from there and asked for "\x0Cj": its menus came up in Tahoma or Times New
+     * Roman, whatever that name happened to be. On NT the full name of a raster font is its face name. */
+    if (lf && !(type & (TRUETYPE_FONTTYPE | DEVICE_FONTTYPE))) {
+        if (c->wide) {
+            ENUMLOGFONTEXW e; memset(&e, 0, sizeof e); memcpy(&e.elfLogFont, lf, sizeof(LOGFONTW)); memcpy(e.elfFullName, e.elfLogFont.lfFaceName, sizeof(e.elfLogFont.lfFaceName) - sizeof(WCHAR));
+            if (c->ex) memcpy(e.elfScript, ((const ENUMLOGFONTEXW *)lf)->elfScript, sizeof(e.elfScript) - sizeof(WCHAR));
+            return c->real(&e, tm, type, c->lp);
+        } else {
+            ENUMLOGFONTEXA e; memset(&e, 0, sizeof e); memcpy(&e.elfLogFont, lf, sizeof(LOGFONTA)); memcpy(e.elfFullName, e.elfLogFont.lfFaceName, sizeof(e.elfLogFont.lfFaceName) - 1);
+            if (c->ex && !IsBadReadPtr(lf, sizeof e)) memcpy(e.elfScript, ((const ENUMLOGFONTEXA *)lf)->elfScript, sizeof(e.elfScript) - 1);
+            return c->real(&e, tm, type, c->lp);
+        }
     }
     return c->real(lf, tm, type, c->lp);
 }
@@ -2719,7 +2733,7 @@ DWORD kexg_dispatch(int idx, const DWORD *args)
     if (args && (idx == g_ix_ef[0] || idx == g_ix_ef[1] || idx == g_ix_ef[2] || idx == g_ix_ef[3] || idx == g_ix_ef[4] || idx == g_ix_ef[5]) && args[2]) {
         kex_webfont_cleanup();                            /* build 162: first enumeration - remove fonts of ended processes */
         efc.real = (T_EFP)(ULONG_PTR)args[2]; efc.lp = (LPARAM)args[3];
-        efc.wide = idx == g_ix_ef[1] || idx == g_ix_ef[3] || idx == g_ix_ef[5];
+        efc.wide = idx == g_ix_ef[1] || idx == g_ix_ef[3] || idx == g_ix_ef[5]; efc.ex = idx == g_ix_ef[2] || idx == g_ix_ef[3];
         if (args != fixed) { memcpy(fixed, args, (size_t)kexg_nargs[idx] * 4); args = fixed; }
         fixed[2] = (DWORD)(ULONG_PTR)ef_filter; fixed[3] = (DWORD)(ULONG_PTR)&efc;
     }

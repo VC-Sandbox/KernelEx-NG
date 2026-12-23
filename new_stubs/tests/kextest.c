@@ -6843,6 +6843,34 @@ static void test_wxorigin(void)
     g_wbad = 0; g_wend = GetTickCount() + 4000; for (i = 0; i < 8; i++) h[i] = CreateThread(NULL, 0, wo_thread, (LPVOID)(INT_PTR)(i + 1), 0, &t); for (i = 0; i < 8; i++) { WaitForSingleObject(h[i], 30000); CloseHandle(h[i]); } CHECK(!g_wbad, "8 threads, 4 seconds: %ld wrong", g_wbad);
     g_wbad = 0; g_wend = GetTickCount() + 4000; for (i = 0; i < 8; i++) h[i] = CreateThread(NULL, 0, wo_thread2, (LPVOID)(INT_PTR)(i + 1), 0, &t); for (i = 0; i < 8; i++) { WaitForSingleObject(h[i], 30000); CloseHandle(h[i]); } CHECK(!g_wbad, "8 threads, 4 matrices, 4 seconds: %ld wrong", (long)g_wbad);
 }
+/* build NEXT: full name and style of raster fonts in a font enumeration (probes/enumraster.c) */
+static int g_ern, g_erb;
+static int CALLBACK er_w(const LOGFONTW *l, const TEXTMETRICW *t, DWORD ty, LPARAM p)
+{
+    const ENUMLOGFONTEXW *e = (const ENUMLOGFONTEXW *)l; (void)t; g_ern++;
+    if (lstrcmpW(e->elfFullName, l->lfFaceName) && !(ty & TRUETYPE_FONTTYPE)) g_erb++;
+    if (!(ty & TRUETYPE_FONTTYPE) && (e->elfStyle[0] || (p && lstrcmpW(e->elfScript, L"Western")))) g_erb++;
+    if ((ty & TRUETYPE_FONTTYPE) && (lstrlenW(e->elfFullName) < 5 || !e->elfStyle[0])) g_erb++;
+    return 1;
+}
+static int CALLBACK er_a(const LOGFONTA *l, const TEXTMETRICA *t, DWORD ty, LPARAM p)
+{
+    const ENUMLOGFONTEXA *e = (const ENUMLOGFONTEXA *)l; (void)t; (void)p; g_ern++;
+    if (!(ty & TRUETYPE_FONTTYPE) && (lstrcmpA((const char *)e->elfFullName, l->lfFaceName) || e->elfStyle[0])) g_erb++;
+    return 1;
+}
+static void test_enumraster(void)
+{
+    static const WCHAR *const N[] = { L"MS Sans Serif", L"System", L"Courier", L"Arial" }; static const char *const A[] = { "MS Sans Serif", "System", "Courier", "Arial" };
+    HMODULE kx = GetModuleHandleA("KEXNT.DLL"); int (WINAPI *xw)(HDC, LOGFONTW *, FONTENUMPROCW, LPARAM, DWORD) = (void *)GetProcAddress(kx, "EnumFontFamiliesExW"), (WINAPI *fw)(HDC, LPCWSTR, FONTENUMPROCW, LPARAM) = (void *)GetProcAddress(kx, "EnumFontFamiliesW");
+    int (WINAPI *xa)(HDC, LOGFONTA *, FONTENUMPROCA, LPARAM, DWORD) = (void *)GetProcAddress(kx, "EnumFontFamiliesExA"); HDC d = GetDC(NULL); int i;
+    LOG("[font enumeration: raster fonts]\n"); CHECK(xw && fw && xa, "functions exported by kexnt"); if (!xw || !fw || !xa) return;
+    for (i = 0; i < 4; i++) {
+        LOGFONTW l; LOGFONTA a; memset(&l, 0, sizeof l); memset(&a, 0, sizeof a); lstrcpyW(l.lfFaceName, N[i]); lstrcpyA(a.lfFaceName, A[i]);
+        g_ern = g_erb = 0; xw(d, &l, er_w, 1, 0); fw(d, N[i], er_w, 0); xa(d, &a, er_a, 0, 0); CHECK(g_ern >= 3 && !g_erb, "%s: %d entries, %d wrong", A[i], g_ern, g_erb);
+    }
+    ReleaseDC(NULL, d);
+}
 /* build NEXT: DrawText with a rectangle beyond 16 bits (.NET's TextRenderer passes 0x7FFFFFFF for "no limit"): USER cut it, and nothing was drawn */
 static void test_drawtextbig(void)
 {
@@ -7714,7 +7742,7 @@ static const struct { const char *n; void (*f)(void); } g_only[] = {
     { "svcshape", test_svcshape },
     { "ntobj", test_ntobj },
     { "mitig", test_mitig },
-    { "pids", test_pids }, { "aes", test_aes }, { "oddio", test_oddio }, { "emfxform", test_emfxform }, { "wxorigin", test_wxorigin }, { "drawtextbig", test_drawtextbig }, { "printing", test_printing }, { "ndrptrs", test_ndrptrs }, { "publisher", test_publisher }, { "pdfpages", test_pdfpages }, { "bigprint", test_bigprint }, { "queuewait", test_queuewait }, { "blkconnect", test_blkconnect }, { "imgmany", test_imgmany }, { "manyobj", test_manyobj }, { "variant64", test_variant64 },
+    { "pids", test_pids }, { "aes", test_aes }, { "oddio", test_oddio }, { "emfxform", test_emfxform }, { "wxorigin", test_wxorigin }, { "drawtextbig", test_drawtextbig }, { "enumraster", test_enumraster }, { "printing", test_printing }, { "ndrptrs", test_ndrptrs }, { "publisher", test_publisher }, { "pdfpages", test_pdfpages }, { "bigprint", test_bigprint }, { "queuewait", test_queuewait }, { "blkconnect", test_blkconnect }, { "imgmany", test_imgmany }, { "manyobj", test_manyobj }, { "variant64", test_variant64 },
     { "shm", test_shm },
     { "stubs", test_stubs },
     { "spawn", test_spawn },
@@ -7907,7 +7935,7 @@ int main(int argc, char **argv)
     test_ntreg();
     test_svcshape();
     test_ntobj();
-    test_pids(); test_aes(); test_oddio(); test_printing(); test_ndrptrs(); test_publisher(); test_pdfpages(); test_bigprint(); test_emfxform(); test_wxorigin(); test_drawtextbig(); test_queuewait(); test_blkconnect();
+    test_pids(); test_aes(); test_oddio(); test_printing(); test_ndrptrs(); test_publisher(); test_pdfpages(); test_bigprint(); test_emfxform(); test_wxorigin(); test_drawtextbig(); test_enumraster(); test_queuewait(); test_blkconnect();
     test_office2010net(); test_office2010misc(); test_stgex(); test_envblock(); test_xwnd(); test_shcrdir(); test_imgmany(); test_manyobj(); test_variant64();
     test_shm();
     test_stubs();

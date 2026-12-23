@@ -678,6 +678,9 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
   became -1, nothing was drawn and the caller's rectangle was damaged. guarded_at limits a copy to +-32767.
 - Known limits of the transform: a scale that is not whole or 1/n, and rotation, reach only ExtTextOutW, not shapes, clipping or LPtoDP.
   Probe wxorg.c (compare with Wine), kextest wxorigin, drawtextbig.
+- Font enumeration (ef_filter): for a raster font Windows 98 gives the callback only the LOGFONT; KernelEx copied whatever followed as full name
+  and style. Mypal asked for the font "\x0Cj" instead of MS Sans Serif, so its menus came up in Tahoma or Times New Roman depending on what lay
+  on the stack. Now full name = face name, style empty, as on NT. Probe enumraster.c, kextest enumraster.
 - OneNote's title box has pointed corners with our gdiplus.dll since the spline constant became 1/3; that is right: Microsoft's GDI+ gives
   the same control points and dots for OneNote's four points (compared on Windows 98). The rounder box of build 215 was an error of ours.
 - Not solved: MSOSYNC.EXE's main thread can wait without a message loop. Its hidden OLE window (OleMainThreadWndClass, no title) then does not
