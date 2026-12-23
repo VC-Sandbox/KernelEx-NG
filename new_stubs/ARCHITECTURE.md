@@ -2558,5 +2558,12 @@ Results: WPFSTEP 14/14 (RenderTargetBitmap pixel FFFF0000), WPF 5/5 (PNG), XPS 3
 - kexsetup.c: Chrome's Active Setup helper chrmstp.exe has the WIN10_21H2 rule; without it crashpad did not make its first pipe
   inheritable and the crash handler died with an error box at the first logon.
 - Freeze seen once, Microsoft's FIOLOG.VXD (Task Monitor's launch log, WINDOWS\APPLOG): it wrote through a log-file record that
-  had been freed and reused; VFAT waited forever holding its global lock. No KernelEx-NG code involved; TaskMonitor off avoids it.
+  had been freed and reused; VFAT waited forever holding its global lock. Who freed it is NOT known.
+- Open, probably the same damage: once, IFSMGR (VxD 04 + 2F75) faulted at a restart on an open-file table entry whose memory was
+  already freed. The slot table (C0039728) had 668 free counted, 667 zero slots = one ring-0 double free. One spontaneous reset
+  under browser load is unexplained. Counts are exact after single runs of Chrome, Edge, Chromium and kextest: a rare race.
+- ntproc_ext.c NtSuspendProcess: holds all of kexnt's machine-wide mutexes and the junction table's spin lock while it suspends.
+  Crashpad's handler had suspended a thread that owned KXTOKEN_LOCK and then needed it: every modern program hung. Windows 98
+  also hands a released mutex to a suspended waiter, so these mutexes are only taken with kex_xlock (try + Sleep, never a queue);
+  use it for any new one, and add its name to the list there (probes/susplock.c: 10 hangs in 10 rounds before, 0 in 1000 now).
 - setup.exe --uninstall of Edge ends with 93 ("Browser/WebView is sticky, uninstall not allowed"): Edge's own rule, not ours.

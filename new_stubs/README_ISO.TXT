@@ -101,9 +101,11 @@ Build history (most recent first)
       and Windows 98 does not let a running program's file be replaced. The new version is used after the next restart
       of Windows; until then Chrome goes on with the old one.
     - Google Chrome no longer shows an error at the first start of Windows after it was installed.
-    - Known problem, not caused by KernelEx-NG: Windows 98's Task Monitor, which records program starts for the
-      defragmenter, can freeze the whole PC (seen once, 20 seconds after Chrome was opened). If that happens, switch it
-      off: Start, Run, MSCONFIG, Startup, remove the tick at TaskMonitor, restart.
+    - Fixed: with the sandbox support on, a browser process that crashed or stopped responding could make every modern
+      program started afterwards hang until Windows was restarted.
+    - Known problem, cause not known yet: after hours of heavy browser use Windows 98 can freeze or restart by itself, or
+      hang while shutting down (each seen once in tests). One freeze happened in the driver of Windows 98's Task Monitor;
+      switching that off may help: Start, Run, MSCONFIG, Startup, remove the tick at TaskMonitor, restart.
     - Google Chrome: after an uninstall setup.exe is removed at the next restart. Its updater's self-check no longer crashes.
     - Programs that draw their own title bar no longer show the Windows 98 one over it for a moment.
     - Programs can start others with long parameter lists (Windows 98 refused them), and many smaller functions of
