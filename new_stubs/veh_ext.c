@@ -68,6 +68,7 @@ static void *k32_ordinal(WORD ord)
     if (ord < e->Base || ord - e->Base >= e->NumberOfFunctions) return NULL;
     return b + ((DWORD *)(b + e->AddressOfFunctions))[ord - e->Base];
 }
+void *kex_k32_ordinal(WORD ord) { return k32_ordinal(ord); }      /* mem_ext.c */
 
 typedef DWORD (WINAPI *VXDCALL4)(DWORD svc, DWORD a, DWORD b, DWORD c, DWORD d);
 static BOOL k32_writable(void *addr, DWORD size, BOOL on)

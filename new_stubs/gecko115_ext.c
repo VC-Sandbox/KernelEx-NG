@@ -23,7 +23,7 @@ NTSTATUS KEXAPI kex_NtQueryVirtualMemory(HANDLE h, PVOID a, ULONG cls, PVOID out
 {
     if (cls == 0) {
         if (len < sizeof(MEMORY_BASIC_INFORMATION)) { if (ret) *ret = sizeof(MEMORY_BASIC_INFORMATION); return (NTSTATUS)0xC0000004L; }
-        if (!kex_VirtualQueryEx(h, a, (PMEMORY_BASIC_INFORMATION)out, len)) return (NTSTATUS)0xC000000DL;   /* STATUS_INVALID_PARAMETER */
+        if (!kex_VirtualQueryEx(h, a, (PMEMORY_BASIC_INFORMATION)out, len)) return GetLastError() == ERROR_ACCESS_DENIED ? (NTSTATUS)0xC000010AL /* STATUS_PROCESS_IS_TERMINATING */ : (NTSTATUS)0xC000000DL;   /* STATUS_INVALID_PARAMETER */
         if (ret) *ret = sizeof(MEMORY_BASIC_INFORMATION);
         return 0;
     }
