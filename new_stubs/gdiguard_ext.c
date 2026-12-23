@@ -1550,11 +1550,14 @@ static int size_start(HWND w, WPARAM ht, LPARAM lp)
     if ((st & WS_THICKFRAME) && !(st & WS_MAXIMIZE)) sm(w, WM_SYSCOMMAND, SC_SIZE + (ht - HTLEFT + 1), lp);
     return 1;
 }
+/* build 216: a new title and a change of activation also paint Windows 98's caption (probes/ownbar.c: 666 and 881 of its pixels) - over
+ * the tabs of Microsoft Edge after a page changed the title. NT with desktop composition paints neither on such a window. */
 LRESULT KEXAPI kex_DefWindowProcW(HWND w, UINT m, WPARAM wp, LPARAM lp)
 {
     DWORD a[5] = { D(w), m, wp, lp };
     UI_HWND_OR(w, 0);
     if (m == WM_NCACTIVATE && lp == -1) return nc_quiet("DefWindowProcW", &c_DefWindowProcW, a);
+    if ((m == WM_SETTEXT || m == WM_NCACTIVATE) && owns_caption(w)) { LRESULT q = nc_quiet("DefWindowProcW", &c_DefWindowProcW, a); return m == WM_SETTEXT ? TRUE : q; }   /* build 216 */
     if (m == WM_SETCURSOR && size_cursor(w, wp, lp)) return TRUE;
     if (m == WM_NCLBUTTONDOWN && size_start(w, wp, lp)) return 0;
     LRESULT r = (LRESULT)guarded_in("USER32.DLL", "DefWindowProcW", &c_DefWindowProcW, 4, a);
@@ -1565,6 +1568,7 @@ LRESULT KEXAPI kex_DefWindowProcA(HWND w, UINT m, WPARAM wp, LPARAM lp)
     DWORD a[5] = { D(w), m, wp, lp };
     UI_HWND_OR(w, 0);
     if (m == WM_NCACTIVATE && lp == -1) return nc_quiet("DefWindowProcA", &c_DefWindowProcA, a);
+    if ((m == WM_SETTEXT || m == WM_NCACTIVATE) && owns_caption(w)) { LRESULT q = nc_quiet("DefWindowProcA", &c_DefWindowProcA, a); return m == WM_SETTEXT ? TRUE : q; }   /* build 216 */
     if (m == WM_SETCURSOR && size_cursor(w, wp, lp)) return TRUE;
     if (m == WM_NCLBUTTONDOWN && size_start(w, wp, lp)) return 0;
     LRESULT r = (LRESULT)guarded_in("USER32.DLL", "DefWindowProcA", &c_DefWindowProcA, 4, a);
