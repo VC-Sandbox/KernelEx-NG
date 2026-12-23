@@ -1022,6 +1022,18 @@ static DWORD outline_by_glyph(const DWORD *args)
 #ifndef KERN_FROM
 #define KERN_FROM 0x8000
 #endif
+/* the first horizontal list of pairs, as GDI32 takes it: its number of pairs, 0 when the font has none; *at: the pairs' place */
+static DWORD kern_count(HDC dc, T_GFD gfd, DWORD *at)
+{
+    BYTE h[14]; UINT n;
+    if (!gfd || gfd(dc, 0x6E72656B, 0, h, 4) != 4 || outline_be16(h)) return 0;                  /* 'kern' */
+    for (*at = 4, n = outline_be16(h + 2); n; n--) {
+        if (gfd(dc, 0x6E72656B, *at, h, 14) != 14) return 0;
+        if (outline_be16(h + 4) == 1) { *at += 14; return outline_be16(h + 6); }
+        *at += outline_be16(h + 2);
+    }
+    return 0;
+}
 static int kern_big(const DWORD *args, int wide, DWORD *result)
 {
     typedef int (WINAPI *T_GTC)(HDC); typedef BOOL (WINAPI *T_TCI)(DWORD *, LPCHARSETINFO, DWORD); typedef BOOL (WINAPI *T_GTM)(HDC, LPTEXTMETRICA);
@@ -1029,16 +1041,10 @@ static int kern_big(const DWORD *args, int wide, DWORD *result)
     static T_GTC gtc; static T_TCI tci; static T_GTM gtm; static T_GCO gco; static T_GOA goa;
     const DWORD tag = 0x6E72656B;                                                /* 'kern' */
     T_GFD gfd = font_data(); HDC dc = (HDC)(ULONG_PTR)args[0]; DWORD room = args[1]; KERNINGPAIR *out = (KERNINGPAIR *)(ULONG_PTR)args[2];
-    BYTE h[14], w2[2], *k, *t; DWORD size, at = 4, pairs = 0, found = 0; UINT n, i, j, len, em; int symbol, across; CHARSETINFO ci; TEXTMETRICA tm; LOGFONTA lf; HGDIOBJ f;
+    BYTE w2[2], *k, *t; DWORD size, at = 0, pairs = 0, found = 0; UINT i, j, len, em; int symbol, across; CHARSETINFO ci; TEXTMETRICA tm; LOGFONTA lf; HGDIOBJ f;
     WCHAR ch[256]; WORD glyph[256];
-    if (!gfd || gfd(dc, tag, 0, h, 4) != 4 || outline_be16(h)) return 0;
-    for (n = outline_be16(h + 2); n; n--) {                                      /* the first horizontal list of pairs, as GDI32 */
-        if (gfd(dc, tag, at, h, 14) != 14) return 0;
-        if (outline_be16(h + 4) == 1) break;
-        at += outline_be16(h + 2);
-    }
-    if (!n || (pairs = outline_be16(h + 6)) < KERN_FROM) return 0;
-    size = gfd(dc, tag, 0, NULL, 0); at += 14;
+    if ((pairs = kern_count(dc, gfd, &at)) < KERN_FROM) return 0;
+    size = gfd(dc, tag, 0, NULL, 0);
     if (size == GDI_ERROR || size <= at) return 0;
     if (pairs > (size - at) / 6) pairs = (size - at) / 6;
     if (!gtc) {
@@ -1090,6 +1096,51 @@ static int kern_big(const DWORD *args, int wide, DWORD *result)
 full:
     HeapFree(GetProcessHeap(), 0, k); HeapFree(GetProcessHeap(), 0, t);
     *result = found;
+    return 1;
+}
+/* build NEXT: GetCharacterPlacement with GCP_USEKERNING reads the same pairs in the same way and loses the font, too. For such a font
+ * Windows is asked without kerning, and the amounts are added here: each character's width takes in the pair with the next one.
+ * GCP_MAXEXTENT cuts the text by the widths without kerning, as Windows does. A justified line stays without kerning; its width is
+ * right. probes/kernpair.c */
+#define KEX_KERN 0x0008      /* GCP_USEKERNING */
+#define KEX_JUST 0x10000     /* GCP_JUSTIFY */
+static int place_big(void *fn, const DWORD *args, int wide, DWORD *result)
+{
+    HDC dc = (HDC)(ULONG_PTR)args[0]; GCP_RESULTSW *out = (GCP_RESULTSW *)(ULONG_PTR)args[4], g;     /* A and W: the same but for the text's type */
+    DWORD at, a[6], got = 0, r, n = args[2], m, lo, hi; KERNINGPAIR *p = NULL; int *dx = NULL, sum = 0; UINT i, fit; GSAVE s;
+    if ((int)n <= 0 || n > 0x8000 || kern_count(dc, font_data(), &at) < KERN_FROM) return 0;
+    memcpy(a, args, sizeof(a)); a[1] = a[2] = 0;
+    if (!(args[5] & KEX_JUST) && kern_big(a, wide, &got) && got && (p = (KERNINGPAIR *)HeapAlloc(GetProcessHeap(), 0, got * sizeof(*p)))) {
+        a[1] = got; a[2] = (DWORD)(ULONG_PTR)p; kern_big(a, wide, &got);
+        dx = (int *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, n * sizeof(int));
+    }
+    memcpy(a, args, sizeof(a)); a[5] &= ~KEX_KERN;
+    if (dx) {
+        if (out) g = *out; else { ZeroMemory(&g, sizeof(g)); g.lStructSize = sizeof(g); g.nGlyphs = n; }
+        if (g.nGlyphs > n) g.nGlyphs = n;                                        /* Windows checks this many places */
+        g.lpDx = dx; a[4] = (DWORD)(ULONG_PTR)&g;
+    }
+    r = guard_call(fn, 6, a, &s);
+    if (r && dx) {
+        fit = min((DWORD)g.nMaxFit, n);
+#define KEX_CHAR(i) (wide ? ((const WCHAR *)(ULONG_PTR)args[1])[i] : ((const BYTE *)(ULONG_PTR)args[1])[i])
+        for (i = 0; i < fit; i++) {
+            if (i + 1 < n) {                                                     /* the pairs are in the order of their first characters' codes */
+                WORD c = KEX_CHAR(i), d = KEX_CHAR(i + 1);
+                for (lo = 0, hi = got; lo < hi; ) { m = (lo + hi) / 2; if (p[m].wFirst < c) lo = m + 1; else hi = m; }
+                for (; lo < got && p[lo].wFirst == c; lo++) if (p[lo].wSecond == d) { dx[i] += p[lo].iKernAmount; break; }
+            }
+            if (out && out->lpDx) out->lpDx[i] = dx[i];
+            if (out && out->lpCaretPos) out->lpCaretPos[i] = sum;
+            sum += dx[i];
+        }
+#undef KEX_CHAR
+        if (out) { if (fit) out->nGlyphs = g.nGlyphs; out->nMaxFit = g.nMaxFit; }
+        r = (r & 0xFFFF0000UL) | (WORD)sum;
+    }
+    if (p) HeapFree(GetProcessHeap(), 0, p);
+    if (dx) HeapFree(GetProcessHeap(), 0, dx);
+    *result = r;
     return 1;
 }
 static int scale_kept(float f)   /* what SetWorldTransform_NT makes of f: (int)f or 1/(int)(1/f) - close enough? */
@@ -1450,8 +1501,16 @@ static DWORD guarded_at(const char *dll, const char *name, FARPROC *cache, int n
     }
     if (args && nargs == 3 && name[0] == 'G' && name[3] == 'K' &&   /* build NEXT */
         (!lstrcmpA(name, "GetKerningPairsW") || !lstrcmpA(name, "GetKerningPairsA") || !lstrcmpA(name, "GetKerningPairs")) &&
-        (!args[2] || !IsBadWritePtr((void *)(ULONG_PTR)args[2], args[1] < 65536 ? args[1] * sizeof(KERNINGPAIR) : 1)) &&
-        kern_big(args, name[15] == 'W', &r)) return r;
+        (!args[2] || !IsBadWritePtr((void *)(ULONG_PTR)args[2], args[1] < 65536 ? args[1] * sizeof(KERNINGPAIR) : 1))) {
+        if (kern_big(args, name[15] == 'W', &r)) return r;
+        if (!args[2] && args[1]) {      /* a number but no place: NT counts the pairs; Windows 98 faults and the font is lost for all programs */
+            DWORD a2[3]; a2[0] = args[0]; a2[1] = a2[2] = 0;
+            return guarded_at(dll, name, cache, nargs, a2, caller);
+        }
+    }
+    if (args && nargs == 6 && (args[5] & KEX_KERN) && name[0] == 'G' && name[3] == 'C' &&   /* build NEXT */
+        (!lstrcmpA(name, "GetCharacterPlacementW") || !lstrcmpA(name, "GetCharacterPlacementA")) &&
+        place_big((void *)fn, args, name[21] == 'W', &r)) return r;
     if (kex_prof_enabled()) {
         unsigned __int64 t0 = __rdtsc();
         r = guard_call((void *)fn, nargs, args, &s);
