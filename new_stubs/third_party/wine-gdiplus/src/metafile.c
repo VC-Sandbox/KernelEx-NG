@@ -1918,26 +1918,78 @@ static void metafile_clip_dc(GpMetafile *metafile, int mode)
     }
 }
 
+/* KernelEx-NG (build NEXT): what GDI's records select and set stays for the next section of GDI's records, but GDI+ draws with the
+ * DC as the program gave it. SaveDC cannot do that: EnumEnhMetaFile has a level of its own on the DC, and RestoreDC in its callback
+ * took that one along, so its own RestoreDC took a level of the program (measured, probes/gdipstate.c). */
+static void playback_read_state(HDC dc, struct playback_state *s)
+{
+    static const UINT types[] = { OBJ_PEN, OBJ_BRUSH, OBJ_FONT };
+    int i;
+
+    for (i = 0; i < ARRAY_SIZE(s->objects); i++)
+        s->objects[i] = GetCurrentObject(dc, types[i]);
+    s->text_color = GetTextColor(dc);
+    s->bk_color = GetBkColor(dc);
+    s->bk_mode = GetBkMode(dc);
+    s->align = GetTextAlign(dc);
+    s->extra = GetTextCharacterExtra(dc);
+    s->rop = GetROP2(dc);
+    s->fill = GetPolyFillMode(dc);
+    s->stretch = GetStretchBltMode(dc);
+    s->arc = GetArcDirection(dc);
+    GetMiterLimit(dc, &s->miter);
+    GetBrushOrgEx(dc, &s->brush_org);
+    GetCurrentPositionEx(dc, &s->position);
+    s->map_mode = GetMapMode(dc);
+    GetWindowOrgEx(dc, &s->window);
+    GetViewportOrgEx(dc, &s->viewport);
+    GetWindowExtEx(dc, &s->window_size);
+    GetViewportExtEx(dc, &s->viewport_size);
+}
+
+static void playback_set_state(HDC dc, const struct playback_state *s)
+{
+    int i;
+
+    for (i = 0; i < ARRAY_SIZE(s->objects); i++)
+        if (s->objects[i])
+            SelectObject(dc, s->objects[i]);
+    SetTextColor(dc, s->text_color);
+    SetBkColor(dc, s->bk_color);
+    SetBkMode(dc, s->bk_mode);
+    SetTextAlign(dc, s->align);
+    SetTextCharacterExtra(dc, s->extra);
+    SetROP2(dc, s->rop);
+    SetPolyFillMode(dc, s->fill);
+    SetStretchBltMode(dc, s->stretch);
+    SetArcDirection(dc, s->arc);
+    SetMiterLimit(dc, s->miter, NULL);
+    SetBrushOrgEx(dc, s->brush_org.x, s->brush_org.y, NULL);
+    SetMapMode(dc, s->map_mode);
+    SetWindowExtEx(dc, s->window_size.cx, s->window_size.cy, NULL);
+    SetViewportExtEx(dc, s->viewport_size.cx, s->viewport_size.cy, NULL);
+    SetWindowOrgEx(dc, s->window.x, s->window.y, NULL);
+    SetViewportOrgEx(dc, s->viewport.x, s->viewport.y, NULL);
+    MoveToEx(dc, s->position.x, s->position.y, NULL);
+}
+
 static GpStatus METAFILE_PlaybackGetDC(GpMetafile *metafile)
 {
-    GpStatus stat = Ok;
+    GpStatus stat = GdipGetDC(metafile->playback_graphics, &metafile->playback_dc);
 
-    stat = GdipGetDC(metafile->playback_graphics, &metafile->playback_dc);
-
-    /* KernelEx-NG (build NEXT): GDI's records stay inside the destination and the clip of the graphics, too */
     if (stat == Ok)
     {
-        metafile->playback_saved = SaveDC(metafile->playback_dc);
-        /* EnumEnhMetaFile gave its mapping to the DC of the beginning only: later records (a program's text after GetDC) were drawn
-         * in the size of the recording at the wrong place */
-        if (metafile->map_mode)
+        playback_read_state(metafile->playback_dc, &metafile->program_state);
+        metafile->program_clip = CreateRectRgn(0, 0, 0, 0);
+        if (metafile->program_clip && GetClipRgn(metafile->playback_dc, metafile->program_clip) != 1)
         {
-            SetMapMode(metafile->playback_dc, metafile->map_mode);
-            SetWindowOrgEx(metafile->playback_dc, metafile->map_window.x, metafile->map_window.y, NULL);
-            SetViewportOrgEx(metafile->playback_dc, metafile->map_viewport.x, metafile->map_viewport.y, NULL);
-            SetWindowExtEx(metafile->playback_dc, metafile->map_window_size.cx, metafile->map_window_size.cy, NULL);
-            SetViewportExtEx(metafile->playback_dc, metafile->map_viewport_size.cx, metafile->map_viewport_size.cy, NULL);
+            DeleteObject(metafile->program_clip);
+            metafile->program_clip = NULL;
         }
+        /* with the mapping of EnumEnhMetaFile, which is on the DC of the beginning only */
+        if (metafile->state_known)
+            playback_set_state(metafile->playback_dc, &metafile->record_state);
+        /* GDI's records stay inside the destination and the clip of the graphics, too */
         metafile_clip_dc(metafile, RGN_COPY);
     }
 
@@ -1948,16 +2000,15 @@ static void METAFILE_PlaybackReleaseDC(GpMetafile *metafile)
 {
     if (metafile->playback_dc)
     {
-        if (!metafile->map_mode)
+        playback_read_state(metafile->playback_dc, &metafile->record_state);
+        metafile->state_known = TRUE;
+        playback_set_state(metafile->playback_dc, &metafile->program_state);
+        ExtSelectClipRgn(metafile->playback_dc, metafile->program_clip, RGN_COPY);
+        if (metafile->program_clip)
         {
-            GetWindowOrgEx(metafile->playback_dc, &metafile->map_window);
-            GetViewportOrgEx(metafile->playback_dc, &metafile->map_viewport);
-            GetWindowExtEx(metafile->playback_dc, &metafile->map_window_size);
-            GetViewportExtEx(metafile->playback_dc, &metafile->map_viewport_size);
-            metafile->map_mode = GetMapMode(metafile->playback_dc);
+            DeleteObject(metafile->program_clip);
+            metafile->program_clip = NULL;
         }
-        if (metafile->playback_saved)
-            RestoreDC(metafile->playback_dc, metafile->playback_saved);
         GdipReleaseDC(metafile->playback_graphics, metafile->playback_dc);
         metafile->playback_dc = NULL;
     }
@@ -2017,6 +2068,10 @@ static GpStatus metafile_create_bitmap(const EmfPlusBitmap *data, const BYTE *bi
     BitmapData lock;
     GpStatus status;
     UINT y;
+
+    /* a row is as long as its points; the last one may end earlier */
+    if (((ULONGLONG)data->Width * ((data->PixelFormat >> 8) & 255) + 7) / 8 > data->Stride)
+        return InvalidParameter;
 
     status = GdipCreateBitmapFromScan0(data->Width, data->Height, 0, data->PixelFormat, NULL, bitmap);
     if (status != Ok)
@@ -2239,20 +2294,40 @@ static GpStatus metafile_deserialize_path(const BYTE *record_data, UINT data_siz
 
     memcpy((*path)->pathdata.Types, types, sizeof(*types) * data->PathPointCount);
 
+    /* KernelEx-NG (build NEXT): as GdipCreatePath2 does it; the functions for paths take the points of a curve as given */
+    (*path)->pathdata.Types[0] = PathPointTypeStart;
+    for (i = 1; i < data->PathPointCount; i++)
+    {
+        BYTE type = types[i] & PathPointTypePathTypeMask;
+
+        if (type == PathPointTypeStart || type == PathPointTypeLine)
+            continue;
+        if (type != PathPointTypeBezier || data->PathPointCount - i < 3 ||
+                (types[i + 1] & PathPointTypePathTypeMask) != PathPointTypeBezier ||
+                (types[i + 2] & PathPointTypePathTypeMask) != PathPointTypeBezier)
+        {
+            GdipDeletePath(*path);
+            *path = NULL;
+            return InvalidParameter;
+        }
+        i += 2;
+    }
+
     return Ok;
 }
 
-static GpStatus metafile_read_region_node(struct memory_buffer *mbuf, GpRegion *region, region_element *node, UINT *count)
+/* KernelEx-NG (build NEXT): "node" gets its type when its contents are there, so that a region can always be deleted; a part that is
+ * missing in the file is an error. */
+static GpStatus metafile_read_region_node(struct memory_buffer *mbuf, GpRegion *region, region_element *node, UINT *count, UINT depth)
 {
     const DWORD *type;
     GpStatus status;
 
+    node->type = RegionDataEmptyRect;
     type = buffer_read(mbuf, sizeof(*type));
-    if (!type) return Ok;
+    if (!type || depth > MAX_REGION_DEPTH) return InvalidParameter;
 
-    node->type = *type;
-
-    switch (node->type)
+    switch (*type)
     {
     case CombineModeReplace:
     case CombineModeIntersect:
@@ -2274,17 +2349,19 @@ static GpStatus metafile_read_region_node(struct memory_buffer *mbuf, GpRegion *
             return OutOfMemory;
         }
 
-        status = metafile_read_region_node(mbuf, region, left, count);
+        status = metafile_read_region_node(mbuf, region, left, count, depth + 1);
         if (status == Ok)
         {
-            status = metafile_read_region_node(mbuf, region, right, count);
+            status = metafile_read_region_node(mbuf, region, right, count, depth + 1);
             if (status == Ok)
             {
+                node->type = *type;
                 node->elementdata.combine.left = left;
                 node->elementdata.combine.right = right;
                 region->num_children += 2;
                 return Ok;
             }
+            delete_element(left);
         }
 
         free(left);
@@ -2299,6 +2376,7 @@ static GpStatus metafile_read_region_node(struct memory_buffer *mbuf, GpRegion *
         if (!rect)
             return InvalidParameter;
 
+        node->type = RegionDataRect;
         memcpy(&node->elementdata.rect, rect, sizeof(*rect));
         *count += 1;
         return Ok;
@@ -2317,16 +2395,20 @@ static GpStatus metafile_read_region_node(struct memory_buffer *mbuf, GpRegion *
         if (!path_data)
             return InvalidParameter;
 
+        *count += 1;
+        if (*data_size >= FIELD_OFFSET(EmfPlusPath, data) && !((const EmfPlusPath *)path_data)->PathPointCount)
+            return Ok;   /* a path without points: empty */
         status = metafile_deserialize_path(path_data, *data_size, &path);
         if (status == Ok)
         {
+            node->type = RegionDataPath;
             node->elementdata.path = path;
-            *count += 1;
         }
-        return Ok;
+        return status;
     }
     case RegionDataEmptyRect:
     case RegionDataInfiniteRect:
+        node->type = *type;
         *count += 1;
         return Ok;
     default:
@@ -2355,7 +2437,7 @@ static GpStatus metafile_deserialize_region(const BYTE *record_data, UINT data_s
         return status;
 
     count = 0;
-    status = metafile_read_region_node(&mbuf, *region, &(*region)->node, &count);
+    status = metafile_read_region_node(&mbuf, *region, &(*region)->node, &count, 0);
     if (status == Ok && !count)
         status = InvalidParameter;
 
@@ -2900,6 +2982,8 @@ static GpStatus METAFILE_PlaybackObject(GpMetafile *metafile, UINT flags, UINT d
             return InvalidParameter;
         total = *(DWORD *)record_data;
         data_size -= sizeof(DWORD);
+        if (!total)
+            return InvalidParameter;   /* realloc() to nothing would free the block */
         if (metafile->partial_flags != flags || metafile->partial_total != total)
         {
             metafile->partial_flags = flags;
@@ -3345,7 +3429,19 @@ GpStatus WINGDIPAPI GdipPlayMetafileRecord(GDIPCONST GpMetafile *metafile,
         /* regular EMF record */
         if (metafile->playback_dc)
         {
-            ENHMETARECORD *record = calloc(1, dataSize + 8);
+            ENHMETARECORD *record;
+
+            /* KernelEx-NG (build NEXT): a record restores what a record saved, not a level of EnumEnhMetaFile or the program */
+            if (recordType == EMR_RESTOREDC)
+            {
+                int level = dataSize >= sizeof(int) ? *(const int *)data : 0;
+
+                if (level >= 0 || level < -real_metafile->saved_levels)
+                    return Ok;
+                real_metafile->saved_levels += level;
+            }
+
+            record = calloc(1, dataSize + 8);
 
             if (record)
             {
@@ -3360,7 +3456,9 @@ GpStatus WINGDIPAPI GdipPlayMetafileRecord(GDIPCONST GpMetafile *metafile,
                         record, metafile->handle_count) == 0)
                     ERR("PlayEnhMetaFileRecord failed\n");
 
-                if (recordType == EMR_EXTSELECTCLIPRGN || recordType == EMR_SELECTCLIPPATH)
+                if (recordType == EMR_SAVEDC)
+                    real_metafile->saved_levels++;
+                if (recordType == EMR_EXTSELECTCLIPRGN || recordType == EMR_SELECTCLIPPATH || recordType == EMR_RESTOREDC)
                     metafile_clip_dc(real_metafile, RGN_AND);
 
                 free(record);
@@ -3401,16 +3499,10 @@ GpStatus WINGDIPAPI GdipPlayMetafileRecord(GDIPCONST GpMetafile *metafile,
             if (dataSize + sizeof(EmfPlusRecordHeader) < sizeof(EmfPlusFillRects))
                 return InvalidParameter;
 
-            if (flags & 0x4000)
-            {
-                if (dataSize + sizeof(EmfPlusRecordHeader) < sizeof(EmfPlusFillRects) + sizeof(EmfPlusRect) * record->Count)
-                    return InvalidParameter;
-            }
-            else
-            {
-                if (dataSize + sizeof(EmfPlusRecordHeader) < sizeof(EmfPlusFillRects) + sizeof(GpRectF) * record->Count)
-                    return InvalidParameter;
-            }
+            /* KernelEx-NG (build NEXT): the product could overflow */
+            if (record->Count > (dataSize + sizeof(EmfPlusRecordHeader) - sizeof(EmfPlusFillRects)) /
+                    ((flags & 0x4000) ? sizeof(EmfPlusRect) : sizeof(GpRectF)))
+                return InvalidParameter;
 
             if (flags & 0x8000)
             {
@@ -3613,6 +3705,9 @@ GpStatus WINGDIPAPI GdipPlayMetafileRecord(GDIPCONST GpMetafile *metafile,
             GpRectF scaled_srcrect;
             GpMatrix transform;
 
+            if (dataSize + sizeof(EmfPlusRecordHeader) < sizeof(*record))   /* KernelEx-NG (build NEXT) */
+                return InvalidParameter;
+
             cont = calloc(1, sizeof(*cont));
             if (!cont)
                 return OutOfMemory;
@@ -3667,6 +3762,9 @@ GpStatus WINGDIPAPI GdipPlayMetafileRecord(GDIPCONST GpMetafile *metafile,
             EmfPlusContainerRecord *record = (EmfPlusContainerRecord*)header;
             container* cont;
 
+            if (dataSize < sizeof(record->StackIndex))   /* KernelEx-NG (build NEXT) */
+                return InvalidParameter;
+
             cont = calloc(1, sizeof(*cont));
             if (!cont)
                 return OutOfMemory;
@@ -3709,6 +3807,9 @@ GpStatus WINGDIPAPI GdipPlayMetafileRecord(GDIPCONST GpMetafile *metafile,
             container* cont;
             enum container_type type;
             BOOL found=FALSE;
+
+            if (dataSize < sizeof(record->StackIndex))   /* KernelEx-NG (build NEXT) */
+                return InvalidParameter;
 
             if (recordType == EmfPlusRecordTypeEndContainer)
                 type = BEGIN_CONTAINER;
@@ -4177,7 +4278,8 @@ GpStatus WINGDIPAPI GdipPlayMetafileRecord(GDIPCONST GpMetafile *metafile,
 
             expected_size = FIELD_OFFSET(EmfPlusDrawDriverString, VariableData) -
                 sizeof(EmfPlusRecordHeader);
-            if (dataSize < expected_size || draw->GlyphCount <= 0)
+            if (dataSize < expected_size || draw->GlyphCount <= 0 ||
+                    draw->GlyphCount > dataSize / (sizeof(*text) + sizeof(*positions)))   /* KernelEx-NG (build NEXT) */
                 return InvalidParameter;
 
             expected_size += draw->GlyphCount * (sizeof(*text) + sizeof(*positions));
@@ -4320,6 +4422,8 @@ struct enum_metafile_data
     GpMetafile *metafile;
 };
 
+static BOOL header_fits(const ENHMETAHEADER3 *header);
+
 static int CALLBACK enum_metafile_proc(HDC hDC, HANDLETABLE *lpHTable, const ENHMETARECORD *lpEMFR,
     int nObj, LPARAM lpData)
 {
@@ -4335,16 +4439,20 @@ static int CALLBACK enum_metafile_proc(HDC hDC, HANDLETABLE *lpHTable, const ENH
     {
         const EMRGDICOMMENT *comment = (const EMRGDICOMMENT*)lpEMFR;
 
-        if (comment->cbData >= 4 && memcmp(comment->Data, "EMF+", 4) == 0)
-        {
-            int offset = 4;
+        /* KernelEx-NG (build NEXT): not more than the record holds */
+        UINT size = comment->emr.nSize < FIELD_OFFSET(EMRGDICOMMENT, Data) ? 0 :
+            min(comment->cbData, comment->emr.nSize - FIELD_OFFSET(EMRGDICOMMENT, Data));
 
-            while (offset + sizeof(EmfPlusRecordHeader) <= comment->cbData)
+        if (size >= 4 && memcmp(comment->Data, "EMF+", 4) == 0)
+        {
+            UINT offset = 4;
+
+            while (offset + sizeof(EmfPlusRecordHeader) <= size)
             {
                 const EmfPlusRecordHeader *record = (const EmfPlusRecordHeader*)&comment->Data[offset];
 
                 /* KernelEx-NG (build NEXT): a size of 0 made this loop endless, a large one read behind the comment */
-                if (record->Size < sizeof(*record) || record->Size > comment->cbData - offset ||
+                if (record->Size < sizeof(*record) || record->Size > size - offset ||
                         record->DataSize > record->Size - sizeof(*record))
                     break;
 
@@ -4381,11 +4489,13 @@ GpStatus WINGDIPAPI GdipEnumerateMetafileSrcRectDestPoints(GpGraphics *graphics,
     VOID *callbackData, GDIPCONST GpImageAttributes *imageAttributes)
 {
     struct enum_metafile_data data;
+    ENHMETAHEADER3 header;
     GpStatus stat;
     GpMetafile *real_metafile = (GpMetafile*)metafile; /* whoever made this const was joking */
     GraphicsContainer state;
     GpPath *dst_path;
     RECT dst_bounds;
+    int level = 0;
 
     TRACE("(%p,%p,%p,%i,%p,%i,%p,%p,%p)\n", graphics, metafile,
         destPoints, count, srcRect, srcUnit, callback, callbackData,
@@ -4400,6 +4510,9 @@ GpStatus WINGDIPAPI GdipEnumerateMetafileSrcRectDestPoints(GpGraphics *graphics,
     if (metafile->playback_graphics)
         return ObjectBusy;
 
+    if (GetEnhMetaFileHeader(metafile->hemf, sizeof(header), (ENHMETAHEADER *)&header) && !header_fits(&header))
+        return GenericError;
+
     TRACE("%s %i -> %s %s %s\n", debugstr_rectf(srcRect), srcUnit,
         debugstr_pointf(&destPoints[0]), debugstr_pointf(&destPoints[1]),
         debugstr_pointf(&destPoints[2]));
@@ -4410,7 +4523,8 @@ GpStatus WINGDIPAPI GdipEnumerateMetafileSrcRectDestPoints(GpGraphics *graphics,
 
     real_metafile->playback_graphics = graphics;
     real_metafile->playback_dc = NULL;
-    real_metafile->map_mode = 0;
+    real_metafile->state_known = FALSE;
+    real_metafile->saved_levels = 0;
     real_metafile->src_rect = *srcRect;
 
     memcpy(real_metafile->playback_points, destPoints, sizeof(PointF) * 3);
@@ -4478,6 +4592,9 @@ GpStatus WINGDIPAPI GdipEnumerateMetafileSrcRectDestPoints(GpGraphics *graphics,
 
         if (stat == Ok)
         {
+            /* KernelEx-NG (build NEXT): whatever the records leave behind, the program finds its DC as it was */
+            if (graphics->hdc)
+                level = SaveDC(graphics->hdc);
             stat = METAFILE_PlaybackGetDC(real_metafile);
 
             /* KernelEx-NG (build NEXT): GDI maps the whole frame, whose last pixel belongs to it, to this rectangle: where the
@@ -4502,6 +4619,8 @@ GpStatus WINGDIPAPI GdipEnumerateMetafileSrcRectDestPoints(GpGraphics *graphics,
                 &data, &dst_bounds);
 
         METAFILE_PlaybackReleaseDC(real_metafile);
+        if (level)
+            RestoreDC(graphics->hdc, level);
 
         GdipDeleteMatrix(real_metafile->world_transform);
         real_metafile->world_transform = NULL;
@@ -4669,7 +4788,8 @@ static int CALLBACK get_emfplus_header_proc(HDC hDC, HANDLETABLE *lpHTable, cons
     {
         const EMRGDICOMMENT *comment = (const EMRGDICOMMENT*)lpEMFR;
 
-        if (comment->cbData >= 4 && memcmp(comment->Data, "EMF+", 4) == 0)
+        if (comment->emr.nSize >= FIELD_OFFSET(EMRGDICOMMENT, Data) + 4 + sizeof(EmfPlusHeader) &&
+                comment->cbData >= 4 && memcmp(comment->Data, "EMF+", 4) == 0)
         {
             const EmfPlusRecordHeader *header = (const EmfPlusRecordHeader*)&comment->Data[4];
 
@@ -4684,6 +4804,13 @@ static int CALLBACK get_emfplus_header_proc(HDC hDC, HANDLETABLE *lpHTable, cons
         return TRUE;
 
     return FALSE;
+}
+
+/* KernelEx-NG (build NEXT): Windows 98 loses 263 MB each time it plays a file whose header claims to be longer than the file.
+ * Microsoft's GDI+ loads such a file and refuses to draw it, too. */
+static BOOL header_fits(const ENHMETAHEADER3 *header)
+{
+    return header->nSize >= sizeof(*header) && header->nSize <= header->nBytes;
 }
 
 GpStatus WINGDIPAPI GdipGetMetafileHeaderFromEmf(HENHMETAFILE hemf,
@@ -4701,9 +4828,11 @@ GpStatus WINGDIPAPI GdipGetMetafileHeaderFromEmf(HENHMETAFILE hemf,
     if (GetEnhMetaFileHeader(hemf, sizeof(emfheader), (ENHMETAHEADER*)&emfheader) == 0)
         return GenericError;
 
+
     emfplusheader.Header.Type = 0;
 
-    EnumEnhMetaFile(NULL, hemf, get_emfplus_header_proc, &emfplusheader, NULL);
+    if (header_fits(&emfheader))
+        EnumEnhMetaFile(NULL, hemf, get_emfplus_header_proc, &emfplusheader, NULL);
 
     if (emfplusheader.Header.Type == EmfPlusRecordTypeHeader)
     {
@@ -5096,6 +5225,8 @@ static BYTE *metafile_as_picture(GpMetafile *metafile, const GpRectF *bounds, IN
         return NULL;
     scale = sqrtf(1500000.0f / ((REAL)w * h));
     scale = scale > 2.0f ? 2.0f : scale < 1.0f && (REAL)w * h <= 4000000.0f ? 1.0f : scale;
+    /* Windows 98 draws no picture whose rows or numbers do not fit in 15 bits, and one of 48000 bytes a row ended the program */
+    scale = min(scale, 10000.0f / max(w, h));
     pw = max(1, gdip_round(w * scale));
     ph = max(1, gdip_round(h * scale));
     if (GdipCreateBitmapFromScan0(pw, ph, 0, PixelFormat24bppRGB, NULL, &bitmap) != Ok)

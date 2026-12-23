@@ -447,10 +447,20 @@ struct GpMetafile{
     /* playback */
     GpGraphics *playback_graphics;
     HDC playback_dc;
-    int playback_saved;   /* KernelEx-NG (build NEXT) */
-    int map_mode;         /* KernelEx-NG (build NEXT): the mapping for GDI's records, 0: not known yet */
-    POINT map_window, map_viewport;
-    SIZE map_window_size, map_viewport_size;
+    /* KernelEx-NG (build NEXT): the DC as the program gave it, and as GDI's records left it */
+    struct playback_state
+    {
+        HGDIOBJ objects[3];
+        COLORREF text_color, bk_color;
+        UINT align;
+        int bk_mode, extra, rop, fill, stretch, arc, map_mode;
+        FLOAT miter;
+        POINT brush_org, position, window, viewport;
+        SIZE window_size, viewport_size;
+    } program_state, record_state;
+    HRGN program_clip;
+    BOOL state_known;     /* record_state is filled */
+    int saved_levels;     /* EMR_SAVEDC records that are open */
     BOOL beyond_gdi;      /* KernelEx-NG (build NEXT): played something that GDI's records cannot hold */
     GpPointF playback_points[3];
     GpRectF src_rect;
@@ -610,6 +620,8 @@ static inline void init_memory_buffer(struct memory_buffer *mbuf, const BYTE *bu
     mbuf->size = size;
     mbuf->pos = 0;
 }
+
+#define MAX_REGION_DEPTH 1000   /* KernelEx-NG (build NEXT): of a region in a file; the functions for regions are recursive */
 
 static inline const void *buffer_read(struct memory_buffer *mbuf, INT size)
 {

@@ -915,30 +915,38 @@ static int outline_glyph(const BYTE *t, UINT len, UINT ch, UINT *glyph)
     }
     return 1;
 }
-static DWORD outline_by_glyph(const DWORD *args)
+typedef DWORD (WINAPI *T_GFD)(HDC, DWORD, DWORD, LPVOID, DWORD);
+static T_GFD font_data(void) { static T_GFD gfd; if (!gfd) gfd = (T_GFD)(void *)kex_sysproc("GDI32.DLL", "GetFontData"); return gfd; }
+/* the character table (cmap format 4, Unicode or symbol) of the font in the DC, HeapFree it; NULL: none */
+static BYTE *font_cmap(HDC dc, UINT *size, int *symbol)
 {
-    typedef DWORD (WINAPI *T_GFD)(HDC, DWORD, DWORD, LPVOID, DWORD);
-    typedef DWORD (WINAPI *T_GGO)(HDC, UINT, UINT, LPGLYPHMETRICS, DWORD, LPVOID, const MAT2 *);
-    static T_GFD gfd; static T_GGO ggo;
     const DWORD tag = 0x70616D63;                                                /* 'cmap' */
-    HDC dc = (HDC)(ULONG_PTR)args[0]; BYTE head[4 + 8 * 32], sub[4], *t; DWORD got, at = 0, r = GDI_ERROR; UINT i, n, len, glyph; int symbol = 0;
-    if (!gfd) gfd = (T_GFD)(void *)kex_sysproc("GDI32.DLL", "GetFontData");
-    if (!ggo) ggo = (T_GGO)(void *)kex_sysproc("GDI32.DLL", "GetGlyphOutlineA");
-    if (!gfd || !ggo || args[1] > 0xFFFF) return GDI_ERROR;
-    if (gfd(dc, tag, 0, head, 4) != 4) return GDI_ERROR;                         /* not a TrueType font */
+    T_GFD gfd = font_data(); BYTE head[4 + 8 * 32], sub[4], *t; DWORD got, at = 0; UINT i, n, len;
+    *symbol = 0;
+    if (!gfd || gfd(dc, tag, 0, head, 4) != 4) return NULL;                       /* not a TrueType font */
     n = outline_be16(head + 2); if (n > 32) n = 32;
     got = 4 + 8 * n;
-    if (!n || gfd(dc, tag, 0, head, got) != got) return GDI_ERROR;
+    if (!n || gfd(dc, tag, 0, head, got) != got) return NULL;
     for (i = 0; i < n; i++) {
         const BYTE *e = head + 4 + 8 * i;
         if (outline_be16(e) != 3) continue;
-        if (outline_be16(e + 2) == 1) { at = outline_be32(e + 4); symbol = 0; break; }
-        if (outline_be16(e + 2) == 0) { at = outline_be32(e + 4); symbol = 1; }
+        if (outline_be16(e + 2) == 1) { at = outline_be32(e + 4); *symbol = 0; break; }
+        if (outline_be16(e + 2) == 0) { at = outline_be32(e + 4); *symbol = 1; }
     }
-    if (!at || gfd(dc, tag, at, sub, 4) != 4) return GDI_ERROR;
+    if (!at || gfd(dc, tag, at, sub, 4) != 4) return NULL;
     len = outline_be16(sub + 2);
-    if (len < 16 || !(t = (BYTE *)HeapAlloc(GetProcessHeap(), 0, len))) return GDI_ERROR;
-    if (gfd(dc, tag, at, t, len) == len && outline_glyph(t, len, args[1], &glyph)) {
+    if (len < 16 || !(t = (BYTE *)HeapAlloc(GetProcessHeap(), 0, len))) return NULL;
+    if (gfd(dc, tag, at, t, len) != len) { HeapFree(GetProcessHeap(), 0, t); return NULL; }
+    *size = len;
+    return t;
+}
+static DWORD outline_by_glyph(const DWORD *args)
+{
+    typedef DWORD (WINAPI *T_GGO)(HDC, UINT, UINT, LPGLYPHMETRICS, DWORD, LPVOID, const MAT2 *);
+    static T_GGO ggo; HDC dc = (HDC)(ULONG_PTR)args[0]; BYTE *t; DWORD r = GDI_ERROR; UINT len, glyph; int symbol;
+    if (!ggo) ggo = (T_GGO)(void *)kex_sysproc("GDI32.DLL", "GetGlyphOutlineA");
+    if (!ggo || args[1] > 0xFFFF || !(t = font_cmap(dc, &len, &symbol))) return GDI_ERROR;
+    if (outline_glyph(t, len, args[1], &glyph)) {
         if (!glyph && symbol) {                                                  /* symbol fonts: F000 + the character's code in 1252 */
             WCHAR w = (WCHAR)args[1], back = 0; UINT code = args[1]; char c = 0;       /* and back: not a character that only looks alike */
             if (code > 0xFF) code = WideCharToMultiByte(1252, 0, &w, 1, &c, 1, NULL, NULL) == 1 &&
@@ -949,6 +957,84 @@ static DWORD outline_by_glyph(const DWORD *args)
     }
     HeapFree(GetProcessHeap(), 0, t);
     return r;
+}
+/* build NEXT: GetKerningPairs for a font with 32768 or more pairs. Windows 98 reads the number of pairs as a signed word, runs on
+ * behind the end of the font file and faults; GDI then marks the font bad, for all programs until the next start: characters 0 wide,
+ * or a fault inside a text function while Windows' 16-bit lock is held, and with that a frozen Windows. Cambria Italic, Cambria Bold
+ * Italic and Constantia of Office 2010 are such fonts (36452, 35714, 36740 pairs). Those are answered here from the font's 'kern'
+ * table; every other font goes to Windows. Same characters (the DC's code page), order and rounding. probes/kernpair.c */
+#ifndef KERN_FROM
+#define KERN_FROM 0x8000
+#endif
+static int kern_big(const DWORD *args, int wide, DWORD *result)
+{
+    typedef int (WINAPI *T_GTC)(HDC); typedef BOOL (WINAPI *T_TCI)(DWORD *, LPCHARSETINFO, DWORD); typedef BOOL (WINAPI *T_GTM)(HDC, LPTEXTMETRICA);
+    typedef HGDIOBJ (WINAPI *T_GCO)(HDC, UINT); typedef int (WINAPI *T_GOA)(HGDIOBJ, int, LPVOID);
+    static T_GTC gtc; static T_TCI tci; static T_GTM gtm; static T_GCO gco; static T_GOA goa;
+    const DWORD tag = 0x6E72656B;                                                /* 'kern' */
+    T_GFD gfd = font_data(); HDC dc = (HDC)(ULONG_PTR)args[0]; DWORD room = args[1]; KERNINGPAIR *out = (KERNINGPAIR *)(ULONG_PTR)args[2];
+    BYTE h[14], w2[2], *k, *t; DWORD size, at = 4, pairs = 0, found = 0; UINT n, i, j, len, em; int symbol, across; CHARSETINFO ci; TEXTMETRICA tm; LOGFONTA lf; HGDIOBJ f;
+    WCHAR ch[256]; WORD glyph[256];
+    if (!gfd || gfd(dc, tag, 0, h, 4) != 4 || outline_be16(h)) return 0;
+    for (n = outline_be16(h + 2); n; n--) {                                      /* the first horizontal list of pairs, as GDI32 */
+        if (gfd(dc, tag, at, h, 14) != 14) return 0;
+        if (outline_be16(h + 4) == 1) break;
+        at += outline_be16(h + 2);
+    }
+    if (!n || (pairs = outline_be16(h + 6)) < KERN_FROM) return 0;
+    size = gfd(dc, tag, 0, NULL, 0); at += 14;
+    if (size == GDI_ERROR || size <= at) return 0;
+    if (pairs > (size - at) / 6) pairs = (size - at) / 6;
+    if (!gtc) {
+        gtm = (T_GTM)(void *)kex_sysproc("GDI32.DLL", "GetTextMetricsA"); gco = (T_GCO)(void *)kex_sysproc("GDI32.DLL", "GetCurrentObject");
+        goa = (T_GOA)(void *)kex_sysproc("GDI32.DLL", "GetObjectA"); tci = (T_TCI)(void *)kex_sysproc("GDI32.DLL", "TranslateCharsetInfo");
+        gtc = (T_GTC)(void *)kex_sysproc("GDI32.DLL", "GetTextCharset");
+    }
+    *result = 0;                                                                 /* from here on Windows is not asked any more */
+    if (!gtc || !tci || !gtm || !gco || !goa || !gtm(dc, &tm) || gfd(dc, 0x64616568, 18, w2, 2) != 2 || !(em = outline_be16(w2))) return 1;   /* 'head' */
+    across = tm.tmHeight - tm.tmInternalLeading; f = gco(dc, OBJ_FONT);
+    if (f && goa(f, sizeof(lf), &lf) && lf.lfWidth && gfd(dc, 0x322F534F, 2, w2, 2) == 2 && outline_be16(w2)) {   /* 'OS/2': a width of its own */
+        across = lf.lfWidth < 0 ? -lf.lfWidth : lf.lfWidth; em = outline_be16(w2);
+    }
+    if (!(t = font_cmap(dc, &len, &symbol))) return 1;
+    if (!(k = (BYTE *)HeapAlloc(GetProcessHeap(), 0, pairs * 6)) || gfd(dc, tag, at, k, pairs * 6) != pairs * 6) {
+        if (k) HeapFree(GetProcessHeap(), 0, k);
+        HeapFree(GetProcessHeap(), 0, t);
+        return 1;
+    }
+    if (!tci((DWORD *)(ULONG_PTR)(DWORD)gtc(dc), &ci, TCI_SRCCHARSET)) ci.ciACP = CP_ACP;
+    for (i = 0; i < 256; i++) {
+        char c = (char)i; UINT g = 0; ch[i] = 0;
+        if (symbol) outline_glyph(t, len, 0xF000 + (ch[i] = (WCHAR)i), &g);
+        else if (MultiByteToWideChar(ci.ciACP, MB_ERR_INVALID_CHARS, &c, 1, &ch[i], 1) == 1) outline_glyph(t, len, ch[i], &g);
+        glyph[i] = (WORD)g;
+    }
+    if (glyph[0x20] == glyph[0xA0]) glyph[0x20] = 0;                             /* one of two that look the same */
+    if (glyph[0x2D] == glyph[0xAD]) glyph[0x2D] = 0;
+    for (i = 0; i < 256; i++) {
+        DWORD lo = 0, hi = pairs, end, from;
+        if (!glyph[i]) continue;
+        while (lo < hi) { DWORD m = (lo + hi) / 2; if (outline_be16(k + 6 * m) < glyph[i]) lo = m + 1; else hi = m; }
+        from = lo; hi = pairs;
+        while (lo < hi) { DWORD m = (lo + hi) / 2; if (outline_be16(k + 6 * m) <= glyph[i]) lo = m + 1; else hi = m; }
+        end = lo;
+        for (j = 0; j < 256 && from < end; j++) {
+            if (!glyph[j]) continue;
+            for (lo = from, hi = end; lo < hi; ) { DWORD m = (lo + hi) / 2; if (outline_be16(k + 6 * m + 2) < glyph[j]) lo = m + 1; else hi = m; }
+            if (lo == end || outline_be16(k + 6 * lo + 2) != glyph[j]) continue;
+            if (out) {
+                int v = (short)outline_be16(k + 6 * lo + 4) * across * 2;
+                if (found >= room) goto full;
+                out[found].wFirst = wide ? ch[i] : (WORD)i; out[found].wSecond = wide ? ch[j] : (WORD)j;
+                out[found].iKernAmount = (v + (v < 0 ? -(int)em : (int)em)) / (int)(2 * em);
+            }
+            found++;
+        }
+    }
+full:
+    HeapFree(GetProcessHeap(), 0, k); HeapFree(GetProcessHeap(), 0, t);
+    *result = found;
+    return 1;
 }
 static int scale_kept(float f)   /* what SetWorldTransform_NT makes of f: (int)f or 1/(int)(1/f) - close enough? */
 {
@@ -1242,6 +1328,10 @@ static DWORD guarded_at(const char *dll, const char *name, FARPROC *cache, int n
             SetLastError(le);
         }
     }
+    if (args && nargs == 3 && name[0] == 'G' && name[3] == 'K' &&   /* build NEXT */
+        (!lstrcmpA(name, "GetKerningPairsW") || !lstrcmpA(name, "GetKerningPairsA") || !lstrcmpA(name, "GetKerningPairs")) &&
+        (!args[2] || !IsBadWritePtr((void *)(ULONG_PTR)args[2], args[1] < 65536 ? args[1] * sizeof(KERNINGPAIR) : 1)) &&
+        kern_big(args, name[15] == 'W', &r)) return r;
     if (kex_prof_enabled()) {
         unsigned __int64 t0 = __rdtsc();
         r = guard_call((void *)fn, nargs, args, &s);

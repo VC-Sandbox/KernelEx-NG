@@ -125,7 +125,7 @@ GpStatus kx_tiff_load(const BYTE *d, DWORD n, UINT page, GpBitmap **bitmap, UINT
     static const GpRect all = { 0, 0, 0, 0 };
     TIF t; DWORD ifd, w, h, bps, how, photo, spp, planar, predictor, extra, fill, tile, bw, bh, across, down, planes, line, block, x, y, k, p, i;
     ULONGLONG need; TAG g, off, cnt, map; BYTE *raw = NULL, *part = NULL; PixelFormat fmt; BitmapData bd; GpStatus st; GpBitmap *b = NULL;
-    float dx, dy; GpRect rc = all;
+    float dx, dy; GpRect rc = all; ULONGLONG work = 0;
 
     if (n < 8 || !((d[0] == 'I' && d[1] == 'I') || (d[0] == 'M' && d[1] == 'M'))) return UnknownImageFormat;
     t.d = d; t.n = n; t.be = d[0] == 'M';
@@ -162,6 +162,12 @@ GpStatus kx_tiff_load(const BYTE *d, DWORD n, UINT page, GpBitmap **bitmap, UINT
         DWORD left = (i % across) * block, top = (i / across) * bh, rows = min(bh, h - top);
         if (from >= n) continue;                                      /* what is missing stays black, as other programs show it */
         size = min(size, n - from);
+        /* not more than the strip can need: strips may overlap, and thousands of them could each cover the whole file. PackBits takes
+         * at most two bytes for one, LZW a code of 12 bits for one and one more for each "clear"; Deflate a few bytes for a block. */
+        k = block * (tile ? bh : rows);
+        size = min(size, how == 1 ? k : k > 0x10000000 ? 0xFFFFFFFF : 2 * k + 4096);
+        if ((work += size + k) > 0x40000000) { st = OutOfMemory; goto done; }
+        k = planar ? 1 : spp;
         memset(part, 0, block * bh);
         if (!unpack(d + from, size, part, block * (tile ? bh : rows), how, fill)) continue;
         for (y = 0; y < rows; y++) {
@@ -254,7 +260,10 @@ GpStatus kx_gif_load(const BYTE *d, DWORD n, GpBitmap **bitmap)
 
     if (!(data = zalloc(n - at + 1)) || !(px = zalloc(iw * ih))) { zfree(data); return OutOfMemory; }
     for (; at < n && d[at]; at += size + 1) { size = min(d[at], n - at - 1); memcpy(data + len, d + at + 1, size); len += size; }
-    lzw(data, len, px, iw * ih, bits, 0);
+    size = lzw(data, len, px, iw * ih, bits, 0);
+    /* what is missing at the end is clear, or the first color of the palette as Microsoft's GDI+ has it (which refuses a file
+     * that ends within the data; the part that is there is more useful). probes/gdipcut.c */
+    memset(px + size, clear >= 0 ? clear : 0, iw * ih - size);
 
     if ((st = GdipCreateBitmapFromScan0(w, h, 0, PixelFormat8bppIndexed, NULL, &b)) == Ok) {
         pal.flags = 0; pal.count = 256;

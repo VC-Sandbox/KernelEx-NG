@@ -72,6 +72,8 @@ KernelEx-NG changes and additions
                         Not there: EmfTypeEmfOnly; "dual" files have only the EMF+ half, so a program without GDI+ shows
                         almost nothing of an EMF that PowerPoint exported; text does not count for a missing frame
   probes/gdipbad.c      runs the cases that hung, each with a time limit
+  probes/gdipstate.c    GDI state between the GetDC sections of a metafile; the SaveDC levels of the caller
+  probes/gdipcut.c      pictures that are cut short or damaged: result, time, colors of the rows
   gen_def.py            gdiplus.spec -> MinGW .def with Wine's ordinals; Wine's 13 "stub" entries answer
                         NotImplemented with the documented argument sizes (GdipPlayTSClientRecord is not exported)
 
