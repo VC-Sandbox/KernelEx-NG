@@ -591,6 +591,9 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
   it answers WM_QUERYENDSESSION with a message box of its own ("Please close all SharePoint Workspace windows before exiting") and does not
   return until that is closed. The program's own doing; Cancel, then close its dialog. MSOSYNC.EXE's hidden COM window does not answer either
   (probes/endask.c; a thread of CSI.DLL that waits without a message loop), but Windows 98 goes on without a box: 17 of 17.
+- CreateProcess error 8 and no more threads: Windows' table of 8192 selectors is full, about 4.3 selectors per thread (probes/thrmax.c).
+  About 1545 more threads after a start, 970 to 1275 with Office and a browser open; the same with 512 MB and 1 GB of RAM, with and without
+  MaxFileCache and with a full disk cache.
 - Windows 98's own losses, the same with plain Windows 98 programs: 1 MB of shared arena for every program that is killed after it opened
   or listed printers; one LDT selector for every thread that waits in GetMessage when its process ends. The LDT has 8192 entries for the
   whole system: with about 7565 in use every CreateProcess failed with error 8 (probes/selleak.c).
