@@ -377,6 +377,78 @@ static void round_points(POINT *pti, GpPointF *ptf, INT count)
     }
 }
 
+/* KernelEx-NG (build NEXT): Windows 98 has no AlphaBlend in a metafile, nor has a WMF file. The picture is mixed with white (a
+ * slide's or a page's color), and a mask keeps what lies behind its transparent parts. */
+static void metafile_alpha_blend(HDC dst, INT dst_x, INT dst_y, INT dst_width, INT dst_height,
+                                 HDC src, INT src_x, INT src_y, INT src_width, INT src_height)
+{
+    struct { BITMAPINFOHEADER h; RGBQUAD c[2]; } bi;
+    INT x, y, line = (src_width * 3 + 3) & ~3, mline = (src_width + 31) / 32 * 4;
+    BOOL holes = FALSE, any = FALSE;
+    BYTE *pixels, *mask, *color;
+    HBITMAP hbitmap;
+    HDC hdc;
+
+    memset(&bi, 0, sizeof(bi));
+    bi.h.biSize = sizeof(bi.h);
+    bi.h.biWidth = src_width;
+    bi.h.biHeight = src_height;     /* from the bottom: a WMF file knows nothing else */
+    bi.h.biPlanes = 1;
+    bi.h.biBitCount = 32;
+    if (!(hdc = CreateCompatibleDC(0)))
+        return;
+    hbitmap = CreateDIBSection(hdc, (BITMAPINFO *)&bi, DIB_RGB_COLORS, (void **)&pixels, NULL, 0);
+    color = calloc(1, line * src_height);
+    mask = calloc(1, mline * src_height);
+    if (hbitmap && color && mask)
+    {
+        SelectObject(hdc, hbitmap);
+        BitBlt(hdc, 0, 0, src_width, src_height, src, src_x, src_y, SRCCOPY);
+        GdiFlush();
+        for (y = 0; y < src_height; y++)
+            for (x = 0; x < src_width; x++)
+            {
+                const BYTE *p = pixels + 4 * (y * src_width + x);
+                BYTE *c = color + y * line + 3 * x;
+
+                if (p[3] < 8)
+                {
+                    mask[y * mline + x / 8] |= 0x80 >> (x & 7);
+                    holes = TRUE;
+                    continue;
+                }
+                any = TRUE;
+                c[0] = min(255, p[0] + 255 - p[3]);
+                c[1] = min(255, p[1] + 255 - p[3]);
+                c[2] = min(255, p[2] + 255 - p[3]);
+            }
+        if (any)
+        {
+            COLORREF text = SetTextColor(dst, 0), back = SetBkColor(dst, 0xffffff);
+
+            SetStretchBltMode(dst, COLORONCOLOR);
+            if (holes)
+            {
+                bi.h.biBitCount = 1;
+                *(DWORD *)&bi.c[0] = 0;
+                *(DWORD *)&bi.c[1] = 0xffffff;
+                StretchDIBits(dst, dst_x, dst_y, dst_width, dst_height, 0, 0, src_width, src_height, mask,
+                    (BITMAPINFO *)&bi, DIB_RGB_COLORS, SRCAND);
+            }
+            bi.h.biBitCount = 24;
+            StretchDIBits(dst, dst_x, dst_y, dst_width, dst_height, 0, 0, src_width, src_height, color,
+                (BITMAPINFO *)&bi, DIB_RGB_COLORS, holes ? SRCPAINT : SRCCOPY);
+            SetTextColor(dst, text);
+            SetBkColor(dst, back);
+        }
+    }
+    DeleteDC(hdc);
+    if (hbitmap)
+        DeleteObject(hbitmap);
+    free(color);
+    free(mask);
+}
+
 static void gdi_alpha_blend(GpGraphics *graphics, INT dst_x, INT dst_y, INT dst_width, INT dst_height,
                             HDC hdc, INT src_x, INT src_y, INT src_width, INT src_height)
 {
@@ -385,6 +457,12 @@ static void gdi_alpha_blend(GpGraphics *graphics, INT dst_x, INT dst_y, INT dst_
     INT shadeblendcaps  = GetDeviceCaps(graphics->hdc, SHADEBLENDCAPS);
 
     GdipGetCompositingMode(graphics, &comp_mode);
+
+    if (comp_mode == CompositingModeSourceOver && GetObjectType(graphics->hdc) == OBJ_ENHMETADC)
+    {
+        metafile_alpha_blend(graphics->hdc, dst_x, dst_y, dst_width, dst_height, hdc, src_x, src_y, src_width, src_height);
+        return;
+    }
 
     if ((technology == DT_RASPRINTER && shadeblendcaps == SB_NONE)
         || comp_mode == CompositingModeSourceCopy)
@@ -408,7 +486,7 @@ static void gdi_alpha_blend(GpGraphics *graphics, INT dst_x, INT dst_y, INT dst_
     }
 }
 
-static GpStatus get_clip_hrgn(GpGraphics *graphics, HRGN *hrgn)
+GpStatus get_clip_hrgn(GpGraphics *graphics, HRGN *hrgn)
 {
     GpRegion *rgn;
     GpMatrix transform;
@@ -2689,10 +2767,11 @@ GpStatus WINGDIPAPI GdipCreateFromHWNDICM(HWND hwnd, GpGraphics **graphics)
     return GdipCreateFromHWND(hwnd, graphics);
 }
 
+HRESULT kx_file_stream(const WCHAR *name, BOOL write, IStream **stream);
+
 GpStatus WINGDIPAPI GdipCreateStreamOnFile(GDIPCONST WCHAR * filename,
     UINT access, IStream **stream)
 {
-    DWORD dwMode;
     HRESULT ret;
 
     TRACE("(%s, %u, %p)\n", debugstr_w(filename), access, stream);
@@ -2701,13 +2780,11 @@ GpStatus WINGDIPAPI GdipCreateStreamOnFile(GDIPCONST WCHAR * filename,
         return InvalidParameter;
 
     if(access & GENERIC_WRITE)
-        dwMode = STGM_SHARE_DENY_WRITE | STGM_WRITE | STGM_CREATE;
+        ret = kx_file_stream(filename, TRUE, stream);   /* KernelEx-NG (build NEXT): kx/kxstream.c */
     else if(access & GENERIC_READ)
-        dwMode = STGM_SHARE_DENY_WRITE | STGM_READ | STGM_FAILIFTHERE;
+        ret = kx_file_stream(filename, FALSE, stream);
     else
         return InvalidParameter;
-
-    ret = SHCreateStreamOnFileW(filename, dwMode, stream);
 
     return hresult_to_status(ret);
 }
@@ -2893,7 +2970,7 @@ GpStatus WINGDIPAPI GdipDrawClosedCurve(GpGraphics *graphics, GpPen *pen,
 {
     TRACE("(%p, %p, %p, %d)\n", graphics, pen, points, count);
 
-    return GdipDrawClosedCurve2(graphics, pen, points, count, 1.0);
+    return GdipDrawClosedCurve2(graphics, pen, points, count, 0.5);   /* KernelEx-NG (build NEXT): it was 1.0 */
 }
 
 GpStatus WINGDIPAPI GdipDrawClosedCurveI(GpGraphics *graphics, GpPen *pen,
@@ -2901,7 +2978,7 @@ GpStatus WINGDIPAPI GdipDrawClosedCurveI(GpGraphics *graphics, GpPen *pen,
 {
     TRACE("(%p, %p, %p, %d)\n", graphics, pen, points, count);
 
-    return GdipDrawClosedCurve2I(graphics, pen, points, count, 1.0);
+    return GdipDrawClosedCurve2I(graphics, pen, points, count, 0.5);   /* KernelEx-NG (build NEXT): it was 1.0 */
 }
 
 GpStatus WINGDIPAPI GdipDrawClosedCurve2(GpGraphics *graphics, GpPen *pen,
@@ -2963,7 +3040,7 @@ GpStatus WINGDIPAPI GdipDrawCurve(GpGraphics *graphics, GpPen *pen,
 {
     TRACE("(%p, %p, %p, %d)\n", graphics, pen, points, count);
 
-    return GdipDrawCurve2(graphics,pen,points,count,1.0);
+    return GdipDrawCurve2(graphics,pen,points,count,0.5);   /* KernelEx-NG (build NEXT): it was 1.0 */
 }
 
 GpStatus WINGDIPAPI GdipDrawCurveI(GpGraphics *graphics, GpPen *pen,
@@ -3053,30 +3130,57 @@ GpStatus WINGDIPAPI GdipDrawCurve3(GpGraphics *graphics, GpPen *pen,
     GDIPCONST GpPointF *points, INT count, INT offset, INT numberOfSegments,
     REAL tension)
 {
+    GpPath *path;
+    GpStatus status;
+
     TRACE("(%p, %p, %p, %d, %d, %d, %.2f)\n", graphics, pen, points, count, offset, numberOfSegments, tension);
 
-    if(offset >= count || numberOfSegments > count - offset - 1 || numberOfSegments <= 0){
+    /* KernelEx-NG (build NEXT): with the points before and after the part, which shape its ends */
+    if(!graphics || !pen || !points)
         return InvalidParameter;
-    }
 
-    return GdipDrawCurve2(graphics, pen, points + offset, numberOfSegments + 1, tension);
+    if(graphics->busy)
+        return ObjectBusy;
+
+    status = GdipCreatePath(FillModeAlternate, &path);
+    if (status != Ok) return status;
+
+    status = GdipAddPathCurve3(path, points, count, offset, numberOfSegments, tension);
+    if (status == Ok)
+        status = GdipDrawPath(graphics, pen, path);
+
+    GdipDeletePath(path);
+    return status;
 }
 
 GpStatus WINGDIPAPI GdipDrawCurve3I(GpGraphics *graphics, GpPen *pen,
     GDIPCONST GpPoint *points, INT count, INT offset, INT numberOfSegments,
     REAL tension)
 {
+    GpPointF *pointsF;
+    GpStatus status;
+    INT i;
+
     TRACE("(%p, %p, %p, %d, %d, %d, %.2f)\n", graphics, pen, points, count, offset, numberOfSegments, tension);
 
-    if(count < 0){
+    if(count < 0)
         return OutOfMemory;
-    }
 
-    if(offset >= count || numberOfSegments > count - offset - 1 || numberOfSegments <= 0){
+    if(!points)
         return InvalidParameter;
+
+    pointsF = malloc(sizeof(GpPointF) * max(count, 1));
+    if(!pointsF)
+        return OutOfMemory;
+
+    for(i = 0; i < count; i++){
+        pointsF[i].X = (REAL)points[i].X;
+        pointsF[i].Y = (REAL)points[i].Y;
     }
 
-    return GdipDrawCurve2I(graphics, pen, points + offset, numberOfSegments + 1, tension);
+    status = GdipDrawCurve3(graphics, pen, pointsF, count, offset, numberOfSegments, tension);
+    free(pointsF);
+    return status;
 }
 
 GpStatus WINGDIPAPI GdipDrawEllipse(GpGraphics *graphics, GpPen *pen, REAL x,
@@ -3131,6 +3235,14 @@ GpStatus WINGDIPAPI GdipDrawImage(GpGraphics *graphics, GpImage *image, REAL x, 
 
     GdipGetImageWidth(image, &width);
     GdipGetImageHeight(image, &height);
+
+    if (image->type == ImageTypeMetafile)   /* KernelEx-NG (build NEXT): a metafile need not begin at 0,0 */
+    {
+        GpRectF bounds;
+        GpUnit unit;
+        GdipGetImageBounds(image, &bounds, &unit);
+        return GdipDrawImagePointRect(graphics, image, x, y, bounds.X, bounds.Y, (REAL)width, (REAL)height, UnitPixel);
+    }
 
     return GdipDrawImagePointRect(graphics, image, x, y,
                                   0.0, 0.0, (REAL)width, (REAL)height, UnitPixel);
@@ -3199,6 +3311,15 @@ GpStatus WINGDIPAPI GdipDrawImagePoints(GpGraphics *graphics, GpImage *image,
 
     GdipGetImageWidth(image, &width);
     GdipGetImageHeight(image, &height);
+
+    if (image->type == ImageTypeMetafile)   /* KernelEx-NG (build NEXT) */
+    {
+        GpRectF bounds;
+        GpUnit unit;
+        GdipGetImageBounds(image, &bounds, &unit);
+        return GdipDrawImagePointsRect(graphics, image, dstpoints, count, bounds.X, bounds.Y,
+            bounds.Width, bounds.Height, UnitPixel, NULL, NULL, NULL);
+    }
 
     return GdipDrawImagePointsRect(graphics, image, dstpoints, count, 0, 0,
         width, height, UnitPixel, NULL, NULL, NULL);
@@ -4525,7 +4646,12 @@ static GpStatus draw_wide_path(GpGraphics *graphics, GpPen *pen, GpPath *path)
 
     stat = is_thin_pen(graphics, pen, &thin);
     if (stat == Ok) stat = get_graphics_transform(graphics, WineCoordinateSpaceGdiDevice, CoordinateSpaceWorld, &to_device);
-    if (stat == Ok) stat = get_pixel_bounds(graphics, &box);
+    if (graphics->pens_as_shapes)
+    {
+        SetRect(&box, -30000, -30000, 30000, 30000);
+        know_visible = FALSE;
+    }
+    else if (stat == Ok) stat = get_pixel_bounds(graphics, &box);
     if (stat != Ok) return stat;
     if (IsRectEmpty(&box)) return Ok;
 
@@ -4590,7 +4716,24 @@ static GpStatus draw_wide_path(GpGraphics *graphics, GpPen *pen, GpPath *path)
     {
         stat = widen_pixel_path(outline, pen, width, pixel, PEN_FLATNESS * pixel, know_visible ? &visible : NULL);
         if (stat == Ok && distorted) stat = GdipTransformPath(outline, &rest);
-        if (stat == Ok)
+        if (stat == Ok && graphics->pens_as_shapes)
+        {
+            /* For a WMF: Windows 98 has no styled pens there (dashes and the shape of ends and joins get lost), so the line is
+             * recorded as the filled shape that it is. */
+            GpMatrix world = graphics->worldtrans;
+            GpUnit unit = graphics->unit;
+            REAL page = graphics->scale;
+
+            GdipSetPathFillMode(outline, FillModeWinding);
+            GdipSetMatrixElements(&graphics->worldtrans, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0);
+            graphics->unit = UnitPixel;
+            graphics->scale = 1.0;
+            if (outline->pathdata.Count) stat = GdipFillPath(graphics, pen->brush, outline);
+            graphics->worldtrans = world;
+            graphics->unit = unit;
+            graphics->scale = page;
+        }
+        else if (stat == Ok)
         {
             gdi_transform_acquire(graphics);
             stat = fill_pen_outline(graphics, pen->brush, outline, &box);
@@ -4706,6 +4849,9 @@ GpStatus WINGDIPAPI GdipDrawPath(GpGraphics *graphics, GpPen *pen, GpPath *path)
 
         retval = NotImplemented;
         if (is_pixel_target(graphics) && is_thin_pen(graphics, pen, &thin) == Ok && (!thin || has_anchor(pen)))
+            retval = draw_wide_path(graphics, pen, path);
+        else if (graphics->pens_as_shapes && is_thin_pen(graphics, pen, &thin) == Ok &&
+                 (!thin || has_anchor(pen) || pen->dash != DashStyleSolid))
             retval = draw_wide_path(graphics, pen, path);
         if (retval != Ok)
             retval = GDI32_GdipDrawPath(graphics, pen, path);

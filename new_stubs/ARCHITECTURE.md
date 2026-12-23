@@ -682,7 +682,21 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
   - why DCs keep the outline although GDI pens are simpler: GDI pens give wrong caps, joins, dashes and widths there (that ellipse:
     553 pixels differ from Microsoft's, with the outline 38), at no gain in speed now. If the outline fails, the GDI pen draws.
 - gdiplus.dll saves BMP, PNG, TIFF and JPEG without WIC (kx/kxencode.c); PowerPoint's slides as JPEG / TIFF had 0 bytes.
-  With the WIC of .NET 3.0, PNG failed on the option FilterOption, which that version lacks (.NET Image.Save, too); GIF still fails.
+  With the WIC of .NET 3.0, PNG failed on the option FilterOption, which that version lacks (.NET Image.Save, too).
+- gdiplus.dll and files: with WIC installed nothing loaded from a file name (SHCreateStreamOnFile's stream has no Stat), so inserted
+  GIF and TIFF pictures were red crosses in PowerPoint 2010; kx/kxstream.c. TIFF / GIF without WIC: kx/kxtiff.c.
+- Excel 2010 Chart.Export "GIF": 80010105, an empty file, then a damaged Excel. GFX.DLL throws when GdipInitializePalette fails
+  (optimal palette, needed WIC); then GdipBitmapConvertFormat and the GIF encoder were missing. "TIF" stays 80004005: Office
+  registers export filters only for GIF, JPEG and PNG, Excel never reaches GDI+.
+- WMF from PowerPoint 2010: GdipEmfToWmfBits was a stub. The file it gets has EMF+ records plus GDI records after GetDC (the text);
+  metafile_as_gdi plays it into GDI records, metafile_as_picture when beyond_gdi (alpha, gradients, pictures). GetWinMetaFileBits of
+  Windows 98 puts 260 stray bytes before 24-bit pixels, so that WMF is written record by record.
+- GetGlyphOutlineW (gdiguard_ext.c outline_by_glyph): KernelEx asks USP10's ScriptGetCMap for the glyph; the USP10 of Office 2010 needs
+  GDI32's GdiRealizationInfo (XP) and refuses every DC. PowerPoint draws text of 24 points and more by outlines when it saves a
+  slide as a picture: 80004005 and 0 bytes. Only after a failure: glyph from the font's cmap, then GetGlyphOutlineA. GetGlyphIndicesW
+  has the same root and is not changed. probes/glyphout.c.
+- Not ours: Windows 98's GDI draws every pen of ExtCreatePen solid, whatever its style (probes/pendash.c), so Word prints a dashed line
+  of a pasted EMF solid. It would take dashes for all of GDI's line functions and its EMF playback.
 - gdiplus.dll had DllCharacteristics 0x140 (ASLR / NX, the linker's default); built without now, like the others.
 - kx_PolyDraw: CloseFigure works only inside a path; a GDI+ rectangle or polygon drawn straight into a DC lacked its last side.
 - GdiCallTrace also logs CreateRectRgnIndirect's rectangle. %WINDIR%\GDIPDBG.TXT shows each thin path's offset / smoothing mode.

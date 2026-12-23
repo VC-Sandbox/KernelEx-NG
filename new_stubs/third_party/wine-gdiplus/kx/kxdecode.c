@@ -120,6 +120,14 @@ static int inflate_raw(INF *s)
     return 0;
 }
 
+BOOL kx_inflate(const BYTE *in, SIZE_T inlen, BYTE *out, SIZE_T outlen, SIZE_T *got)      /* for kxtiff.c */
+{
+    INF s; int bad;
+    s.in = in; s.inlen = inlen; s.inpos = 0; s.bitbuf = 0; s.bitcnt = 0; s.out = out; s.outlen = outlen; s.outpos = 0; s.err = 0;
+    bad = inflate_raw(&s); *got = s.outpos;
+    return !bad;
+}
+
 /* ---------------- PNG ---------------- */
 static DWORD be32(const BYTE *p) { return ((DWORD)p[0] << 24) | ((DWORD)p[1] << 16) | ((DWORD)p[2] << 8) | p[3]; }
 static int paeth(int a, int b, int c) { int p = a + b - c, pa = p > a ? p - a : a - p, pb = p > b ? p - b : b - p, pc = p > c ? p - c : c - p;
@@ -252,9 +260,16 @@ static KIMG *ole_decode(const BYTE *d, SIZE_T n)
 }
 static KIMG *decode_any(const BYTE *d, SIZE_T n) { KIMG *i = png_decode(d, n); if (!i) i = gdi_decode(d, n); return i ? i : ole_decode(d, n); }
 
-/* the whole stream -> PNG/BMP/JPEG decoder -> a 32bppPARGB GpBitmap; format = ImageFormatPNG / ImageFormatBMP */
-GpStatus kx_decode_fallback(IStream *st, GpImage **image, GUID *format)
+GpStatus kx_tiff_load(const BYTE *d, DWORD n, UINT page, GpBitmap **bitmap, UINT *pages);      /* kxtiff.c */
+GpStatus kx_gif_load(const BYTE *d, DWORD n, GpBitmap **bitmap);
+
+/* the whole stream -> PNG/BMP/JPEG decoder -> a 32bppPARGB GpBitmap; format = ImageFormatPNG / ImageFormatBMP.
+ * TIFF and GIF (build NEXT) keep their own pixel format. Of a TIFF with several pictures the file is kept for
+ * GdipImageSelectActiveFrame: *file (HeapFree), *size and *frames. */
+GpStatus kx_decode_fallback(IStream *st, GpImage **image, GUID *format, BYTE **file, DWORD *size, UINT *frames)
 {
+    static const GUID tif = {0xb96b3cb1,0x0728,0x11d3,{0x9d,0x7b,0x00,0x00,0xf8,0x1e,0xf3,0x2e}};
+    static const GUID gif = {0xb96b3cb0,0x0728,0x11d3,{0x9d,0x7b,0x00,0x00,0xf8,0x1e,0xf3,0x2e}};
     STATSTG ss; LARGE_INTEGER z; ULONG got; BYTE *buf; KIMG *img; GpBitmap *bmp = NULL; BitmapData bd; GpRect r; UINT y;
     static const GUID png = {0xb96b3caf,0x0728,0x11d3,{0x9d,0x7b,0x00,0x00,0xf8,0x1e,0xf3,0x2e}};
     static const GUID bmpf = {0xb96b3cab,0x0728,0x11d3,{0x9d,0x7b,0x00,0x00,0xf8,0x1e,0xf3,0x2e}};
@@ -264,6 +279,13 @@ GpStatus kx_decode_fallback(IStream *st, GpImage **image, GUID *format)
     if (FAILED(IStream_Seek(st, z, STREAM_SEEK_SET, NULL))) return UnknownImageFormat;
     if (!(buf = (BYTE *)zalloc(ss.cbSize.LowPart))) return OutOfMemory;
     if (FAILED(IStream_Read(st, buf, ss.cbSize.LowPart, &got)) || got != ss.cbSize.LowPart) { zfree(buf); return UnknownImageFormat; }
+    *file = NULL; *size = 0; *frames = 1;
+    if (got > 7 && (!memcmp(buf, "II*", 4) || !memcmp(buf, "MM\0*", 4) || !memcmp(buf, "GIF8", 4))) {
+        BOOL g = buf[0] == 'G'; GpStatus r = g ? kx_gif_load(buf, got, &bmp) : kx_tiff_load(buf, got, 0, &bmp, frames);
+        if (r != Ok || *frames < 2) zfree(buf); else { *file = buf; *size = got; }
+        if (r == Ok) { *image = (GpImage *)bmp; *format = g ? gif : tif; }
+        return r;
+    }
     img = decode_any(buf, got);
     if (img && format) *format = (got > 1 && buf[0] == 'B' && buf[1] == 'M') ? bmpf : (got > 1 && buf[0] == 0xFF && buf[1] == 0xD8) ? jpg : png;
     zfree(buf);

@@ -34,8 +34,14 @@ KernelEx-NG changes and additions
                         (GPL 2.0): images still load when Windows has no WIC
   kx/kxencode.c         KernelEx-NG's own BMP, PNG, TIFF (PackBits) and baseline JPEG (4:2:0, quality parameter) encoders,
                         from the published formats, used when Windows has no WIC. Without them PowerPoint 2010 saved
-                        slides as JPEG or TIFF with 0 bytes. Not written: GIF, several pictures in one file, other
-                        encoder parameters (compression, colour depth, rotation)
+                        slides as JPEG or TIFF with 0 bytes. Also LZW TIFF, TIFF with several pictures, and GIF (LZW,
+                        optimal palette), which are used with WIC, too.
+                        Always 24 or 32 bit where Microsoft's keeps a palette (but GIF); not used: colour depth, rotation
+  kx/kxstream.c         the stream for file names. Internet Explorer 6's has no Stat, which WIC needs: with .NET 3.x
+                        installed no picture loaded from a file
+  kx/kxtiff.c           TIFF and GIF decoders, used when Wine's WIC decoder fails or there is no WIC. TIFF: 1 to 16 bits,
+                        grey, palette, RGB, CMYK; no compression, LZW, PackBits, Deflate; strips, tiles, planes, several
+                        pictures. Not read: fax (Microsoft's does), JPEG in TIFF, YCbCr
   src/image.c           encode_image_wic: without WIC, kx_encode_fallback; with an old WIC, PNG no longer fails for an unknown
                         option, and the JPEG quality is passed on. GdipLoadImageFromStream: when Wine's WIC decoder fails, kx_decode_fallback (two marked lines)
   src/graphics.c        Pens in bitmaps and display DCs follow the rule measured on Microsoft's GDI+, with and without
@@ -59,11 +65,16 @@ KernelEx-NG changes and additions
                         number of entries and the dash offset as Microsoft's. Everything is bounded: a curve gives at most
                         4096 pieces, more than 200000 dash entries in the visible part are drawn as a solid line, and
                         dashes outside the visible part are passed over. List nodes come from blocks (speed)
-  src/metafile.c        a pen's dash array is read back; it was left out, and such a pen never ended in Word 2010. Not read:
-                        dash cap, compound array, pen transform
+  src/metafile.c        all records and objects of EMF+ files are read, with checks of every size; frames, bounds and cropping
+                        as Microsoft's; GDI drawing after GetDC in the size of the picture; path gradients are recorded.
+                        GdipEmfToWmfBits (PowerPoint 2010's WMF files): a drawing with see-through colours, gradients or
+                        pictures becomes one 24-bit picture, wide or dashed lines become filled shapes.
+                        Not there: EmfTypeEmfOnly; "dual" files have only the EMF+ half, so a program without GDI+ shows
+                        almost nothing of an EMF that PowerPoint exported; text does not count for a missing frame
   probes/gdipbad.c      runs the cases that hung, each with a time limit
   gen_def.py            gdiplus.spec -> MinGW .def with Wine's ordinals; Wine's 13 "stub" entries answer
                         NotImplemented with the documented argument sizes (GdipPlayTSClientRecord is not exported)
 
 Not available without WIC
-  Saving GIF and loading JPEG/GIF/TIFF/ICO need Microsoft's WIC package (KEXSETUP can install it).
+  Loading ICO, fax TIFF and the fixed halftone palettes need Microsoft's WIC package (KEXSETUP can install it). JPEG is
+  read through OleLoadPicture (Internet Explorer).

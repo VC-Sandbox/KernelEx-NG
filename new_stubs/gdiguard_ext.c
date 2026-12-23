@@ -889,6 +889,67 @@ static void wx_metrics(const WXREC *w, GLYPHMETRICS *gm)
     gm->gmBlackBoxX = (UINT)wx_round(maxx - minx); gm->gmBlackBoxY = (UINT)wx_round(maxy - miny);
     gm->gmCellIncX = (short)wx_round(ax); gm->gmCellIncY = (short)-wx_round(ay);
 }
+/* build NEXT: GetGlyphOutlineW for a character when the function underneath failed. KernelEx finds the glyph with USP10's ScriptGetCMap,
+ * and a program that brings its own USP10 gets that one: Office 2010's asks GDI32 for GdiRealizationInfo (Windows XP), which Windows 98
+ * does not have, and refuses every DC without it. PowerPoint 2010 draws text from 24 points on by its outlines when it saves a slide as
+ * a picture, so the export failed ("An error occurred while PowerPoint was saving the file") and left an empty file. The glyph is
+ * looked up in the font's own character table (cmap, format 4) and Windows' GetGlyphOutlineA is asked for it by number. */
+static UINT outline_be16(const BYTE *p) { return ((UINT)p[0] << 8) | p[1]; }
+static DWORD outline_be32(const BYTE *p) { return ((DWORD)outline_be16(p) << 16) | outline_be16(p + 2); }
+static int outline_glyph(const BYTE *t, UINT len, UINT ch, UINT *glyph)
+{
+    UINT n, i, ends = 14, starts, deltas, ranges;
+    *glyph = 0;
+    if (len < 16 || outline_be16(t) != 4) return 0;
+    n = outline_be16(t + 6) / 2;
+    starts = ends + 2 * n + 2; deltas = starts + 2 * n; ranges = deltas + 2 * n;
+    if (!n || ranges + 2 * n > len) return 0;
+    for (i = 0; i < n && outline_be16(t + ends + 2 * i) < ch; i++) ;
+    if (i < n && outline_be16(t + starts + 2 * i) <= ch) {
+        UINT first = outline_be16(t + starts + 2 * i), delta = outline_be16(t + deltas + 2 * i), at = ranges + 2 * i, off = outline_be16(t + at);
+        if (!off) *glyph = (ch + delta) & 0xFFFF;
+        else {
+            at += off + 2 * (ch - first);
+            if (at + 2 <= len && (*glyph = outline_be16(t + at)) != 0) *glyph = (*glyph + delta) & 0xFFFF;
+        }
+    }
+    return 1;
+}
+static DWORD outline_by_glyph(const DWORD *args)
+{
+    typedef DWORD (WINAPI *T_GFD)(HDC, DWORD, DWORD, LPVOID, DWORD);
+    typedef DWORD (WINAPI *T_GGO)(HDC, UINT, UINT, LPGLYPHMETRICS, DWORD, LPVOID, const MAT2 *);
+    static T_GFD gfd; static T_GGO ggo;
+    const DWORD tag = 0x70616D63;                                                /* 'cmap' */
+    HDC dc = (HDC)(ULONG_PTR)args[0]; BYTE head[4 + 8 * 32], sub[4], *t; DWORD got, at = 0, r = GDI_ERROR; UINT i, n, len, glyph; int symbol = 0;
+    if (!gfd) gfd = (T_GFD)(void *)kex_sysproc("GDI32.DLL", "GetFontData");
+    if (!ggo) ggo = (T_GGO)(void *)kex_sysproc("GDI32.DLL", "GetGlyphOutlineA");
+    if (!gfd || !ggo || args[1] > 0xFFFF) return GDI_ERROR;
+    if (gfd(dc, tag, 0, head, 4) != 4) return GDI_ERROR;                         /* not a TrueType font */
+    n = outline_be16(head + 2); if (n > 32) n = 32;
+    got = 4 + 8 * n;
+    if (!n || gfd(dc, tag, 0, head, got) != got) return GDI_ERROR;
+    for (i = 0; i < n; i++) {
+        const BYTE *e = head + 4 + 8 * i;
+        if (outline_be16(e) != 3) continue;
+        if (outline_be16(e + 2) == 1) { at = outline_be32(e + 4); symbol = 0; break; }
+        if (outline_be16(e + 2) == 0) { at = outline_be32(e + 4); symbol = 1; }
+    }
+    if (!at || gfd(dc, tag, at, sub, 4) != 4) return GDI_ERROR;
+    len = outline_be16(sub + 2);
+    if (len < 16 || !(t = (BYTE *)HeapAlloc(GetProcessHeap(), 0, len))) return GDI_ERROR;
+    if (gfd(dc, tag, at, t, len) == len && outline_glyph(t, len, args[1], &glyph)) {
+        if (!glyph && symbol) {                                                  /* symbol fonts: F000 + the character's code in 1252 */
+            WCHAR w = (WCHAR)args[1], back = 0; UINT code = args[1]; char c = 0;       /* and back: not a character that only looks alike */
+            if (code > 0xFF) code = WideCharToMultiByte(1252, 0, &w, 1, &c, 1, NULL, NULL) == 1 &&
+                                    MultiByteToWideChar(1252, 0, &c, 1, &back, 1) == 1 && back == w ? (BYTE)c : 0;
+            if (code) outline_glyph(t, len, 0xF000 + code, &glyph);
+        }
+        r = ggo(dc, glyph, args[2] | GGO_GLYPH_INDEX, (LPGLYPHMETRICS)(ULONG_PTR)args[3], args[4], (LPVOID)(ULONG_PTR)args[5], (const MAT2 *)(ULONG_PTR)args[6]);
+    }
+    HeapFree(GetProcessHeap(), 0, t);
+    return r;
+}
 static int scale_kept(float f)   /* what SetWorldTransform_NT makes of f: (int)f or 1/(int)(1/f) - close enough? */
 {
     double g = f >= 1 ? (double)(int)f : 1.0 / (int)(1.0 / f + 1e-6), e = g / f - 1;
@@ -1191,6 +1252,9 @@ static DWORD guarded_at(const char *dll, const char *name, FARPROC *cache, int n
         else if (name[0] == 'R' && nargs == 2 && !lstrcmpA(name, "RestoreDC")) wx_restored(args[0], (int)args[1]);
     }
     if (args && (name[0] == 'R' || name[0] == 'G' || name[0] == 'B')) rel_after(name, nargs, args, r);   /* build 165 */
+    if (args && nargs == 7 && r == GDI_ERROR && name[0] == 'G' && !(args[2] & GGO_GLYPH_INDEX) && !lstrcmpA(name, "GetGlyphOutlineW")) {   /* build NEXT */
+        DWORD le = GetLastError(); r = outline_by_glyph(args); SetLastError(le);
+    }
     if (g_wx_any && args && nargs == 7 && r != GDI_ERROR && (args[2] & 0x7F) == GGO_METRICS && args[3] && name[0] == 'G' &&
         (!lstrcmpA(name, "GetGlyphOutlineW") || !lstrcmpA(name, "GetGlyphOutlineA"))) {   /* build 167 */
         WXREC *w = wx_find(args[0]);

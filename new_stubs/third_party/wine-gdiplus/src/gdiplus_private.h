@@ -42,7 +42,7 @@
 #define VERSION_MAGIC  0xdbc01001
 #define VERSION_MAGIC2 0xdbc01002
 #define VALID_MAGIC(x) (((x) & 0xfffff000) == 0xdbc01000)
-#define TENSION_CONST (0.3)
+#define TENSION_CONST (1.0 / 3.0)   /* KernelEx-NG (build NEXT): it was 0.3; Microsoft's control points are exactly a third */
 
 #define GIF_DISPOSE_UNSPECIFIED 0
 #define GIF_DISPOSE_DO_NOT_DISPOSE 1
@@ -63,6 +63,7 @@ extern REAL units_scale(GpUnit from, GpUnit to, REAL dpi, BOOL printer_display);
 #define WineCoordinateSpaceGdiDevice ((GpCoordinateSpace)4)
 
 extern GpStatus gdi_transform_acquire(GpGraphics *graphics);
+extern GpStatus get_clip_hrgn(GpGraphics *graphics, HRGN *hrgn);
 extern GpStatus gdi_transform_release(GpGraphics *graphics);
 extern GpStatus get_graphics_transform(GpGraphics *graphics, GpCoordinateSpace dst_space,
         GpCoordinateSpace src_space, GpMatrix *matrix);
@@ -247,6 +248,7 @@ struct GpGraphics{
     HWND hwnd;
     BOOL owndc;
     BOOL alpha_hdc;
+    BOOL pens_as_shapes;  /* KernelEx-NG (build NEXT) */
     BOOL printer_display;
     GpImage *image;
     ImageType image_type;
@@ -378,6 +380,11 @@ struct GpImage{
     UINT frame_count, current_frame;
     ColorPalette *palette;
     REAL xres, yres;
+    /* KernelEx-NG (build NEXT), without WIC: a TIFF file that is being written with several pictures (kx/kxencode.c), and the
+     * file a picture was read from when it has more of them */
+    void *pages;
+    BYTE *file;
+    DWORD file_size;
     SRWLOCK lock;
 };
 
@@ -409,6 +416,7 @@ struct emfplus_object {
         GpImage *image;
         GpFont *font;
         GpImageAttributes *image_attributes;
+        GpStringFormat *string_format;
         void *object;
     } u;
 };
@@ -439,6 +447,11 @@ struct GpMetafile{
     /* playback */
     GpGraphics *playback_graphics;
     HDC playback_dc;
+    int playback_saved;   /* KernelEx-NG (build NEXT) */
+    int map_mode;         /* KernelEx-NG (build NEXT): the mapping for GDI's records, 0: not known yet */
+    POINT map_window, map_viewport;
+    SIZE map_window_size, map_viewport_size;
+    BOOL beyond_gdi;      /* KernelEx-NG (build NEXT): played something that GDI's records cannot hold */
     GpPointF playback_points[3];
     GpRectF src_rect;
     HANDLETABLE *handle_table;
@@ -450,6 +463,8 @@ struct GpMetafile{
     GpRegion *clip; /* clip region within the metafile */
     struct list containers;
     struct emfplus_object objtable[EmfPlusObjectTableSize];
+    BYTE *partial_object; /* KernelEx-NG (build NEXT): an object that comes in several records */
+    DWORD partial_flags, partial_size, partial_total;
 };
 
 struct GpBitmap{
@@ -598,7 +613,7 @@ static inline void init_memory_buffer(struct memory_buffer *mbuf, const BYTE *bu
 
 static inline const void *buffer_read(struct memory_buffer *mbuf, INT size)
 {
-    if (mbuf->size - mbuf->pos >= size)
+    if (size >= 0 && mbuf->size - mbuf->pos >= size)   /* KernelEx-NG (build NEXT): sizes from damaged files */
     {
         const void *data = mbuf->buffer + mbuf->pos;
         mbuf->pos += size;
