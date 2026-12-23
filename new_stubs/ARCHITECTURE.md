@@ -586,17 +586,19 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
   (bd_*, g_bdk); when a new one fails, the kept ones go first. Not kept: selected ones, file mappings, with less than 96 MB of page file left.
   GetDIBits maps the whole bitmap a second time however few lines are wanted: from such a section the pixels are copied (bd_copy;
   what it answers in the header: probes/gdibmask.c), other bitmaps come in strips (big_getdib, probes/gdib.c). gdiplus.dll blends in
-  strips too, and GdipCreateBitmapFromScan0 falls back to plain memory.
+  strips too, and GdipCreateBitmapFromScan0 falls back to plain memory. On a printer every second strip goes
+  first: Windows 98's PostScript driver joins strips that touch and loses the earlier ones (as in big_print).
 - Endless recursion em_a -> guarded_in -> wx_text -> em_text for text outside the code page or glyph numbers under a transform (stack fault in
   Excel's PDF export of a chart with Greek labels): em_a's own call is marked EM_RAW.
 - Text at the current position (TA_UPDATECP) under a transform was refused by wx_text outside metafiles, and Windows 98 drew it untransformed:
   Greek and Cyrillic pieces of a line, and the euro sign, are drawn so by Uniscribe. wx_text draws them and moves the position itself.
-- bo_*: the entry for a window origin knows how deep the DC was saved; RestoreDC, ReleaseDC and EndPaint drop it. Before, 0,65536 also matched 0,0.
+- bo_*: the entry for a window origin knows how deep the DC was saved; RestoreDC, ReleaseDC and EndPaint drop it, and
+  bo_high one left over from a RestoreDC that did not come through kexnt. Before, 0,65536 also matched 0,0.
 - big_print works out its strips in device pixels, uses the printer DC's text and background colours for one-bit pictures and counts their real depth.
 - Metafiles with a screen DC as reference keep Unicode text; one made for a printer's memory DC has the printer's resolution;
   EnumEnhMetaFile past 16 bits scales the viewport (probes/emfwide.c), so LPtoDP keeps the DC's origin. GdiRealizationInfo numbers fonts by their file data, too.
 - PrintDlgEx has "Current page" as a radio button of its own in Windows 98's dialog (prndlg_ext.c).
-- fontsub.c: sizes that wrap at 32 bits and an empty last table are refused; cmap formats 0, 6, 12 are read (17,400 damaged fonts on the host
+- fontsub.c: sizes that wrap at 32 bits and an empty last table are refused; cmap formats 0, 6, 12 are read (65,000 damaged fonts on the host
   with AddressSanitizer).
 - Limit of Windows 98, not of these functions: with 1 GB of RAM only about 25 more threads can be made system-wide, with 512 MB over 400.
 - kextest "prnrepair".

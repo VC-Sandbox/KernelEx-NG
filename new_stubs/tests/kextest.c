@@ -6892,10 +6892,9 @@ static void test_prnrepair(void)
         PAINTSTRUCT ps; if (i & 1) { InvalidateRect(w1, NULL, TRUE); d = bp(w1, &ps); } else d = gd(w1); so(d, 0, 65536, NULL); if (i & 1) ep(w1, &ps); else rd(w1, d);
         for (j = 0; j < 6; j++) { m = gd(w1); if (m == d) { go(m, &p); cb(m, &rc); CHECK(p.y == 0 && rc.top < 1000, "same DC again: origin %ld, clip %ld", p.y, rc.top); rd(w1, m); break; } rd(w1, m); }
     }
-    /* a metafile frame past 16 bits, enumerated: black square at 1..3 of 160 mm */
+    /* a metafile frame past 16 bits, enumerated: black square on pixels 1 and 2 of 160 mm; Windows 98 leaves the last one out when it is scaled */
     { RECT f = { 0, 0, 16000, 16000 }, big = { 0, 0, 40000, 40000 }; HDC md = cc(s); HBITMAP cm = CreateCompatibleBitmap(s, 700, 700); int px0 = 160 * GetDeviceCaps(s, HORZRES) / GetDeviceCaps(s, HORZSIZE), a, z, in, out;
-      d = ce(s, NULL, &f, NULL); SelectObject(d, GetStockObject(BLACK_BRUSH)); Rectangle(d, 1, 1, 3, 3); e = cl(d); old = SelectObject(md, cm); PatBlt(md, 0, 0, 700, 700, WHITENESS); ee(md, e, prrep_play, NULL, &big); a = 40000 / px0; z = 120000 / px0;
-      { int X, Y, x0 = 999, y0 = 999, x1 = -1, y1 = -1; for (Y = 0; Y < 700; Y += 6) for (X = 0; X < 700; X += 6) if (!GetPixel(md, X, Y)) { if (X < x0) x0 = X; if (X > x1) x1 = X; if (Y < y0) y0 = Y; if (Y > y1) y1 = Y; } LOG("    ink %d,%d-%d,%d\n", x0, y0, x1, y1); }
+      d = ce(s, NULL, &f, NULL); SelectObject(d, GetStockObject(BLACK_BRUSH)); Rectangle(d, 1, 1, 3, 3); e = cl(d); old = SelectObject(md, cm); PatBlt(md, 0, 0, 700, 700, WHITENESS); ee(md, e, prrep_play, NULL, &big); a = 40000 / px0; z = 80000 / px0;
       in = GetPixel(md, (a + z) / 2, (a + z) / 2) == 0; out = z + 20 < 700 && GetPixel(md, z + 12, z + 12) != 0 && GetPixel(md, z - 12, z - 12) == 0 && GetPixel(md, a + 12, a + 12) == 0 && GetPixel(md, a - 12, a - 12) != 0;
       CHECK(in && out, "EnumEnhMetaFile to 40000: square %d..%d: %d %d", a, z, in, out); DeleteEnhMetaFile(e); SelectObject(md, old); DeleteObject(cm); DeleteDC(md); }
     /* text at the current position under a transform (Uniscribe draws font-fallback pieces so) */

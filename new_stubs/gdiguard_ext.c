@@ -689,12 +689,17 @@ static void bo_after(const char *name, int nargs, const DWORD *args)
 /* the origin Windows 98 has (o) and the high part that is missing from it (hi, multiples of 65536) */
 static int bo_high(DWORD dc, POINT *o, POINT *hi)
 {
-    typedef BOOL (WINAPI *T)(HDC, LPPOINT); static T f; int i;
+    typedef BOOL (WINAPI *T)(HDC, LPPOINT); static T f; int i, k, d;
     if ((i = bo_find(dc)) < 0) return 0;
     if (!f) f = (T)(void *)kex_sysproc("GDI32.DLL", "GetWindowOrgEx");
     if (!f || !f((HDC)(ULONG_PTR)dc, o)) return 0;
     o->x = (short)o->x; o->y = (short)o->y;                         /* already whole when another kexnt answers below (kextest has its own copy) */
     hi->x = g_bo[i].x - o->x; hi->y = g_bo[i].y - o->y;
+    if (((hi->x | hi->y) & 0xFFFF) && g_bo[i].depth > 1) {          /* a RestoreDC that did not come through here (a Windows DLL's): drop what was set below it */
+        d = bo_depth(dc); for (k = 0; k < 32; k++) if (g_bo[k].dc == dc && g_bo[k].depth > d) g_bo[k].dc = 0;
+        if ((i = bo_find(dc)) < 0) return 0;
+        hi->x = g_bo[i].x - o->x; hi->y = g_bo[i].y - o->y;
+    }
     return !(hi->x & 0xFFFF) && !(hi->y & 0xFFFF) && (hi->x || hi->y);       /* else the origin was changed past kexnt */
 }
 static int bo_near(int v, int o, int hi) { return o + hi + (short)(v - o); }          /* the value of v modulo 65536 that is closest to the full origin */
