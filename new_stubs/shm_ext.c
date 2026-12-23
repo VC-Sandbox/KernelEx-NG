@@ -194,7 +194,7 @@ HANDLE KEXAPI kex_CreateFileMappingA_0(HANDLE file, LPSECURITY_ATTRIBUTES sa, DW
 { return kex_tok_after_create(create_mapping_a(file, sa, protect, size_hi, size_lo, name), 4, sa, name && *name, SECTION_ALL_ACCESS); }
 static HANDLE create_mapping_a(HANDLE file, LPSECURITY_ATTRIBUTES sa, DWORD protect, DWORD size_hi, DWORD size_lo, LPCSTR name)
 {
-    SECURITY_ATTRIBUTES s98, *ps = NULL; HANDLE h; DWORD e; char shared[64]; LPCSTR use; int copied = 0;
+    SECURITY_ATTRIBUTES s98, *ps = NULL; HANDLE h; DWORD e; char shared[64], pns[MAX_PATH + 32]; LPCSTR use; int copied = 0;
     /* build 208: an empty name means "no name" on NT - every call makes a new section. Windows 98 takes "" as a name,
      * so the second CreateFileMapping("") opened the first section (ERROR_ALREADY_EXISTS). Mypal 78 creates all its
      * freezeable shared memory with L"" (UA style sheets 450 KB, string bundles, prefs): each opened the first one
@@ -206,7 +206,7 @@ static HANDLE create_mapping_a(HANDLE file, LPSECURITY_ATTRIBUTES sa, DWORD prot
                                                           size_lo, file == INVALID_HANDLE_VALUE ? 1 : 0, 0, 0);
         name = NULL;
     }
-    use = strip_ns(name);
+    { LPCSTR kex_pns_a(LPCSTR n, char *b, int cb); use = strip_ns(kex_pns_a(name, pns, sizeof(pns))); }   /* build 216: private namespaces */
     if (sa) { s98.nLength = sizeof(s98); s98.lpSecurityDescriptor = NULL; s98.bInheritHandle = sa->bInheritHandle; ps = &s98; }
     if (!name && ro_share_name(file, protect, size_hi, size_lo, shared)) use = shared;
     /* build 92: a mapping bigger than its file grows the file - NT fills the new part with zeros, 98 does not */
@@ -411,7 +411,8 @@ HANDLE kex_tok_after_open(HANDLE h, int kind, DWORD access);   /* token_ext.c (M
 HANDLE kex_tok_after_create(HANDLE h, int kind, LPSECURITY_ATTRIBUTES sa, BOOL named, DWORD access);
 HANDLE KEXAPI kex_OpenFileMappingA(DWORD access, BOOL inherit, LPCSTR name)
 {
-    HANDLE h = kex_tok_after_open(OpenFileMappingA(access, inherit, strip_ns(name)), 4, access);
+    char pns[MAX_PATH + 32]; LPCSTR kex_pns_a(LPCSTR n, char *b, int cb);
+    HANDLE h = kex_tok_after_open(OpenFileMappingA(access, inherit, strip_ns(kex_pns_a(name, pns, sizeof(pns)))), 4, access);
     if (h) sech_set(h, section_rights(access));
     else if (name && name[0] && GetLastError() == ERROR_INVALID_NAME) SetLastError(ERROR_FILE_NOT_FOUND);   /* NT (w10_ext.c) */
     return h;

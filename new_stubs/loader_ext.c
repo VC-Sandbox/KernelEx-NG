@@ -82,6 +82,18 @@ static HMODULE load_ex_a(LPCSTR name, HANDLE file, DWORD flags)
             }
         }
     }
+    /* build 216: AddDllDirectory's folders (edge_ext.c), when the call or SetDefaultDllDirectories allows them:
+     * LOAD_LIBRARY_SEARCH_USER_DIRS (0x400) or _DEFAULT_DIRS (0x1000) */
+    if (bare_name(name)) {
+        DWORD kex_GetDefaultDllDirectories(void); BOOL kex_user_dll_dir(int i, char *out);
+        char path[MAX_PATH + 1]; int i; DWORD how = (flags & 0x1F00) ? flags : kex_GetDefaultDllDirectories();
+        if ((how & 0x1400) && !GetModuleHandleA(name))
+            for (i = 0; kex_user_dll_dir(i, path); i++) {
+                if (lstrlenA(path) + 1 + lstrlenA(name) >= MAX_PATH) continue;
+                lstrcatA(path, "\\"); lstrcatA(path, name);
+                if ((h = try_dir(path, file, native)) != NULL) return h;
+            }
+    }
     if ((flags & (LL_SEARCH_SYSTEM32 | LL_SEARCH_APPDIR)) && bare_name(name)) {
         char path[MAX_PATH + 1];
         int n = 0;

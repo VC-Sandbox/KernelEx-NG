@@ -1458,37 +1458,41 @@ typedef HANDLE (WINAPI *T_CSA)(LPSECURITY_ATTRIBUTES, LONG, LONG, LPCSTR);
 typedef HANDLE (WINAPI *T_CSW)(LPSECURITY_ATTRIBUTES, LONG, LONG, LPCWSTR);
 typedef HANDLE (WINAPI *T_OA)(DWORD, BOOL, LPCSTR);
 typedef HANDLE (WINAPI *T_OW)(DWORD, BOOL, LPCWSTR);
+/* build 216: alias\name of an open private namespace (edge_ext.c) -> its Windows 98 name; other names unchanged */
+LPCSTR kex_pns_a(LPCSTR name, char *buf, int cb); LPCWSTR kex_pns_w(LPCWSTR name, WCHAR *buf, int cch);
+#define PNSA char pb_[MAX_PATH + 32]; name = kex_pns_a(name, pb_, sizeof(pb_));
+#define PNSW WCHAR pb_[MAX_PATH + 32]; name = kex_pns_w(name, pb_, MAX_PATH + 32);
 #define NOFN { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return NULL; }
 HANDLE KEXAPI kex_CreateEventA(LPSECURITY_ATTRIBUTES sa, BOOL manual, BOOL initial, LPCSTR name)
-{ PREVF(T_CEA, f, "KERNEL32.DLL", "CreateEventA"); if (!f) NOFN; return kex_tok_after_create(f(sa, manual, initial, name), 1, sa, name && *name, EVENT_ALL_ACCESS); }
+{ PNSA PREVF(T_CEA, f, "KERNEL32.DLL", "CreateEventA"); if (!f) NOFN; return kex_tok_after_create(f(sa, manual, initial, name), 1, sa, name && *name, EVENT_ALL_ACCESS); }
 HANDLE KEXAPI kex_CreateEventW(LPSECURITY_ATTRIBUTES sa, BOOL manual, BOOL initial, LPCWSTR name)
-{ PREVF(T_CEW, f, "KERNEL32.DLL", "CreateEventW"); if (!f) NOFN; return kex_tok_after_create(f(sa, manual, initial, name), 1, sa, name && *name, EVENT_ALL_ACCESS); }
+{ PNSW PREVF(T_CEW, f, "KERNEL32.DLL", "CreateEventW"); if (!f) NOFN; return kex_tok_after_create(f(sa, manual, initial, name), 1, sa, name && *name, EVENT_ALL_ACCESS); }
 HANDLE KEXAPI kexb_OpenEventA(DWORD, BOOL, LPCSTR);   /* w10_ext.c: NT's error for a missing name */
 HANDLE KEXAPI kex_OpenEventA(DWORD access, BOOL inherit, LPCSTR name)
-{ HANDLE kex_desk_event_a(HANDLE, BOOL, LPCSTR); return kex_tok_after_open(kex_desk_event_a(kexb_OpenEventA(access, inherit, name), inherit, name), 1, access); }
+{ PNSA HANDLE kex_desk_event_a(HANDLE, BOOL, LPCSTR); return kex_tok_after_open(kex_desk_event_a(kexb_OpenEventA(access, inherit, name), inherit, name), 1, access); }
 HANDLE KEXAPI kexb_OpenEventW(DWORD, BOOL, LPCWSTR);   /* w10_ext.c: NT's error for a missing name */
 HANDLE KEXAPI kex_OpenEventW(DWORD access, BOOL inherit, LPCWSTR name)
-{ HANDLE kex_desk_event_w(HANDLE, BOOL, LPCWSTR); return kex_tok_after_open(kex_desk_event_w(kexb_OpenEventW(access, inherit, name), inherit, name), 1, access); }
+{ PNSW HANDLE kex_desk_event_w(HANDLE, BOOL, LPCWSTR); return kex_tok_after_open(kex_desk_event_w(kexb_OpenEventW(access, inherit, name), inherit, name), 1, access); }
 HANDLE KEXAPI kex_CreateMutexA(LPSECURITY_ATTRIBUTES sa, BOOL own, LPCSTR name)
-{ PREVF(T_CMA, f, "KERNEL32.DLL", "CreateMutexA"); if (!f) NOFN; return kex_tok_after_create(f(sa, own, name), 2, sa, name && *name, MUTEX_ALL_ACCESS); }
+{ PNSA PREVF(T_CMA, f, "KERNEL32.DLL", "CreateMutexA"); if (!f) NOFN; return kex_tok_after_create(f(sa, own, name), 2, sa, name && *name, MUTEX_ALL_ACCESS); }
 HANDLE KEXAPI kex_CreateMutexW(LPSECURITY_ATTRIBUTES sa, BOOL own, LPCWSTR name)
-{ PREVF(T_CMW, f, "KERNEL32.DLL", "CreateMutexW"); if (!f) NOFN; return kex_tok_after_create(f(sa, own, name), 2, sa, name && *name, MUTEX_ALL_ACCESS); }
+{ PNSW PREVF(T_CMW, f, "KERNEL32.DLL", "CreateMutexW"); if (!f) NOFN; return kex_tok_after_create(f(sa, own, name), 2, sa, name && *name, MUTEX_ALL_ACCESS); }
 HANDLE KEXAPI kexb_OpenMutexA(DWORD, BOOL, LPCSTR);   /* w10_ext.c: NT's error for a missing name */
 HANDLE KEXAPI kex_OpenMutexA(DWORD access, BOOL inherit, LPCSTR name)
-{ return kex_tok_after_open(kexb_OpenMutexA(access, inherit, name), 2, access); }
+{ PNSA return kex_tok_after_open(kexb_OpenMutexA(access, inherit, name), 2, access); }
 HANDLE KEXAPI kexb_OpenMutexW(DWORD, BOOL, LPCWSTR);   /* w10_ext.c: NT's error for a missing name */
 HANDLE KEXAPI kex_OpenMutexW(DWORD access, BOOL inherit, LPCWSTR name)
-{ return kex_tok_after_open(kexb_OpenMutexW(access, inherit, name), 2, access); }
+{ PNSW return kex_tok_after_open(kexb_OpenMutexW(access, inherit, name), 2, access); }
 HANDLE KEXAPI kex_CreateSemaphoreA(LPSECURITY_ATTRIBUTES sa, LONG init, LONG max, LPCSTR name)
-{ PREVF(T_CSA, f, "KERNEL32.DLL", "CreateSemaphoreA"); if (!f) NOFN; return kex_tok_after_create(f(sa, init, max, name), 3, sa, name && *name, SEMAPHORE_ALL_ACCESS); }
+{ PNSA PREVF(T_CSA, f, "KERNEL32.DLL", "CreateSemaphoreA"); if (!f) NOFN; return kex_tok_after_create(f(sa, init, max, name), 3, sa, name && *name, SEMAPHORE_ALL_ACCESS); }
 HANDLE KEXAPI kex_CreateSemaphoreW(LPSECURITY_ATTRIBUTES sa, LONG init, LONG max, LPCWSTR name)
-{ PREVF(T_CSW, f, "KERNEL32.DLL", "CreateSemaphoreW"); if (!f) NOFN; return kex_tok_after_create(f(sa, init, max, name), 3, sa, name && *name, SEMAPHORE_ALL_ACCESS); }
+{ PNSW PREVF(T_CSW, f, "KERNEL32.DLL", "CreateSemaphoreW"); if (!f) NOFN; return kex_tok_after_create(f(sa, init, max, name), 3, sa, name && *name, SEMAPHORE_ALL_ACCESS); }
 HANDLE KEXAPI kexb_OpenSemaphoreA(DWORD, BOOL, LPCSTR);   /* w10_ext.c: NT's error for a missing name */
 HANDLE KEXAPI kex_OpenSemaphoreA(DWORD access, BOOL inherit, LPCSTR name)
-{ return kex_tok_after_open(kexb_OpenSemaphoreA(access, inherit, name), 3, access); }
+{ PNSA return kex_tok_after_open(kexb_OpenSemaphoreA(access, inherit, name), 3, access); }
 HANDLE KEXAPI kexb_OpenSemaphoreW(DWORD, BOOL, LPCWSTR);   /* w10_ext.c: NT's error for a missing name */
 HANDLE KEXAPI kex_OpenSemaphoreW(DWORD access, BOOL inherit, LPCWSTR name)
-{ return kex_tok_after_open(kexb_OpenSemaphoreW(access, inherit, name), 3, access); }
+{ PNSW return kex_tok_after_open(kexb_OpenSemaphoreW(access, inherit, name), 3, access); }
 
 /* ---- registry keys (one fixed descriptor; KEY_WOW64_* are not rights) */
 #define KEYACC(a) ((a) & ~0x300UL)

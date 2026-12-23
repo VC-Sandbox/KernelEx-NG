@@ -774,7 +774,7 @@ HRESULT KEXAPI kex_CoCreateInstance(const GUID *clsid, void *outer, DWORD ctx, c
  * functions statically - the plugin could not load ("no Qt platform plugin could be initialized"). */
 HRESULT KEXAPI kex_SHGetKnownFolderPath(const GUID *id, DWORD flags, HANDLE token, PWSTR *path);   /* sysdll_ext.c */
 /* a folder id list from a path: the desktop folder's ParseDisplayName (Windows 98 has no SHParseDisplayName) */
-static HRESULT pidl_of_path(PCWSTR path, void **pidl)
+HRESULT kex_pidl_of_path(PCWSTR path, void **pidl)   /* also edge_ext.c */
 {
     typedef HRESULT (WINAPI *T_GDF)(void **);
     T_GDF gdf = (T_GDF)(void *)kex_sysproc("SHELL32.DLL", "SHGetDesktopFolder"); void *df = NULL; ULONG eaten = 0; HRESULT hr;
@@ -791,7 +791,7 @@ HRESULT KEXAPI kex_SHGetKnownFolderIDList(const GUID *id, DWORD flags, HANDLE to
     if (!pidl) return E_INVALIDARG_;
     *pidl = NULL;
     if (FAILED(hr = kex_SHGetKnownFolderPath(id, flags, token, &p))) return hr;
-    hr = pidl_of_path(p, pidl);
+    hr = kex_pidl_of_path(p, pidl);
     co_free_(p);
     return hr;
 }
