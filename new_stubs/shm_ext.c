@@ -433,6 +433,7 @@ BOOL KEXAPI kex_DuplicateHandle(HANDLE sp, HANDLE h, HANDLE tp, LPHANDLE out, DW
     DWORD granted = 0, want; BOOL known, r; BOOL fdisk = FALSE; char fdisk_path[MAX_PATH];
     if (!dh) dh = (T_DH)(void *)kex_prev_impl("KERNEL32.DLL", "DuplicateHandle");
     if (!dh) dh = (T_DH)(void *)DuplicateHandle;
+    { BOOL kex_alias_is_dev(HANDLE h); if ((opts & DUPLICATE_CLOSE_SOURCE) && is_self_process(sp) && kex_alias_is_dev(h)) { SetLastError(ERROR_INVALID_HANDLE); return FALSE; } }   /* build NEXT, as CloseHandle */
     {   /* M5 S6: strict handle checks - a source handle of this process that Windows does not know */
         int kex_mitig_strict(void); void kex_mitig_invalid_handle(HANDLE); void *kex_handle_obj(HANDLE);
         if (kex_mitig_strict() && is_self_process(sp) && h != (HANDLE)(ULONG_PTR)0xCAFE && h != GetCurrentProcess() &&
@@ -717,7 +718,7 @@ static HANDLE alias_dev(void)
     }
     return g_alias_dev;
 }
-/* sec_ext.c CloseHandle: since version 7 the VxD removes a process's second views when this handle is closed (that is how it
+/* CloseHandle (sec_ext.c), NtClose (ntreg_ext.c), DUPLICATE_CLOSE_SOURCE (above): since version 7 the VxD removes a process's second views when this handle is closed (that is how it
  * learns that the process has ended), so a program's stray CloseHandle of a number it no longer owns must not reach it. */
 BOOL kex_alias_is_dev(HANDLE h) { return h && h != INVALID_HANDLE_VALUE && h == g_alias_dev; }
 /* KEXALIAS.VXD version (IOCTL 3), 0 if unknown */
