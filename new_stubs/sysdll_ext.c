@@ -1174,8 +1174,19 @@ VOID KEXAPI kex_RoUninitialize(void)
     COUNINIT f = (COUNINIT)kex_sysproc("OLE32.DLL", "CoUninitialize");
     if (f) f();
 }
-HRESULT KEXAPI kex_RoActivateInstance(KHSTR *cls, void **out) { if (out) *out = NULL; return REGDB_CLASSNOTREG; }
-HRESULT KEXAPI kex_RoGetActivationFactory(KHSTR *cls, REFIID iid, void **out) { if (out) *out = NULL; return REGDB_CLASSNOTREG; }
+BOOL kex_winrt_pkg(PCWSTR cls, const GUID *iid, void **out, int activate, HRESULT *hr);     /* winrtpkg_ext.c (build 216) */
+HRESULT KEXAPI kex_RoActivateInstance(KHSTR *cls, void **out)
+{
+    HRESULT hr;
+    if (out) *out = NULL;
+    return out && cls && kex_winrt_pkg(cls->buf, NULL, out, 1, &hr) ? hr : REGDB_CLASSNOTREG;
+}
+HRESULT KEXAPI kex_RoGetActivationFactory(KHSTR *cls, REFIID iid, void **out)
+{
+    HRESULT hr;
+    if (out) *out = NULL;
+    return out && cls && kex_winrt_pkg(cls->buf, (const GUID *)iid, out, 0, &hr) ? hr : REGDB_CLASSNOTREG;
+}
 HRESULT KEXAPI kex_RoOriginateLanguageException(HRESULT e, KHSTR *msg, void *unk) { return FALSE; }
 BOOL KEXAPI kex_RoOriginateErrorW(HRESULT e, UINT len, PCWSTR msg) { return FALSE; }
 
