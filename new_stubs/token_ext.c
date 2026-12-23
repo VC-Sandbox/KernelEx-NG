@@ -92,6 +92,7 @@ static const DWORD g_gattr_default[NG] = { 7, 0xF, 7, 7, 7, 0xC0000007 };
 #define TDACL     448
 #define TF_WRITE_RESTRICTED 1
 #define TF_SANDBOX_INERT    2
+#define TF_NULL_DACL        4   /* build NEXT: the default DACL was set to NULL (reported so; the checks go on using sd_default's two entries) */
 #define IL_UNTRUSTED 0x0000
 #define IL_LOW       0x1000
 #define IL_MEDIUM    0x2000
@@ -666,6 +667,18 @@ BOOL kex_tok_check_process(DWORD real_pid, DWORD desired)
     if (!ok) { deny_note("--- sandbox: OpenProcess denied (pid, desired, granted, thread)", real_pid, desired, got); SetLastError(ERROR_ACCESS_DENIED); }
     return ok;
 }
+/* build NEXT: may process CALLER change a window of process OWNER (xwnd_ext.c)? NT's UIPI compares the two processes' integrity
+ * levels (primary tokens, not a thread's impersonation). A process without an entry has the full token. Real process ids. */
+BOOL kex_tok_window_ok(DWORD caller, DWORD owner)
+{
+    TPROC *c, *o; BOOL ok;
+    if (!kex_tok_on() || !tab()) return TRUE;
+    tlock();
+    c = proc_find(caller); o = proc_find(owner);
+    ok = (c ? g_t->slot[c->slot].il : IL_HIGH) >= (o ? g_t->slot[o->slot].il : IL_HIGH);
+    tunlock();
+    return ok;
+}
 /* named kernel objects. kind 1 event, 2 mutex, 3 semaphore, 4 section. */
 static TOSD *osd_find(void *o) { int i; for (i = 0; i < NOSD; i++) if (g_t->osd[i].obj == o) return &g_t->osd[i]; return NULL; }   /* o = NULL: a free entry */
 /* creation of a NEW named object: remember the descriptor its creator gave, or the creator's default DACL */
@@ -1092,9 +1105,11 @@ BOOL kex_tok_get(HANDLE tok, DWORD cls, LPVOID buf, DWORD len, PDWORD ret)
     case 4: sid_user(&x); return put_sid1(&x, 4, 0, buf, len, ret);                                  /* TokenOwner */
     case 5: tsid_mk(&x, 5, 5, 21, 0, 0, 0, 513); return put_sid1(&x, 4, 0, buf, len, ret);          /* TokenPrimaryGroup */
     case 6:                                                                                          /* TokenDefaultDacl */
+        if (k.flags & TF_NULL_DACL) return put_dw(0, buf, len, ret);
+        if (!k.dacl_len) { BOOL kex_default_dacl(void *, DWORD, PDWORD); return kex_default_dacl(buf, len, ret); }   /* build NEXT: what sd_default uses (secsid_ext.c) */
         if (!need(4 + k.dacl_len, len, ret, buf)) return FALSE;
-        *(DWORD *)buf = k.dacl_len ? (DWORD)(ULONG_PTR)((BYTE *)buf + 4) : 0;
-        if (k.dacl_len) memcpy((BYTE *)buf + 4, k.dacl, k.dacl_len);
+        *(DWORD *)buf = (DWORD)(ULONG_PTR)((BYTE *)buf + 4);
+        memcpy((BYTE *)buf + 4, k.dacl, k.dacl_len);
         return TRUE;
     case 7:                                                                                          /* TokenSource */
         if (!need(16, len, ret, buf)) return FALSE;
@@ -1177,9 +1192,9 @@ BOOL kex_tok_set(HANDLE tok, DWORD cls, LPVOID buf, DWORD len)
     switch (cls) {
     case 6: {                                                                                        /* TokenDefaultDacl */
         const BYTE *acl = len >= 4 ? *(const BYTE **)buf : NULL;
-        if (!acl) k->dacl_len = 0;
+        if (!acl) { k->dacl_len = 0; k->flags |= TF_NULL_DACL; }
         else if (IsBadReadPtr(acl, 8) || acl_size(acl) > TDACL || IsBadReadPtr(acl, acl_size(acl))) { r = FALSE; e = ERROR_INVALID_ACL; }
-        else { k->dacl_len = acl_size(acl); memcpy(k->dacl, acl, k->dacl_len); }
+        else { k->dacl_len = acl_size(acl); memcpy(k->dacl, acl, k->dacl_len); k->flags &= ~TF_NULL_DACL; }
         break;
     }
     case 25: {                                                                                       /* TokenIntegrityLevel */

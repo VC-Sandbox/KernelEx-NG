@@ -469,7 +469,14 @@ static void nt_component_conditions(const char *path)
  * runtime rows name Version9X. So here VersionNT reads 501 in these five rows and nowhere else; a fixed value, since the
  * profile's (601 for a setup set to Windows 7) would make "VersionNT<600" false. Only packages with OneNote; Office 2007 has the
  * modules with another text ("VersionNT>=500 AND IsTabletPC=0") and is not changed: its OneNote runs without them. The components
- * are transitive (attribute 64): a repair evaluates the condition again. */
+ * are transitive (attribute 64): a repair evaluates the condition again.
+ *
+ * Build NEXT, also for Office 2010 packages without OneNote: component OPH_PRIV with exactly the condition OPH_COND. It registers the
+ * COM proxies of the preview handler interfaces (IPreviewHandler and four more, in Office's own OPHPROXY.DLL), which Windows
+ * Vista brings itself. Protected View shows the document through IPreviewHandler of a second, sandboxed process; without the
+ * registration the interface cannot be passed between processes (80040155) and no file from the Internet or from a mail opens. */
+#define OPH_PRIV "DocumentLifecycle_OPHProxyPrivate"
+#define OPH_COND "CLICK2RUN OR (VersionNT < 600)"
 #define INK_MOD ".90B92711_707E_4B8F_BC75_2D5171F9C340"
 #define INK_COND "VersionNT<600 AND VersionNT>=500 AND IsTabletPC=0"
 #define INK_RTS "RtsCom.99741D6B_FCC2_4B3D_83AB_413A37786D04"
@@ -490,6 +497,13 @@ static int ink_conditions(const char *path)
         if (!MsiDatabaseOpenViewA(db, "SELECT `Feature` FROM `Feature` WHERE `Feature` = 'OneNoteFiles'", &v) && !MsiViewExecute(v, 0) &&
             !MsiViewFetch(v, &rec)) { onenote = 1; MsiCloseHandle(rec); }
         if (v) { MsiCloseHandle(v); v = 0; }
+        if (!MsiDatabaseOpenViewA(db, "SELECT `Component`, `Condition` FROM `Component` WHERE `Component` = '" OPH_PRIV "'", &v) && !MsiViewExecute(v, 0) &&
+            !MsiViewFetch(v, &rec)) {
+            DWORD a = sizeof(comp[0]), b = sizeof(cond[0]);
+            if (!MsiRecordGetStringA(rec, 1, comp[0], &a) && !MsiRecordGetStringA(rec, 2, cond[0], &b) && !lstrcmpA(cond[0], OPH_COND)) { ink++; n = 1; }
+            MsiCloseHandle(rec);
+        }
+        if (v) { MsiCloseHandle(v); v = 0; }
         if (onenote && !MsiDatabaseOpenViewA(db, "SELECT `Component`, `Condition` FROM `Component`", &v) && !MsiViewExecute(v, 0))
             while (n < 8 && !MsiViewFetch(v, &rec)) {
                 DWORD a = sizeof(comp[0]), b = sizeof(cond[0]); int l;
@@ -509,7 +523,7 @@ static int ink_conditions(const char *path)
         if (!cond_subst(cond[i], nc, sizeof(nc), val) || !(r = MsiCreateRecord(2))) continue;
         MsiRecordSetStringA(r, 1, nc); MsiRecordSetStringA(r, 2, comp[i]);
         if (!MsiDatabaseOpenViewA(db, "UPDATE `Component` SET `Condition` = ? WHERE `Component` = ?", &uv)) {
-            if (!MsiViewExecute(uv, r)) { done++; msilog("  ink component, as on Windows XP:", comp[i], 0); }
+            if (!MsiViewExecute(uv, r)) { done++; msilog("  Office component, as on Windows XP:", comp[i], 0); }
             MsiCloseHandle(uv);
         }
         MsiCloseHandle(r);
@@ -562,7 +576,7 @@ static void ink_cached(LPCWSTR prod, LPCWSTR cmd)
     if (!gpi) gpi = (T_GPI)(void *)kex_sysproc("MSI.DLL", "MsiGetProductInfoA");
     if (!gpi || gpi(p, "LocalPackage", f, &n) || !f[0] || (at = GetFileAttributesA(f)) == INVALID_FILE_ATTRIBUTES) return;
     if (at & FILE_ATTRIBUTE_READONLY) SetFileAttributesA(f, at & ~FILE_ATTRIBUTE_READONLY);
-    if (ink_conditions(f)) msilog("ink components added to the installed product's package", f, 0);
+    if (ink_conditions(f)) msilog("components for Windows XP added to the installed product's package", f, 0);
     if (at & FILE_ATTRIBUTE_READONLY) SetFileAttributesA(f, at);
 }
 

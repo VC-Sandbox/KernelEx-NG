@@ -195,6 +195,131 @@ static void audio_register(BOOL add, const char *dll)
     }
 }
 
+/* build NEXT: what KEXSETUP made itself in keys that may belong to somebody else: a DWORD of bits per key under our own CLSID.
+ * Written once, when something is added; a second installation finds its own entries there and keeps the record. */
+#define MADE_KEY 1      /* the key was not there */
+#define MADE_VALUE 2    /* the value beside ours (name of an interface, Locale) was not there */
+static DWORD made_get(const char *clsid, const char *what)
+{
+    char key[64]; HKEY k; DWORD v = 0, t, n = 4;
+    sprintf(key, "CLSID\\%s\\Made", clsid);
+    if (RegOpenKeyExA(HKEY_CLASSES_ROOT, key, 0, KEY_READ, &k) != ERROR_SUCCESS) return 0;
+    if (RegQueryValueExA(k, what, NULL, &t, (BYTE *)&v, &n) != ERROR_SUCCESS || t != REG_DWORD) v = 0;
+    RegCloseKey(k); return v;
+}
+static void made_set(const char *clsid, const char *what, DWORD v)
+{
+    char key[64]; HKEY k;
+    sprintf(key, "CLSID\\%s\\Made", clsid);
+    if (RegCreateKeyExA(HKEY_CLASSES_ROOT, key, 0, NULL, 0, KEY_WRITE, NULL, &k, NULL) != ERROR_SUCCESS) return;
+    RegSetValueExA(k, what, 0, REG_DWORD, (const BYTE *)&v, 4); RegCloseKey(k);
+}
+/* removes a key only when nothing is in it any more (RegDeleteKey on Windows 98 takes subkeys along). An empty default value is no value */
+static BOOL key_drop_empty(HKEY root, const char *key)
+{
+    HKEY k; DWORD n = 1, v = 1, z = 0;
+    if (RegOpenKeyExA(root, key, 0, KEY_READ, &k) != ERROR_SUCCESS) return FALSE;
+    if (RegQueryInfoKeyA(k, NULL, NULL, NULL, &n, NULL, NULL, &v, NULL, NULL, NULL, NULL) != ERROR_SUCCESS) n = 1;
+    if (v == 1 && RegQueryValueExA(k, NULL, NULL, NULL, NULL, &z) == ERROR_SUCCESS && z <= 1) v = 0;
+    RegCloseKey(k);
+    return !n && !v && RegDeleteKeyA(root, key) == ERROR_SUCCESS;
+}
+
+/* build NEXT: KEXWBRK.DLL (wordbrk/kexwbrk.c), the language-neutral word breaker, under the key of the Indexing Service of
+ * Windows 2000 / XP. An entry for locale 0 that somebody else made is left alone; /u removes only what was added. */
+#define WBRK_CLSID "{694F9B41-DDBD-47CD-91C9-2E1F0B5A8736}"
+#define WBRK_KEY "SYSTEM\\CurrentControlSet\\Control\\ContentIndex"
+static void wbrk_register(BOOL add, const char *dll)
+{
+    static const char *const path[3] = { WBRK_KEY, WBRK_KEY "\\Language", WBRK_KEY "\\Language\\Neutral" }, *const tag[3] = { "ContentIndex", "Language", "Neutral" };
+    HKEY k; char cur[64] = ""; DWORD sz = sizeof(cur), type, loc = 0, zero = 0, made[3], disp; BOOL has = FALSE, ours, hasloc = FALSE; int i;
+    if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, path[2], 0, KEY_READ, &k) == ERROR_SUCCESS) {
+        has = RegQueryValueExA(k, "WBreakerClass", NULL, &type, (BYTE *)cur, &sz) == ERROR_SUCCESS && type == REG_SZ && cur[0];
+        sz = 4; hasloc = RegQueryValueExA(k, "Locale", NULL, &type, (BYTE *)&loc, &sz) == ERROR_SUCCESS; RegCloseKey(k);
+    }
+    ours = has && !_stricmp(cur, WBRK_CLSID);
+    if (!add) {
+        if (ours && RegOpenKeyExA(HKEY_LOCAL_MACHINE, path[2], 0, KEY_WRITE, &k) == ERROR_SUCCESS) {
+            RegDeleteValueA(k, "WBreakerClass");
+            if (made_get(WBRK_CLSID, tag[2]) & MADE_VALUE) RegDeleteValueA(k, "Locale");
+            RegCloseKey(k);
+        }
+        for (i = 2; i >= 0; i--) if (!(made_get(WBRK_CLSID, tag[i]) & MADE_KEY) || !key_drop_empty(HKEY_LOCAL_MACHINE, path[i])) break;
+        RegDeleteKeyA(HKEY_CLASSES_ROOT, "CLSID\\" WBRK_CLSID "\\InprocServer32"); RegDeleteKeyA(HKEY_CLASSES_ROOT, "CLSID\\" WBRK_CLSID "\\Made"); RegDeleteKeyA(HKEY_CLASSES_ROOT, "CLSID\\" WBRK_CLSID);
+        return;
+    }
+    if (RegCreateKeyExA(HKEY_CLASSES_ROOT, "CLSID\\" WBRK_CLSID, 0, NULL, 0, KEY_WRITE, NULL, &k, NULL) == ERROR_SUCCESS) {
+        RegSetValueExA(k, NULL, 0, REG_SZ, (const BYTE *)"Neutral word breaker (KernelEx-NG)", 35); RegCloseKey(k);
+    }
+    if (RegCreateKeyExA(HKEY_CLASSES_ROOT, "CLSID\\" WBRK_CLSID "\\InprocServer32", 0, NULL, 0, KEY_WRITE, NULL, &k, NULL) != ERROR_SUCCESS) { ERR("cannot register KEXWBRK.DLL (error %lu)\n", GetLastError()); return; }
+    RegSetValueExA(k, NULL, 0, REG_SZ, (const BYTE *)dll, (DWORD)strlen(dll) + 1);
+    RegSetValueExA(k, "ThreadingModel", 0, REG_SZ, (const BYTE *)"Both", 5);
+    RegCloseKey(k);
+    if (!has && hasloc && loc) { LOG("  registry: Language\\Neutral is an entry for another language - word breaker not entered\n"); return; }
+    if (!has) {
+        for (i = 0; i < 3; i++) {
+            made[i] = 0;
+            if (RegCreateKeyExA(HKEY_LOCAL_MACHINE, path[i], 0, NULL, 0, KEY_WRITE, NULL, &k, &disp) != ERROR_SUCCESS) { ERR("cannot create %s (error %lu)\n", path[i], GetLastError()); return; }
+            if (disp == REG_CREATED_NEW_KEY) made[i] = MADE_KEY;
+            if (i == 2) {
+                if (!hasloc) { RegSetValueExA(k, "Locale", 0, REG_DWORD, (const BYTE *)&zero, 4); made[i] |= MADE_VALUE; }
+                RegSetValueExA(k, "WBreakerClass", 0, REG_SZ, (const BYTE *)WBRK_CLSID, 39);
+            }
+            RegCloseKey(k); made_set(WBRK_CLSID, tag[i], made[i]);
+        }
+    }
+    LOG("  registry: neutral word breaker -> %s\n", has && !ours ? cur : "KEXWBRK.DLL");
+}
+
+/* build NEXT: KEXOLEDB.DLL (oledb/kexoledb.c), the proxies for the OLE DB 2.5 interfaces. An interface somebody else handles
+ * already (a newer MDAC) is left alone; /u removes only what was added. */
+#define OLEDBPS_CLSID "{933F0829-CD6F-41E9-9690-4B37BE6627FF}"
+static void oledbps_register(BOOL add, const char *dll)
+{
+    static const struct { const char *id, *name; } itf[] = { { "B0", "IScopedOperations" }, { "B1", "IBindResource" }, { "B2", "ICreateRow" },
+        { "B4", "IRow" }, { "B5", "IRowChange" }, { "AE", "IRowSchemaChange" }, { "BA", "IGetSession" } };
+    HKEY k; char key[128], ps[160], cur[64]; DWORD sz, type, disp, made; int i, done = 0; BOOL has, ours;
+    if (add) {
+        if (RegCreateKeyExA(HKEY_CLASSES_ROOT, "CLSID\\" OLEDBPS_CLSID, 0, NULL, 0, KEY_WRITE, NULL, &k, NULL) == ERROR_SUCCESS) {
+            RegSetValueExA(k, NULL, 0, REG_SZ, (const BYTE *)"OLE DB 2.5 proxies (KernelEx-NG)", 33); RegCloseKey(k);
+        }
+        if (RegCreateKeyExA(HKEY_CLASSES_ROOT, "CLSID\\" OLEDBPS_CLSID "\\InprocServer32", 0, NULL, 0, KEY_WRITE, NULL, &k, NULL) != ERROR_SUCCESS) { ERR("cannot register KEXOLEDB.DLL (error %lu)\n", GetLastError()); return; }
+        RegSetValueExA(k, NULL, 0, REG_SZ, (const BYTE *)dll, (DWORD)strlen(dll) + 1);
+        RegSetValueExA(k, "ThreadingModel", 0, REG_SZ, (const BYTE *)"Both", 5);
+        RegCloseKey(k);
+    }
+    for (i = 0; i < (int)(sizeof itf / sizeof itf[0]); i++) {
+        sprintf(key, "Interface\\{0C733A%s-2A1C-11CE-ADE5-00AA0044773D}", itf[i].id); sprintf(ps, "%s\\ProxyStubClsid32", key);
+        has = ours = FALSE; sz = sizeof(cur);
+        if (RegOpenKeyExA(HKEY_CLASSES_ROOT, ps, 0, KEY_READ, &k) == ERROR_SUCCESS) {
+            has = RegQueryValueExA(k, NULL, NULL, &type, (BYTE *)cur, &sz) == ERROR_SUCCESS && type == REG_SZ && cur[0];
+            ours = has && !_stricmp(cur, OLEDBPS_CLSID); RegCloseKey(k);
+        }
+        if (add && !has) {
+            made = 0;
+            if (RegCreateKeyExA(HKEY_CLASSES_ROOT, key, 0, NULL, 0, KEY_READ | KEY_WRITE, NULL, &k, &disp) == ERROR_SUCCESS) {
+                if (disp == REG_CREATED_NEW_KEY) made |= MADE_KEY;
+                sz = 0;
+                if (RegQueryValueExA(k, NULL, NULL, NULL, NULL, &sz) != ERROR_SUCCESS || sz <= 1) {   /* Windows 98: an unset default value reads as "" */
+                    RegSetValueExA(k, NULL, 0, REG_SZ, (const BYTE *)itf[i].name, (DWORD)strlen(itf[i].name) + 1); made |= MADE_VALUE;
+                }
+                RegCloseKey(k);
+            }
+            if (RegCreateKeyExA(HKEY_CLASSES_ROOT, ps, 0, NULL, 0, KEY_WRITE, NULL, &k, NULL) == ERROR_SUCCESS) {
+                RegSetValueExA(k, NULL, 0, REG_SZ, (const BYTE *)OLEDBPS_CLSID, 39); RegCloseKey(k); done++;
+            }
+            made_set(OLEDBPS_CLSID, itf[i].name, made);
+        }
+        if (!add && ours) {
+            RegDeleteKeyA(HKEY_CLASSES_ROOT, ps); made = made_get(OLEDBPS_CLSID, itf[i].name); done++;
+            if ((made & MADE_VALUE) && RegOpenKeyExA(HKEY_CLASSES_ROOT, key, 0, KEY_WRITE, &k) == ERROR_SUCCESS) { RegDeleteValueA(k, ""); RegDeleteValueA(k, NULL); RegCloseKey(k); }
+            if (made & MADE_KEY) key_drop_empty(HKEY_CLASSES_ROOT, key);
+        }
+    }
+    if (!add) { RegDeleteKeyA(HKEY_CLASSES_ROOT, "CLSID\\" OLEDBPS_CLSID "\\InprocServer32"); RegDeleteKeyA(HKEY_CLASSES_ROOT, "CLSID\\" OLEDBPS_CLSID "\\Made"); RegDeleteKeyA(HKEY_CLASSES_ROOT, "CLSID\\" OLEDBPS_CLSID); }
+    LOG("  registry: %d OLE DB 2.5 interface(s) %s KEXOLEDB.DLL\n", done, add ? "->" : "no longer handled by");
+}
+
 /* build 174: the .msi Open verb (double-click) -> KEXMSI.EXE, which sends every package Windows 98's Windows Installer 2.0
  * handles to the original command unchanged and installs only the others itself (tests/kexmsi.c). The original command
  * is kept in HKLM\Software\KernelEx\KexNG MsiOpenCmd and put back by /u (only while the verb still points at KEXMSI). */
@@ -373,6 +498,11 @@ static void edit_core_ini(BOOL add)
             static const char mk[] = "GDI32.ModifyWorldTransform=kexbases.0", mn[] = "GDI32.ModifyWorldTransform=KEXNT.0";
             if (add && !stricmp(line, mk)) { fprintf(out, "%s\n", mn); changed++; continue; }
             if (!add && !stricmp(line, mn)) { fprintf(out, "%s\n", mk); changed++; continue; }
+        }
+        {   /* build NEXT: and GetWorldTransform (KernelEx's reports the viewport origin as a transform) */
+            static const char gk[] = "GDI32.GetWorldTransform=kexbases.0", gn[] = "GDI32.GetWorldTransform=KEXNT.0";
+            if (add && !stricmp(line, gk)) { fprintf(out, "%s\n", gn); changed++; continue; }
+            if (!add && !stricmp(line, gn)) { fprintf(out, "%s\n", gk); changed++; continue; }
         }
         if (!strnicmp(line, "contents=", 9)) {
             val = line + 9;
@@ -572,6 +702,16 @@ static const char *g_gecko_exes[] = { "*\\MYPAL.EXE", "*\\PALEMOON.EXE", "*\\BAS
                                       "*\\OFFICE14\\WINWORD.EXE", "*\\OFFICE14\\EXCEL.EXE", "*\\OFFICE14\\POWERPNT.EXE",
                                       "*\\OFFICE14\\MSACCESS.EXE", "*\\OFFICE14\\MSPUB.EXE", "*\\OFFICE14\\ONENOTE.EXE",
                                       "*\\OFFICE14\\OUTLOOK.EXE", "*\\OFFICE14\\INFOPATH.EXE", "*\\OFFICE14\\GROOVE.EXE",
+                                      /* build NEXT: and every other program of Office 2010 (Clip Organizer, its database server, the
+                                       * Upload Center, Picture Manager, Help, ...). They load the same MSO.DLL and Office's own
+                                       * RICHED20.DLL; told "Windows 98" the latter takes ANSI text for Unicode - the file name field
+                                       * of Clip Organizer's "Add clips" window showed two foreign characters and no file could be
+                                       * added by name. */
+                                      /* and MSOSYNC.EXE: CSI.DLL raises its own exception E00000FF for a version below 5.1. Started by
+                                         Word it inherited Word's version; started alone it was a crash box each time */
+                                      /* "?:" in front: KernelEx takes the first matching wildcard in name order, and '?' comes after '*'. So
+                                       * a rule for one program (*\OFFICE14\WINWORD.EXE), also one changed by the user, still wins. */
+                                      "?:\\*\\OFFICE14\\*.EXE",
                                       "*\\WISPTIS.EXE",   /* build 214: the ink engine's server process, from Office 2010's disc (ink_ext.c) */
                                       /* build 208: Office 2010's own Uniscribe (Common Files\Microsoft Shared\OFFICE14\USP10.DLL),
                                        * as OFFICE12's above: under KernelEx 4.5.2's *\USP10.DLL = 1 flag it did not load ("expects
@@ -588,7 +728,8 @@ static const char *g_gecko_exes[] = { "*\\MYPAL.EXE", "*\\PALEMOON.EXE", "*\\BAS
  *   program rule), whose WICNotFound_x86 blocker applies to SP0-SP2 and reads %windir%\system32\windowscodecs.dll -
  *   "You must install the 32-bit Windows Imaging Component" with WIC installed. Removed only when it is in ExeRules
  *   (written by this setup; the KernelEx tab writes exact paths, never this wildcard). */
-static const char *const g_retired[][2] = { { "*\\SETUPENGINE.DLL", "WINXPSP3" }, { "*\\SETUPENGINE.DLL", "WINXP" } };
+static const char *const g_retired[][2] = { { "*\\SETUPENGINE.DLL", "WINXPSP3" }, { "*\\SETUPENGINE.DLL", "WINXP" },
+    { "*\\OFFICE14\\*.EXE", "WINXPSP3" } };   /* build NEXT: test builds only; now ?:\*\OFFICE14\*.EXE */
 /* build 126: Visual C++ 2015-2022 (14.44: bundle condition "VersionNT >= v6.1") needs Windows 7; it then also
  * needs the Universal CRT (SYSTEM\ucrtbase.dll, else it runs wusa.exe for KB2999226, which Windows 98 cannot). */
 /* build 131: Visual C++ v14 14.50+ ("2017-present", 14.52.37029) has the bundle condition "VersionNT >= v6.3"
@@ -614,7 +755,7 @@ static const char *default_profile(const char *exe)
     if (!strcmp(exe, "*\\OFFICE SETUP CONTROLLER\\SETUP.EXE") ||
         (!strncmp(exe, "*\\OFFICE12\\", 11) && strstr(exe, ".EXE"))) return "WINXPSP3";   /* build 189 */
     if (!strcmp(exe, "*\\WISPTIS.EXE")) return "WINXPSP3";
-    if (!strncmp(exe, "*\\OFFICE14\\", 11)) return "WINXPSP3";   /* build 208: Office 2010 programs and MSO.DLL */
+    if (!strncmp(exe, "*\\OFFICE14\\", 11) || !strcmp(exe, "?:\\*\\OFFICE14\\*.EXE")) return "WINXPSP3";   /* build 208: Office 2010 programs and MSO.DLL */
     return "WINXP";
 }
 /* build 144: .NET Framework 4.8's WPF draws with Direct3D 9 when it can and then compiles shaders with D3DCompiler_47.dll
@@ -901,6 +1042,33 @@ static void msxml3_note(void)
     }
     LOG("  note: Microsoft's MSXML 3 is not installed. The .NET Framework 4.0 setup needs it (without it the setup\n"
         "        ends after its splash screen). Install Internet Explorer 6 SP1 or MSXML 3.0 SP7 before .NET 4.0.\n");
+}
+
+/* build NEXT: Office 2010 is already installed: the COM proxies of the preview handler interfaces. Office's package registers them for
+ * systems before Windows Vista only ("VersionNT < 600"), and Windows Installer on Windows 98 has no VersionNT, so Office's own
+ * OPHPROXY.DLL is there but no interface points to it, and Protected View cannot open a file. (New installations: msicompat_ext.c
+ * lets that component in.) The same values as in Office's package, only where OPHPROXY.DLL is registered and an interface has
+ * no entry; they belong to Office and stay after /u. */
+static void office_preview(void)
+{
+    static const char ph[] = "{8895B1C6-B41F-4C1C-A562-0D564250836F}";
+    static const char *const ifs[] = { ph, "{B7D14566-0509-4CCE-A71F-0A554233BD9B}", "{B824B49D-22AC-4161-AC8A-9916E8FA3F7F}",
+                                       "{196BF9A5-B346-4EF0-AA1E-5DCDB76768B1}", "{FEC87AAF-35F9-447A-ADB7-20234491401A}" };
+    HKEY k; char key[160], path[MAX_PATH]; LONG n = sizeof(path); int i, done = 0, l;
+    wsprintfA(key, "CLSID\\%s\\InProcServer32", ph);
+    if (RegQueryValueA(HKEY_CLASSES_ROOT, key, path, &n) != ERROR_SUCCESS || (l = lstrlenA(path)) < 12 ||
+        lstrcmpiA(path + l - 12, "OPHPROXY.DLL") || GetFileAttributesA(path) == INVALID_FILE_ATTRIBUTES) return;
+    for (i = 0; i < 5; i++) {
+        wsprintfA(key, "Interface\\%s\\ProxyStubClsid32", ifs[i]);
+        if (RegOpenKeyA(HKEY_CLASSES_ROOT, key, &k) == ERROR_SUCCESS) { RegCloseKey(k); continue; }
+        if (RegSetValueA(HKEY_CLASSES_ROOT, key, REG_SZ, ph, sizeof(ph) - 1) != ERROR_SUCCESS) { ERR("cannot write HKCR\\%s\n", key); continue; }
+        done++;
+        if (i == 0) {
+            wsprintfA(key, "Interface\\%s", ph); RegSetValueA(HKEY_CLASSES_ROOT, key, REG_SZ, "IPreviewHandler", 15);
+            lstrcatA(key, "\\NumMethods"); RegSetValueA(HKEY_CLASSES_ROOT, key, REG_SZ, "10", 2);
+        }
+    }
+    if (done) LOG("  registry: Office 2010's preview handler interfaces registered (%d), for Protected View\n", done);
 }
 
 /* build 152: SYSTEM\PIDGEN.DLL and SYSTEM\HAL.DLL, data-only DLLs of ours that the Windows XP hotfix engine reads
@@ -1750,7 +1918,7 @@ int main(int argc, char **argv)
         join(path, g_kexdir, "KEXNT.DLL");
         install_file(src, path);
         if (g_err) goto done;                 /* don't point core.ini at a DLL that isn't there */
-        known_dll(TRUE); xul_rule(TRUE); wpf_software(TRUE); loader_boot(TRUE); nt_csd(TRUE); nt_curtype(TRUE); nls_casing(TRUE); nt_data_dll(TRUE, "PIDGEN.DLL"); nt_data_dll(TRUE, "HAL.DLL"); nt_data_dll(TRUE, "MSFTEDIT.DLL"); wbem_mofcomp(TRUE); shared_mscoree(TRUE); msxml3_note();
+        known_dll(TRUE); xul_rule(TRUE); wpf_software(TRUE); loader_boot(TRUE); nt_csd(TRUE); nt_curtype(TRUE); nls_casing(TRUE); nt_data_dll(TRUE, "PIDGEN.DLL"); nt_data_dll(TRUE, "HAL.DLL"); nt_data_dll(TRUE, "MSFTEDIT.DLL"); wbem_mofcomp(TRUE); shared_mscoree(TRUE); office_preview(); msxml3_note();
         read_old_list();
         apisets_install();
         stubs_install();
@@ -1774,6 +1942,14 @@ int main(int argc, char **argv)
         join(path, g_sysdir, "KEXAUDIO.DLL");
         if (GetFileAttributesA(src) == 0xFFFFFFFF) LOG("  kexaudio.dll not next to kexsetup.exe - skipped\n");
         else { install_file(src, path); audio_register(TRUE, path); }
+        srcfile(src, "kexoledb.dll");               /* build NEXT: OLE DB 2.5 between processes (Office's Clip Organizer) */
+        join(path, g_sysdir, "KEXOLEDB.DLL");
+        if (GetFileAttributesA(src) == 0xFFFFFFFF) LOG("  kexoledb.dll not next to kexsetup.exe - skipped\n");
+        else { install_file(src, path); oledbps_register(TRUE, path); }
+        srcfile(src, "kexwbrk.dll");                /* build NEXT: the search box of Outlook 2010 */
+        join(path, g_sysdir, "KEXWBRK.DLL");
+        if (GetFileAttributesA(src) == 0xFFFFFFFF) LOG("  kexwbrk.dll not next to kexsetup.exe - skipped\n");
+        else { install_file(src, path); wbrk_register(TRUE, path); }
         srcfile(src, "kexschan.dll");               /* build 184: TLS 1.2/1.3 security package for modern programs (sspi_ext.c) */
         join(path, g_sysdir, "KEXSCHAN.DLL");
         if (GetFileAttributesA(src) == 0xFFFFFFFF) LOG("  kexschan.dll not next to kexsetup.exe - skipped\n");
@@ -1864,6 +2040,12 @@ int main(int argc, char **argv)
         join(path, g_kexdir, "KEXMSI.EXE");
         if (GetFileAttributesA(path) != 0xFFFFFFFF) remove_file(path);
         audio_register(FALSE, NULL);
+        oledbps_register(FALSE, NULL);
+        join(path, g_sysdir, "KEXOLEDB.DLL");
+        if (GetFileAttributesA(path) != 0xFFFFFFFF) remove_file(path);
+        wbrk_register(FALSE, NULL);
+        join(path, g_sysdir, "KEXWBRK.DLL");
+        if (GetFileAttributesA(path) != 0xFFFFFFFF) remove_file(path);
         join(path, g_sysdir, "KEXAUDIO.DLL");
         if (GetFileAttributesA(path) != 0xFFFFFFFF) remove_file(path);
         join(path, g_sysdir, "KEXSCHAN.DLL");

@@ -602,7 +602,8 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
   StretchBlt of 3006 x 2256 x 24 bits. Above about 15 MB Windows 98's LaserJet driver gives up (EndPage -1) and its PostScript driver writes a
   picture without data, which spoils the job (probes/prnblt.c). big_print (gdiguard_ext.c) cuts StretchBlt/StretchDIBits from 8 MB on.
 - The strips must not follow each other: the PostScript driver joins strips that touch and loses the earlier ones (probes/prnband.c: seven of
-  nine lost); every second one first, all arrive.
+  nine lost); every second one first, all arrive. StretchDIBits is cut with any raster operation: PowerPoint also prints the slide as a
+  mask and a picture, and the second one made EndPage fail on the LaserJet.
 - The notes' text and page number were lost through the missing transform, see point 9 below.
 
 ## Build NEXT - PDF export of Office 2010 (all programs)
@@ -622,9 +623,55 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
   9. Text under a world transform (ModifyWorldTransform) came out at the untransformed place: the replacement for point 1 has to go through
      wx_text (em_out), and in such a metafile wx_text also serves text at the current position (TA_UPDATECP, Uniscribe's later pieces).
      Without it the labels of Excel's charts were missing on a LaserJet and lay on one point in the PDF.
+     A plain transform (WXREC.plain) stays in the metafile's own mapping, which its records carry. KernelEx's SetWorldTransform_NT writes the
+     map mode straight into the DC object, so no SETMAPMODE record was made and a scale was lost: swt_call sets the mode through Windows
+     first. CloseEnhMetaFile ends the DC's record; the next metafile got the same handle and with it the old transform.
+     kextest "emfxform" works out the places from the metafile's records (24 ways to set a transform, SaveDC/RestoreDC).
 - Limits: Publisher's PDFs lack pictures, shapes, table lines and WordArt (their places stand in comment records in full 32 bits,
   while Windows 98 keeps 16 in the others, probes/emfbig.c; taking the comments' places modulo 65536 did not bring them back, the
   cause is open). Word, Excel and PowerPoint: complete.
+
+## Build NEXT - Office 2010: Clip Organizer, Outlook's search box, MSOSYNC
+
+- Clip Organizer (MSTORE.EXE + its database server MSTORDB.EXE) "cannot complete the operation, 0x80004002" at every start: it uses OLE DB 2.5
+  row objects between two processes, and Windows 98's MDAC 2.1 has no proxies for them. KEXOLEDB.DLL (oledb/kexoledb.c) has our own for
+  IBindResource, ICreateRow, IRow, IRowChange, IRowSchemaChange, IGetSession, IScopedOperations; KEXSETUP registers only those without one.
+  Input values travel by cbDataLen (cbMaxLen may be anything), a DBTYPE_IUNKNOWN column as the stream interface callers use it as, and a
+  column whose object cannot travel gets DBSTATUS_E_CANTCONVERTVALUE; the others arrive. IID_IRowSchemaChange is 0C733AAE.
+- Its picture dialog crashed after a while: kex_sysproc kept addresses of a DLL (SHFOLDER) the program unloaded later. The DLL is now held.
+- "Not enough memory" (8007000E) after each new picture: shm_ext.c view_add took the view's size before another process committed the
+  section's first pages; VirtualAlloc in the view was refused. The size of a whole view is the section's. (Windows 98 gives a view
+  at an offset the AllocationBase view - offset.)
+- KEXSETUP rule `?:\*\OFFICE14\*.EXE` = WINXPSP3 (KernelEx takes the first matching wildcard in name order; `?` sorts after `*`, so a rule
+  for one program, like `*\OFFICE14\WINWORD.EXE`, wins whoever made it). Without it RICHED20 took ANSI for Unicode in Clip Organizer's "Add clips" window, and
+  MSOSYNC.EXE ended in "exception e00000ffH in module CSI.DLL": CSI.DLL raises that itself (RaiseException, tag as argument) when
+  GetVersionExW says less than 5.1. Started by Word it inherited Word's version; started alone (by hand, HKCU Run) it was a box each time.
+- Word 2010 ended when a clip was inserted: ntreg_ext.c RegQueryValueW - with no buffer the size is output only (NT); the Unicode layer
+  used the caller's uninitialised number for a stack buffer.
+- .WMF clips became "Error! Not a valid embedded object.": Windows 98's GetMetaFile/CopyMetaFile take 8.3 names and refuse a file open for
+  writing. office14_ext.c reads/writes the file itself (KernelEx programs only: gdi32_guard.txt); a bad source leaves the target file alone. CreateMetaFile with a long name: not done.
+- GIF clips were black: gdiplus.dll had no GIF decoder where WIC is missing. kx/kxdecode.c gif_decode: first picture, transparency, interlace.
+- A clip pasted into Word: "cannot obtain the data for the C link". CF_HDROP with fWide=1; shell32 4.72's DragQueryFile reads the names as
+  ANSI. office14_ext.c DragQueryFileA/W read both kinds; ANSI lists and wrong handles still go to the system.
+- Outlook 2010's search box did not filter: Outlook cuts the text into words with the IWordBreaker listed under HKLM\SYSTEM\
+  CurrentControlSet\Control\ContentIndex\Language\<name> (Locale = the user's language, else 0; WBreakerClass). Windows 2000/XP's Indexing
+  Service brings these, Windows 98 has neither: E_FAIL before a folder was asked. KEXWBRK.DLL (wordbrk/kexwbrk.c, from the interface's
+  documentation) is a neutral one, with its own table of separators (GetStringTypeW is a stub for programs without KernelEx and calls
+  vowel signs punctuation); KEXSETUP registers it as "Neutral" unless there is one. No index: Outlook reads the
+  messages itself, so big folders take their time, and `subject:report` found nothing (not examined).
+- Outlook's "A program is trying to access..." question had no text: Outlook asks LoadStringW for string 0x1ADB1, and NT uses the low 16
+  bits (0xADB1). KernelEx's LoadStringW did not; office14_ext.c kex_LoadStringW passes them on (LoadStringW left data/user32_guard.txt).
+- Contact cards came out shifted, with black strips, when the folder was shown again: KernelEx's GetWorldTransform reports the DC's viewport
+  origin as a transform, and MSO.DLL adds origin and transform. gdiguard_ext.c now records each transform (swt_call): a DC without one
+  answers identity, an offset is added to the DC's own origin, "identity" gives that origin back (before: 0,0). KEXSETUP routes
+  GDI32.GetWorldTransform to kexnt like the other two. Not done: GetViewportOrgEx still shows origin + offset while a transform is set.
+- KEXSETUP notes under CLSID\{ours}\Made which Interface and ContentIndex keys and values it added; /u removes these and nothing else.
+- Known limits: IRow::GetSourceRowset, or a rowset that exists already in a column, does not cross processes (DB_E_NOAGGREGATION: MSDAPS
+  wants an aggregate, only a new rowset can become one). kex_sysproc keeps a DLL it was asked for loaded, also a program's own temporary
+  copy: DeleteFile on that copy fails until the program ends. After KEXSETUP /u a program that starts with Windows and needs the
+  GDIPLUS.DLL we brought shows Windows' "missing GDIPLUS.DLL" box once per start.
+- kexdbg: `-bp` works with `-attach`; a label starting with `*` prints the callers.
+- kextest: office2010misc. probes/gdipwine.c: GIF.
 
 ## Build NEXT - printing from Office 2010
 
@@ -734,7 +781,21 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
   - why DCs keep the outline although GDI pens are simpler: GDI pens give wrong caps, joins, dashes and widths there (that ellipse:
     553 pixels differ from Microsoft's, with the outline 38), at no gain in speed now. If the outline fails, the GDI pen draws.
 - gdiplus.dll saves BMP, PNG, TIFF and JPEG without WIC (kx/kxencode.c); PowerPoint's slides as JPEG / TIFF had 0 bytes.
-  With the WIC of .NET 3.0, PNG failed on the option FilterOption, which that version lacks (.NET Image.Save, too); GIF still fails.
+  With the WIC of .NET 3.0, PNG failed on the option FilterOption, which that version lacks (.NET Image.Save, too).
+- gdiplus.dll and files: with WIC installed nothing loaded from a file name (SHCreateStreamOnFile's stream has no Stat), so inserted
+  GIF and TIFF pictures were red crosses in PowerPoint 2010; kx/kxstream.c. TIFF / GIF without WIC: kx/kxtiff.c.
+- Excel 2010 Chart.Export "GIF": 80010105, an empty file, then a damaged Excel. GFX.DLL throws when GdipInitializePalette fails
+  (optimal palette, needed WIC); then GdipBitmapConvertFormat and the GIF encoder were missing. "TIF" stays 80004005: Office
+  registers export filters only for GIF, JPEG and PNG, Excel never reaches GDI+.
+- WMF from PowerPoint 2010: GdipEmfToWmfBits was a stub. The file it gets has EMF+ records plus GDI records after GetDC (the text);
+  metafile_as_gdi plays it into GDI records, metafile_as_picture when beyond_gdi (alpha, gradients, pictures). GetWinMetaFileBits of
+  Windows 98 puts 260 stray bytes before 24-bit pixels, so that WMF is written record by record.
+- GetGlyphOutlineW (gdiguard_ext.c outline_by_glyph): KernelEx asks USP10's ScriptGetCMap for the glyph; the USP10 of Office 2010 needs
+  GDI32's GdiRealizationInfo (XP) and refuses every DC. PowerPoint draws text of 24 points and more by outlines when it saves a
+  slide as a picture: 80004005 and 0 bytes. Only after a failure: glyph from the font's cmap, then GetGlyphOutlineA. GetGlyphIndicesW
+  has the same root and is not changed. probes/glyphout.c.
+- Not ours: Windows 98's GDI draws every pen of ExtCreatePen solid, whatever its style (probes/pendash.c), so Word prints a dashed line
+  of a pasted EMF solid. It would take dashes for all of GDI's line functions and its EMF playback.
 - gdiplus.dll had DllCharacteristics 0x140 (ASLR / NX, the linker's default); built without now, like the others.
 - kx_PolyDraw: CloseFigure works only inside a path; a GDI+ rectangle or polygon drawn straight into a DC lacked its last side.
 - GdiCallTrace also logs CreateRectRgnIndirect's rectangle. %WINDIR%\GDIPDBG.TXT shows each thin path's offset / smoothing mode.
@@ -774,9 +835,24 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
 - sspi_ext.c: the ANSI function table says version 1 like Windows 98's own (RPCRT4 takes no other), and the Unicode calls reach Windows 98's NTLM through its ANSI ones. With version 2
   every authenticated RPC binding failed with 1747.
 - rpc_ext.c: authentication on a local (ncalrpc) binding is set to none, because Windows 98 with NTLM asks the server for its name first and can
-  wait without end; Negotiate on a network binding becomes NTLM. rpcasync_ext.c: asynchronous calls (NdrAsyncClientCall, RpcAsync*) with event,
-  APC, completion port, callback or window message. One claim decides between the reply and RpcAsyncCancelCall; the worker never reads the
-  program's RPC_ASYNC_STATE. Probes ndrasync.c / .idl, sspiw.c.
+  wait without end; Negotiate on a network binding becomes NTLM.
+- rpcasync_ext.c: asynchronous calls (NdrAsyncClientCall, RpcAsync*) with event, APC, completion port, callback or window message. The caller only
+  marshals into a buffer of ours; connecting, binding, sending and copying the reply happen in worker threads with an own copy of the binding, so no
+  call blocks the caller and an answered call holds no connection. At most 32 calls at work, the rest queued. Calls on one binding are sent in
+  order: after the answer to the one before, or 15 ms after it was sent. One claim decides between the reply and RpcAsyncCancelCall; the worker
+  never reads the program's RPC_ASYNC_STATE after the start. A cancelled TCP call loses its connection (blocking hook + WSACancelBlockingCall, documented
+  Winsock 1.1; Windows 98's RpcCancelThread always answers 1764) - for a host with which the program used context handles in
+  asynchronous calls only after 120 s, because the server drops its contexts with the last connection (error 6; contexts made by synchronous calls
+  only are not seen). A cancelled LOCAL (ncalrpc) call cannot be ended: its thread stays until the server answers; with 64 such threads new
+  calls end with 1721. A local end point without a server costs 6 s the first time (Windows 98 looks 15 times), 1.5 s after that; a server started
+  meanwhile is used at once. A fault 0xC0000005 of the server is reported as 998, as for synchronous calls.
+  Outlook's "Check Name" with a server that takes the connection and never answers still stands for about 200 s: Outlook makes four attempts of its
+  own (at 0, 40, 92 and 142 s) and waits for each itself; it does not cancel them.
+  Probes ndrasync.c / .idl, sspiw.c.
+- svcthread_ext.c: kexnt's own threads (LAA sweeper, hang/crash watchers, RPC, pipe, socket and job workers) no longer keep a program alive.
+  kex_service_thread() registers them; when DLL_THREAD_DETACH says that the program's last thread has left, the process ends with that thread's
+  code. NOT covered: the thread pools (tpwork, w10, wait_ext) and threads of Windows' own DLLs; they keep a process alive as before. Test:
+  probes/lastthr.c.
 - winhttp.c: when WinHttpSendRequest is called again on a handle that has had a response (after 401, say), a request header line that is there
   already is not added a second time. Response headers are not touched.
 - gate_ext.c newer_cpl(): RUNDLL32 follows the NT rules when it opens a .cpl made for NT (Outlook's Mail applet MLCFG32.CPL).
@@ -784,6 +860,55 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
   so Exchange 2013 and later cannot work; OneNote's "Ink to Text" has no handwriting recognizer: Office brings none (InkRecognizers.Count = 0,
   no recognizer in the package's File table), Windows XP Tablet Edition / Vista supply it. OneNote 2010 has no contextual spelling option.
 - kextest office2010net.
+
+## Build NEXT - Office 2010: "a problem with this file", Protected View
+
+**97-2003 files reported as damaged** ("Word has detected a problem with this file. Opening it may be dangerous.", Excel the same,
+PowerPoint could not save .ppt). The files are good. Office File Validation (GKWord/GKExcel/GKPowerPoint.dll) opens the file itself with
+StgOpenStorageEx(STGM_PRIORITY, STGFMT_DOCFILE); Windows 98's OLE32 exports StgOpenStorageEx and StgCreateStorageEx, but both only
+answer 800300FE (probes/stgex.c). stgex_ext.c lets Windows answer first and does the compound-file cases with StgOpenStorage and
+StgCreateDocfile. A new file asked for with 4096-byte sectors gets 512-byte ones, the only size Windows 98 makes. The validation itself is not touched: really damaged files are still reported.
+
+**Protected View** (files from the Internet cache, mail attachments): Office starts a second, sandboxed copy of itself and shows
+its window. Five separate causes, each hidden behind the one before:
+1. MSO.DLL read the token's default DACL, which was NULL, and crashed. secsid_ext.c / token_ext.c: TokenDefaultDacl has one (the
+   user and SYSTEM, GENERIC_ALL), as on NT; one set to NULL is read back as NULL (real tokens, SandboxEnforce=1).
+2. CreateEnvironmentBlock was a stub that failed. userenv/userenv_ng.c makes the block (Unicode, sorted; the process' environment plus
+   the variables NT always has) and DestroyEnvironmentBlock frees it.
+3. IPreviewHandler could not go from process to process (80040155). Office's package registers its own proxy (OPHPROXY.DLL) only where
+   "VersionNT < 600", and Windows Installer has no VersionNT on Windows 98. msicompat_ext.c (ink_conditions) lets that component
+   in for new installations; KEXSETUP (office_preview) adds the same registry values where Office is installed already (the component
+   is not transitive, so a repair would not look at the condition again).
+4. SetWindowLong on another process' window does nothing on Windows 98 and returns 0 (probes/xwnd.c); Office took that as "not enough
+   memory or disk space". xwnd_ext.c: the owner makes the change, asked by a registered message that ends in kexnt's
+   DefWindowProc. Tried first and measured not to work on Windows 98: AttachThreadInput, 16-bit SetWindowLong, a WH_CALLWNDPROC hook
+   on the owner's thread (not called for messages from another process).
+   - Only GWL_STYLE and GWL_EXSTYLE; every other index keeps Windows 98's answer. Office makes one such call per file, GWL_STYLE.
+   - No lock: 64 request slots in a shared section, each claimed and given back by compare-and-exchange, with a generation number that the
+     message carries. Nested, mutual and parallel calls have a slot each; a late owner finds its request withdrawn and changes nothing.
+   - The caller waits at most 3 s (SMTO_ABORTIFHUNG) and serves messages sent to it meanwhile.
+     Measured in Protected View: Word and Excel 2-5 ms, PowerPoint about 60 ms (KVM); PowerPoint up to 450 ms under plain emulation, and about
+     1.4 s with KVM given 4 % of the processor time (194 ms on the guest's clock, which then ran at 1/7 speed).
+   - A process is asked only if the gate counts it as modern and kexnt's DefWindowProc has run in it (a named event says so);
+     kexnt.dll being loaded means nothing, Windows 98's own programs have it too.
+   - SandboxEnforce=1: a caller of lower integrity than the owner gets ERROR_ACCESS_DENIED (token_ext.c kex_tok_window_ok), checked in
+     the caller and in the owner. Not covered: code that writes the shared section itself instead of calling SetWindowLong; it could
+     also send the window any message, which kexnt does not filter by integrity.
+   - Limits: the window procedure must pass unknown messages on; an owner that is in the middle of the change when the time is up
+     finishes it although the caller was told 0.
+5. Only Excel: SetParent(w, HWND_MESSAGE) on a window that is message-only already. kexnt made it SetParent(w, NULL), and Windows 98
+   ACTIVATES a hidden top-level window there (probes/setparent.c): Excel got a WM_ACTIVATE in the middle of making its
+   Protected View window and crashed (EXCEL.EXE+12392a). gdiguard_ext.c: such a window stays as it is.
+
+**Outlook attachments** neither opened ("The operation failed", or "Cannot create file ... check your permissions for the folder") nor
+previewed. Outlook makes its folder Temporary Internet Files\Content.Outlook\XXXXXXXX with SHELL32 ordinal 165, SHCreateDirectory: a
+Unicode path on NT, an ANSI path on Windows 98, which answers 0 = done to a Unicode one and makes nothing (probes/shcrdir.c).
+assoc_ext.c kex_SHCreateDirectory converts a Unicode path; ANSI callers (Windows 98's own shell DLLs) are passed on unchanged.
+A path counts as Unicode when it starts with a drive or \\ in Unicode (the function is documented for full paths), so a one-letter ANSI name
+stays one.
+
+kextest: stgex, envblock, xwnd, shcrdir, and the default DACL in the sandbox token test. xwnd covers nested and mutual
+calls, a hanging owner, a full table and its recovery, a Windows 98 program as the owner, and a caller of low integrity.
 
 ## Build 215 - Office 2010 with .NET 3.5, InfoPath, title bars, table limits
 
@@ -2291,6 +2416,9 @@ upgrade keeps mscoree.dll; 4.8 suite CORE20 24/1 (RSA), NET35 10, NET40 13, WF 3
 Microsoft's gdiplus.dll). .NET 4.8 needs .NET 4.0 installed first (it brings the shim Windows 7 has built in).
 RSA 1024: Windows 98 SE's export-restricted Base provider refuses exchange keys above 512 bits (NTE_BAD_FLAGS); the
 128-bit providers come with Internet Explorer 6 - a Microsoft prerequisite, not emulated.
+(Build NEXT, measured again: CORE20 "crypto" 80090009 is this CryptGenKey(AT_KEYEXCHANGE, 04000001) from mscorwks. RSABASE.DLL 5.0.1877.3 of
+Windows 98 SE refuses it, 5.0.1877.7 of Internet Explorer 6 makes it, in a plain Windows 98 program too: probes/rsaprov.c. Not a
+regression - build 191 fails the same way. Run CORE20 on a disk with Internet Explorer 6.)
 GDI+ for .NET 4.x WinForms (loader_ext.c gdiplus_pick): .NET 2.0 (part of the 3.5 SP1 setup) installs Microsoft's GDI+
 only into Framework\v2.0.50727 and loads it from there; .NET 4.x's System.Drawing loads "gdiplus.dll" from the system
 path, where KEXSETUP put our small GDI+ (stubs/gdiplus.c, for WiX Burn). A modern program's LoadLibrary(Ex) of

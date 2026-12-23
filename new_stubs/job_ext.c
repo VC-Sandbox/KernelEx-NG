@@ -226,7 +226,7 @@ void kex_job_child_init(void)
         SetErrorMode(SetErrorMode(0) | SEM_NOGPFAULTERRORBOX);
         kex_crashnote("job: die on unhandled exception - no fault box for this process (-, -, -, -)", 0, 0, 0, 0);
     }
-    if (hc) { HANDLE t = CreateThread(NULL, 0x4000, watch_owner, hc, 0, &tid); if (t) CloseHandle(t); }
+    if (hc) { HANDLE t = kex_service_thread(0x4000, watch_owner, hc, 0, &tid); if (t) CloseHandle(t); }
 }
 
 /* ---------------------------------------------------------------- ending members */
@@ -330,7 +330,7 @@ static void watch_start(void)
     if (g_jwake) { SetEvent(g_jwake); return; }
     if (InterlockedExchange(&g_jwatch, 1)) return;
     g_jwake = CreateEventA(NULL, FALSE, FALSE, NULL);
-    if (g_jwake && (t = CreateThread(NULL, 0x4000, job_watch, NULL, 0, &tid))) CloseHandle(t);
+    if (g_jwake && (t = kex_service_thread(0x4000, job_watch, NULL, 0, &tid))) CloseHandle(t);
 }
 static void job_free(JOB *j) { jw_set_kill((DWORD)(ULONG_PTR)j->obj, 0); if (kex_tok_on()) jw_forget((DWORD)(ULONG_PTR)j->obj, 0); ZeroMemory(j, sizeof(*j)); }
 

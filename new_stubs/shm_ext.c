@@ -561,8 +561,12 @@ static LONG view_add(void *a, DWORD h, DWORD off, DWORD n, DWORD ebp)
         g_views[free_slot].addr = a; g_views[free_slot].count = 1; g_views[free_slot].exposed = 0;
         g_views[free_slot].bytes = n;
         if (!n || kex_trace_enabled()) {   /* build 138: n = 0 maps the whole section - its size is needed by kex_shm_in_view */
-            MEMORY_BASIC_INFORMATION m;
-            if (VirtualQuery(a, &m, sizeof(m)) && m.RegionSize) g_views[free_slot].bytes = (DWORD)m.RegionSize;
+            /* build NEXT: all regions of the view, not only the first one. A SEC_RESERVE section whose first pages the other
+             * process has committed already has a short first region: commits behind it were refused as "not in a view of
+             * this program" (Clip Organizer 2010 and MDAC's shared rowset memory: 0x8007000E after every added clip). */
+            MEMORY_BASIC_INFORMATION m; DWORD t = 0; void *base = NULL;     /* of a view at an offset: a - offset, not a */
+            while (VirtualQuery((BYTE *)a + t, &m, sizeof(m)) && m.RegionSize && m.State != MEM_FREE && (!t || m.AllocationBase == base)) { base = m.AllocationBase; t += (DWORD)m.RegionSize; }
+            if (t) g_views[free_slot].bytes = t;
         }
         if (kex_trace_enabled()) {
             view_stack(ebp, g_views[free_slot].st);

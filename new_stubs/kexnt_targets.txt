@@ -687,6 +687,8 @@ GetMapMode GDI32
 GetMetaFileA GDI32
 GetMetaFileBitsEx GDI32
 GetMetaFileW GDI32
+DragQueryFileA SHELL32
+DragQueryFileW SHELL32
 GetMetaRgn GDI32
 GetMiterLimit GDI32
 GetNearestColor GDI32
@@ -2337,6 +2339,7 @@ CoTaskMemFree OLE32
 CoTaskMemRealloc OLE32
 SetupDiGetDeviceInterfaceDetailW SETUPAPI
 RegQueryValueExW ADVAPI32
+RegQueryValueW ADVAPI32
 OpenPrinterW WINSPOOL.DRV
 ClosePrinter WINSPOOL.DRV
 EnumPrintersW WINSPOOL.DRV
@@ -2367,8 +2370,6 @@ PageSetupDlgA COMDLG32
 PageSetupDlgW COMDLG32
 PrintDlgExA COMDLG32
 PrintDlgExW COMDLG32
-StgCreateStorageEx OLE32
-StgOpenStorageEx OLE32
 GdiIsMetaPrintDC GDI32
 GdiRealizationInfo GDI32
 GetFontUnicodeRanges GDI32
@@ -2739,3 +2740,8 @@ VariantChangeType OLEAUT32,OLEAUT32@12
 VariantChangeTypeEx OLEAUT32,OLEAUT32@147
 SafeArrayCreate OLEAUT32,OLEAUT32@15
 SafeArrayCreateVector OLEAUT32,OLEAUT32@411
+# build NEXT: Windows 98 only has the names (stgex_ext.c)
+StgOpenStorageEx OLE32
+StgCreateStorageEx OLE32
+# build NEXT: Unicode on NT, ANSI on Windows 98 (assoc_ext.c)
+SHCreateDirectory SHELL32,SHELL32@165

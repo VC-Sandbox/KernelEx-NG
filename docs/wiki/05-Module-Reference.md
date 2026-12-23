@@ -1358,4 +1358,5 @@ Between Suspend and Resume the sampler only calls GetThreadContext - no heap, no
 | `check_nosse.py` | fails the build if SSE instructions appear (CPUs without SSE must keep working) |
 | `vxd_alias/` | `KEXALIAS.VXD`, the ring-0 helper for second section views |
 | `psapi/`, `userenv/`, `audio/` | replacement DLLs built here (psapi, userenv, `kexaudio.dll` for Core Audio on waveIn/waveOut) |
+| `oledb/`, `wordbrk/` | COM pieces Windows 98 lacks, registered by KEXSETUP only where nothing else is: `kexoledb.dll` (proxies for OLE DB 2.5 row objects between processes, Office 2010's Clip Organizer) and `kexwbrk.dll` (a language-neutral `IWordBreaker`, Outlook 2010's search box) |
 | `tests/` | kextest, kexsetup, kexdbg and the other tools (see [Testing](08-Testing-and-Debugging.md)) |

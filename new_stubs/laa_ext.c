@@ -212,7 +212,7 @@ void kex_laa_seen_reserve(void)
     if (InterlockedExchange(&g_thread, 1)) return;
     if (!table()) return;
     sweep(0);
-    {   DWORD tid; HANDLE h = CreateThread(NULL, 0x10000, sweeper, NULL, 0, &tid);
+    {   DWORD tid; HANDLE h = kex_service_thread(0x10000, sweeper, NULL, 0, &tid);
         if (h) { SetThreadPriority(h, THREAD_PRIORITY_BELOW_NORMAL); CloseHandle(h); } }
 }
 /* kex_TerminateProcess of another process: once it has ended, free its blocks at once */

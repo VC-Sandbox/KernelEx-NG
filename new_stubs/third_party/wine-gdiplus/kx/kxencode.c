@@ -1,7 +1,8 @@
 /* kxencode.c - KernelEx-NG: JPEG, TIFF, PNG and BMP files from Wine's gdiplus when Windows has no Windows Imaging Component
  * (LGPL 2.1+ like the rest of this folder). Wine's gdiplus writes every format through WIC; without it Office 2010 saved slides as
  * JPEG and TIFF with 0 bytes. Own code, from ITU-T T.81 (baseline JPEG and its example tables), JFIF 1.02, TIFF 6.0 (PackBits),
- * the PNG specification and RFC 1950/1951. GIF is not written, nor are files with several pictures. */
+ * the PNG specification, RFC 1950/1951 and the GIF89a specification. GIF is written here even when there is a WIC, whose encoder
+ * wants a palette (Excel 2010 exports charts as GIF). TIFF files can hold several pictures. */
 #include <windows.h>
 #include <objidl.h>
 #include <math.h>
@@ -153,36 +154,272 @@ static void packbits(OUT_ *o, const BYTE *d, UINT n)
     }
 }
 static void tag(OUT_ *o, int id, int type, DWORD n, DWORD v) { le16(o, id); le16(o, type); le32(o, n); if (type == 3 && n == 1) { le16(o, v); le16(o, 0); } else le32(o, v); }
-static void tiff(OUT_ *o, const PIC *p)
+/* LZW: "tiff" = highest bit first and longer codes one code early; otherwise GIF's, lowest bit first */
+static void lzw_code(OUT_ *o, int c, int width, int tiff)
 {
-    int spp = p->alpha ? 4 : 3, i, ntags = p->alpha ? 14 : 13; UINT x, y, strips = (p->h + 15) / 16;
-    BYTE *line = HeapAlloc(GetProcessHeap(), 0, p->w * spp); DWORD *off = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, 2 * strips * sizeof(DWORD));
-    DWORD extra, ifd;
-    if (!line || !off) { o->err = 1; goto done; }
-    p8(o, 'I'); p8(o, 'I'); le16(o, 42); le32(o, 0);
+    if (!tiff) { lsb(o, c, width); return; }
+    o->bits = o->bits << width | c; o->nbits += width;
+    while (o->nbits >= 8) { p8(o, o->bits >> (o->nbits - 8)); o->nbits -= 8; }
+}
+static void lzw(OUT_ *o, const BYTE *d, DWORD n, int bits, int tiff)
+{
+    enum { SIZE = 16384 };                       /* open hash: (string << 8 | byte) + 1 -> code */
+    struct { DWORD key[SIZE]; WORD code[SIZE]; } *t = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*t));
+    int clear = 1 << bits, next = clear + 2, width = bits + 1, now; DWORD i;
+    if (!t) { o->err = 1; return; }
+    o->bits = 0; o->nbits = 0;
+    lzw_code(o, clear, width, tiff);
+    now = d[0];
+    for (i = 1; i < n && !o->err; i++) {
+        DWORD key = ((DWORD)now << 8 | d[i]) + 1, h = (key * 2654435761UL) >> 18;
+        while (t->key[h] && t->key[h] != key) h = (h + 1) & (SIZE - 1);
+        if (t->key[h]) { now = t->code[h]; continue; }
+        lzw_code(o, now, width, tiff);
+        t->key[h] = key; t->code[h] = (WORD)next++;
+        if (next == 4096 - tiff) {               /* no more codes: start again */
+            lzw_code(o, clear, width, tiff);
+            memset(t->key, 0, sizeof(t->key)); next = clear + 2; width = bits + 1;
+        } else if (next - 1 + tiff == 1 << width && width < 12) width++;
+        now = d[i];
+    }
+    lzw_code(o, now, width, tiff);
+    if (next + tiff == 1 << width && width < 12) width++;      /* the reader has added a code */
+    lzw_code(o, clear + 1, width, tiff);
+    if (o->nbits) p8(o, tiff ? o->bits << (8 - o->nbits) : o->bits);
+    o->bits = 0; o->nbits = 0;
+    HeapFree(GetProcessHeap(), 0, t);
+}
+
+/* one picture of a TIFF file. "base" = where o's data goes in the file: 0 = with the file's header. Returns the place in the file
+ * of the entry that is to point to the next picture. */
+static DWORD tiff(OUT_ *o, const PIC *p, int how, DWORD base)
+{
+    int spp = p->alpha ? 4 : 3, i, ntags = p->alpha ? 14 : 13; UINT x, y, line = p->w * spp, rows = max(1, min(p->h, 65536 / line)), strips = (p->h + rows - 1) / rows;
+    BYTE *part = HeapAlloc(GetProcessHeap(), 0, line * rows); DWORD *off = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, 2 * strips * sizeof(DWORD));
+    DWORD extra, ifd, link = 0;
+    if (!part || !off) { o->err = 1; goto done; }
+    if (!base) { p8(o, 'I'); p8(o, 'I'); le16(o, 42); le32(o, 0); }
     for (y = 0; y < p->h && !o->err; y++) {
-        const BYTE *s = row(p, y);
-        if (!(y & 15)) off[y / 16] = o->len;
-        for (x = 0; x < p->w; x++, s += 4) { BYTE *q = line + x * spp; q[0] = s[2]; q[1] = s[1]; q[2] = s[0]; if (p->alpha) q[3] = s[3]; }
-        packbits(o, line, p->w * spp); off[strips + y / 16] = o->len - off[y / 16];
+        const BYTE *s = row(p, y); BYTE *q = part + y % rows * line;
+        for (x = 0; x < p->w; x++, s += 4, q += spp) { q[0] = s[2]; q[1] = s[1]; q[2] = s[0]; if (p->alpha) q[3] = s[3]; }
+        if (y % rows == rows - 1 || y == p->h - 1) {
+            UINT n = y / rows; DWORD at = o->len, k;
+            if (how == EncoderValueCompressionLZW) lzw(o, part, line * (y % rows + 1), 8, 1);
+            else if (how == EncoderValueCompressionNone) put(o, part, line * (y % rows + 1));
+            else for (k = 0; k <= y % rows; k++) packbits(o, part + k * line, line);
+            off[n] = base + at; off[strips + n] = o->len - at;
+        }
     }
     if (o->len & 1) p8(o, 0);
-    extra = o->len;
+    extra = base + o->len;
     for (i = 0; i < spp; i++) le16(o, 8);
     le32(o, (DWORD)(p->dpix * 100 + 0.5f)); le32(o, 100); le32(o, (DWORD)(p->dpiy * 100 + 0.5f)); le32(o, 100);
     for (i = 0; i < (int)(2 * strips); i++) le32(o, off[i]);
-    ifd = o->len; x = extra + 2 * spp;
+    ifd = base + o->len; x = extra + 2 * spp;
     le16(o, ntags);
-    tag(o, 256, 4, 1, p->w); tag(o, 257, 4, 1, p->h); tag(o, 258, 3, spp, extra); tag(o, 259, 3, 1, 32773); tag(o, 262, 3, 1, 2);
-    tag(o, 273, 4, strips, strips == 1 ? off[0] : x + 16); tag(o, 277, 3, 1, spp); tag(o, 278, 4, 1, 16);
+    tag(o, 256, 4, 1, p->w); tag(o, 257, 4, 1, p->h); tag(o, 258, 3, spp, extra);
+    tag(o, 259, 3, 1, how == EncoderValueCompressionLZW ? 5 : how == EncoderValueCompressionNone ? 1 : 32773); tag(o, 262, 3, 1, 2);
+    tag(o, 273, 4, strips, strips == 1 ? off[0] : x + 16); tag(o, 277, 3, 1, spp); tag(o, 278, 4, 1, rows);
     tag(o, 279, 4, strips, strips == 1 ? off[1] : x + 16 + 4 * strips); tag(o, 282, 5, 1, x); tag(o, 283, 5, 1, x + 8);
     tag(o, 284, 3, 1, 1); tag(o, 296, 3, 1, 2);
     if (p->alpha) tag(o, 338, 3, 1, 2);
+    link = base + o->len;
     le32(o, 0);
-    if (!o->err) memcpy(o->data + 4, &ifd, 4);
+    if (!o->err && !base) memcpy(o->data + 4, &ifd, 4);
+    o->bits = ifd;                               /* for the picture before */
 done:
-    if (line) HeapFree(GetProcessHeap(), 0, line);
+    if (part) HeapFree(GetProcessHeap(), 0, part);
     if (off) HeapFree(GetProcessHeap(), 0, off);
+    return link;
+}
+
+/* ---------------- GIF ---------------- */
+typedef struct { DWORD c[256]; int n, clear; DWORD key[1024]; BYTE at[1024]; } COLORS;       /* clear = transparent entry, or -1 */
+static int color(const COLORS *t, DWORD c)
+{
+    DWORD h = (c * 2654435761UL) >> 22;
+    while (t->key[h] && t->key[h] != c + 1) h = (h + 1) & 1023;
+    return t->key[h] ? t->at[h] : -1;
+}
+static BOOL add_color(COLORS *t, DWORD c)
+{
+    DWORD h = (c * 2654435761UL) >> 22;
+    if (color(t, c) >= 0) return TRUE;
+    if (t->n == 256) return FALSE;
+    while (t->key[h]) h = (h + 1) & 1023;
+    t->key[h] = c + 1; t->at[h] = (BYTE)t->n; t->c[t->n++] = c;
+    return TRUE;
+}
+#define RGB24(q) ((DWORD)(q)[2] << 16 | (q)[1] << 8 | (q)[0])
+#define CELL(r, g, b) (((r) >> 3) << 10 | ((g) >> 3) << 5 | (b) >> 3)
+
+/* More colors than entries: the 15-bit color cube is cut at the median of the box with the most to gain until every entry has a box. A
+ * color that makes up half of its box is kept as it is (the flat areas of charts), others become the box's average. */
+typedef struct { BYTE lo[3], hi[3]; DWORD count; } BOX;
+typedef struct { DWORD count[32768], best[32768], votes[32768]; ULONGLONG sum[32768][3]; WORD owner[32768]; BOX box[256]; } CUBE;
+static void shrink(CUBE *u, BOX *b)
+{
+    BYTE lo[3] = {31, 31, 31}, hi[3] = {0, 0, 0}; int c[3], i;
+    b->count = 0;
+    for (c[0] = b->lo[0]; c[0] <= b->hi[0]; c[0]++) for (c[1] = b->lo[1]; c[1] <= b->hi[1]; c[1]++) for (c[2] = b->lo[2]; c[2] <= b->hi[2]; c[2]++) {
+        DWORD k = u->count[c[0] << 10 | c[1] << 5 | c[2]];
+        if (!k) continue;
+        b->count += k;
+        for (i = 0; i < 3; i++) { if (c[i] < lo[i]) lo[i] = (BYTE)c[i]; if (c[i] > hi[i]) hi[i] = (BYTE)c[i]; }
+    }
+    for (i = 0; i < 3; i++) { b->lo[i] = lo[i]; b->hi[i] = hi[i]; }
+}
+static BOOL cut_colors(const PIC *p, COLORS *t, int room)
+{
+    CUBE *u = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*u)); UINT x, y; int n = 1, i, j, c[3]; DWORD used[256] = {0}, cand[256], total[256];
+    if (!u) return FALSE;
+    for (y = 0; y < p->h; y++) { const BYTE *q = row(p, y); for (x = 0; x < p->w; x++, q += 4) {
+        DWORD k = CELL(q[2], q[1], q[0]), v = RGB24(q);
+        if (p->alpha && q[3] < 128) continue;
+        u->count[k]++; u->sum[k][0] += q[2]; u->sum[k][1] += q[1]; u->sum[k][2] += q[0];
+        if (!u->votes[k]) { u->best[k] = v; u->votes[k] = 1; } else if (u->best[k] == v) u->votes[k]++; else u->votes[k]--;
+    } }
+    for (i = 0; i < 3; i++) { u->box[0].lo[i] = 0; u->box[0].hi[i] = 31; }
+    shrink(u, &u->box[0]);
+    while (n < room) {
+        BOX *b = NULL, *e = &u->box[n]; float most = 0; int axis = 0; DWORD half, seen = 0;
+        for (i = 0; i < n; i++) for (j = 0; j < 3; j++) {
+            int w = u->box[i].hi[j] - u->box[i].lo[j]; float g = (float)w * w * u->box[i].count;
+            if (g > most) { most = g; b = &u->box[i]; axis = j; }
+        }
+        if (!b) break;
+        half = b->count / 2;
+        for (i = b->lo[axis]; i < b->hi[axis]; i++) {
+            int l[3], h[3];
+            for (j = 0; j < 3; j++) { l[j] = b->lo[j]; h[j] = b->hi[j]; }
+            l[axis] = h[axis] = i;
+            for (c[0] = l[0]; c[0] <= h[0]; c[0]++) for (c[1] = l[1]; c[1] <= h[1]; c[1]++) for (c[2] = l[2]; c[2] <= h[2]; c[2]++) seen += u->count[c[0] << 10 | c[1] << 5 | c[2]];
+            if (seen >= half || i == b->hi[axis] - 1) break;
+        }
+        *e = *b; b->hi[axis] = (BYTE)i; e->lo[axis] = (BYTE)(i + 1);
+        shrink(u, b); shrink(u, e); n++;
+    }
+    for (i = 0; i < n; i++) {
+        DWORD most = 0; BOX *b = &u->box[i];
+        cand[i] = 0;
+        for (c[0] = b->lo[0]; c[0] <= b->hi[0]; c[0]++) for (c[1] = b->lo[1]; c[1] <= b->hi[1]; c[1]++) for (c[2] = b->lo[2]; c[2] <= b->hi[2]; c[2]++) {
+            DWORD k = c[0] << 10 | c[1] << 5 | c[2];
+            u->owner[k] = (WORD)i;
+            if (u->count[k] > most) { most = u->count[k]; cand[i] = u->best[k]; }
+        }
+    }
+    for (y = 0; y < p->h; y++) { const BYTE *q = row(p, y); for (x = 0; x < p->w; x++, q += 4)
+        if (!(p->alpha && q[3] < 128) && cand[i = u->owner[CELL(q[2], q[1], q[0])]] == RGB24(q)) used[i]++; }
+    for (i = 0; i < n; i++) {
+        BOX *b = &u->box[i]; ULONGLONG s[3] = {0};
+        total[i] = b->count;
+        if (!b->count) continue;
+        if (used[i] >= (total[i] + 1) / 2) { add_color(t, cand[i]); continue; }
+        for (c[0] = b->lo[0]; c[0] <= b->hi[0]; c[0]++) for (c[1] = b->lo[1]; c[1] <= b->hi[1]; c[1]++) for (c[2] = b->lo[2]; c[2] <= b->hi[2]; c[2]++)
+            for (j = 0; j < 3; j++) s[j] += u->sum[c[0] << 10 | c[1] << 5 | c[2]][j];
+        add_color(t, (DWORD)((s[0] + b->count / 2) / b->count) << 16 | (DWORD)((s[1] + b->count / 2) / b->count) << 8 | (DWORD)((s[2] + b->count / 2) / b->count));
+    }
+    HeapFree(GetProcessHeap(), 0, u);
+    return TRUE;
+}
+/* one entry for each point; what an entry differs from the point goes to the points beside and below (Floyd and Steinberg), but
+ * points whose color is in the palette stay clean */
+static BOOL dither(const PIC *p, const COLORS *t, BYTE *out, BOOL spread, int limit)
+{
+    WORD *near_ = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, 32768 * sizeof(WORD)); int size = (p->w + 2) * 3, i, k;
+    int *err = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, 2 * size * sizeof(int)), *cur = err, *below = err + size, *swap; UINT x, y;
+    if (!near_ || !err) { if (near_) HeapFree(GetProcessHeap(), 0, near_); if (err) HeapFree(GetProcessHeap(), 0, err); return FALSE; }
+    for (y = 0; y < p->h; y++) {
+        const BYTE *q = row(p, y);
+        memset(below, 0, size * sizeof(int));
+        for (x = 0; x < p->w; x++, q += 4, out++) {
+            int v[3], at, *e = cur + 3 * (x + 1), *f = below + 3 * (x + 1); DWORD cell;
+            if (p->alpha && t->clear >= 0 && q[3] < limit) { *out = (BYTE)t->clear; continue; }
+            if ((at = color(t, RGB24(q))) >= 0) { *out = (BYTE)at; continue; }
+            for (i = 0; i < 3; i++) { v[i] = q[2 - i] + e[i] / 16; if (v[i] < 0) v[i] = 0; if (v[i] > 255) v[i] = 255; }
+            cell = CELL(v[0], v[1], v[2]);
+            if (!near_[cell]) {
+                int r = (cell >> 10) * 8 + 4, g = (cell >> 5 & 31) * 8 + 4, b = (cell & 31) * 8 + 4, best = 0x7FFFFFFF;
+                for (k = 0; k < t->n; k++) if (k != t->clear) {
+                    int dr = r - (int)(t->c[k] >> 16), dg = g - (int)(t->c[k] >> 8 & 255), db = b - (int)(t->c[k] & 255), w = 3 * dr * dr + 6 * dg * dg + db * db;
+                    if (w < best) { best = w; near_[cell] = (WORD)(k + 1); }
+                }
+            }
+            *out = (BYTE)(k = near_[cell] - 1);
+            if (spread) for (i = 0; i < 3; i++) { int w = v[i] - (int)(t->c[k] >> (16 - 8 * i) & 255); e[3 + i] += 7 * w; f[i - 3] += 3 * w; f[i] += 5 * w; f[i + 3] += w; }
+        }
+        swap = cur; cur = below; below = swap;
+    }
+    HeapFree(GetProcessHeap(), 0, near_); HeapFree(GetProcessHeap(), 0, err);
+    return TRUE;
+}
+static void gif(OUT_ *o, const PIC *p, const ColorPalette *own)
+{
+    COLORS *t = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*t)); BYTE *px = HeapAlloc(GetProcessHeap(), 0, p->w * p->h), *at = px;
+    OUT_ z = {0}; UINT x, y; int bits = 1, i; BOOL fits = TRUE, holes = FALSE; DWORD k;
+    if (!t || !px || p->w > 65535 || p->h > 65535) { o->err = 1; goto done; }
+    t->clear = -1;
+    if (own) for (i = 0; i < (int)own->Count && i < 256; i++) {          /* the picture's own palette, in its order */
+        if (color(t, own->Entries[i] & 0xFFFFFF) < 0) add_color(t, own->Entries[i] & 0xFFFFFF); else t->c[t->n++] = own->Entries[i] & 0xFFFFFF;
+        if (own->Entries[i] < 0x80000000 && t->clear < 0) t->clear = i;
+    }
+    for (y = 0; y < p->h && fits; y++) { const BYTE *q = row(p, y); for (x = 0; x < p->w && fits; x++, q += 4) if (p->alpha && q[3] < 128) holes = TRUE; else fits = add_color(t, RGB24(q)); }
+    if (!fits || (holes && t->clear < 0 && t->n == 256)) {
+        for (y = 0; y < p->h && !holes; y++) { const BYTE *q = row(p, y); for (x = 0; x < p->w; x++, q += 4) if (p->alpha && q[3] < 128) { holes = TRUE; break; } }
+        memset(t, 0, sizeof(*t)); t->clear = -1;
+        if (!cut_colors(p, t, holes ? 255 : 256)) { o->err = 1; goto done; }
+    }
+    if (holes && t->clear < 0) { t->clear = t->n; t->c[t->n++] = 0; }     /* not in the hash: black stays black */
+    if (!dither(p, t, at, TRUE, 128)) { o->err = 1; goto done; }
+    while (1 << bits < t->n) bits++;
+    put(o, t->clear >= 0 ? "GIF89a" : "GIF87a", 6); le16(o, p->w); le16(o, p->h); p8(o, 0xF0 | (bits - 1)); p8(o, 0); p8(o, 0);
+    for (i = 0; i < 1 << bits; i++) { DWORD c = i < t->n ? t->c[i] : 0; p8(o, c >> 16); p8(o, c >> 8); p8(o, c); }
+    if (t->clear >= 0) { p8(o, 0x21); p8(o, 0xF9); p8(o, 4); p8(o, 1); le16(o, 0); p8(o, t->clear); p8(o, 0); }
+    p8(o, 0x2C); le32(o, 0); le16(o, p->w); le16(o, p->h); p8(o, 0);
+    bits = max(bits, 2); p8(o, bits);
+    lzw(&z, px, p->w * p->h, bits, 0);
+    if (z.err) o->err = 1; else for (k = 0; k < z.len; k += 255) { DWORD n = min(255, z.len - k); p8(o, n); put(o, z.data + k, n); }
+    p8(o, 0); p8(o, 0x3B);
+done:
+    if (t) HeapFree(GetProcessHeap(), 0, t);
+    if (px) HeapFree(GetProcessHeap(), 0, px);
+    if (z.data) HeapFree(GetProcessHeap(), 0, z.data);
+}
+
+/* GdipInitializePalette and GdipBitmapConvertFormat (GDI+ 1.1); Excel 2010 makes the picture of a GIF file with them */
+GpStatus kx_optimal_palette(const BitmapData *d, UINT desired, BOOL transparent, ColorPalette *pal)
+{
+    PIC p = {0}; COLORS *t; UINT x, y; int i, room; BOOL fits = TRUE;
+    if (!desired || desired > 256 || (transparent && desired < 2)) return InvalidParameter;
+    if (!(t = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*t)))) return OutOfMemory;
+    p.w = d->Width; p.h = d->Height; p.px = d->Scan0; p.stride = d->Stride; p.alpha = 1;
+    t->clear = -1; room = desired - (transparent != 0);
+    for (y = 0; y < p.h && fits; y++) { const BYTE *q = row(&p, y); for (x = 0; x < p.w && fits; x++, q += 4) if (q[3] >= 128) fits = add_color(t, RGB24(q)) && t->n <= room; }
+    if (!fits) {
+        memset(t, 0, sizeof(*t)); t->clear = -1;
+        if (!cut_colors(&p, t, room)) { HeapFree(GetProcessHeap(), 0, t); return OutOfMemory; }
+    }
+    for (i = 0; i < t->n; i++) pal->Entries[i] = 0xFF000000 | t->c[i];
+    if (transparent) pal->Entries[i++] = 0;
+    pal->Count = i; pal->Flags = transparent ? PaletteFlagsHasAlpha : 0;
+    HeapFree(GetProcessHeap(), 0, t);
+    return Ok;
+}
+/* the palette's index for each point, one byte each; spread = error diffusion, limit = alpha below it takes the clear entry */
+GpStatus kx_to_palette(const BitmapData *d, const ColorPalette *pal, BOOL spread, int limit, BYTE *out)
+{
+    PIC p = {0}; COLORS *t; int i; BOOL ok;
+    if (!pal->Count || pal->Count > 256) return InvalidParameter;
+    if (!(t = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*t)))) return OutOfMemory;
+    p.w = d->Width; p.h = d->Height; p.px = d->Scan0; p.stride = d->Stride; p.alpha = 1; t->clear = -1;
+    for (i = 0; i < (int)pal->Count; i++) {
+        DWORD c = pal->Entries[i] & 0xFFFFFF;
+        if (pal->Entries[i] < 0x80000000 && t->clear < 0) { t->clear = t->n; t->c[t->n++] = c; }        /* not in the hash */
+        else if (color(t, c) < 0) add_color(t, c); else t->c[t->n++] = c;
+    }
+    ok = (t->n > 1 || t->clear < 0) && dither(&p, t, out, spread, limit);
+    HeapFree(GetProcessHeap(), 0, t);
+    return ok ? Ok : OutOfMemory;
 }
 
 /* ---------------- JPEG (baseline, 4:2:0) ---------------- */
@@ -298,24 +535,90 @@ int kx_jpeg_quality(const EncoderParameters *params, int none)
     return none;
 }
 
-/* "type": 'B', 'P', 'T' or 'J'. NotImplemented for anything else. */
-GpStatus kx_encode_fallback(GpImage *image, IStream *stream, int type, const EncoderParameters *params)
+/* the value of a parameter with one number, or "none" */
+static DWORD number(const EncoderParameters *params, const GUID *id, DWORD none)
 {
+    UINT i;
+    if (params) for (i = 0; i < params->Count; i++) {
+        const EncoderParameter *e = &params->Parameter[i];
+        if (IsEqualGUID(&e->Guid, id) && e->Type == EncoderParameterValueTypeLong && e->NumberOfValues && e->Value) return *(const ULONG *)e->Value;
+    }
+    return none;
+}
+
+/* a TIFF file that takes more pictures (GdipSaveAdd). "start" = the stream's place of the file's first byte */
+typedef struct { IStream *stream; ULARGE_INTEGER start; DWORD len, link; } PAGES;
+
+static HRESULT write_at(IStream *stream, ULONGLONG at, const void *data, DWORD n)
+{
+    LARGE_INTEGER to; ULONG done = 0; HRESULT hr;
+    to.QuadPart = at;
+    if (FAILED(hr = IStream_Seek(stream, to, STREAM_SEEK_SET, NULL))) return hr;
+    if (FAILED(hr = IStream_Write(stream, data, n, &done))) return hr;
+    return done == n ? S_OK : E_FAIL;
+}
+
+/* "type": 'B', 'P', 'T', 'J' or 'G'. "pages" = NULL, or where to keep the state of a file with several pictures; when it is set
+ * already the picture is added to that file. */
+static GpStatus encode(GpImage *image, IStream *stream, int type, const EncoderParameters *params, void **pages, PAGES *add)
+{
+    static const GUID compression = { 0xE09D739D, 0xCCD4, 0x44EE, { 0x8E, 0xBA, 0x3F, 0xBF, 0x8B, 0xE4, 0xFC, 0x58 } };
     OUT_ o = {0}; PIC p; BitmapData bd; GpRect rc; PixelFormat fmt; GpStatus st; ULONG done; int quality = kx_jpeg_quality(params, 75);
-    if (type != 'B' && type != 'P' && type != 'T' && type != 'J') return NotImplemented;
+    DWORD how = number(params, &compression, EncoderValueCompressionLZW), link = 0; struct { ColorPalette p; ARGB more[255]; } own;
+
     if ((st = GdipGetImageWidth(image, &p.w)) != Ok || (st = GdipGetImageHeight(image, &p.h)) != Ok ||
         (st = GdipGetImagePixelFormat(image, &fmt)) != Ok) return st;
     if (!p.w || !p.h || p.w > 0x7FFFFFFF / 4 / p.h) return InvalidParameter;
+    if (type == 'T') {                           /* as Microsoft's: LZW by default; the fax kinds are for 1-bit pictures, which are written with LZW here */
+        if (how < EncoderValueCompressionLZW || how > EncoderValueCompressionNone) return InvalidParameter;
+        if (how != EncoderValueCompressionLZW && how != EncoderValueCompressionNone) { if (fmt != PixelFormat1bppIndexed) return InvalidParameter; how = EncoderValueCompressionLZW; }
+    }
     if (GdipGetImageHorizontalResolution(image, &p.dpix) != Ok || !(p.dpix >= 1.0f && p.dpix < 65535.0f)) p.dpix = 96.0f;
     if (GdipGetImageVerticalResolution(image, &p.dpiy) != Ok || !(p.dpiy >= 1.0f && p.dpiy < 65535.0f)) p.dpiy = 96.0f;
     p.alpha = (fmt & PixelFormatAlpha) != 0;
+    if ((fmt & PixelFormatIndexed) && type == 'G') {
+        UINT i;
+        if (GdipGetImagePalette(image, &own.p, sizeof(own)) != Ok) own.p.Count = 0;
+        for (i = 0; i < own.p.Count; i++) if (own.p.Entries[i] < 0x80000000) p.alpha = 1;
+    }
     rc.X = rc.Y = 0; rc.Width = p.w; rc.Height = p.h;
     if ((st = GdipBitmapLockBits((GpBitmap *)image, &rc, ImageLockModeRead, PixelFormat32bppARGB, &bd)) != Ok) return st;
     p.px = bd.Scan0; p.stride = bd.Stride;
-    if (type == 'B') bmp(&o, &p); else if (type == 'P') png(&o, &p); else if (type == 'T') tiff(&o, &p); else jpeg(&o, &p, quality);
+    if (type == 'B') bmp(&o, &p); else if (type == 'P') png(&o, &p); else if (type == 'T') link = tiff(&o, &p, how, add ? add->len : 0);
+    else if (type == 'G') gif(&o, &p, (fmt & PixelFormatIndexed) && own.p.Count ? &own.p : NULL); else jpeg(&o, &p, quality);
     GdipBitmapUnlockBits((GpBitmap *)image, &bd);
     if (o.err) st = OutOfMemory;
-    else if (FAILED(IStream_Write(stream, o.data, o.len, &done)) || done != o.len) st = Win32Error;
+    else if (add) {
+        DWORD ifd = o.bits;
+        if (o.len > 0xFFFFFFFE - add->len || FAILED(write_at(stream, add->start.QuadPart + add->len, o.data, o.len)) ||
+            FAILED(write_at(stream, add->start.QuadPart + add->link, &ifd, 4))) st = Win32Error;
+        else { add->len += (o.len + 1) & ~1; add->link = link; }
+    } else {
+        PAGES *n = pages ? HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*n)) : NULL; LARGE_INTEGER zero;
+        zero.QuadPart = 0;
+        if (n && FAILED(IStream_Seek(stream, zero, STREAM_SEEK_CUR, &n->start))) { HeapFree(GetProcessHeap(), 0, n); n = NULL; }
+        if (FAILED(IStream_Write(stream, o.data, o.len, &done)) || done != o.len) { st = Win32Error; if (n) HeapFree(GetProcessHeap(), 0, n); }
+        else if (n) { n->stream = stream; IStream_AddRef(stream); n->len = (o.len + 1) & ~1; n->link = link; *pages = n; }
+    }
     if (o.data) HeapFree(GetProcessHeap(), 0, o.data);
     return st;
+}
+GpStatus kx_encode_fallback(GpImage *image, IStream *stream, int type, const EncoderParameters *params, void **pages)
+{
+    if (type != 'B' && type != 'P' && type != 'T' && type != 'J' && type != 'G') return NotImplemented;
+    return encode(image, stream, type, params, type == 'T' ? pages : NULL, NULL);
+}
+GpStatus kx_encode_add(void *pages, GpImage *image, const EncoderParameters *params)
+{
+    PAGES *p = pages;
+    return encode(image, p->stream, 'T', params, NULL, p);
+}
+GpStatus kx_encode_end(void *pages)
+{
+    PAGES *p = pages; LARGE_INTEGER to; HRESULT hr;
+    to.QuadPart = p->start.QuadPart + p->len;    /* behind the file, where a writer would be */
+    IStream_Seek(p->stream, to, STREAM_SEEK_SET, NULL);
+    hr = IStream_Commit(p->stream, STGC_DEFAULT);
+    IStream_Release(p->stream); HeapFree(GetProcessHeap(), 0, p);
+    return FAILED(hr) && hr != E_NOTIMPL ? Win32Error : Ok;
 }

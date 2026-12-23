@@ -40,13 +40,13 @@ export APISET_TABLES
 APISETS := $(shell awk '!/^\#/ && NF==3 {print $$1}' $(APISET_TABLES) | sort -u)
 APISET_DLLS := $(addprefix $(B)/,$(addsuffix .dll,$(APISETS)))
 
-KEXNT_SRCS := kexnt.c chrome_ext.c ntreg_ext.c shm_ext.c sec_ext.c crashlog_ext.c pipe_ext.c sysdll_ext.c ntdll_ext.c kernel32_ext.c sync_ext.c fls_ext.c sysinfo_ext.c locale_ext.c peb_ext.c veh_ext.c loader_ext.c tls_ext.c reloc_ext.c mem_ext.c lockfile_ext.c dirhandle_ext.c ws_ext.c font_ext.c gdiguard_ext.c guard_gen.c prof_ext.c w10_ext.c msvcrt_ext.c proctime_ext.c nttoken_ext.c filever_ext.c secsid_ext.c stubfix_ext.c procspawn_ext.c knowndll_ext.c iocp_ext.c spi_ext.c dpapi_ext.c fview_ext.c wait_ext.c layered_ext.c hang_ext.c fpath_ext.c realos_ext.c filedlg_ext.c memstat_ext.c yield_ext.c res_ext.c gate_ext.c sspi_ext.c job_ext.c laa_ext.c installer_ext.c msicompat_ext.c fmtmsg_ext.c uini_ext.c actctx_ext.c net_ext.c inet_ext.c ntldr_ext.c manifest_ext.c ntcrt_ext.c tpwork_ext.c gecko115_ext.c ntfacade_ext.c pid_ext.c assoc_ext.c taskdlg_ext.c fwdload_pic.c sxs_pic.c cpp_pic.c imgsec_ext.c ntcs_ext.c lsa_ext.c setupapi_ext.c dispdev_ext.c keyedev_ext.c env_ext.c climg_ext.c dataload_ext.c slip_ext.c sock_ext.c spool_ext.c prndlg_ext.c stgex_ext.c fontinfo_ext.c rpc_ext.c rpcasync_ext.c ndr5_ext.c nt61_ext.c bigheap_ext.c ver98_ext.c authsha2_ext.c sharedel_ext.c svc_ext.c cryptstr_ext.c link_ext.c ntupd_ext.c wintrust_ext.c ntproc_ext.c hwbp_ext.c tebole_ext.c ftrace_ext.c token_ext.c mitig_ext.c uilimit_ext.c ntroute_ext.c sbxvxd_ext.c threadterm_ext.c svcrun_ext.c comsync_ext.c aes_ext.c ink_ext.c office14_ext.c variant_ext.c fade_ext.c kexnt_crt.c
+KEXNT_SRCS := kexnt.c chrome_ext.c ntreg_ext.c shm_ext.c sec_ext.c crashlog_ext.c pipe_ext.c sysdll_ext.c ntdll_ext.c kernel32_ext.c sync_ext.c fls_ext.c sysinfo_ext.c locale_ext.c peb_ext.c veh_ext.c loader_ext.c tls_ext.c reloc_ext.c mem_ext.c lockfile_ext.c dirhandle_ext.c ws_ext.c font_ext.c gdiguard_ext.c guard_gen.c prof_ext.c w10_ext.c msvcrt_ext.c proctime_ext.c nttoken_ext.c filever_ext.c secsid_ext.c stubfix_ext.c procspawn_ext.c knowndll_ext.c iocp_ext.c spi_ext.c dpapi_ext.c fview_ext.c wait_ext.c layered_ext.c hang_ext.c fpath_ext.c realos_ext.c filedlg_ext.c memstat_ext.c yield_ext.c res_ext.c gate_ext.c sspi_ext.c job_ext.c laa_ext.c installer_ext.c msicompat_ext.c fmtmsg_ext.c uini_ext.c actctx_ext.c net_ext.c inet_ext.c ntldr_ext.c manifest_ext.c ntcrt_ext.c tpwork_ext.c gecko115_ext.c ntfacade_ext.c pid_ext.c assoc_ext.c taskdlg_ext.c fwdload_pic.c sxs_pic.c cpp_pic.c imgsec_ext.c ntcs_ext.c lsa_ext.c setupapi_ext.c dispdev_ext.c keyedev_ext.c env_ext.c climg_ext.c dataload_ext.c slip_ext.c sock_ext.c spool_ext.c rpc_ext.c rpcasync_ext.c ndr5_ext.c nt61_ext.c bigheap_ext.c ver98_ext.c authsha2_ext.c sharedel_ext.c svc_ext.c cryptstr_ext.c link_ext.c ntupd_ext.c wintrust_ext.c ntproc_ext.c hwbp_ext.c tebole_ext.c ftrace_ext.c token_ext.c mitig_ext.c uilimit_ext.c ntroute_ext.c sbxvxd_ext.c threadterm_ext.c svcrun_ext.c comsync_ext.c aes_ext.c ink_ext.c office14_ext.c variant_ext.c stgex_ext.c xwnd_ext.c fade_ext.c kexnt_crt.c svcthread_ext.c prndlg_ext.c fontinfo_ext.c
 KEXNT_OBJS := $(addprefix $(B)/,$(KEXNT_SRCS:.c=.o))
 HDRS := $(wildcard *.h)
 # Win98 SE reference DLLs (extracted from the CD CABs) used by "make verify".
 WIN98_DLLS ?= $(HOME)/cd98
 
-all: $(B)/kexnt.dll $(B)/kexver.dll $(APISET_DLLS) $(STUB_DLLS) $(B)/kextest.exe $(B)/vertest.exe $(B)/kexcfg.exe $(B)/kexroute.exe $(B)/kexsetup.exe $(B)/kexmsi.exe $(B)/ucrtload.exe $(B)/kexdbg.exe $(B)/sbxvxd.exe $(B)/keximp.exe $(B)/kxlegacy.exe $(B)/kxtlsole.exe $(B)/kexdump.exe $(B)/thunktst.exe $(B)/sheet.dll $(B)/psapi.dll $(B)/userenv.dll $(B)/pidgen.dll $(B)/hal.dll $(B)/uxtheme.dll $(B)/wtsapi32.dll $(B)/msftedit.dll $(B)/mofcomp.exe $(B)/kexcpp60.dll $(B)/kextls.dll $(B)/kexnotls.dll $(B)/sqltest.exe $(B)/kexaudio.dll $(B)/kexschan.dll $(UCRTTEST)
+all: $(B)/kexnt.dll $(B)/kexver.dll $(APISET_DLLS) $(STUB_DLLS) $(B)/kextest.exe $(B)/vertest.exe $(B)/kexcfg.exe $(B)/kexroute.exe $(B)/kexsetup.exe $(B)/kexmsi.exe $(B)/ucrtload.exe $(B)/kexdbg.exe $(B)/sbxvxd.exe $(B)/keximp.exe $(B)/kxlegacy.exe $(B)/kxtlsole.exe $(B)/kexdump.exe $(B)/thunktst.exe $(B)/sheet.dll $(B)/psapi.dll $(B)/userenv.dll $(B)/pidgen.dll $(B)/hal.dll $(B)/uxtheme.dll $(B)/wtsapi32.dll $(B)/msftedit.dll $(B)/mofcomp.exe $(B)/kexcpp60.dll $(B)/kextls.dll $(B)/kexnotls.dll $(B)/sqltest.exe $(B)/kexaudio.dll $(B)/kexoledb.dll $(B)/kexwbrk.dll $(B)/kexschan.dll $(UCRTTEST)
 
 $(B):
 	mkdir -p $@
@@ -264,6 +264,14 @@ $(B)/kexnotls.dll: tests/kexnotls.c | $(B)
 $(B)/kexaudio.dll: audio/kexaudio.c audio/kexaudio.def | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -Wl,--image-base,0x6C000000 -o $@ audio/kexaudio.c audio/kexaudio.def -lwinmm -lole32 -luser32 $(LIBS)
 
+# KEXOLEDB.DLL: proxies/stubs for the OLE DB 2.5 interfaces MDAC 2.1 has none for (Office 2010 Clip Organizer).
+$(B)/kexoledb.dll: oledb/kexoledb.c oledb/kexoledb.def | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -Wl,--image-base,0x6C400000 -o $@ oledb/kexoledb.c oledb/kexoledb.def -lole32 -loleaut32 $(LIBS)
+
+# KEXWBRK.DLL: the neutral word breaker Windows XP has with its Indexing Service (Outlook 2010's search box).
+$(B)/kexwbrk.dll: wordbrk/kexwbrk.c wordbrk/kexwbrk.def | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -Wl,--image-base,0x6C440000 -o $@ wordbrk/kexwbrk.c wordbrk/kexwbrk.def $(LIBS)
+
 # KEXSCHAN.DLL (build 186): TLS 1.2/1.3 SSPI security package for modern programs (schannel/kexschan.c), TLS by
 # mbedTLS 3.6 (Apache-2.0, third_party/mbedtls, configuration schannel/kexschan_config.h: no SSE/AES-NI).
 MBED := third_party/mbedtls
@@ -346,7 +354,7 @@ $(SB)/winhttp.dll: winhttp/winhttp.c winhttp/winhttp.def schannel/kexschan.h | $
 # no gdiplus.dll is, or over an earlier KernelEx-NG one; Microsoft's GDI+ (the user's own install) is never replaced.
 WG      := third_party/wine-gdiplus
 WGB     := $(B)/wine-gdiplus
-WG_SRCS := $(wildcard $(WG)/src/*.c) $(WG)/kx/kxcompat.c $(WG)/kx/kxdecode.c $(WG)/kx/kxencode.c
+WG_SRCS := $(wildcard $(WG)/src/*.c) $(WG)/kx/kxcompat.c $(WG)/kx/kxdecode.c $(WG)/kx/kxencode.c $(WG)/kx/kxstream.c $(WG)/kx/kxtiff.c
 WG_OBJS := $(addprefix $(WGB)/,$(notdir $(WG_SRCS:.c=.o))) $(WGB)/stubs_gen.o
 $(WGB)/%.o: $(WG)/src/%.c $(wildcard $(WG)/include/*.h $(WG)/include/wine/*.h $(WG)/kx/*.h $(WG)/src/*.h) | $(SB)/stub_dlls.txt
 	mkdir -p $(WGB); $(CC) -O2 -march=i686 -mno-sse -std=gnu11 -w -include $(WG)/kx/kxwine.h -I$(WG)/include -c $< -o $@
@@ -399,7 +407,7 @@ iso: all stubs
 	# build 150: one folder per kind of file; KEXSETUP.EXE and README.TXT stay in the root
 	rm -rf $(B)/iso && mkdir -p $(B)/iso/SYSTEM $(B)/iso/APISETS $(B)/iso/STUBS $(B)/iso/TOOLS $(B)/iso/TESTS
 	cp $(B)/kexsetup.exe $(B)/iso/KEXSETUP.EXE
-	cp $(B)/kexnt.dll $(B)/kexver.dll $(B)/kexaudio.dll $(B)/kexschan.dll $(B)/kexmsi.exe $(B)/sheet.dll $(B)/psapi.dll $(B)/uxtheme.dll $(B)/wtsapi32.dll $(B)/userenv.dll $(B)/pidgen.dll $(B)/hal.dll $(B)/msftedit.dll $(B)/mofcomp.exe $(B)/kexcpp60.dll $(B)/iso/SYSTEM/
+	cp $(B)/kexnt.dll $(B)/kexver.dll $(B)/kexaudio.dll $(B)/kexoledb.dll $(B)/kexwbrk.dll $(B)/kexschan.dll $(B)/kexmsi.exe $(B)/sheet.dll $(B)/psapi.dll $(B)/uxtheme.dll $(B)/wtsapi32.dll $(B)/userenv.dll $(B)/pidgen.dll $(B)/hal.dll $(B)/msftedit.dll $(B)/mofcomp.exe $(B)/kexcpp60.dll $(B)/iso/SYSTEM/
 	cp vxd_alias/kexalias.vxd $(B)/iso/SYSTEM/KEXALIAS.VXD
 	cp vxd_sbx/kxsbx.vxd $(B)/iso/SYSTEM/KXSBX.VXD
 	python3 -I gen_l_intl.py $(B)/iso/SYSTEM/L_INTL.NLS   # NT casing table from Unicode data (.NET 2.0-3.5 runtime)

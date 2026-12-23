@@ -512,7 +512,7 @@ static void orphan_arm(void)
     if (Process32First(sn, &pe)) do { if (pe.th32ProcessID == me) { pp = pe.th32ParentProcessID; break; } } while (Process32Next(sn, &pe));
     CloseHandle(sn);
     if (!pp || pp == me || !(par = OpenProcess(SYNCHRONIZE, FALSE, pp))) return;
-    th = CreateThread(NULL, 0x4000, orphan_watch, par, 0, &tid);
+    th = kex_service_thread(0x4000, orphan_watch, par, 0, &tid);
     if (th) CloseHandle(th); else CloseHandle(par);
 }
 
@@ -555,7 +555,7 @@ void kex_hang_arm(const char *crash_log_path)
             lstrcatA(g_hpath, "KEXHANG_child_"); lstrcatA(g_hpath, id); lstrcatA(g_hpath, ".LOG");
             DeleteFileA(g_hpath);
             add_self();
-            h = CreateThread(NULL, 0x10000, child_dump_watch, NULL, 0, &tid);
+            h = kex_service_thread(0x10000, child_dump_watch, NULL, 0, &tid);
             if (h) CloseHandle(h);
         }
         return;
@@ -583,6 +583,6 @@ void kex_hang_arm(const char *crash_log_path)
     }
     DeleteFileA(g_hpath);
     add_self();
-    h = CreateThread(NULL, 0, hang_watch, NULL, 0, &tid);
+    h = kex_service_thread(0, hang_watch, NULL, 0, &tid);
     if (h) CloseHandle(h);
 }

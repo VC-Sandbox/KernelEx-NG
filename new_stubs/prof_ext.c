@@ -475,7 +475,7 @@ void kex_prof_start(const char *exe_path)
     g_main_tid = GetCurrentThreadId();
     g_prof_on = 1;
     {
-        HANDLE h = CreateThread(NULL, 0x10000, sampler, NULL, 0, &tid);
+        HANDLE h = kex_service_thread(0x10000, sampler, NULL, 0, &tid);
         if (h) { SetThreadPriority(h, THREAD_PRIORITY_TIME_CRITICAL); CloseHandle(h); }
         else g_prof_on = 0;
     }

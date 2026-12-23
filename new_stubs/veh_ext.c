@@ -2196,7 +2196,7 @@ void kex_vxdtrace_activate(void)
     if (!fn || IsBadReadPtr(fn, 16)) { g_vxd_state = -3; return; }
     if (!(fn[0] == 0xE9 && fn[5] == 0x90 && !memcmp(fn + 7, pat + 7, 3)) && memcmp(fn, pat, sizeof(pat))) { g_vxd_state = -3; return; }
     if ((g_vxd_tls = TlsAlloc()) == TLS_OUT_OF_INDEXES) { g_vxd_state = -6; return; }
-    { DWORD tid; HANDLE t = CreateThread(NULL, 0x10000, vxd_flusher, NULL, 0, &tid);
+    { DWORD tid; HANDLE t = kex_service_thread(0x10000, vxd_flusher, NULL, 0, &tid);
       if (!t) { g_vxd_state = -21; return; }
       InterlockedIncrement((LONG *)&g_vxd_flushers);
       SetThreadPriority(t, THREAD_PRIORITY_ABOVE_NORMAL); CloseHandle(t); }
