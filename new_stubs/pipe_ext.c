@@ -165,7 +165,7 @@ static BOOL arena(void)
         if (g_mtx && g_chg && m) {
             ARENA *a = (ARENA *)MapViewOfFile(m, FILE_MAP_ALL_ACCESS, 0, 0, 0);
             if (a) {
-                WaitForSingleObject(g_mtx, INFINITE);
+                kex_xlock(g_mtx, INFINITE);
                 if (a->magic != NP_MAGIC || a->version != 5) {   /* a fresh mapping is zero: only an old layout is wiped */
                     if (a->magic || a->version) memset(a, 0, sizeof(*a));
                     a->magic = NP_MAGIC; a->version = 5;   /* build 127: RING.mt; build 168: late reply */
@@ -191,7 +191,7 @@ static void tl_max(volatile LONG *m, LONG v) { LONG o; while ((o = *m) < v && In
 static void lock(void)
 {
     DWORD t0 = GetTickCount(), dt;
-    WaitForSingleObject(g_mtx, INFINITE);
+    kex_xlock(g_mtx, INFINITE);
     dt = GetTickCount() - t0;
     if (dt) tl_max(&g_tl_lockmax, (LONG)dt);
 }

@@ -114,7 +114,7 @@ static void jw_register_ex(HANDLE child_ph, DWORD child, DWORD owner, DWORD jobi
     self = OpenProcess(SYNCHRONIZE | PROCESS_DUP_HANDLE, FALSE, owner);
     if (self) { DuplicateHandle(GetCurrentProcess(), self, child_ph, &hc, SYNCHRONIZE, FALSE, 0); CloseHandle(self); }
     if (!hc) return;
-    WaitForSingleObject(g_jw_mtx, 5000);
+    kex_xlock(g_jw_mtx, 5000);
     for (i = 0; i < NJW; i++) if (g_jw->e[i].child == child) { slot = i; break; }
     if (slot < 0) for (i = 0; i < NJW; i++) if (!g_jw->e[i].child) { slot = i; break; }
     if (slot < 0) for (i = 0; i < NJW; i++) if (!pid_alive(g_jw->e[i].child)) { slot = i; break; }
@@ -135,7 +135,7 @@ static void jw_set_limits(DWORD jobid, DWORD kill, DWORD flags, DWORD active, DW
 {
     int i;
     if (!g_jw) return;
-    WaitForSingleObject(g_jw_mtx, 5000);
+    kex_xlock(g_jw_mtx, 5000);
     for (i = 0; i < NJW; i++)
         if (g_jw->e[i].owner == GetCurrentProcessId() && g_jw->e[i].job == jobid) {
             g_jw->e[i].kill = kill; g_jw->e[i].flags = flags; g_jw->e[i].active = active; g_jw->e[i].ui = ui;
@@ -150,7 +150,7 @@ static void jw_forget(DWORD jobid, DWORD child)
 {
     int i;
     if (!g_jw) return;
-    WaitForSingleObject(g_jw_mtx, 5000);
+    kex_xlock(g_jw_mtx, 5000);
     for (i = 0; i < NJW; i++)
         if (g_jw->e[i].child && g_jw->e[i].owner == GetCurrentProcessId() && g_jw->e[i].job == jobid && (!child || g_jw->e[i].child == child))
             memset(&g_jw->e[i], 0, sizeof(JW));
@@ -166,7 +166,7 @@ static int jw_self(JW *out)
 {
     DWORD me = GetCurrentProcessId(); int i, r = 0;
     if (!jw_open(FALSE)) return 0;
-    WaitForSingleObject(g_jw_mtx, 5000);
+    kex_xlock(g_jw_mtx, 5000);
     for (i = 0; i < NJW; i++) if (g_jw->e[i].child == me) { *out = g_jw->e[i]; r = 1; break; }
     ReleaseMutex(g_jw_mtx);
     return r;
@@ -176,7 +176,7 @@ static int jw_live(DWORD owner, DWORD jobid)
 {
     DWORD c[NJW]; int i, n = 0, live = 0;
     if (!g_jw) return 0;
-    WaitForSingleObject(g_jw_mtx, 5000);
+    kex_xlock(g_jw_mtx, 5000);
     for (i = 0; i < NJW; i++) if (g_jw->e[i].child && g_jw->e[i].owner == owner && g_jw->e[i].job == jobid) c[n++] = g_jw->e[i].child;
     ReleaseMutex(g_jw_mtx);
     for (i = 0; i < n; i++) if (pid_alive(c[i])) live++;
@@ -204,7 +204,7 @@ static DWORD WINAPI watch_owner(LPVOID hv)
 {
     HANDLE h = (HANDLE)hv; DWORD me = GetCurrentProcessId(), owner = 0, kill = 0; int i;
     WaitForSingleObject(h, INFINITE);
-    WaitForSingleObject(g_jw_mtx, 5000);
+    kex_xlock(g_jw_mtx, 5000);
     for (i = 0; i < NJW; i++) if (g_jw->e[i].child == me) { owner = g_jw->e[i].owner; kill = g_jw->e[i].kill; g_jw->e[i].child = 0; break; }
     ReleaseMutex(g_jw_mtx);
     if (kill) {
@@ -219,7 +219,7 @@ void kex_job_child_init(void)
 {
     DWORD me = GetCurrentProcessId(), tid, die = 0; int i; HANDLE hc = NULL;
     if (!jw_open(FALSE)) return;
-    WaitForSingleObject(g_jw_mtx, 5000);
+    kex_xlock(g_jw_mtx, 5000);
     for (i = 0; i < NJW; i++) if (g_jw->e[i].child == me) { hc = (HANDLE)(ULONG_PTR)g_jw->e[i].owner_h; die = g_jw->e[i].flags & JOB_LIMIT_DIE_ON_UNHANDLED; break; }
     ReleaseMutex(g_jw_mtx);
     if (die && kex_tok_on()) {   /* M5: as NT, SEM_NOGPFAULTERRORBOX for every process of such a job (Windows 98 honours it) */
@@ -261,7 +261,7 @@ static void adopt(JOB *j)
 {
     DWORD c[NJW], me = GetCurrentProcessId(), id = (DWORD)(ULONG_PTR)j->obj; int i, k, n = 0;
     if (!kex_tok_on() || !g_jw) return;
-    WaitForSingleObject(g_jw_mtx, 5000);
+    kex_xlock(g_jw_mtx, 5000);
     for (i = 0; i < NJW; i++) if (g_jw->e[i].child && g_jw->e[i].owner == me && g_jw->e[i].job == id) c[n++] = g_jw->e[i].child;
     ReleaseMutex(g_jw_mtx);
     for (i = 0; i < n; i++) {
@@ -513,7 +513,7 @@ BOOL KEXAPI kex_IsProcessInJob(HANDLE proc, HANDLE job, PBOOL result)
     }
     junlock();
     if (!in && !job && jw_open(FALSE)) {                 /* a process another program put into a job */
-        WaitForSingleObject(g_jw_mtx, 5000);
+        kex_xlock(g_jw_mtx, 5000);
         for (i = 0; i < NJW; i++) if (g_jw->e[i].child == pid && pid) { in = TRUE; break; }
         ReleaseMutex(g_jw_mtx);
     }
@@ -558,7 +558,7 @@ int kex_job_member_pid(DWORD pid)
     if (g_jw->gen != gen || now - t > 500) {
         gen = g_jw->gen; t = now; n = 0;
         if (jw_self(&e)) {
-            WaitForSingleObject(g_jw_mtx, 5000);
+            kex_xlock(g_jw_mtx, 5000);
             for (i = 0; i < NJW && n < 64; i++)
                 if (g_jw->e[i].child && g_jw->e[i].owner == e.owner && g_jw->e[i].job == e.job) set[n++] = g_jw->e[i].child;
             ReleaseMutex(g_jw_mtx);
@@ -600,7 +600,7 @@ BOOL KEXAPI kex_UserHandleGrantAccess(HANDLE user, HANDLE job, BOOL grant)
     jlock(); if ((j = job_of(job)) != NULL) obj = (DWORD)(ULONG_PTR)j->obj; junlock();
     if (!obj || !user) { SetLastError(ERROR_INVALID_HANDLE); return FALSE; }
     if (!jg_open(TRUE)) { SetLastError(ERROR_NOT_ENOUGH_MEMORY); return FALSE; }
-    WaitForSingleObject(g_jw_mtx, 5000);
+    kex_xlock(g_jw_mtx, 5000);
     for (i = 0; i < NJG; i++) {
         if (g_jg->g[i].job == obj && g_jg->g[i].h == (DWORD)(ULONG_PTR)user) found = i;
         else if (!g_jg->g[i].job && free_ < 0) free_ = i;
@@ -616,7 +616,7 @@ int kex_job_handle_granted(HANDLE h)
 {
     JW e; int i, r = 0;
     if (!jg_open(FALSE) || !jw_self(&e)) return 0;
-    WaitForSingleObject(g_jw_mtx, 5000);
+    kex_xlock(g_jw_mtx, 5000);
     for (i = 0; i < NJG && !r; i++) if (g_jg->g[i].job == e.job && g_jg->g[i].h == (DWORD)(ULONG_PTR)h) r = 1;
     ReleaseMutex(g_jw_mtx);
     return r;

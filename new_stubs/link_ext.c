@@ -63,6 +63,9 @@ static const char g_regkey[] = "Software\\KernelEx\\KexNG\\Links";
 
 static void lk_lock(void) { kex_spin_acquire(&g_lt->lock); }
 static void lk_unlock(void) { InterlockedExchange((LONG *)&g_lt->lock, 0); }
+/* NtSuspendProcess (ntproc_ext.c) holds it while it suspends; TRUE without a table */
+BOOL kex_link_trylock(void) { return !g_lt || InterlockedCompareExchange((LONG *)&g_lt->lock, 1, 0) == 0; }
+void kex_link_unlock(void) { if (g_lt) lk_unlock(); }
 
 static char *chr(char *s, char c) { for (; *s; s++) if (*s == c) return s; return NULL; }
 static const char *cchr(const char *s, char c) { for (; *s; s++) if (*s == c) return s; return NULL; }

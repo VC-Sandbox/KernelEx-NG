@@ -666,7 +666,7 @@ static PVOID fpeb_put(DWORD pid, DWORD base)
 {
     FPEBTAB *t = fpeb_table(); FPEB *e = NULL; BYTE *own; int i;
     if (!t || !pid || !base) return NULL;
-    WaitForSingleObject(g_fpeb_mx, INFINITE);
+    kex_xlock(g_fpeb_mx, INFINITE);
     for (i = 0; i < FPEB_N && !e; i++) if (t->e[i].pid == pid) e = &t->e[i];
     for (i = 0; i < FPEB_N && !e; i++) if (!t->e[i].pid) e = &t->e[i];
     if (!e) { e = &t->e[0]; for (i = 1; i < FPEB_N; i++) if (t->e[i].tick < e->tick) e = &t->e[i]; }   /* oldest */
@@ -686,7 +686,7 @@ BOOL kex_fpeb_write(DWORD pid, LPVOID a, LPCVOID buf, SIZE_T n)
 {
     FPEBTAB *t = fpeb_table(); int i; BOOL ok = FALSE;
     if (!t || !pid || !n || !buf) return FALSE;
-    WaitForSingleObject(g_fpeb_mx, INFINITE);
+    kex_xlock(g_fpeb_mx, INFINITE);
     for (i = 0; i < FPEB_N; i++)
         if (t->e[i].pid == pid && (BYTE *)a >= t->e[i].peb && (BYTE *)a + n <= t->e[i].peb + FPEB_SZ &&
             (BYTE *)a >= t->e[i].peb + 0x10) {                    /* the header fields kexnt fills are not the caller's */
@@ -699,7 +699,7 @@ static PVOID fpeb_get(DWORD pid)
 {
     FPEBTAB *t = fpeb_table(); int i; PVOID r = NULL;
     if (!t) return NULL;
-    WaitForSingleObject(g_fpeb_mx, INFINITE);
+    kex_xlock(g_fpeb_mx, INFINITE);
     for (i = 0; i < FPEB_N; i++) if (t->e[i].pid == pid) { r = t->e[i].peb; break; }
     ReleaseMutex(g_fpeb_mx);
     if (!r) {   /* not started through kexnt: its EXE from Toolhelp (first module whose path is the process's EXE) */

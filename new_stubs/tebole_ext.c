@@ -181,7 +181,7 @@ static DWORD WINAPI scan_thread(LPVOID p)
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);   /* idle never ran while Chrome was busy */
     kex_crashnote("TebOle scan started (image base, image size)", (DWORD)(ULONG_PTR)j->base, nt->OptionalHeader.SizeOfImage, 0, 0);
     mx = CreateMutexA(NULL, FALSE, "KexNG_TebOleScan");                   /* one scan at a time, machine-wide */
-    if (mx) WaitForSingleObject(mx, INFINITE);
+    if (mx) kex_xlock(mx, INFINITE);
     {   HKEY hk; DWORD tp, sz = sizeof(rva);                                /* another process finished it meanwhile? */
         if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, TO_KEY, 0, KEY_QUERY_VALUE, &hk) == ERROR_SUCCESS) {
             LONG r = RegQueryValueExA(hk, j->name, NULL, &tp, (BYTE *)rva, &sz);

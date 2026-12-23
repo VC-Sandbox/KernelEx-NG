@@ -72,7 +72,7 @@ static BOOL table(void)
     InterlockedExchange(&g_tinit, 0);
     return g_t != NULL;
 }
-static void tlock(void)   { DWORD w = WaitForSingleObject(g_mx, INFINITE); (void)w; /* WAIT_ABANDONED = ours too */ }
+static void tlock(void)   { DWORD w = kex_xlock(g_mx, INFINITE); (void)w; /* WAIT_ABANDONED = ours too */ }
 static void tunlock(void) { ReleaseMutex(g_mx); }
 
 /* is this program large address aware (its EXE header)? */

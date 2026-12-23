@@ -9,6 +9,13 @@
  *
  * NtSuspendProcess / NtResumeProcess: every thread of the process gets SuspendThread / ResumeThread (what NT does
  * per thread), found with Toolhelp and opened with KernelEx's OpenThread; the calling thread is never suspended.
+ * Build 216: on NT a thread is never suspended while it owns a lock of the system; kexnt's machine-wide locks are ordinary
+ * mutexes that a suspended thread can own. Measured 2026-12-23: Crashpad's handler suspended a Chromium process, one of whose
+ * threads owned KXTOKEN_LOCK (sandbox support on), needed that lock itself before the resume, and from then on every modern
+ * program that started hung (probes/susplock.c: 10 hangs in 10 rounds). So the suspender holds all of them while it suspends.
+ * That is not enough by itself: Windows 98 hands a released mutex to the first WAITING thread, also a suspended one. So nobody
+ * else waits for these mutexes any more: kex_xlock tries, and gives up its time slice when the lock is taken. (Suspending first and
+ * checking the locks afterwards was tried: with a few busy threads there is always one in the queue.)
  * RtlGetUnloadEventTraceEx: Windows 98 keeps no unloaded-module trace. The three pointers point at kexnt.dll data;
  * kexnt.dll has the same address in every process (fixed image base), as ntdll.dll has on NT, so the reader of
  * another process finds the same "no trace" (array pointer 0) there.
@@ -49,7 +56,38 @@ static NTSTATUS each_thread(HANDLE process, BOOL resume)
     return n || !bad ? ST_OK : ST_UNSUCCESSFUL;
 }
 
-NTSTATUS KEXAPI kex_NtSuspendProcess(HANDLE process) { return each_thread(process, FALSE); }
+/* take one of kexnt's machine-wide mutexes without ever standing in its queue */
+DWORD kex_xlock(HANDLE m, DWORD ms)
+{
+    DWORD w, t0 = 0; int n;
+    for (n = 0; (w = WaitForSingleObject(m, 0)) == WAIT_TIMEOUT; n++) {
+        if (!n) t0 = GetTickCount();
+        else if (ms != INFINITE && GetTickCount() - t0 >= ms) break;
+        Sleep(n < 4 ? 0 : 1);                             /* 0: threads of the same priority; 1: also an owner of a lower one */
+    }
+    return w;
+}
+NTSTATUS KEXAPI kex_NtSuspendProcess(HANDLE process)
+{
+    static const char *const lk[] = { "KXNP_LOCK", "KXTOKEN_LOCK", "KXJOB_LOCK", "KXNT_LOCKTAB_MX", "KXLAA_LOCK", "KXNT_FOREIGN_PEB_LOCK",
+                                      "KexNG_TebOleScan", "KexNgVehInstall" };
+    BOOL kex_link_trylock(void); void kex_link_unlock(void);   /* link_ext.c: the table of junctions has a spin lock */
+    enum { NL = sizeof(lk) / sizeof(lk[0]) }; HANDLE m[NL]; int i, t, got = 0, link = 0; DWORD w; NTSTATUS r;
+    if (process == GetCurrentProcess() || kex_pid_of(process) == GetCurrentProcessId()) return each_thread(process, FALSE);
+    for (i = 0; i < NL; i++) m[i] = OpenMutexA(MUTEX_ALL_ACCESS, FALSE, lk[i]);   /* NULL: nobody uses it */
+    for (t = 0; t < 100; t++) {                           /* all or none: their owners may take them in any order */
+        /* a real wait: only a suspender stands in these queues, so it is handed the lock at its next release */
+        for (got = 0; got < NL; got++) if (m[got] && (w = WaitForSingleObject(m[got], 100)) != WAIT_OBJECT_0 && w != WAIT_ABANDONED) break;
+        if (got == NL && (link = kex_link_trylock()) != 0) break;
+        while (got > 0) if (m[--got]) ReleaseMutex(m[got]);
+        Sleep(t < 8 ? 0 : 1);
+    }
+    if (!link) kex_crashnote("NtSuspendProcess: a lock of kexnt's stayed taken, suspended without them (-, -, -, -)", 0, 0, 0, 0);
+    r = each_thread(process, FALSE);
+    if (link) { kex_link_unlock(); while (got > 0) if (m[--got]) ReleaseMutex(m[got]); }
+    for (i = 0; i < NL; i++) if (m[i]) CloseHandle(m[i]);
+    return r;
+}
 NTSTATUS KEXAPI kex_NtResumeProcess(HANDLE process) { return each_thread(process, TRUE); }
 
 /* RTL_UNLOAD_EVENT_TRACE (32-bit): BaseAddress, SizeOfImage, Sequence, TimeDateStamp, CheckSum, ImageName[32],
