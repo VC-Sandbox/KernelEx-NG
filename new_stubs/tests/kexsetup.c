@@ -449,6 +449,9 @@ static const char *g_gecko_exes[] = { "*\\MYPAL.EXE", "*\\PALEMOON.EXE", "*\\BAS
                                        * Google updater when it is started on its own need the same profile as at install. */
                                       "*\\GOOGLE\\CHROME\\APPLICATION\\CHROME.EXE", "*\\GOOGLE\\CHROME\\APPLICATION\\CHROME_PROXY.EXE",
                                       "*\\GOOGLE\\CHROME\\APPLICATION\\*\\INSTALLER\\SETUP.EXE",
+                                      /* build 216: Active Setup runs it at the first logon after an install, started by Explorer; without a
+                                       * Windows 10 version crashpad does not make its first pipe inheritable and the crash handler dies */
+                                      "*\\GOOGLE\\CHROME\\APPLICATION\\*\\INSTALLER\\CHRMSTP.EXE",
                                       "*\\GOOGLE\\GOOGLEUPDATER\\*\\UPDATER.EXE",
                                       /* build 216: Microsoft Edge (its setup's version checks: Windows 10), like Google Chrome */
                                       "*\\MICROSOFT\\EDGE\\APPLICATION\\MSEDGE.EXE", "*\\MICROSOFT\\EDGE\\APPLICATION\\MSEDGE_PROXY.EXE",
