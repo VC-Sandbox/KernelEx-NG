@@ -63,7 +63,16 @@ static void patch_msi(void *data, DWORD len)
 static void patch(void *data, DWORD len)
 {
     DWORD maj, min, build, i, *d = (DWORD *)data;
-    if (!data || len < 64 || !kex_profile_nt_version(&maj, &min, &build)) return;
+    if (!data || len < 64) return;
+    if (!kex_profile_nt_version(&maj, &min, &build)) {
+        /* build 216: no api-ms shell in the process has passed the profile (measured, probes/k32ver.c: GetVersionEx 10.0.19044,
+         * kernel32.dll 4.10). Microsoft Edge's msedge.exe imports none: its crash handler's pipe was not made inheritable
+         * ("Vista+" only) and msedge.dll stopped at a CHECK for Windows 10. Ask what GetVersionEx tells this program. */
+        LONG WINAPI kex_RtlGetVersion(OSVERSIONINFOW *v); OSVERSIONINFOW v;
+        ZeroMemory(&v, sizeof(v)); v.dwOSVersionInfoSize = sizeof(v);
+        if (kex_RtlGetVersion(&v) || v.dwPlatformId != VER_PLATFORM_WIN32_NT) return;
+        maj = v.dwMajorVersion; min = v.dwMinorVersion; build = v.dwBuildNumber & 0xFFFF;
+    }
     for (i = 0; i + 13 <= len / 4; i++)
         if (d[i] == 0xFEEF04BDUL) {                          /* VS_FIXEDFILEINFO.dwSignature */
             d[i + 2] = d[i + 4] = (maj << 16) | (min & 0xFFFF);   /* dwFileVersionMS, dwProductVersionMS */

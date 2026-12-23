@@ -450,6 +450,11 @@ static const char *g_gecko_exes[] = { "*\\MYPAL.EXE", "*\\PALEMOON.EXE", "*\\BAS
                                       "*\\GOOGLE\\CHROME\\APPLICATION\\CHROME.EXE", "*\\GOOGLE\\CHROME\\APPLICATION\\CHROME_PROXY.EXE",
                                       "*\\GOOGLE\\CHROME\\APPLICATION\\*\\INSTALLER\\SETUP.EXE",
                                       "*\\GOOGLE\\GOOGLEUPDATER\\*\\UPDATER.EXE",
+                                      /* build 216: Microsoft Edge (its setup's version checks: Windows 10), like Google Chrome */
+                                      "*\\MICROSOFT\\EDGE\\APPLICATION\\MSEDGE.EXE", "*\\MICROSOFT\\EDGE\\APPLICATION\\MSEDGE_PROXY.EXE",
+                                      "*\\MICROSOFT\\EDGE\\APPLICATION\\*\\INSTALLER\\SETUP.EXE",
+                                      "*\\MICROSOFT\\EDGEUPDATE\\MICROSOFTEDGEUPDATE.EXE", "*\\MICROSOFTEDGESETUP*.EXE",
+                                      "*\\MICROSOFTEDGE_X86_*.EXE",
                                       /* build 132: .NET Framework 4.0 (its SFX; Setup.exe itself is covered by SETUPENGINE.DLL) */
                                       "*\\DOTNETFX40*.EXE",
                                       /* build 152: .NET Framework 3.5 SP1 full package (dotnetfx35.exe). Its extractor is a
@@ -597,7 +602,8 @@ static const char *default_profile(const char *exe)
 {
     if (!strcmp(exe, "*\\KERNELEX\\KEXMSI.EXE")) return "WIN10_21H2";   /* build 174 */
     if (!strcmp(exe, "*\\VC_REDIST.X86.EXE") || !strncmp(exe, "*\\FIREFOX?", 10) || !strncmp(exe, "*\\K-LITE", 9) || !strncmp(exe, "*\\CHROME", 8) ||
-        !strncmp(exe, "*\\GOOGLE\\CHROME\\", 16) || !strncmp(exe, "*\\GOOGLE\\GOOGLEUPDATER\\", 22)) return "WIN10_21H2";
+        !strncmp(exe, "*\\GOOGLE\\CHROME\\", 16) || !strncmp(exe, "*\\GOOGLE\\GOOGLEUPDATER\\", 22) ||
+        !strncmp(exe, "*\\MICROSOFT\\EDGE", 16) || !strncmp(exe, "*\\MICROSOFTEDGE", 15)) return "WIN10_21H2";   /* build 216: Edge */
     if (!strcmp(exe, "*\\PALEMOON-*.EXE") || !strcmp(exe, "*\\BASILISK-*.EXE")) return "WIN7";
     if (!strcmp(exe, "*\\NDP48*.EXE")) return "WIN7";   /* build 144: 6.1.7601 Service Pack 1 */
     if (!strcmp(exe, "*\\DOTNETFX40*.EXE") || !strcmp(exe, "*\\DOTNETFX35*.EXE") || !strcmp(exe, "*\\WIC_X86*.EXE") ||

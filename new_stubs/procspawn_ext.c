@@ -407,6 +407,7 @@ BOOL KEXAPI kex_CreateProcessA(LPCSTR app, LPSTR cmd, LPSECURITY_ATTRIBUTES pa, 
         else {
             if (kex_uo_spawn_pending()) tk |= 2;          /* M5 S5a: a desktop to record before the child runs */
             if (sa_x) tk |= 4;                            /* M5: jobs / child process policy before the child runs */
+            { void kex_msitmp_before(const char *path); char x[MAX_PATH]; exe_of(app, cmd, x, sizeof(x)); kex_msitmp_before(x); }   /* build 216 (gate_ext.c) */
             r = cp(app, cmd, pa, ta, inherit, (stdp || tk) ? flags | CREATE_SUSPENDED : flags, env, dir, &s, pi);
             e = GetLastError();
             if (tk & 1) kex_tok_spawn_end(r, r ? pi->dwProcessId : 0);

@@ -401,3 +401,23 @@ VOID KEXAPI kex_RtlGetDeviceFamilyInfoEnum(ULONGLONG *uap, DWORD *family, DWORD 
     if (form) *form = 3;                                                         /* DEVICEFAMILYDEVICEFORM_DESKTOP */
 }
 BOOLEAN KEXAPI kex_RtlIsStateSeparationEnabled(void) { return FALSE; }
+
+/* NtSetInformationProcess: msedge.exe stops with a failed CHECK when ntdll has none; it sets class 0x6A and only keeps the
+ * status. Priority class, memory and I/O priority have a meaning here; an unknown class is NT's STATUS_INVALID_INFO_CLASS. */
+NTSTATUS KEXAPI kex_NtSetInformationProcess(HANDLE p, ULONG cls, PVOID info, ULONG len)
+{
+    static const DWORD prio[5] = { 0, IDLE_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS, HIGH_PRIORITY_CLASS, REALTIME_PRIORITY_CLASS };
+    if (cls == 18) {                                             /* ProcessPriorityClass: BOOLEAN foreground, UCHAR class */
+        BYTE c;
+        if (len != 2) return (NTSTATUS)0xC0000004L;
+        if (!info) return (NTSTATUS)0xC0000005L;
+        c = ((BYTE *)info)[1];
+        if (!c || c > 6) return STATUS_INVALID_PARAMETER;
+        return SetPriorityClass(p, c == 5 ? IDLE_PRIORITY_CLASS : c == 6 ? NORMAL_PRIORITY_CLASS : prio[c]) ? STATUS_SUCCESS : (NTSTATUS)0xC0000008L;
+    }
+    if (cls == 33 || cls == 39) {                                /* ProcessIoPriority, ProcessPagePriority: hints, taken and not used */
+        if (len != 4) return (NTSTATUS)0xC0000004L;
+        return info ? STATUS_SUCCESS : (NTSTATUS)0xC0000005L;
+    }
+    return (NTSTATUS)0xC0000003L;
+}

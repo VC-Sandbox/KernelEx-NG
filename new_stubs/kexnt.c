@@ -63,6 +63,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
     switch (reason) {
     case DLL_PROCESS_ATTACH:
         { void kex_manifest_comctl(void); kex_manifest_comctl(); }   /* build 131: manifest_ext.c, every program with a comctl32 6 manifest */
+        { void kex_msitmp_child(void); kex_gate_decide(); kex_msitmp_child(); }   /* build 216: gate_ext.c */
         if (kex_gate_decide() != 2) return TRUE;   /* build 89: a Windows 9x program - kexnt stays out of it */
         { void kex_loaderfix_ensure(void); kex_loaderfix_ensure(); }   /* build 132: NT 5+ DLLs without relocations movable (veh_ext.c) */
         kex_full_init();
