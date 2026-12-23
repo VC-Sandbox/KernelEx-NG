@@ -238,7 +238,7 @@ static HRESULT cow_wait(DWORD flags, DWORD ms, ULONG n, HANDLE *h, DWORD *idx, i
 {
     static BOOL (WINAPI *etw)(DWORD, WNDENUMPROC, LPARAM); static LRESULT (WINAPI *disp)(const MSG *);
     DWORD start = GetTickCount(), r, left, gone; int apt = -1, q = 0, pump; BOOL all = (flags & 1 /* COWAIT_WAITALL */) != 0, alert = (flags & 2 /* COWAIT_ALERTABLE */) != 0;
-    if (!n || n > MAXIMUM_WAIT_OBJECTS - 1) return CS_E_NOHANDLES;
+    if (!n || n > MAXIMUM_WAIT_OBJECTS) return CS_E_NOHANDLES;
     if (FAILED(kex_CoGetApartmentType(&apt, &q))) apt = -1;
     pump = apt == 0 || apt == 3;   /* APTTYPE_STA, APTTYPE_MAINSTA */
     if (pump && !g_cw_quit) {
@@ -247,6 +247,7 @@ static HRESULT cow_wait(DWORD flags, DWORD ms, ULONG n, HANDLE *h, DWORD *idx, i
         *(FARPROC *)&g_cw_quit = kex_sysproc("USER32.DLL", "PostQuitMessage");
     }
     if (pump && (!g_cw_peek || !g_cw_class || !etw || !disp || !g_cw_quit)) pump = 0;
+    if (pump && n > MAXIMUM_WAIT_OBJECTS - 1) return CS_E_NOHANDLES;       /* the messages take one place; in the MTA all 64 are the caller's */
     for (;;) {
         gone = GetTickCount() - start; left = ms == INFINITE ? INFINITE : gone >= ms ? 0 : ms - gone;
         r = kex_WaitForMultipleObjectsEx(n, h, all, pump ? 0 : left, alert);

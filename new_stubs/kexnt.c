@@ -77,6 +77,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
         { void kex_tok_process_attach(void); kex_tok_process_attach(); }   /* token_ext.c (M5): entries of an earlier process with this id */
         return g_init == 2;           /* PEB patching is driven by the api-ms shells (see peb_ext.c) */
     case DLL_THREAD_ATTACH:
+        { void kex_svc_thread_attach(void); kex_svc_thread_attach(); }   /* svcthread_ext.c: threads of the process */
         if (g_init != 2) break;
         kex_tls_thread_attach();      /* static TLS of DLLs loaded later (tls_ext.c) */
         { void kex_tok_thread_attach(void); kex_tok_thread_attach(); }   /* token_ext.c (M5): an entry of an earlier thread with this id */
@@ -84,6 +85,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
         { void kex_hang_thread_attach(void); kex_hang_thread_attach(); }   /* hang_ext.c: thread list for the hang dump */
         break;
     case DLL_THREAD_DETACH:
+        { void kex_svc_thread_detach(void); kex_svc_thread_detach(); }   /* svcthread_ext.c: was it the program's last thread? (does nothing without threads of ours) */
         if (g_init != 2) break;
         { void kex_hang_thread_detach(void); kex_hang_thread_detach(); }   /* hang_ext.c */
         { void kex_tok_thread_exit(void); kex_tok_thread_exit(); }   /* token_ext.c (M5 S1): its impersonation */

@@ -6788,7 +6788,28 @@ static void test_rpcasync(void)
     s = VirtualAlloc(NULL, 4096, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE); OL_START(s, 400, 41); Sleep(50); can(s, TRUE); r = cpl(s, &v); VirtualFree(s, 4096, MEM_DECOMMIT); Sleep(800); CHECK(r == 1818, "cancelled, its state freed before the late reply (%ld)", r); VirtualFree(s, 0, MEM_RELEASE);
     for (i = n = 0; i < 100; i++) { OL_START(st, i % 3, i); if (i % 5) Sleep(i % 5 - 1); can(st, TRUE); r1 = WaitForSingleObject(ev, 5000); r = cpl(st, &v); if (r1 || !((!r && v == i + 1) || (r == 1818 && v == -1))) n++; } CHECK(!n, "100 cancels against replies (%d wrong)", n);
     ini(st, 0x70); st[8] = 2; st[9] = (DWORD)(ULONG_PTR)ol_apc; st[10] = 0; a.a = st; a.ms = 300; a.x = 1; call(&sd, proc, &a); CHECK(!st[10], "APC notification: the program's thread field stays as it was (%lx)", st[10]); can(st, TRUE); g_ol_apcs = 0; SleepEx(100, TRUE); cpl(st, &v); Sleep(500); SleepEx(0, TRUE); CHECK(g_ol_apcs == 1, "the APC runs once in an alertable wait (%d)", g_ol_apcs);
+    {   void *h0 = h, *h2 = NULL; DWORD t, t1; bind("ncalrpc:[kextestlate]", &h2); h = h2; t = GetTickCount(); OL_START(st, 0, 1); t1 = GetTickCount() - t; WaitForSingleObject(ev, 20000); r1 = cpl(st, &v); t = GetTickCount() - t;
+        CHECK(r1 == 1722 && t1 < 500, "no local server: 1722 (%ld after %lu ms), the caller goes on at once (%lu ms)", r1, t, t1);
+        r = ep("ncalrpc", 10, "kextestlate", NULL); t = GetTickCount(); OL_START(st, 0, 1); WaitForSingleObject(ev, 20000); r1 = cpl(st, &v); t = GetTickCount() - t;
+        CHECK(!r && !r1 && v == 2 && t < 1400, "the server has been started meanwhile: the next call works at once (%ld, %ld, value %ld after %lu ms)", r, r1, v, t); h = h0; unb(&h2); }
     unb(&h); stopl(NULL); unreg(&sif, NULL, TRUE); CloseHandle(ev);
+}
+/* "kextest exitthr": the last thread of a large-address-aware program ends with ExitThread. The reservation starts the installed kexnt's own thread, when it
+ * serves this program (its VirtualAlloc). No second kexnt.dll here: each copy knows only its own threads. */
+static DWORD WINAPI ol_last(void *p) { (void)p; Sleep(300); ExitThread(7); return 0; }
+static int exit_thr(void)
+{
+    DWORD id;
+    if (!VirtualAlloc(NULL, 0x200000, MEM_RESERVE, PAGE_READWRITE)) return 99;
+    CreateThread(NULL, 0, ol_last, NULL, 0, &id); Sleep(50); ExitThread(3); return 98;
+}
+static DWORD WINAPI ol_mta64(void *p)
+{
+    HMODULE ole = LoadLibraryA("OLE32.DLL"); HRESULT (WINAPI *ci)(void *, DWORD) = (void *)GetProcAddress(ole, "CoInitializeEx"); void (WINAPI *cu)(void) = (void *)GetProcAddress(ole, "CoUninitialize");
+    HRESULT (WINAPI *cw)(DWORD, DWORD, ULONG, HANDLE *, DWORD *) = (void *)GetProcAddress(kx, "CoWaitForMultipleHandles"); HANDLE h[64]; int i; DWORD *o = p;
+    if (!ci || !cu || !cw) return 1;
+    ci(NULL, 0 /* COINIT_MULTITHREADED */); for (i = 0; i < 64; i++) h[i] = CreateEventA(NULL, TRUE, i == 63, NULL);
+    o[1] = 99; o[0] = (DWORD)cw(0, 500, 64, h, &o[1]); for (i = 0; i < 64; i++) CloseHandle(h[i]); cu(); return 0;
 }
 static void test_office2010net(void)
 {
@@ -6854,6 +6875,12 @@ static void test_office2010net(void)
     {   T_RI ri = (T_RI)GetProcAddress(kx, "RpcAsyncInitializeHandle"); T_RS rs = (T_RS)GetProcAddress(kx, "RpcAsyncGetCallStatus"); DWORD as[32]; memset(as, 0, sizeof as);
         CHECK(ri && rs && ri(as, 0x70) == 0 && ri(as, 4) != 0, "RpcAsyncInitializeHandle: right and wrong size"); }
     test_rpcasync();
+    {   DWORD o[2] = { 1, 1 }, id; HANDLE th = CreateThread(NULL, 0, ol_mta64, o, 0, &id); WaitForSingleObject(th, 10000); CloseHandle(th); CHECK(!o[0] && o[1] == 63, "CoWaitForMultipleHandles with 64 handles in the MTA (%08lx, %lu)", o[0], o[1]); }
+    {   char me[MAX_PATH], cmd[MAX_PATH + 20]; STARTUPINFOA si; PROCESS_INFORMATION pi; DWORD t = GetTickCount(), code = 0, wt; memset(&si, 0, sizeof si); si.cb = sizeof si; GetModuleFileNameA(NULL, me, MAX_PATH); wsprintfA(cmd, "\"%s\" exitthr", me);
+        if (CreateProcessA(NULL, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
+            wt = WaitForSingleObject(pi.hProcess, 10000); GetExitCodeProcess(pi.hProcess, &code); t = GetTickCount() - t; if (wt) TerminateProcess(pi.hProcess, 0); CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
+            CHECK(!wt && code == 7, "a program whose last thread leaves with ExitThread(7) ends with that code (wait %lu, code %lu, %lu ms)", wt, code, t);
+        } else CHECK(0, "CreateProcess(exitthr) %lu", GetLastError()); }
     {   T_ISI isi = (T_ISI)GetProcAddress(kx, "InitSecurityInterfaceW"); DWORD *tab = isi ? (DWORD *)isi() : NULL; T_QSP qsp = tab ? (T_QSP)(ULONG_PTR)tab[17] : NULL; void *info = NULL; LONG e;
         isi = (T_ISI)GetProcAddress(kx, "InitSecurityInterfaceA"); info = NULL; { DWORD *ta = isi ? (DWORD *)isi() : NULL; CHECK(ta && ta[0] == 1, "InitSecurityInterfaceA: table version 1, the only one Windows 98's RPCRT4 takes (%lu)", ta ? ta[0] : 0); } e = qsp ? qsp(L"NTLM", &info) : -1; CHECK(!e && info && ((WCHAR **)info)[3][0] == L'N' && ((WCHAR **)info)[3][3] == L'M', "NTLM known by its Unicode name (%08lx)", e); }
 }
@@ -7053,6 +7080,7 @@ int main(int argc, char **argv)
         LOG("loadlib: exiting\n"); fclose(g_log); return 0;
     }
     if (argc > 2 && !strcmp(argv[1], "xwndchild")) return xwnd_child(argv[2]);
+    if (argc > 1 && !strcmp(argv[1], "exitthr")) return exit_thr();
     if (argc > 1 && !strcmp(argv[1], "sleeper")) { Sleep(60000); return 0; }
     if (argc > 1 && (!strcmp(argv[1], "dwrite") || !strcmp(argv[1], "dwritekx"))) {   /* [DirectWrite] alone */
         g_log = fopen("kextest_dwrite.log", "w");

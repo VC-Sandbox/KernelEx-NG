@@ -736,9 +736,24 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
 - sspi_ext.c: the ANSI function table says version 1 like Windows 98's own (RPCRT4 takes no other), and the Unicode calls reach Windows 98's NTLM through its ANSI ones. With version 2
   every authenticated RPC binding failed with 1747.
 - rpc_ext.c: authentication on a local (ncalrpc) binding is set to none, because Windows 98 with NTLM asks the server for its name first and can
-  wait without end; Negotiate on a network binding becomes NTLM. rpcasync_ext.c: asynchronous calls (NdrAsyncClientCall, RpcAsync*) with event,
-  APC, completion port, callback or window message. One claim decides between the reply and RpcAsyncCancelCall; the worker never reads the
-  program's RPC_ASYNC_STATE. Probes ndrasync.c / .idl, sspiw.c.
+  wait without end; Negotiate on a network binding becomes NTLM.
+- rpcasync_ext.c: asynchronous calls (NdrAsyncClientCall, RpcAsync*) with event, APC, completion port, callback or window message. The caller only
+  marshals into a buffer of ours; connecting, binding, sending and copying the reply happen in worker threads with an own copy of the binding, so no
+  call blocks the caller and an answered call holds no connection. At most 32 calls at work, the rest queued. Calls on one binding are sent in
+  order: after the answer to the one before, or 15 ms after it was sent. One claim decides between the reply and RpcAsyncCancelCall; the worker
+  never reads the program's RPC_ASYNC_STATE after the start. A cancelled TCP call loses its connection (blocking hook + WSACancelBlockingCall, documented
+  Winsock 1.1; Windows 98's RpcCancelThread always answers 1764) - for a host with which the program used context handles in
+  asynchronous calls only after 120 s, because the server drops its contexts with the last connection (error 6; contexts made by synchronous calls
+  only are not seen). A cancelled LOCAL (ncalrpc) call cannot be ended: its thread stays until the server answers; with 64 such threads new
+  calls end with 1721. A local end point without a server costs 6 s the first time (Windows 98 looks 15 times), 1.5 s after that; a server started
+  meanwhile is used at once. A fault 0xC0000005 of the server is reported as 998, as for synchronous calls.
+  Outlook's "Check Name" with a server that takes the connection and never answers still stands for about 200 s: Outlook makes four attempts of its
+  own (at 0, 40, 92 and 142 s) and waits for each itself; it does not cancel them.
+  Probes ndrasync.c / .idl, sspiw.c.
+- svcthread_ext.c: kexnt's own threads (LAA sweeper, hang/crash watchers, RPC, pipe, socket and job workers) no longer keep a program alive.
+  kex_service_thread() registers them; when DLL_THREAD_DETACH says that the program's last thread has left, the process ends with that thread's
+  code. NOT covered: the thread pools (tpwork, w10, wait_ext) and threads of Windows' own DLLs; they keep a process alive as before. Test:
+  probes/lastthr.c.
 - winhttp.c: when WinHttpSendRequest is called again on a handle that has had a response (after 401, say), a request header line that is there
   already is not added a second time. Response headers are not touched.
 - gate_ext.c newer_cpl(): RUNDLL32 follows the NT rules when it opens a .cpl made for NT (Outlook's Mail applet MLCFG32.CPL).

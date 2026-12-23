@@ -60,4 +60,6 @@ static __inline BOOL kex_spin_try(volatile LONG *l, DWORD ms)
     }
     return TRUE;
 }
+/* svcthread_ext.c: a thread of kexnt's own work, which does not keep the program alive */
+HANDLE kex_service_thread(SIZE_T stack, LPTHREAD_START_ROUTINE fn, LPVOID arg, DWORD flags, DWORD *tid);
 #endif

@@ -48,6 +48,12 @@ static void run(T_CW cw, DWORD flags, DWORD coinit, const char *what)
     while (PeekMessageA(&m, NULL, 0, 0, PM_REMOVE)) DispatchMessageA(&m);
     CHECK(posted == 1 && timers > 0, "both arrive in the program's own loop");
 }
+static DWORD WINAPI mta64(void *p)
+{
+    T_CW cw = (T_CW)GetProcAddress(GetModuleHandleA("OLE32.DLL"), "CoWaitForMultipleHandles"); HANDLE h[64]; int i; DWORD *o = p;
+    CoInitializeEx(NULL, COINIT_MULTITHREADED); for (i = 0; i < 64; i++) h[i] = CreateEventA(NULL, TRUE, i == 63, NULL);
+    o[0] = (DWORD)cw(0, 500, 64, h, &o[1]); for (i = 0; i < 64; i++) CloseHandle(h[i]); CoUninitialize(); return 0;
+}
 static volatile LONG spin, stop;
 static DWORD WINAPI idler(void *p) { while (!stop) spin++; return 0; }
 int main(int argc, char **argv)
@@ -73,5 +79,6 @@ int main(int argc, char **argv)
         PostQuitMessage(5); t = CreateThread(NULL, 0, worker, 0, 0, &id); tk = GetTickCount(); r = cw(fl, 6000, 1, &done, &ix); tk = GetTickCount() - tk; WaitForSingleObject(t, 5000);
         for (seen = 0; PeekMessageA(&m, NULL, 0, 0, PM_REMOVE); ) if (m.message == WM_QUIT) { seen += (int)m.wParam; } else DispatchMessageA(&m);
         fprintf(f, "  flags %x: result %08lx after %lu ms, COM calls %d, WM_QUIT codes seen %d\n", fl, r, tk, called, seen); CHECK(r == S_OK && called == 1 && tk < 3000, "wait with WM_QUIT pending"); CHECK(seen == 5, "WM_QUIT arrives once in the program's own loop"); } }
+    { HANDLE t; DWORD id, o[2] = { 1, 1 }; t = CreateThread(NULL, 0, mta64, o, 0, &id); WaitForSingleObject(t, 5000); fprintf(f, "64 handles in the MTA: %08lx index %lu\n", o[0], o[1]); CHECK(!o[0] && o[1] == 63, "64 handles in the MTA"); }
     fprintf(f, "wrong %d\n", bad); fclose(f); return bad;
 }
