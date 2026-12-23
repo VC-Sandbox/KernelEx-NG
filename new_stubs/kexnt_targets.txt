@@ -2724,3 +2724,5 @@ SafeArrayCreateVector OLEAUT32,OLEAUT32@411
 # build NEXT: Windows 98 only has the names (stgex_ext.c)
 StgOpenStorageEx OLE32
 StgCreateStorageEx OLE32
+# build NEXT: Unicode on NT, ANSI on Windows 98 (assoc_ext.c)
+SHCreateDirectory SHELL32,SHELL32@165

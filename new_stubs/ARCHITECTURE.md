@@ -760,7 +760,12 @@ its window. Five separate causes, each hidden behind the one before:
    ACTIVATES a hidden top-level window there (probes/setparent.c): Excel got a WM_ACTIVATE in the middle of making its
    Protected View window and crashed (EXCEL.EXE+12392a). gdiguard_ext.c: such a window stays as it is.
 
-kextest: stgex, envblock, xwnd, and the default DACL in the sandbox token test.
+**Outlook attachments** neither opened ("The operation failed", or "Cannot create file ... check your permissions for the folder") nor
+previewed. Outlook makes its folder Temporary Internet Files\Content.Outlook\XXXXXXXX with SHELL32 ordinal 165, SHCreateDirectory: a
+Unicode path on NT, an ANSI path on Windows 98, which answers 0 = done to a Unicode one and makes nothing (probes/shcrdir.c).
+assoc_ext.c kex_SHCreateDirectory converts a Unicode path; ANSI callers (Windows 98's own shell DLLs) are passed on unchanged.
+
+kextest: stgex, envblock, xwnd, shcrdir, and the default DACL in the sandbox token test.
 
 ## Build 215 - Office 2010 with .NET 3.5, InfoPath, title bars, table limits
 

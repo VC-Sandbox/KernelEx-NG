@@ -6923,6 +6923,18 @@ static int xwnd_child(const char *how)
     while (GetMessageA(&m, NULL, 0, 0) > 0) DispatchMessageA(&m);
     return 0;
 }
+/* build NEXT: SHELL32 ordinal 165 takes a Unicode path on NT */
+static void test_shcrdir(void)
+{
+    typedef int (WINAPI *T_CD)(HWND, const void *); T_CD f = (T_CD)GetProcAddress(kx, "SHCreateDirectory"); char t[MAX_PATH], a[MAX_PATH]; WCHAR w[MAX_PATH]; int r, r2; DWORD at;
+    LOG("[SHCreateDirectory]\n"); CHECK(f != NULL, "export"); if (!f) return;
+    GetTempPathA(200, t); sprintf(a, "%sKXSHC%lx\\one\\two", t, GetTickCount()); MultiByteToWideChar(CP_ACP, 0, a, -1, w, MAX_PATH);
+    r = f(NULL, w); at = GetFileAttributesA(a); r2 = f(NULL, w);
+    CHECK(r == 0 && at != INVALID_FILE_ATTRIBUTES && (at & FILE_ATTRIBUTE_DIRECTORY), "Unicode path makes the folders (%d, %08lx)", r, at);
+    CHECK(r2 == ERROR_ALREADY_EXISTS, "a second time: ERROR_ALREADY_EXISTS (%d)", r2);
+    strcat(a, "a"); r = f(NULL, a); CHECK(r == 0 && GetFileAttributesA(a) != INVALID_FILE_ATTRIBUTES, "ANSI path as before (%d)", r); RemoveDirectoryA(a);
+    a[strlen(a) - 1] = 0; RemoveDirectoryA(a); *strrchr(a, '\\') = 0; RemoveDirectoryA(a); *strrchr(a, '\\') = 0; RemoveDirectoryA(a);
+}
 static void test_xwnd(void)
 {
     typedef LONG (WINAPI *T_S)(HWND, int, LONG); T_S swa = (T_S)GetProcAddress(kx, "SetWindowLongA"), sww = (T_S)GetProcAddress(kx, "SetWindowLongW");
@@ -6960,7 +6972,7 @@ static void test_xwnd(void)
 /* build 131: "kextest only NAME... [nopause]" runs the named tests in that order (hang bisection) */
 static const struct { const char *n; void (*f)(void); } g_only[] = {
     { "srw", test_srw },
-    { "office2010net", test_office2010net }, { "stgex", test_stgex }, { "envblock", test_envblock }, { "xwnd", test_xwnd },
+    { "office2010net", test_office2010net }, { "stgex", test_stgex }, { "envblock", test_envblock }, { "xwnd", test_xwnd }, { "shcrdir", test_shcrdir },
     { "cv", test_cv },
     { "wait_on_address", test_wait_on_address },
     { "init_once", test_init_once },
@@ -7167,7 +7179,7 @@ int main(int argc, char **argv)
     test_svcshape();
     test_ntobj();
     test_pids(); test_aes(); test_oddio(); test_printing(); test_ndrptrs(); test_queuewait(); test_blkconnect();
-    test_office2010net(); test_stgex(); test_envblock(); test_xwnd(); test_imgmany(); test_manyobj(); test_variant64();
+    test_office2010net(); test_stgex(); test_envblock(); test_xwnd(); test_shcrdir(); test_imgmany(); test_manyobj(); test_variant64();
     test_shm();
     test_stubs();
     test_spawn();
