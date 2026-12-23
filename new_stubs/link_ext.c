@@ -290,10 +290,12 @@ static int w2a(LPCWSTR w, char *a) { if (!w) return 0; return WideCharToMultiByt
 static void a2w(LPCSTR a, WCHAR *w, int n) { if (!MultiByteToWideChar(fcp(), 0, a, -1, w, n)) w[0] = 0; }
 
 /* ---------------------------------------------------------------- attributes */
+BOOL kex_mv_gone(const char *path); BOOL kex_mv_gone_w(LPCWSTR w); void kex_mv_target_written(const char *path);   /* build 216 (fpath_ext.c) */
 DWORD KEXAPI kex_GetFileAttributesA(LPCSTR name)
 {
     typedef DWORD (WINAPI *T)(LPCSTR); PREVF(T, "GetFileAttributesA");
     char ph[MAX_PATH], t[MAX_PATH]; DWORD a;
+    if (kex_mv_gone(name)) { SetLastError(ERROR_FILE_NOT_FOUND); return 0xFFFFFFFF; }
     if (!kex_link_any()) return p(name);
     if (link_at(name, ph, NULL)) { a = p(ph); return a == 0xFFFFFFFF ? a : (a | FILE_ATTRIBUTE_REPARSE_POINT); }
     return p(resolve(name, t, 0) ? t : name);
@@ -302,6 +304,7 @@ DWORD KEXAPI kex_GetFileAttributesW_0(LPCWSTR name)
 {
     typedef DWORD (WINAPI *T)(LPCWSTR); PREVF(T, "GetFileAttributesW");
     char a[MAX_PATH];
+    if (kex_mv_gone_w(name)) { SetLastError(ERROR_FILE_NOT_FOUND); return 0xFFFFFFFF; }
     {   /* M5 S2: in a sandboxed process through a broker's patched NtQueryAttributesFile (ntroute_ext.c), else the
          * token check NT's kernel makes (FILE_READ_ATTRIBUTES) */
         int kex_ntroute_attrs(LPCWSTR name, DWORD *attrs); BOOL kex_tok_check_fixed(int kind, DWORD desired); DWORD at;
@@ -315,6 +318,7 @@ BOOL KEXAPI kex_GetFileAttributesExA(LPCSTR name, GET_FILEEX_INFO_LEVELS lv, LPV
 {
     typedef BOOL (WINAPI *T)(LPCSTR, GET_FILEEX_INFO_LEVELS, LPVOID); PREVF(T, "GetFileAttributesExA");
     char ph[MAX_PATH], t[MAX_PATH]; BOOL r;
+    if (kex_mv_gone(name)) { SetLastError(ERROR_FILE_NOT_FOUND); return FALSE; }
     if (!kex_link_any()) return p(name, lv, info);
     if (link_at(name, ph, NULL)) {
         r = p(ph, lv, info);
@@ -329,6 +333,7 @@ BOOL KEXAPI kex_GetFileAttributesExW_0(LPCWSTR name, GET_FILEEX_INFO_LEVELS lv, 
 {
     typedef BOOL (WINAPI *T)(LPCWSTR, GET_FILEEX_INFO_LEVELS, LPVOID); PREVF(T, "GetFileAttributesExW");
     char a[MAX_PATH];
+    if (kex_mv_gone_w(name)) { SetLastError(ERROR_FILE_NOT_FOUND); return FALSE; }
     {   int kex_ntroute_attrs_ex(LPCWSTR name, WIN32_FILE_ATTRIBUTE_DATA *d, BOOL *ok); BOOL ok;   /* M5 S2 (ntroute_ext.c) */
         if (lv == GetFileExInfoStandard && kex_ntroute_attrs_ex(name, (WIN32_FILE_ATTRIBUTE_DATA *)info, &ok)) return ok; }
     if (!kex_tok_check_fixed(6, FILE_READ_ATTRIBUTES)) return FALSE;   /* M5 S1 */
@@ -548,6 +553,7 @@ BOOL KEXAPI kex_DeleteFileA_0(LPCSTR name)
     typedef BOOL (WINAPI *T)(LPCSTR); PREVF(T, "DeleteFileA");
     char t[MAX_PATH]; LPCSTR use; int r;
     if (!kex_tok_check_fixed(6, DELETE)) return FALSE;   /* M5 S1 */
+    if (kex_mv_gone(name)) { SetLastError(0); return TRUE; }
     r = kex_link_delete(name, t, &use);
     return r >= 0 ? (BOOL)r : p(use);
 }
@@ -582,8 +588,9 @@ BOOL KEXAPI kex_CopyFileW_0(LPCWSTR from, LPCWSTR to, BOOL fail)
 {
     typedef BOOL (WINAPI *T)(LPCWSTR, LPCWSTR, BOOL); PREVF(T, "CopyFileW");
     char a1[MAX_PATH], a2[MAX_PATH];
-    if (!kex_link_any() || !w2a(from, a1) || !w2a(to, a2)) return p(from, to, fail);
-    return kex_CopyFileA(a1, a2, fail);
+    {   BOOL r = !kex_link_any() || !w2a(from, a1) || !w2a(to, a2) ? p(from, to, fail) : kex_CopyFileA(a1, a2, fail);
+        if (r && w2a(to, a2)) kex_mv_target_written(a2);
+        return r; }
 }
 BOOL KEXAPI kex_CopyFileExA(LPCSTR from, LPCSTR to, LPPROGRESS_ROUTINE pr, LPVOID data, LPBOOL cancel, DWORD fl)
 {
