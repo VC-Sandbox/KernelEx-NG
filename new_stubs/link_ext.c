@@ -61,11 +61,12 @@ static LKTAB *g_lt;
 static volatile LONG g_lt_tried;
 static const char g_regkey[] = "Software\\KernelEx\\KexNG\\Links";
 
-static void lk_lock(void) { kex_spin_acquire(&g_lt->lock); }
-static void lk_unlock(void) { InterlockedExchange((LONG *)&g_lt->lock, 0); }
-/* NtSuspendProcess (ntproc_ext.c) holds it while it suspends; TRUE without a table */
-BOOL kex_link_trylock(void) { return !g_lt || InterlockedCompareExchange((LONG *)&g_lt->lock, 1, 0) == 0; }
-void kex_link_unlock(void) { if (g_lt) lk_unlock(); }
+/* shared by all processes: its owner must not be suspended or ended (a spin lock is never given up) */
+static void lk_lock(void) { kex_mc_enter(); kex_spin_acquire(&g_lt->lock); }
+static void lk_unlock(void) { InterlockedExchange((LONG *)&g_lt->lock, 0); kex_mc_leave(); }
+/* NtSuspendProcess (ntproc_ext.c) holds it while it suspends; 1 = taken, 2 = there is no table (nothing to give back), 0 = busy */
+int kex_link_trylock(void) { if (!g_lt) return 2; kex_mc_enter(); if (InterlockedCompareExchange((LONG *)&g_lt->lock, 1, 0) == 0) return 1; kex_mc_leave(); return 0; }
+void kex_link_unlock(void) { lk_unlock(); }
 
 static char *chr(char *s, char c) { for (; *s; s++) if (*s == c) return s; return NULL; }
 static const char *cchr(const char *s, char c) { for (; *s; s++) if (*s == c) return s; return NULL; }
@@ -127,10 +128,13 @@ static LKTAB *tab(void)
     m = CreateFileMappingA(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, sizeof(LKTAB), "KexNG.Links.1");
     t = m ? (LKTAB *)MapViewOfFile(m, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(LKTAB)) : NULL;
     if (!t) { if (m) CloseHandle(m); g_lt_tried = 2; return NULL; }   /* the handle stays open: the table lives while kexnt runs */
+    kex_mc_enter();                                                   /* ended or suspended while loading: all others would wait for ever */
     if (InterlockedCompareExchange((LONG *)&t->state, 1, 0) == 0) {   /* first process: the records from the registry */
         reg_load(t);
         InterlockedExchange((LONG *)&t->state, 2);
-    } else while (t->state != 2) Sleep(1);
+    }
+    kex_mc_leave();
+    while (t->state != 2) Sleep(1);
     if (InterlockedCompareExchangePointer((PVOID *)&g_lt, t, NULL) != NULL) { UnmapViewOfFile(t); CloseHandle(m); }   /* another thread won */
     return g_lt;
 }

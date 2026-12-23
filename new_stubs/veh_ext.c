@@ -379,7 +379,7 @@ static LONG veh_activate(void)
         }
     }
 unlock:
-    if (mtx) { ReleaseMutex(mtx); CloseHandle(mtx); }
+    if (mtx) { kex_xunlock(mtx); CloseHandle(mtx); }
     if (!stub) { SetLastError(le); return why; }
 
     g_ps_index = stub->ps_index;
@@ -866,7 +866,7 @@ static LONG hook_activate(BYTE *fn, DWORD magic, EMIT_FN emit, void *entry, big_
         }
     }
 unlock:
-    if (mtx) { ReleaseMutex(mtx); CloseHandle(mtx); }
+    if (mtx) { kex_xunlock(mtx); CloseHandle(mtx); }
     if (!stub) { SetLastError(le); return why; }
     p_psset(stub->ps_index, entry);
     {
@@ -1503,7 +1503,7 @@ static LONG rlc_install(void)
         k32_writable(site, 8, FALSE);
     }
 out:
-    if (mtx) { ReleaseMutex(mtx); CloseHandle(mtx); }
+    if (mtx) { kex_xunlock(mtx); CloseHandle(mtx); }
     SetLastError(le);
     return why;
 }
@@ -1669,7 +1669,7 @@ static LONG fwd_install(void)
     }
     g_fwd_ctx = x;
 out:
-    if (mtx) { ReleaseMutex(mtx); CloseHandle(mtx); }
+    if (mtx) { kex_xunlock(mtx); CloseHandle(mtx); }
     SetLastError(le);
     return why;
 }
@@ -1804,7 +1804,7 @@ static LONG sxs_install(void)
     *g++ = 0xE9; *(LONG *)g = (LONG)((code + ((BYTE *)kxpic_sxs_known - start)) - (g + 4)); g += 4;   /* jmp kxpic_sxs_known */
     if ((DWORD)InterlockedCompareExchange((LONG *)&jt[4], (LONG)(ULONG_PTR)(page + 16), (LONG)old) != old) why = -7;
 out:
-    if (mtx) { ReleaseMutex(mtx); CloseHandle(mtx); }
+    if (mtx) { kex_xunlock(mtx); CloseHandle(mtx); }
     SetLastError(le);
     return why;
 }

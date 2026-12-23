@@ -653,9 +653,9 @@ static FPEBTAB *fpeb_table(void)
         HANDLE x = CreateMutexA(NULL, FALSE, "KXNT_FOREIGN_PEB_LOCK");
         FPEBTAB *t = m ? (FPEBTAB *)MapViewOfFile(m, FILE_MAP_ALL_ACCESS, 0, 0, 0) : NULL;
         if (t && x) {
-            WaitForSingleObject(x, INFINITE);
+            kex_xlock(x, INFINITE);
             if (t->magic != 0x4250464BUL || t->version != 1) { memset(t, 0, sizeof(*t)); t->magic = 0x4250464BUL; t->version = 1; }
-            ReleaseMutex(x);
+            kex_xunlock(x);
             g_fpeb_mx = x; g_fpeb = t;                   /* the mapping stays for the life of the process */
         }
     }
@@ -675,7 +675,7 @@ static PVOID fpeb_put(DWORD pid, DWORD base)
     if (own) { memcpy(e->peb + 0x64, own + 0x64, 8); memcpy(e->peb + 0xA4, own + 0xA4, 0x10); }   /* CPUs, flags, OS version */
     *(DWORD *)(e->peb + 0x08) = base;                    /* ImageBaseAddress */
     e->pid = pid; e->base = base; e->tick = GetTickCount();
-    ReleaseMutex(g_fpeb_mx);
+    kex_xunlock(g_fpeb_mx);
     return e->peb;
 }
 /* M5 (mem_ext.c kex_WriteProcessMemory): a write into the PEB record this table gave for process pid. Chromium's broker
@@ -692,7 +692,7 @@ BOOL kex_fpeb_write(DWORD pid, LPVOID a, LPCVOID buf, SIZE_T n)
             (BYTE *)a >= t->e[i].peb + 0x10) {                    /* the header fields kexnt fills are not the caller's */
             memcpy(a, buf, n); ok = TRUE; break;
         }
-    ReleaseMutex(g_fpeb_mx);
+    kex_xunlock(g_fpeb_mx);
     return ok;
 }
 static PVOID fpeb_get(DWORD pid)
@@ -701,7 +701,7 @@ static PVOID fpeb_get(DWORD pid)
     if (!t) return NULL;
     kex_xlock(g_fpeb_mx, INFINITE);
     for (i = 0; i < FPEB_N; i++) if (t->e[i].pid == pid) { r = t->e[i].peb; break; }
-    ReleaseMutex(g_fpeb_mx);
+    kex_xunlock(g_fpeb_mx);
     if (!r) {   /* not started through kexnt: its EXE from Toolhelp (first module whose path is the process's EXE) */
         HANDLE s = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0); PROCESSENTRY32 pe; char exe[MAX_PATH] = "";
         if (s != INVALID_HANDLE_VALUE) {

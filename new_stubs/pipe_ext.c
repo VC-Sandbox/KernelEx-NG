@@ -170,7 +170,7 @@ static BOOL arena(void)
                     if (a->magic || a->version) memset(a, 0, sizeof(*a));
                     a->magic = NP_MAGIC; a->version = 5;   /* build 127: RING.mt; build 168: late reply */
                 }
-                ReleaseMutex(g_mtx);
+                kex_xunlock(g_mtx);
                 g_ar = a;                    /* mapping handle kept open for the life of the process */
             }
         }
@@ -195,7 +195,7 @@ static void lock(void)
     dt = GetTickCount() - t0;
     if (dt) tl_max(&g_tl_lockmax, (LONG)dt);
 }
-static void unlock(void) { ReleaseMutex(g_mtx); }
+static void unlock(void) { kex_xunlock(g_mtx); }
 static void changed(void) { PulseEvent(g_chg); }
 static void nap(void) { WaitForSingleObject(g_chg, 20); }
 

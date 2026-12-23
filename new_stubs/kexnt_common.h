@@ -43,7 +43,8 @@ static __inline FARPROC kex_sysproc(const char *dll, const char *name)
  * lower-priority thread never lets it run (priority inversion -> the process crawls or hangs). After a few
  * Sleep(0) rounds (200), Sleep(1) lets every ready thread run. */
 /* ntproc_ext.c: the machine-wide mutexes (KXNP_LOCK, KXTOKEN_LOCK, ...) are only ever taken with this, see NtSuspendProcess */
-DWORD kex_xlock(HANDLE m, DWORD ms);
+DWORD kex_xlock(HANDLE m, DWORD ms); void kex_xunlock(HANDLE m);
+void kex_mc_enter(void); void kex_mc_leave(void);      /* no suspension or termination of this thread in between */
 static __inline void kex_spin_acquire(volatile LONG *l)
 {
     int n = 0;

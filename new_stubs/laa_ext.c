@@ -62,9 +62,9 @@ static BOOL table(void)
         if (m && x) {
             LTABLE *t = (LTABLE *)MapViewOfFile(m, FILE_MAP_ALL_ACCESS, 0, 0, 0);
             if (t) {
-                WaitForSingleObject(x, INFINITE);
+                kex_xlock(x, INFINITE);
                 if (t->magic != LAA_MAGIC || t->version != 1) { ZeroMemory(t, sizeof(*t)); t->magic = LAA_MAGIC; t->version = 1; }
-                ReleaseMutex(x);
+                kex_xunlock(x);
                 g_mx = x; g_t = t;                       /* mapping handle kept for the life of the process */
             }
         }
@@ -73,7 +73,7 @@ static BOOL table(void)
     return g_t != NULL;
 }
 static void tlock(void)   { DWORD w = kex_xlock(g_mx, INFINITE); (void)w; /* WAIT_ABANDONED = ours too */ }
-static void tunlock(void) { ReleaseMutex(g_mx); }
+static void tunlock(void) { kex_xunlock(g_mx); }
 
 /* is this program large address aware (its EXE header)? */
 static BOOL eligible(void)

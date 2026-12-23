@@ -173,12 +173,12 @@ static int lt_lock_shared(HANDLE h, ULONGLONG off)
          * so: LockFile(0, 1) exclusive, LockFileEx(shared, 0, 1), UnlockFile(0, 1). Testing the byte with LockFile
          * failed against our own lock and the blocking call waited for itself - Mypal's shutdown froze. */
     } else if (!LockFile(h, (DWORD)off, (DWORD)(off >> 32), 1, 0)) {   /* someone holds it exclusively */
-        DWORD le = GetLastError(); ReleaseMutex(g_lt_mx); SetLastError(le); return 0;
+        DWORD le = GetLastError(); kex_xunlock(g_lt_mx); SetLastError(le); return 0;
     } else UnlockFile(h, (DWORD)off, (DWORD)(off >> 32), 1, 0);
     for (i = 0; i < NLT; i++) if (!g_lt->e[i].pid) { fr = i; break; }
-    if (fr < 0) { ReleaseMutex(g_lt_mx); return -1; }                   /* table full: old behaviour */
+    if (fr < 0) { kex_xunlock(g_lt_mx); return -1; }                   /* table full: old behaviour */
     g_lt->e[fr].h = h; g_lt->e[fr].key = key; g_lt->e[fr].off = off; g_lt->e[fr].pid = GetCurrentProcessId();
-    ReleaseMutex(g_lt_mx);
+    kex_xunlock(g_lt_mx);
     return 1;
 }
 /* exclusive lock through kexnt (table mutex held): another handle has a shared 1-byte entry in the range? */
@@ -194,7 +194,7 @@ static BOOL lt_unlock(HANDLE h, ULONGLONG off)
     if (!g_lt) return FALSE;
     kex_xlock(g_lt_mx, INFINITE);
     for (i = 0; i < NLT; i++) if (g_lt->e[i].pid == me && g_lt->e[i].h == h && g_lt->e[i].off == off) { g_lt->e[i].pid = 0; found = TRUE; break; }
-    ReleaseMutex(g_lt_mx);
+    kex_xunlock(g_lt_mx);
     return found;
 }
 
@@ -238,7 +238,7 @@ BOOL kex_lockfile_eof_retry(HANDLE h)
     {   DWORD le = GetLastError(); int bad = 0;
         for (i = 0; i < n; i++) if (!LockFile(g_rl[idx[i]].h, (DWORD)g_rl[idx[i]].off, (DWORD)(g_rl[idx[i]].off >> 32), (DWORD)g_rl[idx[i]].len, (DWORD)(g_rl[idx[i]].len >> 32))) bad++;
         LeaveCriticalSection(&g_lock_cs);
-        ReleaseMutex(g_lt_mx);
+        kex_xunlock(g_lt_mx);
         { static LONG k; if (InterlockedIncrement(&k) <= 20) note_fail(ok ? "lock: SetEndOfFile done with this process's other locks on the file lifted (handle, lifted, not retaken, -)" : "lock: SetEndOfFile still refused (handle, lifted, not retaken, -)", h, (ULONGLONG)n, (ULONGLONG)bad); }
         SetLastError(le);
     }
@@ -293,7 +293,7 @@ BOOL KEXAPI kex_LockFileEx_0(HANDLE h, DWORD flags, DWORD reserved, DWORD lenLo,
         {   BOOL mx = excl && (g_lt || lt_open());
             if (mx) kex_xlock(g_lt_mx, INFINITE);       /* build 132: exclusive locks under the table mutex */
             if (mx && lt_conflict_h(h, off, len)) {                 /* someone holds it shared (1-byte entries) */
-                ReleaseMutex(g_lt_mx);
+                kex_xunlock(g_lt_mx);
                 SetLastError(ERROR_LOCK_VIOLATION);
                 if (g_lock_dbg) note_dbg("lock: exclusive lock refused, shared 1-byte holders (handle, offset, length, -)", h, off, len, 0);
                 if (flags & LOCKFILE_FAIL_IMMEDIATELY_) return FALSE;
@@ -303,7 +303,7 @@ BOOL KEXAPI kex_LockFileEx_0(HANDLE h, DWORD flags, DWORD reserved, DWORD lenLo,
             EnterCriticalSection(&g_lock_cs);
             ok = try_lock(h, excl, off, len, &byte);
             if (ok) { if (byte == (ULONGLONG)-1) rl_add(h, off, clamp_len(off, len)); else rl_add(h, byte, 1); }
-            if (mx) ReleaseMutex(g_lt_mx);
+            if (mx) kex_xunlock(g_lt_mx);
         }
         if (ok && byte != (ULONGLONG)-1) {
             if (g_nsh < MAX_SHARED) { g_sh[g_nsh].h = h; g_sh[g_nsh].off = off; g_sh[g_nsh].len = len; g_sh[g_nsh].byte = byte; g_nsh++; }
@@ -363,7 +363,7 @@ BOOL KEXAPI kex_LockFile(HANDLE h, DWORD offLo, DWORD offHi, DWORD lenLo, DWORD 
     mx = g_lt || lt_open();
     if (mx) kex_xlock(g_lt_mx, INFINITE);
     if (mx && len && lt_conflict_h(h, off, len)) {
-        ReleaseMutex(g_lt_mx); SetLastError(ERROR_LOCK_VIOLATION);
+        kex_xunlock(g_lt_mx); SetLastError(ERROR_LOCK_VIOLATION);
         if (g_lock_dbg) note_dbg("lock: LockFile refused, shared 1-byte holders (handle, offset, length, -)", h, off, len, 0);
         return FALSE;
     }
@@ -371,7 +371,7 @@ BOOL KEXAPI kex_LockFile(HANDLE h, DWORD offLo, DWORD offHi, DWORD lenLo, DWORD 
     if (offHi) len = clamp_len(off, len);
     ok = LockFile(h, (DWORD)off, (DWORD)(off >> 32), (DWORD)len, (DWORD)(len >> 32));
     if (ok) rl_add(h, off, len);
-    {   DWORD le = GetLastError(); LeaveCriticalSection(&g_lock_cs); if (mx) ReleaseMutex(g_lt_mx); SetLastError(le); }
+    {   DWORD le = GetLastError(); LeaveCriticalSection(&g_lock_cs); if (mx) kex_xunlock(g_lt_mx); SetLastError(le); }
     if (g_lock_dbg) note_dbg(ok ? "lock: LockFile ok (handle, offset, length, -)" : "lock: LockFile failed (handle, offset, length, error)", h, off, len, ok ? 0 : GetLastError());
     return ok;
 }
@@ -401,7 +401,7 @@ void kex_lockfile_close(HANDLE h)
         DWORD me = GetCurrentProcessId();
         kex_xlock(g_lt_mx, INFINITE);
         for (i = 0; i < NLT; i++) if (g_lt->e[i].pid == me && g_lt->e[i].h == h) g_lt->e[i].pid = 0;
-        ReleaseMutex(g_lt_mx);
+        kex_xunlock(g_lt_mx);
     }
     if (g_lock_init != 2) return;
     EnterCriticalSection(&g_lock_cs);

@@ -155,7 +155,7 @@ static TTAB *tab(void)
             if (t) {
                 kex_xlock(g_tmtx, INFINITE);
                 if (t->magic != TTAB_MAGIC) { memset(t, 0, sizeof(*t)); t->magic = TTAB_MAGIC; t->next_id = 0x1000; }
-                ReleaseMutex(g_tmtx);
+                kex_xunlock(g_tmtx);
                 g_t = t;
             }
         }
@@ -164,7 +164,7 @@ static TTAB *tab(void)
     return g_t;
 }
 static void tlock(void) { kex_xlock(g_tmtx, INFINITE); }
-static void tunlock(void) { ReleaseMutex(g_tmtx); }
+static void tunlock(void) { kex_xunlock(g_tmtx); }
 static void bump(void) { g_t->gen++; }   /* process/thread token entries changed: processes recheck whether they are restricted */
 
 /* The full token says what the one Windows 98 user is: an elevated administrator (high integrity, Administrators as

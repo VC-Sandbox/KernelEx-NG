@@ -2566,6 +2566,15 @@ Results: WPFSTEP 14/14 (RenderTargetBitmap pixel FFFF0000), WPF 5/5 (PNG), XPS 3
   Crashpad's handler had suspended a thread that owned KXTOKEN_LOCK and then needed it: every modern program hung. Windows 98
   also hands a released mutex to a suspended waiter, so these mutexes are only taken with kex_xlock (try + Sleep, never a queue);
   use it for any new one, and add its name to the list there (probes/susplock.c: 10 hangs in 10 rounds before, 0 in 1000 now).
+- kex_xlock / kex_xunlock also raise KERNEL32's "must complete" count while a mutex is held (kex_mc_enter/leave: _EnterSysLevel and
+  _LeaveSysLevel, ordinals 97 / 98, on a private record; self-tested once), so Windows postpones suspending or terminating the owner.
+  Before: a terminated thread that owned KXTOKEN_LOCK waited for its loader lock before Windows gave its mutexes up, the loader
+  lock's owner polled for KXTOKEN_LOCK, and every modern program hung (probes/termlock.c). The junction table's spin lock and its
+  loading step are protected the same way. Always pair kex_xlock with kex_xunlock, never with ReleaseMutex.
+- Lock order: the loader lock comes BEFORE kexnt's mutexes, because kexnt's DLL_THREAD_ATTACH / DETACH take KXTOKEN_LOCK under it.
+  So nothing that may want the loader lock (GetModuleHandle, GetProcAddress, LoadLibrary, kex_prev_impl) while one is held.
+  NtSuspendProcess broke this in its first call per process (looking OpenThread up); each_thread_prepare now does it before
+  (probes/suspfirst.c: the faulty build hangs in its first rounds, now 40 of 40 pass).
 - mem_ext.c query_ex / protect_ex: 98 SE's VirtualQueryEx and VirtualProtectEx read the process's first thread (record +50h, list
   head) without a null check: on an ended process they crash holding KERNEL32's global lock (Crashpad's handler, then the handler's
   TerminateProcess(self) wants the Win16 lock: deadlock). kexnt takes that lock first (_EnterSysLevel, ordinal 97; re-entrant),

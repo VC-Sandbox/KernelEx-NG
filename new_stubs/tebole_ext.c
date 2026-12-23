@@ -220,7 +220,7 @@ static DWORD WINAPI scan_thread(LPVOID p)
     kex_crashnote("TebOle scan done (module bytes read, sites, first rva, ms)", pos, (DWORD)(rva[0] ? n : 0), rva[0], GetTickCount() - t0);
     for (k = 0; k < n; k++) if (rva[k]) { use_sites(j->base, rva, n, 0); break; }
 done:
-    if (mx) { ReleaseMutex(mx); CloseHandle(mx); }
+    if (mx) { kex_xunlock(mx); CloseHandle(mx); }
     HeapFree(GetProcessHeap(), 0, j);
     return 0;
 }
