@@ -7278,12 +7278,15 @@ static DWORD ol_guarded(void *(__cdecl *call)(void *, const void *, void *), voi
     t = old; __asm__ __volatile__("movl %0, %%fs:0" :: "r"(t) : "memory"); return g_ol_exc;
 }
 /* "kextest exitrpc N" with the installed kexnt: the program's only thread leaves while a call with a callback is on its way (server: the parent) */
-static volatile LONG g_ol_cb; static int g_ol_way; static void __stdcall ol_cb(void *as, void *ctx, int event) { (void)as; (void)ctx; (void)event; if (g_ol_way == 2) Sleep(6500); InterlockedIncrement(&g_ol_cb); if (g_ol_way == 1) ExitThread(5); if (g_ol_way == 2) ExitProcess(6); }
+static volatile LONG g_ol_cb; static int g_ol_way; static LONG (WINAPI *g_ol_can)(void *, int); static DWORD g_ol_st2[32]; static void __stdcall ol_cb2(void *as, void *ctx, int event) { (void)as; (void)ctx; (void)event; }
+static void __stdcall ol_cb(void *as, void *ctx, int event) { (void)as; (void)ctx; (void)event; if (g_ol_way == 3) { g_ol_can(g_ol_st2, TRUE); Sleep(1500); ExitProcess(8); } if (g_ol_way == 2) Sleep(6500); InterlockedIncrement(&g_ol_cb); if (g_ol_way == 1) ExitThread(5); if (g_ol_way == 2) ExitProcess(6); }
 static int exit_rpc(int way)
 {
     void *(__cdecl *call)(void *, const void *, void *); LONG (WINAPI *ini)(void *, UINT), (WINAPI *bind)(const char *, void **) = (void *)GetProcAddress(LoadLibraryA("RPCRT4.DLL"), "RpcBindingFromStringBindingA"); struct { void *a, *h; LONG ms, x, ret; } a; static DWORD st[32]; void *h = NULL;
     kx = GetModuleHandleA("KEXNT.DLL"); if (!kx || !(call = api_entry("RPCRT4.DLL", "NdrAsyncClientCall")) || !(ini = (void *)GetProcAddress(kx, "RpcAsyncInitializeHandle"))) return 77;
-    g_ol_way = way; bind("ncalrpc:[kextestra]", &h); ini(st, 0x70); st[8] = 5; st[9] = (DWORD)(ULONG_PTR)ol_cb; a.a = st; a.h = h; a.ms = way ? 500 : 0; a.x = 1; a.ret = 0; call(&g_ol_sd, g_ol_proc, &a); ExitThread(3); return 98;
+    g_ol_way = way; bind("ncalrpc:[kextestra]", &h); ini(st, 0x70); st[8] = 5; st[9] = (DWORD)(ULONG_PTR)ol_cb; a.h = h; a.x = 1; a.ret = 0;
+    if (way == 3) { g_ol_can = (void *)GetProcAddress(kx, "RpcAsyncCancelCall"); ini(g_ol_st2, 0x70); g_ol_st2[8] = 5; g_ol_st2[9] = (DWORD)(ULONG_PTR)ol_cb2; a.a = g_ol_st2; a.ms = 6000; call(&g_ol_sd, g_ol_proc, &a); }
+    a.a = st; a.ms = way ? 500 : 0; call(&g_ol_sd, g_ol_proc, &a); ExitThread(3); return 98;
 }
 static DWORD ol_child(const char *args, DWORD ms, DWORD *code)
 {
@@ -7312,20 +7315,22 @@ static void test_rpcasync(void)
         CHECK(r1 == 1722 && t1 < 500, "no local server: 1722 (%ld after %lu ms), the caller goes on at once (%lu ms)", r1, t, t1);
         r = ep("ncalrpc", 10, "kextestlate", NULL); t = GetTickCount(); OL_START(st, 0, 1); WaitForSingleObject(ev, 20000); r1 = cpl(st, &v); t = GetTickCount() - t;
         CHECK(!r && !r1 && v == 2 && t < 1400, "the server has been started meanwhile: the next call works at once (%ld, %ld, value %ld after %lu ms)", r, r1, v, t); h = h0; unb(&h2); }
-    {   LONG (WINAPI *so)(void *, GUID *) = (void *)GetProcAddress(kx, "RpcBindingSetObject"), (WINAPI *bf)(void **) = (void *)GetProcAddress(kx, "RpcBindingFree"), (WINAPI *au)(void *, const char *, ULONG, ULONG, void *, ULONG) = (void *)GetProcAddress(kx, "RpcBindingSetAuthInfoA");
+    {   LONG (WINAPI *so)(void *, GUID *) = (void *)GetProcAddress(rt, "RpcBindingSetObject"), (WINAPI *rs)(void *) = (void *)GetProcAddress(kx, "RpcBindingReset"), (WINAPI *ct)(void *, UINT) = (void *)GetProcAddress(kx, "RpcMgmtSetComTimeout"), (WINAPI *bf)(void **) = (void *)GetProcAddress(kx, "RpcBindingFree"), (WINAPI *au)(void *, const char *, ULONG, ULONG, void *, ULONG) = (void *)GetProcAddress(kx, "RpcBindingSetAuthInfoA");
         void *h0 = h, *h2 = NULL; GUID u = { 0x12345678, 1, 2, { 3 } }; static DWORD pk[40][32]; DWORD t, code, wt; HANDLE pe[40];
-        CHECK(so && bf && au, "binding functions exported"); if (!so || !bf || !au) goto out;
+        if (!ct) ct = (void *)GetProcAddress(rt, "RpcMgmtSetComTimeout"); CHECK(so && bf && au && rs && ct, "binding functions"); if (!so || !bf || !au || !rs || !ct) goto out;
         bind("ncalrpc:[kextestra]", &h2); h = h2; r = so(h, &u); OL_START(st, -2, 0); WaitForSingleObject(ev, 5000); r1 = cpl(st, &v); CHECK(!r && !r1 && v == 0x12345678, "the server sees the binding's object UUID (%ld, %ld, %lx)", r, r1, v);
         OL_START(st, 300, 41); r = bf(&h2); r1 = WaitForSingleObject(ev, 5000); r2 = cpl(st, &v); CHECK(!r && !h2 && !r1 && !r2 && v == 42, "binding freed right after the call: %ld, handle %p, complete %ld, value %ld", r, h2, r2, v);
         h = h0; for (i = 0; i < 40; i++) { pe[i] = CreateEventA(NULL, TRUE, FALSE, NULL); ini(pk[i], 0x70); pk[i][8] = 1; pk[i][9] = (DWORD)(ULONG_PTR)pe[i]; a.a = pk[i]; a.h = h; a.ms = 4000; a.x = i; call(&g_ol_sd, g_ol_proc, &a); }
         t = GetTickCount(); OL_START(st, 0, 41); r1 = WaitForSingleObject(ev, 20000); t = GetTickCount() - t; r2 = cpl(st, &v); CHECK(!r1 && !r2 && v == 42 && t < 3000, "40 calls are held by the server, the next one is answered (%ld, %ld, after %lu ms)", r1, r2, t);
         for (i = n = 0; i < 40; i++) { WaitForSingleObject(pe[i], 20000); v = -1; if (cpl(pk[i], &v) || v != i + 1) n++; CloseHandle(pe[i]); } CHECK(!n, "all 40 are answered (%d not)", n);
-        {   static const char *w[3] = { "exitrpc 0", "exitrpc 1", "exitrpc 2" }; static const DWORD want[3] = { 3, 5, 6 };
-            for (i = 0; i < 9; i++) { wt = ol_child(w[i % 3], 20000, &code); CHECK(!wt && (code == want[i % 3] || code == 77), "%s: the process lives until the callback is done (wait %lu, code %lu)", w[i % 3], wt, code); if (code == 77) { LOG("  (kextest exitrpc: the installed kexnt is not in the process, not tested)\n"); break; } } }
+        {   static const char *w[4] = { "exitrpc 0", "exitrpc 1", "exitrpc 2", "exitrpc 3" }; static const DWORD want[4] = { 3, 5, 6, 8 };
+            for (i = 0; i < 12; i++) { wt = ol_child(w[i % 4], 20000, &code); CHECK(!wt && (code == want[i % 4] || code == 77), "%s: the process lives until the callback is done (wait %lu, code %lu)", w[i % 4], wt, code); if (code == 77) { LOG("  (kextest exitrpc: the installed kexnt is not in the process, not tested)\n"); break; } } }
         {   HMODULE ws = LoadLibraryA("WS2_32.DLL"); BYTE wd[512], sa[16] = { 2, 0, 0, 0, 127, 0, 0, 1 }; int len = 16; char sb[64]; HANDLE th; DWORD id; int (WINAPI *su)(WORD, void *) = (void *)GetProcAddress(ws, "WSAStartup"), (WINAPI *bd)(unsigned, void *, int) = (void *)GetProcAddress(ws, "bind"), (WINAPI *ln)(unsigned, int) = (void *)GetProcAddress(ws, "listen"), (WINAPI *gn)(unsigned, void *, int *) = (void *)GetProcAddress(ws, "getsockname"), (WINAPI *cls)(unsigned) = (void *)GetProcAddress(ws, "closesocket"); unsigned (WINAPI *sk)(int, int, int) = (void *)GetProcAddress(ws, "socket");
             su(0x101, wd); g_ol_ls = sk(2, 1, 0); bd(g_ol_ls, sa, 16); ln(g_ol_ls, 5); gn(g_ol_ls, sa, &len); g_ol_req = CreateEventA(NULL, TRUE, FALSE, NULL); g_ol_open = -1; wsprintfA(sb, "ncacn_ip_tcp:127.0.0.1[%d]", sa[2] * 256 + sa[3]);
-            h2 = NULL; bind(sb, &h2); h = h2; th = CreateThread(NULL, 0, ol_mute, NULL, 0, &id); OL_START(st, 0, 1); wt = WaitForSingleObject(g_ol_req, 10000); can(st, TRUE); r = cpl(st, &v); WaitForSingleObject(th, 5000);
-            CHECK(!wt && r == 1818 && g_ol_open == 1, "a cancelled call that was sent keeps its connection, on which the server's context handles depend (wait %lu, %ld, open %ld)", wt, r, g_ol_open); CloseHandle(th); CloseHandle(g_ol_req); cls(g_ol_ls); bf(&h2); }
+            h2 = NULL; bind(sb, &h2); h = h2; th = CreateThread(NULL, 0, ol_mute, NULL, 0, &id); OL_START(st, 0, 1); wt = WaitForSingleObject(g_ol_req, 10000);
+            t = GetTickCount(); r = ct(h, 6); r1 = au(h, "kextest", 1, 0, NULL, 0); r2 = rs(h); t = GetTickCount() - t; CHECK(!wt && !r && !r1 && !r2 && t < 500, "while the server holds a call: time-out %ld, authentication %ld, RpcBindingReset %ld, all at once (%lu ms)", r, r1, r2, t);
+            can(st, TRUE); r = cpl(st, &v); WaitForSingleObject(th, 5000);
+            CHECK(!wt && r == 1818 && g_ol_open == 0, "a cancelled call that was sent gives its connection back (wait %lu, %ld, open %ld)", wt, r, g_ol_open); CloseHandle(th); CloseHandle(g_ol_req); cls(g_ol_ls); bf(&h2); }
         {   struct { char *u; ULONG ul; char *d; ULONG dl; char *p; ULONG pl, fl; } *id = VirtualAlloc(NULL, 4096, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE); char *c = (char *)(id + 1); lstrcpyA(c, "kextest"); id->u = id->d = id->p = c; id->ul = id->dl = id->pl = 7; id->fl = 1;
             h2 = NULL; bind("ncacn_ip_tcp:127.0.0.1[9]", &h2); h = h2; r = au(h, "kextest", 2, 10, id, 0); VirtualFree(id, 0, MEM_RELEASE); ini(st, 0x70); st[8] = 1; st[9] = (DWORD)(ULONG_PTR)ev; ResetEvent(ev); a.a = st; a.h = h; a.ms = 0; a.x = 1;
             code = ol_guarded(call, &g_ol_sd, g_ol_proc, &a); if (!code) { can(st, TRUE); WaitForSingleObject(ev, 5000); cpl(st, &v); } CHECK(!r && !code, "authentication identity freed after RpcBindingSetAuthInfo: no exception (%ld, %08lx)", r, code); bf(&h2); }
@@ -7348,6 +7353,34 @@ static DWORD WINAPI ol_mta64(void *p)
     if (!ci || !cu || !cw) return 1;
     ci(NULL, 0 /* COINIT_MULTITHREADED */); for (i = 0; i < 64; i++) h[i] = CreateEventA(NULL, TRUE, i == 63, NULL);
     o[1] = 99; o[0] = (DWORD)cw(0, 500, 64, h, &o[1]); for (i = 0; i < 64; i++) CloseHandle(h[i]); cu(); return 0;
+}
+/* "kextest richtext DLL" in a copy of this program made for Windows NT 5: the installed kexnt and the text of a RichEdit20W; exit code: a bit per wrong answer, 77: no kexnt */
+static WNDPROC g_rt_old; static int g_rt_n[3];
+static LRESULT CALLBACK rt_sub(HWND w, UINT m, WPARAM wp, LPARAM lp) { if (m == WM_SETTEXT) g_rt_n[0]++; if (m == EM_REPLACESEL) g_rt_n[1]++; if (m == WM_GETTEXT) { g_rt_n[2]++; lstrcpynA((char *)lp, "hook", (int)wp); return 4; } return CallWindowProcA(g_rt_old, w, m, wp, lp); }
+static int rich_len(HWND w) { DWORD g[2] = { 0, 1200 }; return (int)SendMessageA(w, WM_USER + 95 /* EM_GETTEXTLENGTHEX */, (WPARAM)g, 0); }
+static int rich_child(char *dll)
+{
+    HMODULE u = GetModuleHandleA("USER32.DLL"), m; LRESULT (WINAPI *sw)(HWND, UINT, WPARAM, LPARAM) = (void *)GetProcAddress(u, "SendMessageW"); BOOL (WINAPI *stw)(HWND, LPCWSTR) = (void *)GetProcAddress(u, "SetWindowTextW"); int (WINAPI *gtw)(HWND, LPWSTR, int) = (void *)GetProcAddress(u, "GetWindowTextW");
+    HWND w; char b[64]; static WCHAR wb[4096]; int bad = 0, i, k = 0; DWORD st[2] = { 0, 1200 }, got; if (*dll == '"') { dll++; dll[lstrlenA(dll) - 1] = 0; }
+    if (!GetModuleHandleA("KEXNT.DLL")) return 77; m = LoadLibraryA(dll); if (!m) return 78; w = CreateWindowExA(0, "RichEdit20W", "", WS_OVERLAPPEDWINDOW | ES_MULTILINE, 0, 0, 200, 100, NULL, NULL, GetModuleHandleA(NULL), NULL); if (!w) return 79;
+#define RT(ok) do { if (!(ok)) bad |= 1 << k; k++; } while (0)
+    got = (DWORD)SendMessageA(w, WM_USER + 97 /* EM_SETTEXTEX */, (WPARAM)st, (LPARAM)L"abcdef");   /* 0: Rich Edit 2.0 */
+    if (got) { SetWindowTextA(w, "server"); memset(b, 0, 64); i = GetWindowTextA(w, b, 64); RT(i == 6 && !strcmp(b, "server")); stw(w, L"mailbox"); memset(wb, 0, 64); i = gtw(w, wb, 64); RT(i == 7 && !lstrcmpW(wb, L"mailbox"));
+        i = (int)sw(w, WM_GETTEXT, (WPARAM)-1, (LPARAM)wb); RT(i == 7); i = gtw(w, wb, -1); RT(i == 7 || !i); i = (int)SendMessageA(w, WM_GETTEXT, (WPARAM)-1, (LPARAM)wb); RT(i == 7); memset(b, 'x', 64); i = GetWindowTextA(w, b, 4); RT(i == 3 && !strcmp(b, "mai") && b[4] == 'x');
+        SetWindowTextA(w, "{\\rtf1\\ansi {\\b bold} text}"); i = rich_len(w); SetWindowTextA(w, "x"); RT(i < 27 || strstr(dll, "OFFICE14")); } else k = 7;
+    for (i = 0; i < 5; i++) { static WCHAR ab[] = L"abcdef"; WCHAR *p = ab; for (sw(w, WM_SETTEXT, 0, 0); *p; p++) SendMessageA(w, WM_CHAR, *p, 0); if (rich_len(w) != 6) { RT(0); break; }
+        if (i == 0) SetWindowTextA(w, ""); if (i == 1) stw(w, L""); if (i == 2) sw(w, WM_SETTEXT, 0, 0); if (i > 2) SendMessageA(w, EM_SETSEL, 1, 3); if (i == 3) SendMessageA(w, EM_REPLACESEL, TRUE, (LPARAM)""); if (i == 4) sw(w, EM_REPLACESEL, TRUE, (LPARAM)L""); RT(rich_len(w) == (i > 2 ? 4 : 0)); }
+    k = 12; g_rt_old = (WNDPROC)(ULONG_PTR)SetWindowLongA(w, GWL_WNDPROC, (LONG)(ULONG_PTR)rt_sub); SetWindowTextA(w, "one"); stw(w, L"two"); SendMessageA(w, EM_REPLACESEL, 0, (LPARAM)"x"); sw(w, EM_REPLACESEL, 0, (LPARAM)L"y"); memset(b, 0, 64); GetWindowTextA(w, b, 64); RT(!strcmp(b, "hook")); memset(wb, 0, 64); gtw(w, wb, 32); RT(!lstrcmpW(wb, L"hook")); RT(g_rt_n[0] == 2 && g_rt_n[1] == 2 && g_rt_n[2] == 2);
+    return bad;
+}
+static void test_richtext(void)
+{
+    static const char *d[3] = { "RICHED20.DLL", "C:\\Program Files\\Common Files\\Microsoft Shared\\OFFICE14\\RICHED20.DLL", "C:\\RICHED5.DLL" /* Windows 98 SE's own, 5.0.152, when somebody has put it there */ }; char me[MAX_PATH], t[MAX_PATH], c[900]; HANDLE f; DWORD lf = 0, n; WORD v = 5; int i; STARTUPINFOA si; PROCESS_INFORMATION pi; DWORD code, wt;
+    GetModuleFileNameA(NULL, me, MAX_PATH); lstrcpyA(t, me); lstrcpyA(strrchr(t, '\\') + 1, "KXTRICH.EXE"); if (!CopyFileA(me, t, FALSE)) { LOG("  (no copy of the program, not tested)\n"); return; }
+    f = CreateFileA(t, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL); SetFilePointer(f, 0x3c, NULL, FILE_BEGIN); ReadFile(f, &lf, 4, &n, NULL); SetFilePointer(f, lf + 0x48, NULL, FILE_BEGIN); WriteFile(f, &v, 2, &n, NULL); CloseHandle(f);
+    for (i = 0; i < 3; i++) { if (i && GetFileAttributesA(d[i]) == 0xFFFFFFFF) continue; memset(&si, 0, sizeof si); si.cb = sizeof si; wsprintfA(c, "\"%s\" richtext \"%s\"", t, d[i]); code = 0xBAD; wt = 1; if (CreateProcessA(NULL, c, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) { wt = WaitForSingleObject(pi.hProcess, 20000); GetExitCodeProcess(pi.hProcess, &code); if (wt) TerminateProcess(pi.hProcess, 0); CloseHandle(pi.hThread); CloseHandle(pi.hProcess); }
+        CHECK(!wt && (!code || code == 77), "text of a Unicode rich edit control, %s: wrong answers %lx", d[i], code); if (code == 77) LOG("  (the installed kexnt is not in the process, not tested)\n"); }
+    DeleteFileA(t);
 }
 static void test_office2010net(void)
 {
@@ -7412,7 +7445,7 @@ static void test_office2010net(void)
     {   T_BIE bie = (T_BIE)GetProcAddress(kx, "GetBestInterfaceEx"); BYTE sa[16] = { 23 }; CHECK(bie && bie(NULL, &ix) == ERROR_INVALID_PARAMETER && bie(sa, &ix) == ERROR_NOT_SUPPORTED, "GetBestInterfaceEx: NULL and IPv6 answers"); }
     {   T_RI ri = (T_RI)GetProcAddress(kx, "RpcAsyncInitializeHandle"); T_RS rs = (T_RS)GetProcAddress(kx, "RpcAsyncGetCallStatus"); DWORD as[32]; memset(as, 0, sizeof as);
         CHECK(ri && rs && ri(as, 0x70) == 0 && ri(as, 4) != 0, "RpcAsyncInitializeHandle: right and wrong size"); }
-    test_rpcasync();
+    test_rpcasync(); test_richtext();
     {   DWORD o[2] = { 1, 1 }, id; HANDLE th = CreateThread(NULL, 0, ol_mta64, o, 0, &id); WaitForSingleObject(th, 10000); CloseHandle(th); CHECK(!o[0] && o[1] == 63, "CoWaitForMultipleHandles with 64 handles in the MTA (%08lx, %lu)", o[0], o[1]); }
     {   char me[MAX_PATH], cmd[MAX_PATH + 20]; STARTUPINFOA si; PROCESS_INFORMATION pi; DWORD t = GetTickCount(), code = 0, wt; memset(&si, 0, sizeof si); si.cb = sizeof si; GetModuleFileNameA(NULL, me, MAX_PATH); wsprintfA(cmd, "\"%s\" exitthr", me);
         if (CreateProcessA(NULL, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
@@ -8083,6 +8116,7 @@ int main(int argc, char **argv)
     if (argc > 3 && !strcmp(argv[1], "xwndchild")) return xwnd_child(argv[2], argv[3]);
     if (argc > 1 && !strcmp(argv[1], "exitthr")) return exit_thr();
     if (argc > 2 && !strcmp(argv[1], "exitrpc")) return exit_rpc(atoi(argv[2]));
+    if (argc > 2 && !strcmp(argv[1], "richtext")) return rich_child(argv[2]);
     if (argc > 1 && !strcmp(argv[1], "sleeper")) { Sleep(60000); return 0; }
     if (argc > 1 && (!strcmp(argv[1], "dwrite") || !strcmp(argv[1], "dwritekx"))) {   /* [DirectWrite] alone */
         g_log = fopen("kextest_dwrite.log", "w");

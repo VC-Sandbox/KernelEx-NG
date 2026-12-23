@@ -30,7 +30,7 @@ FARPROC kex_prev_impl(const char *dll, const char *name);   /* gdiguard_ext.c */
 
 #define NSVC 400
 static volatile DWORD g_svc[NSVC];          /* thread ids; 0 free */
-static volatile BYTE g_busy[NSVC];          /* runs a routine of the program just now: counts as the program's */
+static volatile BYTE g_busy[NSVC];          /* routines of the program it runs just now: counts as the program's */
 static volatile BYTE g_seen[NSVC];          /* has had its DLL_THREAD_ATTACH */
 static volatile LONG g_nsvc, g_nthr = 1;    /* threads in the table / threads seen by kexnt's DllMain (1: the one that loaded it) */
 static volatile LONG g_reaping;
@@ -126,7 +126,7 @@ void kex_svc_busy(BOOL on)
     int i = slot_of(GetCurrentThreadId());
     if (i < 0) return;
     if (on) InterlockedIncrement((LONG *)&g_gen);
-    g_busy[i] = (BYTE)on;
+    g_busy[i] += on ? 1 : -1;                                   /* a routine may finish another call, whose routine runs inside it */
     InterlockedIncrement((LONG *)&g_kick);                    /* before g_last is read: a reaper that is about to give up sees one or the other */
     if (!on && g_last) { g_last_tick = GetTickCount(); look(); }
 }
