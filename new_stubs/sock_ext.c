@@ -663,7 +663,7 @@ static int cw_begin(SOCKET real, const struct sockaddr *a, int l)      /* -1 = n
     InterlockedExchange((LONG *)&g_cwlk, 0);
     if (i == NCW) return -1;
     if (ev) {
-        th = CreateThread(NULL, 0, cw_thread, ev, 0, &id);
+        th = kex_service_thread(0, cw_thread, ev, 0, &id);           /* must not keep the program alive nor give it its exit code */
         if (!kex_spin_try(&g_cwlk, 2000)) { if (th) CloseHandle(th); return i; }
         /* unlocked meanwhile: another thread can have closed this socket and a third ended the last connect (g_cwev taken away,
          * a new thread started); then these belong to that one */
