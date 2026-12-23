@@ -173,7 +173,7 @@ static BOOL watch_add(const OP *o)
         static volatile LONG once[NW]; int k = (int)(w - g_w);
         if (!InterlockedExchange((LONG *)&once[k], 1)) {
             DWORD id; w->wake = CreateEventA(NULL, FALSE, FALSE, NULL);
-            w->th = CreateThread(NULL, 0, watcher, w, 0, &id);
+            w->th = kex_service_thread(0, watcher, w, 0, &id);
         } else while (!w->wake) Sleep(1);
     }
     SetEvent(w->wake);
@@ -275,7 +275,7 @@ BOOL KEXAPI kex_AcceptEx(SOCKET ls, SOCKET as, PVOID buf, DWORD rlen, DWORD llen
     if (!(j = (AXJOB *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*j)))) { wsset(WSAENOBUFS); return FALSE; }
     j->ls = ls; j->as = as; j->buf = (BYTE *)buf; j->rlen = rlen; j->llen = llen; j->alen = alen; j->ov = ov; j->uev = ov->hEvent;
     ov->Internal = 0x103; ov->InternalHigh = 0;            /* STATUS_PENDING */
-    if (!(th = CreateThread(NULL, 0, accept_worker, j, 0, &id))) { HeapFree(GetProcessHeap(), 0, j); wsset(WSAENOBUFS); return FALSE; }
+    if (!(th = kex_service_thread(0, accept_worker, j, 0, &id))) { HeapFree(GetProcessHeap(), 0, j); wsset(WSAENOBUFS); return FALSE; }
     CloseHandle(th);
     if (got) *got = 0;
     wsset(WSA_IO_PENDING);

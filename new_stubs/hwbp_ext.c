@@ -262,5 +262,5 @@ void kex_hwbp_init(void)
     if (!g_nbp) return;
     kex_crashlog_arm();
     kex_AddVectoredExceptionHandler(1, hw_veh);
-    {   DWORD tid; CreateThread(NULL, 0x10000, hw_thread, NULL, 0, &tid); }
+    {   DWORD tid; kex_service_thread(0x10000, hw_thread, NULL, 0, &tid); }
 }

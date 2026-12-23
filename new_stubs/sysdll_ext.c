@@ -396,7 +396,7 @@ HRESULT KEXAPI kex_CoIncrementMTAUsage(void **cookie)
         HANDLE ready = CreateEventA(NULL, TRUE, FALSE, NULL); DWORD tid;
         if (!g_mta_stop) g_mta_stop = CreateEventA(NULL, TRUE, FALSE, NULL);
         else ResetEvent(g_mta_stop);
-        g_mta_thread = (ready && g_mta_stop) ? CreateThread(NULL, 0, mta_keeper, ready, 0, &tid) : NULL;   /* 98: tid must not be NULL */
+        g_mta_thread = (ready && g_mta_stop) ? kex_service_thread(0, mta_keeper, ready, 0, &tid) : NULL;   /* 98: tid must not be NULL */
         if (g_mta_thread) WaitForSingleObject(ready, 10000);
         else hr = HR_OUTOFMEMORY;
         if (ready) CloseHandle(ready);

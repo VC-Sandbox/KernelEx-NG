@@ -593,7 +593,7 @@ static void ops_init(void)
         DWORD tid;
         InitializeCriticalSection(&g_ops_cs);
         g_work = CreateEventA(NULL, FALSE, FALSE, NULL);
-        g_thread = CreateThread(NULL, 0x10000, worker, NULL, 0, &tid);
+        g_thread = kex_service_thread(0x10000, worker, NULL, 0, &tid);
         g_ops_cs_ok = TRUE;
     }
     InterlockedExchange((LONG *)&g_init_lock, 0);
@@ -1726,7 +1726,7 @@ static BOOL pipe_io_ex(BOOL wr, HANDLE h, LPVOID buf, DWORD n, LPOVERLAPPED ov, 
             DWORD tid;
             InitializeCriticalSection(&g_exr_cs);
             g_exr_wake = CreateEventA(NULL, FALSE, FALSE, NULL);
-            CloseHandle(CreateThread(NULL, 0x10000, exr_waiter, NULL, 0, &tid));
+            CloseHandle(kex_service_thread(0x10000, exr_waiter, NULL, 0, &tid));
             g_exr_init = 1;
         }
         InterlockedExchange((LONG *)&g_init_lock, 0);
