@@ -631,6 +631,15 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
   finished metafile: SetEnhMetaFileBits up to 16 MB, a temporary file KXM*.TMP above (probes/emfbig16.c), deleted with the metafile.
   Limits: Publisher's PDFs still have no pictures (see there). With the HP DeskJet 500 as default printer Greek and
   Cyrillic text of a PowerPoint PDF is visible but cannot be searched; with a LaserJet or PostScript printer it can.
+- Glyph numbers a font does not have, recorded into an enhanced metafile: GDI.EXE faults, with raster and TrueType fonts and in plain Windows 98
+  programs, too (probes/rasgl.c); into a bitmap nothing happens. Word 2010 does it when Chinese text is fetched from the clipboard as a picture
+  (numbers of the substitute font, none selected yet). glyph_limit puts the missing glyph in, as NT records it.
+- Metafiles as pictures in PDFs were a blue rectangle, Office's stand-in when GdipDrawImage fails: METAFILE_DrawImagePointsRect refused a
+  metafile with ImageAttributes. It is embedded now (colour changes of the attributes are not kept); one whose records do not add up is
+  refused as before, inside it ended the whole export. A placeable WMF got the box of what is drawn for its frame and was stretched over the
+  picture, on screen as well: SetWinMetaFileBits gets its size, and the bounding box is its window until a record says otherwise, as in
+  Microsoft's GDI+ (probes/wmfframe.c, wmfdraw.c).
+- Limit of Windows 98: StretchDIBits answers 0 when it should enlarge a picture more than about 32 times (13 points to 400 works, to 600 not).
 - SetDIBits and GetDIBits of a large DIB section copy the pixels themselves (bd_copy; 16 bits, 24 and 32 also into each other). OLEAUT32's
   JPEG decoder writes a photograph row by row, and Windows 98 maps the whole bitmap for each: a 12 megapixel one took 3600 descriptors per
   Word, and after some exports it could not be loaded any more (probes/setdib.c: how rows are counted).

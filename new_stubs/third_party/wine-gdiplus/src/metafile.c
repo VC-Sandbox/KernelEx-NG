@@ -5645,6 +5645,24 @@ static GpStatus METAFILE_FillEmfPlusBitmap(EmfPlusBitmap *record, IStream *strea
     return Ok;
 }
 
+/* KernelEx-NG (build NEXT): the lengths of the records lead from the header to EMR_EOF. A damaged metafile inside another one ended the whole PDF
+ * export of Office 2010; refused, it costs that picture only. */
+static BOOL emf_is_whole(const BYTE *bits, UINT size)
+{
+    UINT at = 0;
+
+    while (size - at >= sizeof(EMR))
+    {
+        EMR emr;
+
+        memcpy(&emr, bits + at, sizeof(emr));
+        if (emr.nSize < sizeof(EMR) || (emr.nSize & 3) || emr.nSize > size - at || (!at && emr.iType != EMR_HEADER)) return FALSE;
+        if (emr.iType == EMR_EOF) return TRUE;
+        at += emr.nSize;
+    }
+    return FALSE;
+}
+
 static GpStatus METAFILE_AddImageObject(GpMetafile *metafile, GpImage *image, DWORD *id)
 {
     EmfPlusObject *object_record;
@@ -5709,9 +5727,10 @@ static GpStatus METAFILE_AddImageObject(GpMetafile *metafile, GpImage *image, DW
         metafile_record->Type = ((GpMetafile*)image)->metafile_type;
         if (metafile_record->Type == MetafileTypeWmf || metafile_record->Type == MetafileTypeWmfPlaceable) metafile_record->Type = MetafileTypeEmf;
         metafile_record->MetafileDataSize = size;
-        if (GetEnhMetaFileBits(hemf, size, metafile_record->MetafileData) != size)
+        if (GetEnhMetaFileBits(hemf, size, metafile_record->MetafileData) != size || !emf_is_whole(metafile_record->MetafileData, size))
         {
             METAFILE_RemoveLastRecord(metafile, &object_record->Header);
+            *id = -1;
             return GenericError;
         }
         return Ok;
