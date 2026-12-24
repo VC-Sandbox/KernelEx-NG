@@ -1806,24 +1806,22 @@ static DWORD guarded_at(const char *dll, const char *name, FARPROC *cache, int n
 
 #define guarded(name, cache, n, a) guarded_in("GDI32.DLL", name, cache, n, a)
 static FARPROC c_sel, c_dib, c_flush, c_cdc;
-static BOOL kex_bd_deleted(DWORD b); static volatile LONG g_bd_live;
 HGDIOBJ KEXAPI kex_SelectObject(HDC dc, HGDIOBJ o)
-{ if (g_bd_live && kex_bd_deleted((DWORD)(ULONG_PTR)o)) { SetLastError(ERROR_INVALID_HANDLE); return NULL; }   /* build NEXT */
+{
   DWORD a[2]; a[0] = (DWORD)(ULONG_PTR)dc; a[1] = (DWORD)(ULONG_PTR)o; return (HGDIOBJ)(ULONG_PTR)guarded("SelectObject", &c_sel, 2, a); }
-/* build NEXT: large DIB sections are used again. Windows 98 maps the pixels of each with a row of 64 KB selectors, in one table of 8192 for
- * the whole system (probes/dibsel.c). A slide at the resolution of a laser printer takes 412 in a row, and every row such a bitmap gave
- * back lost an entry to the next small object: after two or three prints 5993 entries were free, but no more than 411 in a row, and
- * PowerPoint 2010 left the pictures out of the pages. So of the bitmaps from 8 MB on that a program deletes while it
- * has a print job running (StartDoc to EndDoc), up to three are kept and given out again, cleared, for the same size and format. For the
- * program a kept one is deleted: DeleteObject, SelectObject and GetObject refuse it. Every entry is compared with GetObject before use, for
- * Windows deletes bitmaps itself, too (EmptyClipboard). Outside a job nothing is written down or kept. */
+/* build NEXT: rows of descriptors. Windows 98 maps the pixels of each DIB section with a row of 64 KB selectors, in one table (the LDT) of 8192 for
+ * the whole system. A slide at the resolution of a laser printer takes 412 in a row, a page bitmap of Word 2010 2021. Deleted, they go to
+ * the 16-bit kernel's own free list, which hands out those freed last first: the next small object breaks the row, the next large bitmap finds
+ * none and Windows makes the table longer, for good. At 8192 large bitmaps fail (PowerPoint 2010 left the pictures out of its notes pages), and
+ * new threads, which need an entry that was never in that list, as well: 42 instead of over 1000, for every program. Plain Windows 98
+ * programs do the same to it (probes/ldtdib.c).
+ * So a program that deletes a bitmap of 8 MB or more first takes entries with BD_PAD tiny sections, and lets them go after it: these are at the head
+ * of the list then, and the row stays whole. Twenty large bitmaps one after another: 3072 entries instead of 8192 (probes/ldtpad.c). */
 #define BD_MIN 0x800000UL
-#define BD_N 3
-typedef struct { HBITMAP b; void *bits; LONG w, h; DWORD fmt, tick, mask[3]; } BDENT;
-static BDENT g_bdk[BD_N], g_bdl[32];   /* kept, in use */
-static volatile LONG g_bd_job;                                      /* print jobs running: only then anything is written down or kept */
-static BOOL bd_is_kept(DWORD b) { int i; for (i = 0; i < BD_N; i++) if (b && (DWORD)(ULONG_PTR)g_bdk[i].b == b) return TRUE; return FALSE; }   /* deleted, as the program sees it */
-static LONG g_bd_lock;
+#define BD_PAD 60
+typedef struct { HBITMAP b; void *bits; LONG w, h; DWORD fmt, mask[3]; } BDENT;
+static BDENT g_bdl[32];                                             /* the program's large sections, for bd_delete and bd_copy */
+static volatile LONG g_bd_prn, g_bd_live; static LONG g_bd_lock;
 static ULONGLONG bd_bytes(LONG w, LONG h, DWORD bpp) { return ((((ULONGLONG)w * bpp + 31) >> 5) * 4) * (DWORD)(h < 0 ? -h : h); }
 static DWORD bd_size(const BITMAPINFO *bi, UINT use, HANDLE sec)
 {
@@ -1838,36 +1836,10 @@ static BOOL bd_same(const BDENT *e)
     typedef int (WINAPI *T_GO)(HGDIOBJ, int, void *); T_GO go = (T_GO)(void *)kex_sysproc("GDI32.DLL", "GetObjectA"); DIBSECTION ds; LONG h = e->h < 0 ? -e->h : e->h;
     return e->b && go && go(e->b, sizeof ds, &ds) == sizeof ds && ds.dsBm.bmBits == e->bits && ds.dsBm.bmWidth == e->w && ds.dsBm.bmHeight == h && ds.dsBm.bmBitsPixel == e->fmt;
 }
-static BOOL bd_real(HBITMAP b) { typedef BOOL (WINAPI *T_D)(HGDIOBJ); T_D d = (T_D)(void *)kex_sysproc("GDI32.DLL", "DeleteObject"); return d && d(b); }
 static void bd_mask(const BITMAPINFO *bi, DWORD m[3])              /* 0 0 0: BI_RGB */
 {
     if (bi->bmiHeader.biCompression == BI_BITFIELDS) memcpy(m, &bi->bmiHeader + 1, 12); else m[0] = m[1] = m[2] = 0;
 }
-static HBITMAP bd_get(const BITMAPINFO *bi, void **bits)
-{
-    DWORD m[3];
-    const BITMAPINFOHEADER *h = &bi->bmiHeader; HBITMAP r = NULL; int i;
-    for (i = 0; InterlockedExchange(&g_bd_lock, 1); i++) { if (i == 100) return NULL; Sleep(1); }   /* not for ever: the other thread may be waiting for GDI, and this one may keep it */
-    bd_mask(bi, m);
-    for (i = 0; i < BD_N && !r; i++)
-        if (!memcmp(m, g_bdk[i].mask, sizeof m) && g_bdk[i].b && g_bdk[i].w == h->biWidth && g_bdk[i].h == h->biHeight && g_bdk[i].fmt == h->biBitCount) { if (bd_same(&g_bdk[i])) { r = g_bdk[i].b; *bits = g_bdk[i].bits; } g_bdk[i].b = NULL; }
-    InterlockedExchange(&g_bd_lock, 0);
-    return r;
-}
-static BOOL kex_bd_deleted(DWORD b) { return bd_is_kept(b); }
-static BOOL bd_free(DWORD age)                                     /* deletes the kept ones that old: were there any? */
-{
-    int i; BOOL any = FALSE; DWORD now = GetTickCount(), le;
-#define BD_OLD(i) (g_bdk[i].b && (LONG)(now - g_bdk[i].tick) >= (LONG)age)   /* signed: kept a moment ago by another thread is not old */
-    for (i = 0; i < BD_N && !BD_OLD(i); i++) ;
-    if (i == BD_N) return FALSE;
-    le = GetLastError();
-    if (InterlockedExchange(&g_bd_lock, 1)) return FALSE;
-    for (i = 0; i < BD_N; i++) if (BD_OLD(i)) { BDENT e = g_bdk[i]; g_bdk[i].b = NULL; if (bd_same(&e)) { bd_real(e.b); any = TRUE; } }
-    InterlockedExchange(&g_bd_lock, 0); SetLastError(le);
-    return any;
-}
-#undef BD_OLD
 static void bd_note(HBITMAP b, const BITMAPINFO *bi, void *bits)
 {
     int i, k = -1;
@@ -1876,36 +1848,26 @@ static void bd_note(HBITMAP b, const BITMAPINFO *bi, void *bits)
     if (k >= 0) { g_bdl[k].b = b; g_bdl[k].bits = bits; g_bdl[k].w = bi->bmiHeader.biWidth; g_bdl[k].h = bi->bmiHeader.biHeight; g_bdl[k].fmt = bi->bmiHeader.biBitCount; bd_mask(bi, g_bdl[k].mask); g_bd_live = 1; }
     InterlockedExchange(&g_bd_lock, 0);
 }
-/* DeleteObject(b): TRUE when the bitmap was kept */
-static BOOL bd_keep(HBITMAP b)
+static BOOL bd_delete(HBITMAP b)                                    /* a large section: keeps its row whole */
 {
-    typedef HDC (WINAPI *T_CDC)(HDC); typedef HGDIOBJ (WINAPI *T_SO)(HDC, HGDIOBJ); typedef BOOL (WINAPI *T_DDC)(HDC); 
-    T_CDC cdc; T_SO so; T_DDC ddc; HDC d; HGDIOBJ o = NULL; int i, k = 0; DWORD le = GetLastError(); MEMORYSTATUS ms; BOOL ok = FALSE, full;
-    for (i = 0; i < 32 && g_bdl[i].b != b; i++) ;
-    if (i == 32 || InterlockedExchange(&g_bd_lock, 1)) return FALSE;
-    cdc = (T_CDC)(void *)kex_sysproc("GDI32.DLL", "CreateCompatibleDC"); so = (T_SO)(void *)kex_sysproc("GDI32.DLL", "SelectObject"); ddc = (T_DDC)(void *)kex_sysproc("GDI32.DLL", "DeleteDC");
-    ms.dwLength = sizeof ms; GlobalMemoryStatus(&ms);
-    /* all kept ones together: not more than a quarter of the RAM. Word 2010 prints a picture through two bitmaps of the whole page, 138 MB each. */
-    { ULONGLONG z = bd_bytes(g_bdl[i].w, g_bdl[i].h, g_bdl[i].fmt); int j; for (j = 0; j < BD_N; j++) if (g_bdk[j].b) z += bd_bytes(g_bdk[j].w, g_bdk[j].h, g_bdk[j].fmt); full = z > ms.dwTotalPhys / 4; }
-    if (g_bdl[i].b == b && !full && ms.dwAvailPageFile > 0x6000000 && bd_same(&g_bdl[i]) && cdc && so && ddc && (d = cdc(NULL)) != NULL) {
-        o = so(d, b); if (o) so(d, o); ddc(d);                     /* a bitmap still selected in a DC cannot be selected: not that one */
-        if (o) {
-            for (k = 0; k < BD_N && g_bdk[k].b; k++) ;
-            if (k == BD_N) { int j; for (k = 0, j = 1; j < BD_N; j++) if ((LONG)(g_bdk[j].tick - g_bdk[k].tick) < 0) k = j; if (bd_same(&g_bdk[k])) bd_real(g_bdk[k].b); }
-            g_bdk[k] = g_bdl[i]; g_bdk[k].tick = GetTickCount(); ok = TRUE;
-        }
-    }
-    g_bdl[i].b = NULL; InterlockedExchange(&g_bd_lock, 0); SetLastError(le);
-    return ok;
+    typedef HBITMAP (WINAPI *T_CD)(HDC, const BITMAPINFO *, UINT, void **, HANDLE, DWORD); typedef BOOL (WINAPI *T_D)(HGDIOBJ);
+    T_CD cd = (T_CD)(void *)kex_sysproc("GDI32.DLL", "CreateDIBSection"); T_D del = (T_D)(void *)kex_sysproc("GDI32.DLL", "DeleteObject");
+    HBITMAP pad[BD_PAD]; BITMAPINFO bi; void *p; int n = 0; BOOL r; DWORD le;
+    if (!del) return FALSE;
+    ZeroMemory(&bi, sizeof bi); bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER); bi.bmiHeader.biWidth = bi.bmiHeader.biHeight = 4; bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 32;
+    while (cd && n < BD_PAD && (pad[n] = cd(NULL, &bi, DIB_RGB_COLORS, &p, NULL, 0)) != NULL) n++;
+    SetLastError(0); r = del(b); le = GetLastError();
+    while (n) del(pad[--n]);
+    SetLastError(le);
+    return r;
 }
 HBITMAP KEXAPI kex_CreateDIBSection(HDC dc, const BITMAPINFO *bi, UINT use, VOID **bits, HANDLE sec, DWORD off)
 { VOID *own = NULL; DWORD a[6];
   if (!bits) bits = &own;                            /* build 214: cleared below for a caller that does not want the pointer, too */
    a[0] = (DWORD)(ULONG_PTR)dc; a[1] = (DWORD)(ULONG_PTR)bi; a[2] = use; a[3] = (DWORD)(ULONG_PTR)bits; a[4] = (DWORD)(ULONG_PTR)sec; a[5] = off;
-  { DWORD big = bd_size(bi, use, sec); HBITMAP r = big && g_bd_live && g_bd_job ? bd_get(bi, bits) : NULL;   /* build NEXT: see g_bdk */
-    if (!r) r = (HBITMAP)(ULONG_PTR)guarded("CreateDIBSection", &c_dib, 6, a);
-    if (!r && g_bd_live && bi && !IsBadReadPtr(bi, sizeof(BITMAPINFOHEADER)) && bi->bmiHeader.biSize >= sizeof(BITMAPINFOHEADER) && bd_bytes(bi->bmiHeader.biWidth, bi->bmiHeader.biHeight, bi->bmiHeader.biBitCount) >= 0x10000 && bd_free(0x80000000UL)) r = (HBITMAP)(ULONG_PTR)guarded("CreateDIBSection", &c_dib, 6, a);
-    if (r && big && g_bd_job) bd_note(r, bi, *bits);
+  { DWORD big = bd_size(bi, use, sec); HBITMAP r;
+    r = (HBITMAP)(ULONG_PTR)guarded("CreateDIBSection", &c_dib, 6, a);
+    if (r && big) bd_note(r, bi, *bits);               /* build NEXT: see bd_delete, bd_copy */
     void kex_shm_note_dib(HBITMAP b, const BITMAPINFO *bi, void *bits, HANDLE sec);   /* shm_ext.c (build 37) */
     /* build 132: NT hands out a new DIB section's pixels zero-filled; Windows 98 does not for small ones (probe
      * probes/dibz.c: 16x16 and 24x24 32-bit DIBs came back full of old data, 64x64+ zeroed). Gecko/cairo
@@ -2346,7 +2308,7 @@ extern FARPROC kexg_cache[];
 extern const int kexg_count;
 static int g_ix_setcap = -1, g_ix_relcap = -1, g_ix_gmei = -1;
 static int g_ix_sdib = -1;                                    /* StretchDIBits (big_print) */
-static int g_ix_bblt = -1, g_ix_sblt = -1, g_ix_delo = -1, g_ix_gdib = -1, g_ix_gobj[3] = { -1, -1, -1 }, g_ix_sdoc[2] = { -1, -1 }, g_ix_edoc[2] = { -1, -1 };
+static int g_ix_bblt = -1, g_ix_sblt = -1, g_ix_delo = -1, g_ix_gdib = -1, g_ix_sdoc[2] = { -1, -1 };
 static int g_ix_enw = -1, g_ix_gqs = -1, g_ix_gsm = -1, g_ix_sb[6] = { -1, -1, -1, -1, -1, -1 }, g_ix_bo[6] = { -1, -1, -1, -1, -1, -1 }, g_ix_otm[2] = { -1, -1 }, g_ix_eem = -1, g_ix_l2d = -1, g_ix_em[6] = { -1, -1, -1, -1, -1, -1 }, g_ix_emi = -1, g_ix_dfa = -1, g_ix_dfw = -1, g_ix_liw = -1, g_ix_lia = -1, g_ix_lbw = -1, g_ix_lba = -1, g_ix_wpos[5], g_ix_gwdc = -1, g_ix_gdc = -1, g_ix_gdcx = -1;
 static int g_ix_anim = -1, g_ix_cwa = -2, g_ix_cww, g_ix_setp, g_ix_fwa, g_ix_fww, g_ix_rcw, g_ix_rcxw, g_ix_rca, g_ix_rcxa, g_ix_eds[4];
 static int g_ix_ef[6] = { -1, -1, -1, -1, -1, -1 };   /* build 162: EnumFontFamiliesA/W, ExA/ExW, EnumFontsA/W */
@@ -2473,13 +2435,8 @@ static void ix_init(void)
         else if (!lstrcmpA(n, "StretchBlt")) g_ix_sblt = i;
         else if (!lstrcmpA(n, "DeleteObject")) g_ix_delo = i;
         else if (!lstrcmpA(n, "GetDIBits")) g_ix_gdib = i;
-        else if (!lstrcmpA(n, "GetObjectA")) g_ix_gobj[0] = i;
-        else if (!lstrcmpA(n, "GetObjectW")) g_ix_gobj[1] = i;
-        else if (!lstrcmpA(n, "GetObjectType")) g_ix_gobj[2] = i;
         else if (!lstrcmpA(n, "StartDocA")) g_ix_sdoc[0] = i;
         else if (!lstrcmpA(n, "StartDocW")) g_ix_sdoc[1] = i;
-        else if (!lstrcmpA(n, "EndDoc")) g_ix_edoc[0] = i;
-        else if (!lstrcmpA(n, "AbortDoc")) g_ix_edoc[1] = i;
         else if (!lstrcmpA(n, "StretchDIBits")) g_ix_sdib = i;
         else if (!lstrcmpA(n, "GetWindowDC")) g_ix_gwdc = i;
         else if (!lstrcmpA(n, "GetDC")) g_ix_gdc = i;
@@ -3106,7 +3063,7 @@ static int big_print(int idx, const DWORD *args, DWORD *ret)
     *ret = ok ? (blt ? 1 : (DWORD)sh) : 0;
     return 1;
 }
-/* build NEXT: GetDIBits of a large DIB section (see g_bdk). Windows 98 maps the whole bitmap once more for it, with a second row of
+/* build NEXT: GetDIBits of a large DIB section (see BD_MIN). Windows 98 maps the whole bitmap once more for it, with a second row of
  * selectors, however few lines are wanted, and answers 0 where none is long enough any more: PowerPoint 2010 fetches every slide
  * so, and the pictures were missing on the page. In the format it is stored in the pixels are copied, without GDI. Of any other
  * bitmap 4 MB and more are fetched in strips of 1 MB, for the caller's buffer is mapped, too. Lines count from the bottom; into
@@ -3137,7 +3094,7 @@ static int big_getdib(int idx, const DWORD *args, DWORD *ret)
     BITMAPINFOHEADER *h = (BITMAPINFOHEADER *)(ULONG_PTR)args[5]; DWORD st, start = args[2], n = args[3], i, m, step, b[8]; ULONGLONG z;
     if (!args[4] || !n || n > 0x100000 || !h || IsBadReadPtr(h, sizeof *h) || h->biSize < sizeof *h || h->biWidth <= 0 || (h->biCompression != BI_RGB && h->biCompression != BI_BITFIELDS)) return 0;
     z = (((ULONGLONG)h->biWidth * h->biBitCount + 31) >> 5) * 4;
-    if (g_bd_live && args[6] == DIB_RGB_COLORS && h->biBitCount >= 16 && (h->biCompression == BI_RGB || !IsBadWritePtr(h + 1, 12)) &&
+    if (g_bd_live && g_bd_prn && args[6] == DIB_RGB_COLORS && h->biBitCount >= 16 && (h->biCompression == BI_RGB || !IsBadWritePtr(h + 1, 12)) &&
         (i = bd_copy((HBITMAP)(ULONG_PTR)args[1], start, n, (BYTE *)(ULONG_PTR)args[4], h, (DWORD)z)) != 0) { *ret = i; return 1; }
     if (z * n < 0x400000 || z * n > 0x7FFFFFFF) return 0;
     st = (DWORD)z; step = 0x100000 / st; if (!step) step = 1;
@@ -3163,20 +3120,11 @@ DWORD kexg_dispatch(int idx, const DWORD *args)
     }
     if (g_ix_cwa == -2) ix_init();
     if (idx == g_ix_gdib && args) { DWORD br; if (big_getdib(idx, args, &br)) return br; }   /* build NEXT */
-    if (idx == g_ix_sdoc[0] || idx == g_ix_sdoc[1]) {                                      /* build NEXT: see g_bdk */
-        r = guarded_in(kexg_dlls[kexg_dll[idx]], n, &kexg_cache[idx], kexg_nargs[idx], args);
-        if ((int)r > 0) InterlockedExchange(&g_bd_job, 1);
-        return r;
-    }
-    if ((idx == g_ix_edoc[0] || idx == g_ix_edoc[1]) && g_bd_job) {
-        r = guarded_in(kexg_dlls[kexg_dll[idx]], n, &kexg_cache[idx], kexg_nargs[idx], args);
-        InterlockedExchange(&g_bd_job, 0); if (g_bd_live) bd_free(0x80000000UL);
-        return r;
-    }
-    if (g_bd_live && args && (idx == g_ix_delo || idx == g_ix_gobj[0] || idx == g_ix_gobj[1] || idx == g_ix_gobj[2]) && bd_is_kept(args[0])) { SetLastError(ERROR_INVALID_HANDLE); return 0; }
-    if (g_bd_live && args && idx == g_ix_delo && args[0]) {
-        if (g_bd_job) { if (bd_keep((HBITMAP)(ULONG_PTR)args[0])) return TRUE; }
-        else { int i; for (i = 0; i < 32; i++) if ((DWORD)(ULONG_PTR)g_bdl[i].b == args[0]) g_bdl[i].b = NULL; }
+    if (idx == g_ix_sdoc[0] || idx == g_ix_sdoc[1]) g_bd_prn = 1;                          /* build NEXT: see bd_copy */
+    if (g_bd_live && args && idx == g_ix_delo && args[0]) {                                /* build NEXT: see bd_delete */
+        int i; for (i = 0; i < 32; i++) if ((DWORD)(ULONG_PTR)g_bdl[i].b == args[0]) {
+            BDENT e = g_bdl[i]; g_bdl[i].b = NULL; if (bd_same(&e)) { if (bd_delete(e.b)) return TRUE; g_bdl[i] = e; return FALSE; }
+        }
     }
     if (idx == g_ix_swl[0] || idx == g_ix_swl[1]) {      /* build NEXT: a window of another process */
         int kex_xwnd_setlong(const DWORD *args, DWORD *ret);
