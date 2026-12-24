@@ -1521,7 +1521,38 @@ static DWORD mwt_call(const DWORD *args)
 }
 
 
+/* build NEXT: glyph numbers a font does not have, recorded into a metafile. Windows 98 looks up their widths past the end of its table and GDI.EXE faults, with
+ * every font (probes/rasgl.c); into a bitmap or window it draws nothing. NT records the missing glyph. A program gets there with a substitute's numbers and the
+ * wrong font selected: Word 2010 ended when Chinese text was fetched from the clipboard as a picture. */
+static WORD *glyph_limit(const DWORD *a, WORD *tmp, UINT max)       /* ExtTextOutW's arguments; NULL: they are all right */
+{
+    typedef DWORD (WINAPI *T_OT)(HGDIOBJ); typedef HDC (WINAPI *T_CD)(HDC); typedef HGDIOBJ (WINAPI *T_CO)(HDC, UINT); typedef HGDIOBJ (WINAPI *T_SO)(HDC, HGDIOBJ); typedef BOOL (WINAPI *T_DD)(HDC); typedef DWORD (WINAPI *T_FD)(HDC, DWORD, DWORD, LPVOID, DWORD); typedef BOOL (WINAPI *T_TM)(HDC, TEXTMETRICA *);
+    static T_OT ot; static T_CD cd; static T_CO co; static T_SO so; static T_DD dd; static T_FD fd; static T_TM tm; const WORD *g = (const WORD *)(ULONG_PTR)a[5]; UINT n = a[6], i; WORD top = 0, *o; DWORD cnt; BYTE b[2]; WORD miss = 0; HDC m; HGDIOBJ f, old; TEXTMETRICA t; DWORD le = GetLastError();
+    if (!(a[3] & ETO_GLYPH_INDEX) || !g || !n || n > 8192 || IsBadReadPtr(g, n * sizeof(WORD))) return NULL;
+    for (i = 0; i < n; i++) if (g[i] > top) top = g[i];
+    if (top < 256) return NULL;
+    if (!tm) { ot = (T_OT)(void *)kex_sysproc("GDI32.DLL", "GetObjectType"); cd = (T_CD)(void *)kex_sysproc("GDI32.DLL", "CreateCompatibleDC"); co = (T_CO)(void *)kex_sysproc("GDI32.DLL", "GetCurrentObject"); so = (T_SO)(void *)kex_sysproc("GDI32.DLL", "SelectObject");
+               dd = (T_DD)(void *)kex_sysproc("GDI32.DLL", "DeleteDC"); fd = (T_FD)(void *)kex_sysproc("GDI32.DLL", "GetFontData"); tm = (T_TM)(void *)kex_sysproc("GDI32.DLL", "GetTextMetricsA"); }
+    if (!ot || !cd || !co || !so || !dd || !fd || !tm || ot((HGDIOBJ)(ULONG_PTR)a[0]) != OBJ_ENHMETADC) { SetLastError(le); return NULL; }
+    cnt = 256; if ((f = co((HDC)(ULONG_PTR)a[0], OBJ_FONT)) != NULL && (m = cd(NULL)) != NULL) {    /* asked in a memory DC, as in em_glyphs */
+        if ((old = so(m, f)) != NULL) { if (fd(m, 0x7078616D /* maxp */, 4, b, 2) == 2) cnt = b[0] << 8 | b[1]; else if (tm(m, &t)) miss = t.tmDefaultChar; so(m, old); }
+        dd(m);
+    }
+    SetLastError(le); if (top < cnt) return NULL;
+    o = n <= max ? tmp : (WORD *)HeapAlloc(GetProcessHeap(), 0, n * sizeof(WORD)); if (!o) return NULL;
+    for (i = 0; i < n; i++) o[i] = g[i] < cnt ? g[i] : miss;
+    return o;
+}
+static DWORD guarded_at1(const char *dll, const char *name, FARPROC *cache, int nargs, const DWORD *args, DWORD caller);
 static DWORD guarded_at(const char *dll, const char *name, FARPROC *cache, int nargs, const DWORD *args, DWORD caller)
+{
+    if (nargs == 8 && args && name[0] == 'E' && (args[3] & ETO_GLYPH_INDEX) && !lstrcmpA(name, "ExtTextOutW")) {
+        WORD t[64], *g = glyph_limit(args, t, 64); DWORD b[9], r;
+        if (g) { b[0] = args[-1]; memcpy(b + 1, args, 8 * sizeof(DWORD)); b[6] = (DWORD)(ULONG_PTR)g; r = guarded_at1(dll, name, cache, nargs, b + 1, caller); if (g != t) HeapFree(GetProcessHeap(), 0, g); return r; }
+    }
+    return guarded_at1(dll, name, cache, nargs, args, caller);
+}
+static DWORD guarded_at1(const char *dll, const char *name, FARPROC *cache, int nargs, const DWORD *args, DWORD caller)
 {
     GSAVE s; DWORD r, va[6]; FARPROC fn = *cache; WXREC *vr = NULL, *vm = NULL; RECT tr, *tro = NULL; UINT tfl = 0;
     { void kex_hang_note_call(const char *n); LONG kex_hang_drawn(void); if (!kex_hang_drawn()) kex_hang_note_call(name); }
