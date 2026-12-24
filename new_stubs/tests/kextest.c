@@ -7431,7 +7431,7 @@ static void test_bigcmt(void)
         BOOL (WINAPI *de)(HENHMETAFILE) = (void *)GetProcAddress(k, "DeleteEnhMetaFile"); BOOL r; WIN32_FIND_DATAA fd; char t[MAX_PATH]; HANDLE fh; int left = 0; q = malloc(26000010); for (z = 0; q && z < 26000000; z++) q[z] = (BYTE)(z * 7 + 26000000);
         d = ce(NULL, NULL, NULL, NULL); r = q && de ? gc(d, 26000000, q) : 0; Rectangle(d, 1, 1, 5, 5); e = cl(d); memset(&m, 0, sizeof m); ee(NULL, e, bigcmt_rec, &m, NULL); g = GetEnhMetaFileBits(e, 0, NULL);
         CHECK(r && m.n == 1 && m.len[0] == 26000000 && !m.bad && g > 26000000, "comment of 26 MB: %d, %d found, %lu bytes, %lu wrong, metafile %lu", r, m.n, m.len[0], m.bad, g); r = de(e); free(q);
-        GetTempPathA(sizeof t - 12, t); strcat(t, "KXM*.TMP"); fh = FindFirstFileA(t, &fd); if (fh != INVALID_HANDLE_VALUE) { left = 1; FindClose(fh); } CHECK(r && !left, "deleted: %d, temporary file left: %d", r, left);
+        GetTempPathA(sizeof t - 12, t); strcat(t, "KXE*.TMP"); fh = FindFirstFileA(t, &fd); if (fh != INVALID_HANDLE_VALUE) { left = 1; FindClose(fh); } CHECK(r && !left, "deleted: %d, temporary file left: %d", r, left);
     }
     ZeroMemory(&bi, sizeof bi); bi.bmiHeader.biSize = 40; bi.bmiHeader.biWidth = 500; bi.bmiHeader.biHeight = 400; bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 24; q = calloc(1, 600000);
     d = ce(NULL, NULL, NULL, NULL); StretchDIBits(d, 0, 0, 50, 40, 0, 0, 500, 400, q, &bi, DIB_RGB_COLORS, SRCCOPY); e = cl(d); memset(&m, 0, sizeof m); ee(NULL, e, bigcmt_rec, &m, NULL); CHECK(m.dib > 600000, "a picture of 600000 bytes in a metafile: record of %lu", m.dib); DeleteEnhMetaFile(e);
