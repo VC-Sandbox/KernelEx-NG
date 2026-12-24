@@ -5692,9 +5692,11 @@ static void test_ended_process(void)
  * keep those of living objects, and go on refusing what a descriptor refuses. Only with KexNG\SandboxEnforce=1. */
 typedef struct { BYTE rev, z; WORD ctl; const void *owner, *group, *sacl, *dacl; } ASDK;
 typedef HANDLE (WINAPI *T_CEV)(LPSECURITY_ATTRIBUTES, BOOL, BOOL, LPCSTR); typedef HANDLE (WINAPI *T_OEV)(DWORD, BOOL, LPCSTR);
+typedef HANDLE (WINAPI *T_CDW)(LPCWSTR, LPCWSTR, void *, DWORD, DWORD, LPSECURITY_ATTRIBUTES);
 static T_CEV g_ocev; static T_OEV g_ooev;
 static BOOL osd_funcs(void) { g_ocev = (T_CEV)(void *)GetProcAddress(kx, "CreateEventA"); g_ooev = (T_OEV)(void *)GetProcAddress(kx, "OpenEventA"); return g_ocev && g_ooev; }
-/* an event whose DACL grants Everyone exactly mask (low: its label is low integrity) */
+/* osd_event: an event whose DACL grants Everyone exactly mask (low: its label is low integrity) */
+static LPCWSTR osd_wide(const char *a, WCHAR *w) { int i = 0; do w[i] = (BYTE)a[i]; while (a[i++]); return w; }
 static HANDLE osd_event(const char *name, DWORD mask, BOOL low)
 {
     static const BYTE every[12] = { 1, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0 }, lowsid[12] = { 1, 1, 0, 0, 0, 0, 0, 16, 0, 0x10, 0, 0 };
@@ -5718,6 +5720,8 @@ static int osd_child(const char *tag, int n, const char *ready)
     GetModuleFileNameA(NULL, dll, MAX_PATH); if ((bs = strrchr(dll, '\\'))) { bs[1] = 0; strcat(dll, "kexnt.dll"); }
     if (!(kx = LoadLibraryA(dll)) || !osd_funcs()) return 1;
     for (i = 0; i < n; i++) { sprintf(nm, "KXOSD_%s_%d", tag, i); if (osd_event(nm, 0x120000 | i, FALSE)) ok++; }
+    {   T_CDW cd = (T_CDW)(void *)GetProcAddress(kx, "CreateDesktopW"); WCHAR w[64]; int m = !strcmp(tag, "live") ? 3 : 10;      /* desktops too: 43 in all, the table holds 32 */
+        for (i = 0; i < m; i++) { sprintf(nm, "KXOSD_%s_%lx_%d", tag, m == 3 ? 0UL : GetTickCount(), i); if (!cd || !cd(osd_wide(nm, w), NULL, NULL, 0, GENERIC_ALL, NULL)) ok = -1; } }
     if (ok == n && (r = OpenEventA(EVENT_MODIFY_STATE, FALSE, ready)) != NULL) SetEvent(r);
     Sleep(120000); return 0;
 }
@@ -5741,6 +5745,11 @@ static void test_osd_table(void)
     CHECK(mine == 40, "descriptors of new objects are kept (%d of 40)", mine);
     for (i = 0; i < 40; i++) { sprintf(nm, "KXOSD_live_%d", i); h = g_ooev(READ_CONTROL | SYNCHRONIZE, FALSE, nm); if (osd_mask(h) == (0x120000UL | i)) good++; if (h) CloseHandle(h); }
     CHECK(good == 40, "descriptors of a living program's objects are still there (%d of 40)", good);
+    {   T_CDW cd = (T_CDW)(void *)GetProcAddress(kx, "CreateDesktopW"); BOOL (WINAPI *cl)(HANDLE); int there = 0; *(FARPROC *)&cl = GetProcAddress(kx, "CloseDesktop"); CHECK(cd && cl, "CreateDesktopW, CloseDesktop");
+        if (cd && cl) {
+            SetLastError(0); h = cd(L"KXOSD_newdesk", NULL, NULL, 0, GENERIC_ALL, NULL); e = GetLastError(); CHECK(h != NULL, "a new desktop after programs with 40 were ended by force (%lu)", e); if (h) cl(h);
+            for (i = 0; i < 3; i++) { WCHAR w[64]; sprintf(nm, "KXOSD_live_0_%d", i); osd_wide(nm, w); SetLastError(0); h = cd(w, NULL, NULL, 0, GENERIC_ALL, NULL); if (h && GetLastError() == ERROR_ALREADY_EXISTS) there++; if (h) cl(h); }
+            CHECK(there == 3, "a living program's desktops are still there (%d of 3)", there); } }
     /* and they are obeyed: a low-integrity restricted token */
     lowev = osd_event("KXOSD_low", EVENT_ALL_ACCESS, TRUE);
     ok = OpenProcessToken(GetCurrentProcess(), TOKEN_ALL_ACCESS, &tok) && DuplicateTokenEx(tok, TOKEN_ALL_ACCESS, NULL, SecurityImpersonation, TokenImpersonation, &it) && ConvertStringSidToSidW(L"S-1-16-4096", &il);

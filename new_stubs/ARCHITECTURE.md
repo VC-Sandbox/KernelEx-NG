@@ -647,6 +647,8 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
   processes behind. A full table is now cleared of entries whose object is certainly gone (another type in the object's first byte, or no
   reference), and KXTOKEN_TABLE2 holds 256 more. KXTOKEN_TABLE keeps its layout for an older kexnt.dll running beside. In doubt an
   entry stays. kextest [descriptors of named objects, table full].
+  The 32 records of window stations and desktops had the same fault (after about 25 starts of sandboxed Chromium, most of them ended by force:
+  no desktop, error 8, FATAL sandbox.cc:71); when they are used up, those no living handle or process names are removed (uo_gc).
 - "This program is not responding" with an empty title at a restart is SharePoint Workspace 2010 (GROOVE.EXE) with one of its dialogs open:
   it answers WM_QUERYENDSESSION with a message box of its own ("Please close all SharePoint Workspace windows before exiting") and does not
   return until that is closed. The program's own doing; Cancel, then close its dialog. MSOSYNC.EXE's hidden COM window does not answer either
