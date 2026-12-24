@@ -651,6 +651,11 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
 - Windows 98's own losses, the same with plain Windows 98 programs: 1 MB of shared arena for every program that is killed after it opened
   or listed printers; one LDT selector for every thread that waits in GetMessage when its process ends. The LDT has 8192 entries for the
   whole system: with about 7565 in use every CreateProcess failed with error 8 (probes/selleak.c).
+- The PC stands still at the first Chromium start under load (six ngen.exe): Windows' own FIOLOG.VXD (TASKMON's log of program starts,
+  C:\WINDOWS\APPLOG). A thread faults on a page of a mapped file, VFAT takes the volume lock, FIOLOG writes a line to a log whose file handle is
+  already freed; VFAT then waits on an id nobody signals (0x64 where the freed block is zero) and never gives the lock back: 14 or 15 threads
+  wait behind it. Build c19 2 of 10 Windows starts, build 215 2 of 7; no driver of ours on the stacks. Without TASKMON: not measured.
+  Build 215 also froze once with an ngen.exe thread owning KERNEL32's lock; cause unknown, not seen in 10 starts of c19.
 - probes/soakmon.c logs arena, LDT, resources, memory, processes; probes/soakcyc.c runs a program N times and ends or kills it.
 
 ## Build NEXT - printing, second part: names, print dialogs, keys

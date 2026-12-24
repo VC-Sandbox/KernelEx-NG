@@ -129,6 +129,10 @@ Measured with `probes/commitx.c` (several processes committing memory until it f
 - **Disk speed in QEMU.** Without DMA, disk I/O is PIO and very slow under load.
 - **Windows 98's 16-bit resource heaps** (USER/GDI "system resources") can run out with very complex UIs.
 - **Timing-dependent behaviour.** Windows 98 schedules differently. Code that "works on NT" by luck may not.
+- **Windows 98's program-start logger** (TASKMON.EXE with FIOLOG.VXD, which writes `C:\WINDOWS\APPLOG`) can freeze the whole PC when a large
+  program starts while the disk is very busy: it writes to a log file it has already closed, with the file system locked. Seen in 4 of 17
+  starts, each time at the first start of Chromium while six .NET `ngen` runs were working, with build 215 and later alike. Probably
+  avoided by taking *TaskMonitor* out of the start-up list (MSCONFIG); that was not tested.
 - **KernelEx 4.6 beta** as an installed base has not been tested.
 - Programs that ship Microsoft's app-local Universal CRT (`api-ms-win-core-*.dll` forwarders beside the EXE) start in
   KernelEx's Default mode since build 182: `VerifyVersionInfoA/W` answer for the real Windows 98 there, and a module
