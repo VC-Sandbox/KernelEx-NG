@@ -151,48 +151,19 @@ static BOOL holder_dead(DWORD t)
     if (IsBadReadPtr((void *)t, 0x48) || *(BYTE *)t != 7) return TRUE;        /* its memory is something else now */
     return (*(DWORD *)(t + 0x44) & 0x10000800UL) == 0x10000800UL;
 }
-/* build NEXT: priority for a thread that waits for one of these locks or holds a contended one. Whoever queues at a mutex is raised by Windows when it
- * gets it; asking again and again with Sleep in between has no such help. Beside a program that takes processor time every Sleep cost a
- * whole round of the other threads (some 40 ms), a holder could lose the processor in the middle, and Chromium's 13 processes go through
- * KXNP_LOCK thousands of times during a start: its pipe worker was found at the lock in 9 of 9 thread dumps, the browser's answer reached the
- * network service after more than 37 s, Chromium gave that service up, and no page was loaded (builds 216; 2 of 8 starts on a busy PC).
- * So after 2 ms of trying the thread runs at the highest priority until it gives the mutex back (a spin lock: until it has it) and
- * sleeps 1 ms between two tries, which lets every other thread run. */
-static struct { volatile LONG tid; int pr; } g_bst[32]; static volatile LONG g_nbst;
-static void boost(void)
-{
-    LONG t = (LONG)GetCurrentThreadId(); int i;
-    if (g_nbst) for (i = 0; i < 32; i++) if (g_bst[i].tid == t) return;
-    for (i = 0; i < 32; i++) if (!g_bst[i].tid && !InterlockedCompareExchange((LONG *)&g_bst[i].tid, t, 0)) {
-        g_bst[i].pr = GetThreadPriority(GetCurrentThread()); InterlockedIncrement((LONG *)&g_nbst);
-        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL); return;
-    }
-}
-static void unboost(BOOL restore)
-{
-    LONG t; int i; DWORD e;
-    if (!g_nbst) return;
-    e = GetLastError(); t = (LONG)GetCurrentThreadId();
-    for (i = 0; i < 32; i++) if (g_bst[i].tid == t) {
-        if (restore) SetThreadPriority(GetCurrentThread(), g_bst[i].pr);
-        InterlockedExchange((LONG *)&g_bst[i].tid, 0); InterlockedDecrement((LONG *)&g_nbst); break;
-    }
-    SetLastError(e);
-}
-void kex_lock_new_thread(void) { unboost(FALSE); }           /* DLL_THREAD_ATTACH: the id of a thread that was ended while it waited */
 BOOL kex_spin_slow(volatile LONG *l, DWORD ms)
 {
-    LONG me = kex_spin_me(), h, last = 0; DWORD t0 = GetTickCount(), since = t0, now;
-    for (;;) {
-        if (!(h = InterlockedCompareExchange((LONG *)l, me, 0))) { unboost(TRUE); return TRUE; }
+    LONG me = kex_spin_me(), h, last = 0; DWORD t0 = GetTickCount(), since = t0, now; int n;
+    for (n = 0; ; n++) {
+        if (!(h = InterlockedCompareExchange((LONG *)l, me, 0))) return TRUE;
         now = GetTickCount();
         if (h != last) { last = h; since = now; }
         else if (h != me && now - since > 300 && holder_dead((DWORD)h)) {      /* 0.3 s: a protected holder finishes long before */
-            if (InterlockedCompareExchange((LONG *)l, me, h) == h) { unboost(TRUE); return TRUE; }
+            if (InterlockedCompareExchange((LONG *)l, me, h) == h) return TRUE;
             last = 0;
         }
-        if (ms != INFINITE && now - t0 >= ms) { unboost(TRUE); return FALSE; }
-        if (now - t0 < 2) Sleep(0); else { boost(); Sleep(1); }
+        if (ms != INFINITE && now - t0 >= ms) return FALSE;
+        Sleep(n < 100 ? 0 : 1);
     }
 }
 
@@ -209,12 +180,11 @@ DWORD kex_xlock(HANDLE m, DWORD ms)
         if (w != WAIT_TIMEOUT) break;
         if (!n) t0 = GetTickCount();
         else if (ms != INFINITE && GetTickCount() - t0 >= ms) break;
-        if (GetTickCount() - t0 < 2) Sleep(0); else { boost(); Sleep(1); }     /* 0: threads of the same priority; 1: also an owner of a lower one */
+        Sleep(n < 4 ? 0 : 1);                             /* 0: threads of the same priority; 1: also an owner of a lower one */
     }
-    unboost(TRUE);
     return w;
 }
-void kex_xunlock(HANDLE m) { if (ReleaseMutex(m)) { kex_mc_leave(); unboost(TRUE); } }   /* FALSE: kex_xlock had given up, nothing is held */
+void kex_xunlock(HANDLE m) { if (ReleaseMutex(m)) kex_mc_leave(); }   /* FALSE: kex_xlock had given up, nothing is held */
 
 NTSTATUS KEXAPI kex_NtSuspendProcess(HANDLE process)
 {
