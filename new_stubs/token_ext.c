@@ -1629,9 +1629,28 @@ static LONG uo_find(DWORD kind, const WCHAR *name, LONG parent)
         if (g_t->uo[i].kind == kind && (kind == 1 || g_t->uo[i].parent == parent) && weq_i(g_t->uo[i].name, name)) return i;
     return -1;
 }
+/* build NEXT: all 32 records in use. Those of programs that were ended by force stayed (the counts were only taken back by a proper end; the one of
+ * the process on the desktop never): after some 25 starts of sandboxed Chromium, most ended by force, it could make no desktop
+ * any more (error 8, FATAL sandbox.cc:71) until Windows restarted. In use is what a living handle or process names, and the window
+ * station of such a desktop. A count of 0 is a record its creator has not given a handle yet: left alone. */
+static void uo_gc(void)
+{
+    BYTE used[NUO]; int i, gone = 0;
+    gc();                                                  /* entries of ended processes and of handles that are gone */
+    memset(used, 0, sizeof(used));
+#define USED(x) do { if ((x) > 0 && (x) <= NUO) used[(x) - 1] = 1; } while (0)
+    for (i = 0; i < NHND; i++) if (g_t->hnd[i].obj) USED(g_t->hnd[i].uo);
+    for (i = 0; i < NPROC; i++) if (g_t->proc[i].pid) { USED(g_t->proc[i].winsta); USED(g_t->proc[i].desk); }
+    for (i = 0; i < NUO; i++) if (g_t->uo[i].builtin || !g_t->uo[i].refs) used[i] = 1;
+    for (i = 0; i < NUO; i++) if (g_t->uo[i].kind == 2 && used[i]) USED(g_t->uo[i].parent + 1);
+#undef USED
+    for (i = 0; i < NUO; i++) if (g_t->uo[i].kind && !used[i]) { memset(&g_t->uo[i], 0, sizeof(TUO)); gone++; }
+    {   static LONG k; if (InterlockedIncrement(&k) <= 10) kex_crashnote("sandbox: table of window stations and desktops full, those nobody uses removed (records, removed)", NUO, (DWORD)gone, 0, 0); }
+}
 static LONG uo_new(DWORD kind, const WCHAR *name, LONG parent, DWORD builtin)
 {
-    LONG i;
+    LONG i; int pass;
+    for (pass = 0; pass < 2; pass++, pass == 1 ? uo_gc() : (void)0)
     for (i = 0; i < NUO; i++) if (!g_t->uo[i].kind) {
         memset(&g_t->uo[i], 0, sizeof(TUO));
         g_t->uo[i].kind = kind; g_t->uo[i].parent = parent; g_t->uo[i].builtin = builtin; g_t->uo[i].il = IL_MEDIUM; g_t->uo[i].ilpol = 1;
