@@ -639,6 +639,9 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
   refused as before, inside it ended the whole export. A placeable WMF got the box of what is drawn for its frame and was stretched over the
   picture, on screen as well: SetWinMetaFileBits gets its size, and the bounding box is its window until a record says otherwise, as in
   Microsoft's GDI+ (probes/wmfframe.c, wmfdraw.c).
+- Open: the first print of a picture from Word 2010 after long work in Office can leave the picture out, without a message. Its page bitmap needs
+  about 2020 descriptors in a row (see "Large bitmaps" above); with the table at 6656 and 265 free at its end, 1801 were left up to 8192. After a
+  restart, or once such a bitmap has been made, it works. Seen in 1 of 3 long series.
 - Limit of Windows 98: StretchDIBits answers 0 when it should enlarge a picture more than about 32 times (13 points to 400 works, to 600 not).
 - SetDIBits and GetDIBits of a large DIB section copy the pixels themselves (bd_copy; 16 bits, 24 and 32 also into each other). OLEAUT32's
   JPEG decoder writes a photograph row by row, and Windows 98 maps the whole bitmap for each: a 12 megapixel one took 3600 descriptors per

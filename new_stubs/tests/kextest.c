@@ -7491,6 +7491,18 @@ static void test_glyphmf(void)
             else CHECK(0, "no metafile: %d %d %d %d %d", r[0], r[1], r[2], r[3], r[4]);
             GdipDisposeImageAttributes(at); GdipDisposeImage(pic); GdipDisposeImage(mf);
         }
+        {   /* a metafile with a record of a length that is none (what ended Office's PDF export): refused, and what is drawn afterwards arrives */
+            RECT fr = { 0, 0, 10583, 7937 }; BYTE *bits; UINT z; HENHMETAFILE e2; int q[4];
+            d = CreateEnhMetaFileA(NULL, NULL, &fr, NULL); Rectangle(d, 10, 10, 200, 100); Rectangle(d, 20, 20, 90, 90); e = CloseEnhMetaFile(d); z = GetEnhMetaFileBits(e, 0, NULL); bits = malloc(z + 4); GetEnhMetaFileBits(e, z, bits); DeleteEnhMetaFile(e);
+            { ENHMETARECORD *rec = (void *)(bits + ((ENHMETAHEADER *)bits)->nSize); rec->nSize = 0x7FFFFFF0; }
+            e2 = SetEnhMetaFileBits(z, bits); free(bits); pic = NULL; mf = gr = at = NULL; q[0] = e2 ? GdipCreateMetafileFromEmf(e2, TRUE, &pic) : -1;
+            if (q[0] || !pic) LOG("  damaged metafile not even loaded (%d): nothing to test\n", q[0]);
+            else {
+                GdipRecordMetafile(s, 4, NULL, 2, NULL, &mf); GdipGetImageGraphicsContext(mf, &gr); GdipCreateImageAttributes(&at); GdipSetImageAttributesWrapMode(at, 3, 0, FALSE);
+                q[1] = GdipDrawImageRectRect(gr, pic, 0, 0, 360, 270, 0, 0, 400, 300, 2, at, NULL, NULL); GdipDeleteGraphics(gr); out = NULL; q[2] = GdipGetHemfFromMetafile(mf, &out); memset(g, 0, sizeof g); if (out) { EnumEnhMetaFile(NULL, out, glyphmf_rec, g, NULL); DeleteEnhMetaFile(out); }
+                CHECK(q[1] && !q[2] && out && !g[1] && !g[2], "damaged metafile: drawn %d, recorded %d, %lu metafiles, %lu drawn", q[1], q[2], g[1], g[2]); GdipDisposeImageAttributes(at); GdipDisposeImage(pic); GdipDisposeImage(mf);
+            }
+        }
         GdiplusShutdown(tk); ReleaseDC(NULL, s);
     }
 }
