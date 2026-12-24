@@ -413,6 +413,8 @@ iso: all stubs
 	python3 -I gen_l_intl.py $(B)/iso/SYSTEM/L_INTL.NLS   # NT casing table from Unicode data (.NET 2.0-3.5 runtime)
 	cp $(APISET_DLLS) $(B)/iso/APISETS/
 	cp $(STUB_DLLS) $(SB)/stub_dlls.txt $(B)/iso/STUBS/
+	# KEXSETUP knows our stubs by these texts (looks_like_our_stub)
+	@for f in $(STUB_DLLS); do grep -qaiE "kexnt_crt|kexnt\.dll|kexschan|KernelEx-NG" $$f || { echo "error: no mark in $$f"; exit 1; }; done
 	cp $(B)/kexcfg.exe $(B)/kexdbg.exe $(B)/kexdump.exe $(B)/keximp.exe $(B)/kexroute.exe $(B)/iso/TOOLS/
 	cp tests/TRACEON.REG tests/TRACEOFF.REG tests/PROFON.REG tests/PROFOFF.REG tests/BOOSTON.REG tests/BOOSTOFF.REG tests/CHRBLOFF.REG tests/GLKEEPOFF.REG tests/GLKEEPON.REG tests/GATEOFF.REG tests/GATEON.REG $(B)/iso/TOOLS/
 	mkdir -p $(B)/iso/TOOLS/SANDBOX && cp tests/sandbox/*.REG tests/sandbox/README.TXT $(B)/iso/TOOLS/SANDBOX/ && cp $(B)/sbxvxd.exe $(B)/iso/TOOLS/SANDBOX/SBXVXD.EXE   # M5 sandbox switches + driver log tool

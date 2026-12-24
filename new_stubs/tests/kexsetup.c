@@ -1472,19 +1472,20 @@ static void read_old_list(void)
     if ((l = fopen(lst, "r"))) { n = fread(g_oldlist, 1, sizeof(g_oldlist) - 1, l); g_oldlist[n] = 0; fclose(l); }
 }
 /* Is this DLL one of ours? Used when KEXNG.LST has no "stub:" line for it: a failed run rewrites the list, and so does an
- * older build installed over a newer one, which lists only the stubs it knows. Our stubs import KEXNT.DLL, our winhttp.dll
- * asks for KEXSCHAN.DLL, our gdiplus.dll names KernelEx-NG; stubs linked by LLD (old builds) have a ".buildid" section.
- * No DLL of Windows has any of these. */
+ * older build installed over a newer one, which lists only the stubs it knows. Every stub made from stub_main.c names
+ * kexnt_crt.c in its symbol table (most import nothing from KEXNT.DLL; do not strip them), our winhttp.dll asks for
+ * KEXSCHAN.DLL, our gdiplus.dll names KernelEx-NG; stubs linked by LLD (old builds) have a ".buildid" section.
+ * No DLL of Windows has any of these. "make iso" checks the first three (stub_marks). */
 static BOOL looks_like_our_stub(const char *path)
 {
-    static const char *const mark[] = { "kexnt.dll", "kexschan", "KernelEx-NG" };
+    static const char *const mark[] = { "kexnt_crt", "kexnt.dll", "kexschan", "KernelEx-NG" };
     static char buf[16384 + 16]; FILE *f = fopen(path, "rb"); size_t n, i, keep = 0; int k; BOOL first = TRUE, hit = FALSE;
     if (!f) return FALSE;
     while (!hit && (n = fread(buf + keep, 1, 16384, f)) > 0) {
         n += keep;
         if (first) { for (i = 0; i + 8 <= n && i < 4096 && !hit; i++) hit = !memcmp(buf + i, ".buildid", 8); first = FALSE; }
         for (i = 0; i < n && !hit; i++)
-            if ((buf[i] | 0x20) == 'k') for (k = 0; k < 3 && !hit; k++) { size_t l = strlen(mark[k]); hit = i + l <= n && !strnicmp(buf + i, mark[k], l); }
+            if ((buf[i] | 0x20) == 'k') for (k = 0; k < 4 && !hit; k++) { size_t l = strlen(mark[k]); hit = i + l <= n && !strnicmp(buf + i, mark[k], l); }
         keep = n < 15 ? n : 15; memmove(buf, buf + n - keep, keep);
     }
     fclose(f);
@@ -1503,11 +1504,14 @@ static BOOL was_our_stub(const char *name)
 static BOOL is_microsoft_dll(const char *path)
 {
     static const char w[] = "M\0i\0c\0r\0o\0s\0o\0f\0t\0 \0C\0o\0r\0p\0o\0r\0a\0t\0i\0o\0n\0";
-    FILE *f = fopen(path, "rb"); static char buf[65536]; size_t n, i; BOOL hit = FALSE; long sz;
+    static char buf[65536 + sizeof(w)]; FILE *f = fopen(path, "rb"); size_t n, i, keep = 0; BOOL hit = FALSE;
     if (!f) return FALSE;
-    fseek(f, 0, SEEK_END); sz = ftell(f); fseek(f, sz > (long)sizeof(buf) ? sz - (long)sizeof(buf) : 0, SEEK_SET);   /* resources sit at the end */
-    n = fread(buf, 1, sizeof(buf), f); fclose(f);
-    for (i = 0; i + sizeof(w) - 1 <= n && !hit; i++) if (!memcmp(buf + i, w, sizeof(w) - 1)) hit = TRUE;
+    while (!hit && (n = fread(buf + keep, 1, 65536, f)) > 0) {   /* all of it: in a real d3dcompiler_47.dll it is not in the last 64 KB */
+        n += keep;
+        for (i = 0; i + sizeof(w) - 1 <= n && !hit; i++) hit = buf[i] == 'M' && !memcmp(buf + i, w, sizeof(w) - 1);
+        keep = n < sizeof(w) - 2 ? n : sizeof(w) - 2; memmove(buf, buf + n - keep, keep);
+    }
+    fclose(f);
     return hit;
 }
 static void stubs_install(void)
