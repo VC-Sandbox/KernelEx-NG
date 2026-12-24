@@ -7250,6 +7250,11 @@ static int CALLBACK bdjob_rec(HDC d, HANDLETABLE *t, const ENHMETARECORD *r, int
     if (r->iType == EMR_EXTTEXTOUTW || r->iType == EMR_EXTTEXTOUTA) { const EMREXTTEXTOUTW *e = (const void *)r; const INT *dx = (const INT *)((const char *)r + e->emrtext.offDx); *(int *)l = e->emrtext.offDx && e->emrtext.nChars == 3 ? dx[0] + dx[1] + dx[2] : -1; }
     return 1;
 }
+static int bdjob_ldt(void)            /* entries of Windows 98's descriptor table: 8192 at most, never fewer again */
+{
+    BYTE gd[6], *g; WORD s; __asm__ volatile("sgdt %0" : "=m"(gd)); __asm__ volatile("sldt %0" : "=r"(s)); g = (BYTE *)(ULONG_PTR)(*(DWORD *)(gd + 2) + (s & ~7));
+    return (int)(((g[0] | g[1] << 8 | (g[6] & 15) << 16) + 1) / 8);
+}
 static void test_bdjob(void)
 {
     HMODULE k = GetModuleHandleA("KEXNT.DLL"); HDC p, m, s = GetDC(NULL); char dev[200] = "", f[MAX_PATH], *c; DOCINFOA di; BITMAPINFO bi, q; HBITMAP b, b2, b3; DWORD *bits, *bits2, x[4]; DIBSECTION ds; HGDIOBJ o; int i, j, z, w, r1, r2, g, t;
@@ -7259,7 +7264,7 @@ static void test_bdjob(void)
     KF(int, go, "GetObjectA", (HGDIOBJ, int, void *)); KF(HGDIOBJ, so, "SelectObject", (HDC, HGDIOBJ)); KF(DWORD, ot, "GetObjectType", (HGDIOBJ)); KF(int, sd, "StartDocA", (HDC, const DOCINFOA *)); KF(int, ed, "EndDoc", (HDC));
     KF(HDC, ce, "CreateEnhMetaFileA", (HDC, LPCSTR, const RECT *, LPCSTR)); KF(HENHMETAFILE, cl, "CloseEnhMetaFile", (HDC)); KF(BOOL, tx, "ExtTextOutW", (HDC, int, int, UINT, const RECT *, LPCWSTR, UINT, const INT *)); KF(BOOL, ee, "EnumEnhMetaFile", (HDC, HENHMETAFILE, ENHMFENUMPROC, LPVOID, const RECT *));
 #undef KF
-    LOG("[bitmaps kept in a print job, glyph widths in metafiles]\n");
+    LOG("[large bitmaps, glyph widths in metafiles]\n");
     CHECK(cr && cd && dob && gb && go && so && ot && sd && ed && ce && cl && tx && ee, "functions exported by kexnt"); if (!(cr && cd && dob && gb && go && so && ot && sd && ed && ce && cl && tx && ee)) { ReleaseDC(NULL, s); return; }
     for (i = z = 0; i < 15; i++) {      /* odd sizes: not used before in this session, Windows 98 forgets the widths only then */
         HFONT h = CreateFontA(-(41 + 13 * (i / 5)), 0, 0, 0, 400, 0, 0, 0, ANSI_CHARSET, 0, 0, 0, 0, face[i % 5]); HENHMETAFILE e; w = 0;
@@ -7273,6 +7278,15 @@ static void test_bdjob(void)
             { POINT a, v; GetWindowOrgEx(m, &a); GetViewportOrgEx(m, &v); CHECK(i ? a.x == -100 && a.y == -50 && !v.x && !v.y : v.x == 100 && v.y == 50 && !a.x && !a.y, "origins afterwards: %ld,%ld %ld,%ld", a.x, a.y, v.x, v.y); }
             SetWindowOrgEx(m, 0, 0, NULL); SetViewportOrgEx(m, 0, 0, NULL); at[i] = -1; for (j = 0; j < 160000 && at[i] < 0; j++) if (!GetPixel(m, j % 400, j / 400)) at[i] = j; }
         CHECK(at[0] >= 0 && at[0] == at[1], "EnumEnhMetaFile past 16 bits: first ink %d,%d with a viewport origin, %d,%d with a window origin", at[0] % 400, at[0] / 400, at[1] % 400, at[1] / 400); SelectObject(m, o); DeleteObject(bm); DeleteDC(m); DeleteEnhMetaFile(e);
+    }
+    {   /* a deleted large bitmap leaves its row of descriptors whole: small objects made after it do not break it, the table hardly grows */
+        static HBITMAP sm[400]; int k = 0, made = 0, first, last; void *v; ZeroMemory(&q, sizeof q); q.bmiHeader.biSize = 40; q.bmiHeader.biPlanes = 1; q.bmiHeader.biBitCount = 32;
+        for (i = first = 0; i < 20; i++) {
+            q.bmiHeader.biWidth = 3000; q.bmiHeader.biHeight = 2250; b = cd(NULL, &q, 0, &v, NULL, 0); if (b) { made++; dob(b); } if (i == 1) first = bdjob_ldt();
+            q.bmiHeader.biWidth = q.bmiHeader.biHeight = 4; for (j = 0; j < 10; j++) if ((b = cd(NULL, &q, 0, &v, NULL, 0)) != NULL) sm[k++] = b;
+        }
+        last = bdjob_ldt(); while (k) dob(sm[--k]);
+        CHECK(made == 20 && last - first <= 1536, "20 bitmaps of 27 MB with small ones between: %d made, descriptor table %d -> %d", made, first, last);
     }
     GetProfileStringA("windows", "device", "", dev, sizeof dev); if ((c = strchr(dev, ',')) != NULL) *c = 0;
     if (!dev[0] || !(p = cr(NULL, dev, NULL, NULL))) { LOG("  no default printer: rest skipped\n"); ReleaseDC(NULL, s); return; }
@@ -7292,7 +7306,7 @@ static void test_bdjob(void)
             else LOG("    number not used again\n");
         }
     }
-    if (t == 2) { b = cd(NULL, &bi, 0, (void **)&bits, NULL, 0); if (b) dob(b); ed(p); CHECK(!b || !GetObjectType(b), "nothing is kept after EndDoc"); }
+    if (t == 2) { b = cd(NULL, &bi, 0, (void **)&bits, NULL, 0); if (b) dob(b); ed(p); CHECK(!b || !GetObjectType(b), "a bitmap deleted in a print job is gone"); }
     DeleteDC(p); DeleteDC(m); DeleteFileA(f); ReleaseDC(NULL, s);
 }
 static void test_pdfpages(void)

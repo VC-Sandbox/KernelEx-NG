@@ -46,6 +46,7 @@ HRESULT WINAPI WICCreateImagingFactory_Proxy(UINT, IWICImagingFactory**);
 #define PIXELFORMATBPP(x) ((x) ? ((x) >> 8) & 255 : 24)
 #define WMF_PLACEABLE_KEY 0x9ac6cdd7
 
+#define BIG_BITMAP 0x800000   /* KernelEx-NG (build NEXT), see GdipCreateBitmapFromScan0 */
 static const struct
 {
     const WICPixelFormatGUID *wic_format;
@@ -1479,6 +1480,23 @@ GpStatus WINGDIPAPI GdipCreateBitmapFromGdiDib(GDIPCONST BITMAPINFO* info,
     if (!info || !bits || !bitmap)
         return InvalidParameter;
 
+    /* KernelEx-NG (build NEXT): a large one without the way through a DIB section, see GdipCreateBitmapFromScan0 */
+    if (info->bmiHeader.biSize >= sizeof(BITMAPINFOHEADER) && info->bmiHeader.biPlanes == 1 && info->bmiHeader.biCompression == BI_RGB &&
+        (info->bmiHeader.biBitCount == 24 || info->bmiHeader.biBitCount == 32) && info->bmiHeader.biWidth > 0 && info->bmiHeader.biHeight &&
+        ((ULONGLONG)info->bmiHeader.biWidth * info->bmiHeader.biBitCount + 31) / 32 * 4 * abs(info->bmiHeader.biHeight) >= BIG_BITMAP)
+    {
+        INT y, h = abs(info->bmiHeader.biHeight);
+
+        status = GdipCreateBitmapFromScan0(info->bmiHeader.biWidth, h, 0,
+                info->bmiHeader.biBitCount == 24 ? PixelFormat24bppRGB : PixelFormat32bppRGB, NULL, bitmap);
+        if (status != Ok) return status;
+        stride = ((info->bmiHeader.biWidth * info->bmiHeader.biBitCount + 31) >> 3) & ~3;
+        for (y = 0; y < h; y++)
+            memcpy((*bitmap)->bits + y * (*bitmap)->stride,
+                   (const BYTE *)bits + (info->bmiHeader.biHeight < 0 ? y : h - 1 - y) * stride, stride);
+        return Ok;
+    }
+
     hbm = CreateDIBSection(0, info, DIB_RGB_COLORS, &bmbits, NULL, 0);
     if (!hbm)
         return InvalidParameter;
@@ -1852,8 +1870,10 @@ GpStatus WINGDIPAPI GdipCreateBitmapFromScan0(INT width, INT height, INT stride,
     if(stride == 0)
         stride = dib_stride;
 
-    /* KernelEx-NG (build NEXT): without a DIB section (Windows 98 has none left, see blend_rows() in graphics.c) in plain memory */
-    if (format & PixelFormatGDI && !(format & (PixelFormatAlpha|PixelFormatIndexed)) && !scan0 &&
+    /* KernelEx-NG (build NEXT): from 8 MB on in plain memory, as formats with alpha are anyway, and so where no DIB section can be made. Each
+     * large DIB section takes a row of up to thousands of descriptors from a table of 8192 for the whole of Windows 98: one picture on
+     * a page of Word 2010 took three of 2021 and left the system 42 new threads. */
+    if ((ULONGLONG)dib_stride * height < BIG_BITMAP && format & PixelFormatGDI && !(format & (PixelFormatAlpha|PixelFormatIndexed)) && !scan0 &&
         (hbitmap = create_scan0_dib(width, height, format, &bits)))
     {
         stride = dib_stride;

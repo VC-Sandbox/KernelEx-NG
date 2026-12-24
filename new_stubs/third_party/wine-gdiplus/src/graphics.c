@@ -3678,6 +3678,38 @@ GpStatus WINGDIPAPI GdipDrawImagePointsRect(GpGraphics *graphics, GpImage *image
             HRGN hrgn;
             INT save_state;
 
+            /* KernelEx-NG (build NEXT): the whole of a large bitmap in plain memory (GdipCreateBitmapFromScan0) for a printer: from there,
+             * not through another DIB section of its size. kexnt sends it in strips. */
+            if (!bitmap->hbitmap && (bitmap->format == PixelFormat24bppRGB || bitmap->format == PixelFormat32bppRGB) && bitmap->stride > 0 &&
+                !srcx && !srcy && srcwidth == bitmap->width && srcheight == bitmap->height &&
+                (ULONGLONG)bitmap->stride * bitmap->height >= 0x800000 && !(bitmap->stride & 3) &&
+                (bitmap->width * (bitmap->format == PixelFormat24bppRGB ? 24 : 32) + 31) / 32 * 4 == bitmap->stride &&
+                GetDeviceCaps(graphics->hdc, TECHNOLOGY) == DT_RASPRINTER)
+            {
+                BITMAPINFO bi;
+                INT got = 0;
+
+                memset(&bi, 0, sizeof(bi));
+                bi.bmiHeader.biSize = sizeof(bi.bmiHeader);
+                bi.bmiHeader.biWidth = bitmap->width;
+                bi.bmiHeader.biHeight = -bitmap->height;
+                bi.bmiHeader.biPlanes = 1;
+                bi.bmiHeader.biBitCount = bitmap->format == PixelFormat24bppRGB ? 24 : 32;
+                save_state = SaveDC(graphics->hdc);
+                stat = get_clip_hrgn(graphics, &hrgn);
+                if (stat == Ok)
+                {
+                    ExtSelectClipRgn(graphics->hdc, hrgn, RGN_COPY);
+                    DeleteObject(hrgn);
+                }
+                gdi_transform_acquire(graphics);
+                got = StretchDIBits(graphics->hdc, pti[0].x, pti[0].y, pti[1].x - pti[0].x, pti[2].y - pti[0].y, 0, 0,
+                        bitmap->width, bitmap->height, bitmap->bits, &bi, DIB_RGB_COLORS, SRCCOPY);
+                gdi_transform_release(graphics);
+                RestoreDC(graphics->hdc, save_state);
+                if (got > 0) return stat;
+            }
+
             if (!(bitmap->format == PixelFormat16bppRGB555 ||
                   bitmap->format == PixelFormat24bppRGB ||
                   bitmap->format == PixelFormat32bppRGB ||

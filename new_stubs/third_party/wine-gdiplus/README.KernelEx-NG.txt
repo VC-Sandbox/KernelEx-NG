@@ -50,9 +50,11 @@ KernelEx-NG changes and additions
                         escapes too (but comments); a wrong length ends the file
   src/image.c           encode_image_wic: without WIC, kx_encode_fallback; with an old WIC, PNG no longer fails for an unknown
                         option, and the JPEG quality is passed on. GdipLoadImageFromStream: when Wine's WIC decoder fails, kx_decode_fallback (two marked lines)
-                        GdipCreateBitmapFromScan0: plain memory where Windows 98 has no row of selectors for a large DIB section
+                        GdipCreateBitmapFromScan0: plain memory from 8 MB on and where no DIB section can be made (Windows 98's
+                        descriptor table); GdipCreateBitmapFromGdiDib: large ones without a DIB section between
   src/matrix.c          GdipInvertMatrix, GdipIsMatrixInvertible: every determinant but 0, as Microsoft's (probes/gdipinv.c)
-  src/graphics.c        AlphaBlend and pictures into metafiles in strips of 1 MB (blend_rows).
+  src/graphics.c        AlphaBlend and pictures into metafiles in strips of 1 MB (blend_rows). A large bitmap in plain memory
+                        goes to a printer with StretchDIBits.
                         Pens in bitmaps and display DCs follow the rule measured on Microsoft's GDI+, with and without
                         PixelOffsetModeHalf / HighQuality (probes/gdipline.c, probes/gdippen.c):
                         - wider than a pixel: draw_wide_path widens the path at the scale of the target (a pen may be
