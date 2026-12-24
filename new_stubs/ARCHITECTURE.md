@@ -644,6 +644,18 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
 - fmtmsg_ext.c, res_ext.c: FormatMessageA/W, FindResource(Ex)A/W and EnumResourceNamesA/W translate the handle of the NTDLL stand-in
   (ntfacade_ext.c); Windows faults with a module handle it does not know. Chromium's crash handler came there once the query above no longer
   faulted. FROM_HMODULE with FROM_SYSTEM goes on to the system's texts as on NT, unless only the caller's buffer was too small.
+- KXSBX.VXD 2: Windows restarted by itself while Chromium was starting. IFSMgr_InstallFileSystemApiHook blocks; when two processes registered at
+  the same time and none was registered yet, both installed the file-system hook. The hook's "next" was then the hook itself, the next file
+  operation overflowed the ring-0 stack, triple fault. One thread at a time installs hooks now, the file-system hook stays installed (as the
+  registry hooks did already), the driver refuses to be unloaded once it has hooks, and the path set of a registration is chosen under
+  the same lock. probes/sbxtoggle.c registers and ends processes as fast as possible beside programs that read files: the old driver
+  went down in one run of 100 s.
+- token_ext.c: the descriptors of named objects. The table had 96 entries, and those of programs ended by force stayed for ever; once it was full,
+  sandboxed Chromium was refused its own pipe (FATAL platform_channel.cc:112) and showed no page. A full table is now cleared of entries whose object is certainly gone (another type in the object's first byte, or no
+  reference), and KXTOKEN_TABLE2 holds 256 more. KXTOKEN_TABLE keeps its layout for an older kexnt.dll running beside. In doubt an
+  entry stays. kextest [descriptors of named objects, table full].
+  The 32 records of window stations and desktops had the same fault (after about 25 starts of sandboxed Chromium, most of them ended by force:
+  no desktop, error 8, FATAL sandbox.cc:71); when they are used up, those no living handle or process names are removed (uo_gc).
 - "This program is not responding" with an empty title at a restart is SharePoint Workspace 2010 (GROOVE.EXE) with one of its dialogs open:
   it answers WM_QUERYENDSESSION with a message box of its own ("Please close all SharePoint Workspace windows before exiting") and does not
   return until that is closed. The program's own doing; Cancel, then close its dialog. MSOSYNC.EXE's hidden COM window does not answer either

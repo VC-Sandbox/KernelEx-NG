@@ -140,7 +140,13 @@ typedef struct {
 } TTAB;
 #define TTAB_MAGIC 0x4B585437UL       /* 'KXT7' (layout 7: larger tables; layout 6: nochild; layout 5 added claimed flags against reused ids) */
 
-static TTAB *g_t; static HANDLE g_tmtx; static LONG g_tinit;
+/* build NEXT: 96 descriptors were too few, and those of programs that were ended by force stayed for ever: SharePoint Workspace 2010 and a few
+ * programs ended by force filled the table, no descriptor was kept any more, and sandboxed Chromium was refused its own pipe (FATAL
+ * platform_channel.cc:112, no page loaded). A full table is now cleared of objects that are gone (osd_gc), and there is a second table for
+ * more. KXTOKEN_TABLE itself keeps its layout: a kexnt.dll of builds up to 215 may be running beside this one. */
+#define NOSD2 256
+typedef struct { DWORD magic, version; TOSD osd[NOSD2]; } TTAB2;
+static TTAB *g_t; static TTAB2 *g_t2; static HANDLE g_tmtx; static LONG g_tinit;
 static TTAB *tab(void)
 {
     if (g_t) return g_t;
@@ -154,6 +160,12 @@ static TTAB *tab(void)
             if (t) {
                 WaitForSingleObject(g_tmtx, INFINITE);
                 if (t->magic != TTAB_MAGIC) { memset(t, 0, sizeof(*t)); t->magic = TTAB_MAGIC; t->next_id = 0x1000; }
+                {   HANDLE m2 = CreateFileMappingA(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, sizeof(TTAB2), "KXTOKEN_TABLE2"); TTAB2 *t2;
+                    if (m2 && (t2 = (TTAB2 *)MapViewOfFile(m2, FILE_MAP_ALL_ACCESS, 0, 0, 0)) != NULL) {
+                        if (!t2->magic) { t2->version = 1; t2->magic = TTAB_MAGIC; }
+                        if (t2->magic == TTAB_MAGIC && t2->version == 1) g_t2 = t2;      /* another version's: left alone, the first table only */
+                    }
+                }
                 ReleaseMutex(g_tmtx);
                 g_t = t;
             }
@@ -202,6 +214,8 @@ static BOOL tok_full(const TOK *k)
 }
 
 /* lock held for all of these */
+static TOSD *osd_at(int i) { return i < NOSD ? &g_t->osd[i] : &g_t2->osd[i - NOSD]; }
+#define NOSD_ALL (g_t2 ? NOSD + NOSD2 : NOSD)
 static void gc(void);
 static LONG slot_new(const TOK *from)
 {
@@ -317,7 +331,7 @@ static void drop_stale(void *o)
         if (g_t->hnd[i].uo > 0) { TUO *u = &g_t->uo[g_t->hnd[i].uo - 1]; if (u->refs > 0 && --u->refs == 0 && !u->builtin) memset(u, 0, sizeof(*u)); }
         memset(&g_t->hnd[i], 0, sizeof(THND));
     }
-    for (i = 0; i < NOSD; i++) if (g_t->osd[i].obj == o) memset(&g_t->osd[i], 0, sizeof(TOSD));
+    for (i = 0; i < NOSD_ALL; i++) if (osd_at(i)->obj == o) memset(osd_at(i), 0, sizeof(TOSD));
 }
 static HANDLE hnd_new(LONG slot)     /* lock held */
 {
@@ -368,7 +382,7 @@ int kex_tok_kind(HANDLE h)
     if (!g_t || !h || !(o = kex_handle_obj(h))) return 0;
     tlock();
     if ((e = hnd_find(o)) != NULL) k = e->uo > 0 ? 2 : 1;
-    else for (i = 0; i < NOSD; i++) if (g_t->osd[i].obj == o) { k = 3; break; }
+    else for (i = 0; i < NOSD_ALL; i++) if (osd_at(i)->obj == o) { k = 3; break; }
     tunlock();
     return k;
 }
@@ -384,14 +398,14 @@ void kex_tok_close(HANDLE h)
         if (e->uo > 0 && g_t->uo[e->uo - 1].refs > 0 && --g_t->uo[e->uo - 1].refs == 0 && !g_t->uo[e->uo - 1].builtin) memset(&g_t->uo[e->uo - 1], 0, sizeof(TUO));
         memset(e, 0, sizeof(*e));
     }
-    {   int i; for (i = 0; i < NOSD; i++) if (g_t->osd[i].obj == o) memset(&g_t->osd[i], 0, sizeof(TOSD)); }
+    {   int i; for (i = 0; i < NOSD_ALL; i++) if (osd_at(i)->obj == o) memset(osd_at(i), 0, sizeof(TOSD)); }
     tunlock();
 }
 void kex_tok_close_obj(void *o)   /* a named object's last handle: forget its descriptor */
 {
     int i;
     if (!g_t || !o) return;
-    tlock(); for (i = 0; i < NOSD; i++) if (g_t->osd[i].obj == o) memset(&g_t->osd[i], 0, sizeof(TOSD)); tunlock();
+    tlock(); for (i = 0; i < NOSD_ALL; i++) if (osd_at(i)->obj == o) memset(osd_at(i), 0, sizeof(TOSD)); tunlock();
 }
 
 /* ---------------------------------------------------------------- effective token of the calling thread */
@@ -680,7 +694,25 @@ BOOL kex_tok_window_ok(DWORD caller, DWORD owner)
     return ok;
 }
 /* named kernel objects. kind 1 event, 2 mutex, 3 semaphore, 4 section. */
-static TOSD *osd_find(void *o) { int i; for (i = 0; i < NOSD; i++) if (g_t->osd[i].obj == o) return &g_t->osd[i]; return NULL; }   /* o = NULL: a free entry */
+static TOSD *osd_find(void *o) { int i, n = NOSD_ALL; for (i = 0; i < n; i++) if (osd_at(i)->obj == o) return osd_at(i); return NULL; }
+/* Entries whose object is certainly gone. Windows 98 never changes the type in the first byte of a kernel object and counts at least one
+ * reference (+2) as long as there is a handle or a view; freed memory shows another type, or the count 0. In doubt the entry stays: without
+ * it an object would be judged by the default descriptor (measured: 59 of 60 entries of a killed program recognized, the memory of the last one
+ * was a living object of the same type again). */
+static int osd_gc(void)
+{
+    static const BYTE type[] = { 0, 2, 3, 1, 0xD, 0, 0, 0, 0, 2 };          /* kind -> Windows 98's object type; 9: a pipe is kexnt's own event */
+    int i, n = NOSD_ALL, gone = 0;
+    for (i = 0; i < n; i++) {
+        TOSD *e = osd_at(i); BYTE *o = (BYTE *)e->obj;
+        if (!o || !e->type || e->type >= sizeof(type) || !type[e->type]) continue;
+        if (!IsBadReadPtr(o, 4) && o[0] == type[e->type] && *(WORD *)(o + 2)) continue;
+        memset(e, 0, sizeof(*e)); gone++;
+    }
+    {   static LONG k; if (InterlockedIncrement(&k) <= 10) kex_crashnote("sandbox: table of named objects' descriptors full, entries of objects that are gone removed (entries, removed)", (DWORD)n, (DWORD)gone, 0, 0); }
+    return gone;
+}
+static TOSD *osd_free(void) { TOSD *e = osd_find(NULL); return e || !osd_gc() ? e : osd_find(NULL); }
 /* creation of a NEW named object: remember the descriptor its creator gave, or the creator's default DACL */
 static void osd_record(void *o, int kind, LPSECURITY_ATTRIBUTES sa)
 {
@@ -690,7 +722,7 @@ static void osd_record(void *o, int kind, LPSECURITY_ATTRIBUTES sa)
     effective(&k);
     tlock();
     drop_stale(o);                                        /* a new object: nothing recorded for this address is valid */
-    if (!(e = osd_find(NULL))) { tunlock(); return; }
+    if (!(e = osd_free())) { tunlock(); return; }
     memset(e, 0, sizeof(*e)); e->obj = o; e->type = (DWORD)kind; e->il = k.il < IL_MEDIUM ? k.il : IL_MEDIUM; e->ilpol = 1;
     if (any && sd_parts(sa->lpSecurityDescriptor, &owner, &dacl, &dp, &sacl)) {
         if (sacl) label_of(sacl, &e->il, &e->ilpol);
@@ -749,7 +781,7 @@ void kex_tok_pipe_created(void *key, void *first_key, LPSECURITY_ATTRIBUTES sa)
         TOSD *f, *e;
         tlock();
         drop_stale(key);
-        if ((f = osd_find(first_key)) != NULL && f->type == KIND_PIPE && (e = osd_find(NULL)) != NULL) { *e = *f; e->obj = key; }
+        if ((f = osd_find(first_key)) != NULL && f->type == KIND_PIPE) { TOSD c = *f; if ((e = osd_free()) != NULL) { *e = c; e->obj = key; } }
         tunlock();
         return;
     }
@@ -842,10 +874,10 @@ static void forget_my_objects(void)
         if (g_t->hnd[i].uo > 0) { TUO *u = &g_t->uo[g_t->hnd[i].uo - 1]; if (u->refs > 0 && --u->refs == 0 && !u->builtin) memset(u, 0, sizeof(*u)); }
         memset(&g_t->hnd[i], 0, sizeof(THND));
     }
-    for (i = 0; i < NOSD; i++) {
-        BYTE *o = (BYTE *)g_t->osd[i].obj; DWORD mine;
+    for (i = 0; i < NOSD_ALL; i++) {
+        BYTE *o = (BYTE *)osd_at(i)->obj; DWORD mine;
         if (!o || IsBadReadPtr(o, 4) || !(mine = my_handles_to(o)) || *(WORD *)(o + 2) > mine) continue;
-        memset(&g_t->osd[i], 0, sizeof(TOSD));
+        memset(osd_at(i), 0, sizeof(TOSD));
     }
 }
 void kex_tok_process_exit(void)
@@ -1597,9 +1629,28 @@ static LONG uo_find(DWORD kind, const WCHAR *name, LONG parent)
         if (g_t->uo[i].kind == kind && (kind == 1 || g_t->uo[i].parent == parent) && weq_i(g_t->uo[i].name, name)) return i;
     return -1;
 }
+/* build NEXT: all 32 records in use. Those of programs that were ended by force stayed (the counts were only taken back by a proper end; the one of
+ * the process on the desktop never): after some 25 starts of sandboxed Chromium, most ended by force, it could make no desktop
+ * any more (error 8, FATAL sandbox.cc:71) until Windows restarted. In use is what a living handle or process names, and the window
+ * station of such a desktop. A count of 0 is a record its creator has not given a handle yet: left alone. */
+static void uo_gc(void)
+{
+    BYTE used[NUO]; int i, gone = 0;
+    gc();                                                  /* entries of ended processes and of handles that are gone */
+    memset(used, 0, sizeof(used));
+#define USED(x) do { if ((x) > 0 && (x) <= NUO) used[(x) - 1] = 1; } while (0)
+    for (i = 0; i < NHND; i++) if (g_t->hnd[i].obj) USED(g_t->hnd[i].uo);
+    for (i = 0; i < NPROC; i++) if (g_t->proc[i].pid) { USED(g_t->proc[i].winsta); USED(g_t->proc[i].desk); }
+    for (i = 0; i < NUO; i++) if (g_t->uo[i].builtin || !g_t->uo[i].refs) used[i] = 1;
+    for (i = 0; i < NUO; i++) if (g_t->uo[i].kind == 2 && used[i]) USED(g_t->uo[i].parent + 1);
+#undef USED
+    for (i = 0; i < NUO; i++) if (g_t->uo[i].kind && !used[i]) { memset(&g_t->uo[i], 0, sizeof(TUO)); gone++; }
+    {   static LONG k; if (InterlockedIncrement(&k) <= 10) kex_crashnote("sandbox: table of window stations and desktops full, those nobody uses removed (records, removed)", NUO, (DWORD)gone, 0, 0); }
+}
 static LONG uo_new(DWORD kind, const WCHAR *name, LONG parent, DWORD builtin)
 {
-    LONG i;
+    LONG i; int pass;
+    for (pass = 0; pass < 2; pass++, pass == 1 ? uo_gc() : (void)0)
     for (i = 0; i < NUO; i++) if (!g_t->uo[i].kind) {
         memset(&g_t->uo[i], 0, sizeof(TUO));
         g_t->uo[i].kind = kind; g_t->uo[i].parent = parent; g_t->uo[i].builtin = builtin; g_t->uo[i].il = IL_MEDIUM; g_t->uo[i].ilpol = 1;
@@ -1874,7 +1925,7 @@ DWORD kex_sec_set(HANDLE h, DWORD objtype, DWORD info, PSID owner, PSID group, P
         if (il != 0xFFFFFFFF) { u->il = il; u->ilpol = pol; }
     } else {
         TOSD *e = osd_find(obj);
-        if (!e) { if (!(e = osd_find(NULL))) { tunlock(); return ERROR_NOT_ENOUGH_MEMORY; } memset(e, 0, sizeof(*e)); e->obj = obj; e->type = *(BYTE *)obj == 2 ? 1 : *(BYTE *)obj == 3 ? 2 : *(BYTE *)obj == 1 ? 3 : 4; e->il = IL_MEDIUM; e->ilpol = 1; }
+        if (!e) { if (!(e = osd_free())) { tunlock(); return ERROR_NOT_ENOUGH_MEMORY; } memset(e, 0, sizeof(*e)); e->obj = obj; e->type = *(BYTE *)obj == 2 ? 1 : *(BYTE *)obj == 3 ? 2 : *(BYTE *)obj == 1 ? 3 : 4; e->il = IL_MEDIUM; e->ilpol = 1; }
         if (info & DACL_SECURITY_INFORMATION) {
             if (!dacl) e->dacl_len = 0xFFFFFFFF;
             else if (acl_size((BYTE *)dacl) <= OSD_DACL) { e->dacl_len = acl_size((BYTE *)dacl); memcpy(e->dacl, dacl, e->dacl_len); }
