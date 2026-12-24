@@ -276,47 +276,57 @@ static void lrpc_note(unsigned long svc, unsigned long lvl)
 #define NEGO_RETRY(r, b, svc, lvl, call_ntlm) \
     if ((r) == 1747 && (svc) == 9) { static volatile LONG kn; r = (call_ntlm); \
         if (InterlockedIncrement(&kn) <= 3) kex_crashnote("RPC: Negotiate asked for, NTLM used (level, result, -, -)", lvl, (DWORD)(r), 0, 0); }
-void kex_rpc_handle_settled(void *b);   /* rpcasync_ext.c: asynchronous calls made before the change go out with the old values */
-long KEXAPI kex_RpcBindingSetAuthInfoExW(void *b, void *spn, unsigned long lvl, unsigned long svc, void *id, unsigned long az, void *qos)
+void kex_rpc_auth_note(int kind, void *b, void *spn, unsigned long lvl, unsigned long svc, void *id, unsigned long az, void *qos);   /* rpcasync_ext.c: remembered for asynchronous calls */
+static long auth_ExW(void *b, void *spn, unsigned long lvl, unsigned long svc, void *id, unsigned long az, void *qos)
 {
     typedef long (WINAPI *T)(void *, void *, unsigned long, unsigned long, void *, unsigned long, void *); static T p; long r;
     if (!p && !(p = (T)(void *)kex_prev_impl("RPCRT4.DLL", "RpcBindingSetAuthInfoExW"))) return 1764;
-    kex_rpc_handle_settled(b);
     LRPC_NOAUTH(b, svc, lvl, p(b, NULL, 1 /* RPC_C_AUTHN_LEVEL_NONE */, 0 /* RPC_C_AUTHN_NONE */, NULL, 0, NULL))
     r = p(b, spn, lvl, svc, id, az, qos);
     NEGO_RETRY(r, b, svc, lvl, p(b, SPN_OR(WORD, spn, L"server"), lvl, 10, id, az, qos))
     return r;
 }
-long KEXAPI kex_RpcBindingSetAuthInfoExA(void *b, void *spn, unsigned long lvl, unsigned long svc, void *id, unsigned long az, void *qos)
+static long auth_ExA(void *b, void *spn, unsigned long lvl, unsigned long svc, void *id, unsigned long az, void *qos)
 {
     typedef long (WINAPI *T)(void *, void *, unsigned long, unsigned long, void *, unsigned long, void *); static T p; long r;
     if (!p && !(p = (T)(void *)kex_prev_impl("RPCRT4.DLL", "RpcBindingSetAuthInfoExA"))) return 1764;
-    kex_rpc_handle_settled(b);
     LRPC_NOAUTH(b, svc, lvl, p(b, NULL, 1, 0, NULL, 0, NULL))
     r = p(b, spn, lvl, svc, id, az, qos);
     NEGO_RETRY(r, b, svc, lvl, p(b, SPN_OR(char, spn, "server"), lvl, 10, id, az, qos))
     return r;
 }
-long KEXAPI kex_RpcBindingSetAuthInfoW(void *b, void *spn, unsigned long lvl, unsigned long svc, void *id, unsigned long az)
+static long auth_W(void *b, void *spn, unsigned long lvl, unsigned long svc, void *id, unsigned long az)
 {
     typedef long (WINAPI *T)(void *, void *, unsigned long, unsigned long, void *, unsigned long); static T p; long r;
     if (!p && !(p = (T)(void *)kex_prev_impl("RPCRT4.DLL", "RpcBindingSetAuthInfoW"))) return 1764;
-    kex_rpc_handle_settled(b);
     LRPC_NOAUTH(b, svc, lvl, p(b, NULL, 1, 0, NULL, 0))
     r = p(b, spn, lvl, svc, id, az);
     NEGO_RETRY(r, b, svc, lvl, p(b, SPN_OR(WORD, spn, L"server"), lvl, 10, id, az))
     return r;
 }
-long KEXAPI kex_RpcBindingSetAuthInfoA(void *b, void *spn, unsigned long lvl, unsigned long svc, void *id, unsigned long az)
+static long auth_A(void *b, void *spn, unsigned long lvl, unsigned long svc, void *id, unsigned long az)
 {
     typedef long (WINAPI *T)(void *, void *, unsigned long, unsigned long, void *, unsigned long); static T p; long r;
     if (!p && !(p = (T)(void *)kex_prev_impl("RPCRT4.DLL", "RpcBindingSetAuthInfoA"))) return 1764;
-    kex_rpc_handle_settled(b);
     LRPC_NOAUTH(b, svc, lvl, p(b, NULL, 1, 0, NULL, 0))
     r = p(b, spn, lvl, svc, id, az);
     NEGO_RETRY(r, b, svc, lvl, p(b, SPN_OR(char, spn, "server"), lvl, 10, id, az))
     return r;
 }
+long kex_rpc_auth_apply(int kind, void *b, void *spn, unsigned long lvl, unsigned long svc, void *id, unsigned long az, void *qos)
+{
+    return kind == 0 ? auth_ExW(b, spn, lvl, svc, id, az, qos) : kind == 1 ? auth_ExA(b, spn, lvl, svc, id, az, qos) : kind == 2 ? auth_W(b, spn, lvl, svc, id, az) : auth_A(b, spn, lvl, svc, id, az);
+}
+static long auth_set(int kind, void *b, void *spn, unsigned long lvl, unsigned long svc, void *id, unsigned long az, void *qos)
+{
+    long r = kex_rpc_auth_apply(kind, b, spn, lvl, svc, id, az, qos);
+    if (!r) { DWORD e = GetLastError(); kex_rpc_auth_note(kind, b, spn, lvl, svc, id, az, qos); SetLastError(e); }
+    return r;
+}
+long KEXAPI kex_RpcBindingSetAuthInfoExW(void *b, void *spn, unsigned long lvl, unsigned long svc, void *id, unsigned long az, void *qos) { return auth_set(0, b, spn, lvl, svc, id, az, qos); }
+long KEXAPI kex_RpcBindingSetAuthInfoExA(void *b, void *spn, unsigned long lvl, unsigned long svc, void *id, unsigned long az, void *qos) { return auth_set(1, b, spn, lvl, svc, id, az, qos); }
+long KEXAPI kex_RpcBindingSetAuthInfoW(void *b, void *spn, unsigned long lvl, unsigned long svc, void *id, unsigned long az) { return auth_set(2, b, spn, lvl, svc, id, az, NULL); }
+long KEXAPI kex_RpcBindingSetAuthInfoA(void *b, void *spn, unsigned long lvl, unsigned long svc, void *id, unsigned long az) { return auth_set(3, b, spn, lvl, svc, id, az, NULL); }
 
 /* Office 2010 (2026-12-20): interface security callbacks. NT's RPC runtime calls the callback given to
  * RpcServerRegisterIfEx before every call it dispatches to the interface and rejects the call (RPC_S_ACCESS_DENIED)

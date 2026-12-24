@@ -997,15 +997,19 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
   wait without end; Negotiate on a network binding becomes NTLM.
 - rpcasync_ext.c: asynchronous calls (NdrAsyncClientCall, RpcAsync*) with event, APC, completion port, callback or window message. The caller only
   marshals into a buffer of ours; connecting, binding, sending and copying the reply happen in worker threads, so a binding handle never blocks the
-  caller and an answered call holds no connection. The workers use the program's own binding handle (object UUID, authentication, connection as in a
-  synchronous call; 300 calls: 1 connection): RpcBindingFree of a handle in use happens with its last call, and RpcBindingSetObject, -Reset,
-  -SetAuthInfo* and RpcMgmtSetComTimeout wait until the calls made before are sent. A call on a CONTEXT handle gets its buffer in the caller's thread
-  (its binding can vanish with the context), so it can block while an additional connection is opened. Only starts are limited (32 younger than
+  caller and an answered call holds no connection. The workers use a binding of our own per program handle (SHADOW), made from
+  the string binding, the object UUID, the time-out and a copy of what RpcBindingSetAuthInfo* was given, and made again when one of them
+  changes; the program may change, reset or free its handle at any time and nothing waits. Its string carries a network option of ours (",kexnt=N", ignored
+  by TCP, never on the wire): RPCRT4 keeps connections and the server's context handles per string (measured), so a cancelled call never closes a
+  connection the program's own context handles need, and each set of credentials has its own connections. Price: a second connection for programs that
+  mix synchronous and asynchronous calls. Identities of unknown kinds (not NTLM/Negotiate/Kerberos): the program's handle is used, the buffer is taken
+  in the caller's thread, which can block while a connection is opened; the same for a synchronous context handle opened with an identity of the program's. Only starts are limited (32 younger than
   250 ms); calls the server holds back do not count: one thread each, at most 256. Calls on one binding are sent in order: after the answer
   to the one before, or 15 ms after it was sent. One claim decides between the reply and RpcAsyncCancelCall; the worker never reads the
-  program's RPC_ASYNC_STATE after the start. A cancelled TCP call that was not sent yet loses its connection (blocking hook + WSACancelBlockingCall,
-  documented Winsock 1.1; Windows 98's RpcCancelThread always answers 1764); one that was sent keeps it for up to 120 s, because the server
-  drops the program's context handles with the last connection (error 6) and context handles of synchronous calls are not visible to us. A cancelled
+  program's RPC_ASYNC_STATE after the start. A cancelled TCP call loses its connection at once (blocking hook + WSACancelBlockingCall, documented
+  Winsock 1.1; Windows 98's RpcCancelThread always answers 1764). Calls that take or give context handles have an association of their own;
+  there the newest cancelled call keeps its connection (at most 120 s) as long as no other call holds one, because the server drops
+  the context handles with the last connection (error 6). A cancelled
   LOCAL (ncalrpc) call cannot be ended: its thread stays until the server answers; with 256 such threads new
   calls end with 1721. A local end point without a server costs 6 s the first time (Windows 98 looks 15 times), 1.5 s after that; a server started
   meanwhile is used at once. A fault 0xC0000005 of the server is reported as 998, as for synchronous calls.
@@ -1014,6 +1018,8 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
   Probes ndrasync.c / .idl, sspiw.c.
   Windows 98's RPCRT4 raises some errors where NT returns them (6 for a local end point whose server was killed while clients were connected and
   whose name is still taken, server start 1740): the workers catch codes below 0x10000 (rpc_guarded) and deliver them as the call's status.
+  When Windows cannot make threads any more, calls end with 1721. A program that serves RPC itself can then crash inside RPCRT4 when it ends (list of
+  its DllMain, 7fb9a83b); a plain Windows 98 program without kexnt does the same. Limit and cause: probes/sysroom.c.
 - svcthread_ext.c: kexnt's own threads (LAA sweeper, hang/crash watchers, RPC, pipe, socket and job workers) no longer keep a program alive.
   kex_service_thread() registers them; when the program's last thread has left (DLL_THREAD_DETACH, or TerminateThread, which is routed for this),
   and no asynchronous RPC call is unfinished (kex_svc_hold) and no callback runs (kex_svc_busy), the process ends with that thread's
@@ -1022,7 +1028,7 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
 - winhttp.c: when WinHttpSendRequest is called again on a handle that has had a response (after 401, say), a request header line that is there
   already is not added a second time. Response headers are not touched.
 - richtext_ext.c: RichEdit20W (and classes made from it, Office's RichEdit20WPT) on Windows 98 wants UTF-16 whatever function is used; WM_SETTEXT, WM_GETTEXT, WM_GETTEXTLENGTH and EM_REPLACESEL (and
-  the functions built on them) from modules made for NT 5+ go through EM_SETTEXTEX / EM_GETTEXTEX. Outlook's "Microsoft Exchange" page showed
+  the functions built on them) from modules made for NT 5+ go through EM_SETTEXTEX / EM_GETTEXTEX, but only while the control's own window procedure is in place (subclassed: the message goes its normal way) and not for RTF. Outlook's "Microsoft Exchange" page showed
   garbage instead of server and mailbox name. Probe richtext.c.
 - gate_ext.c newer_cpl(): RUNDLL32 follows the NT rules when it opens a .cpl made for NT (Outlook's Mail applet MLCFG32.CPL).
 - Looked at, not fixable here: the lists of the people pane need Windows Search 4 (Search.CollatorDSO.1); Outlook Anywhere needs a newer RPCRT4 (Outlook hides it),

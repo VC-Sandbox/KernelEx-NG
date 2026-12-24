@@ -222,6 +222,8 @@ BOOL kex_comsync_create(const GUID *clsid, void *outer, const GUID *riid, void *
  * and DDE there; timers, input and the program's posted messages stay queued. OneNote 2010 waits for the ink engine while its mini
  * toolbar is being placed after a lasso selection: a toolbar timer ran inside that wait, closed the toolbar and OneNote ended with
  * an access violation (one selection in about five). probes/cowait.c shows the difference.
+ * Looking for some messages makes all in the queue old ones, for which MsgWait... does not end: a call that came between two looks stood until the
+ * time-out (one run of probes/cowait.c in about 20). So COM's windows come last, and the wait looks again every 100 ms.
  * WM_QUIT is taken out and posted again when the wait ends: while it is in the queue, the wait would have to stop serving COM's calls. */
 typedef struct { MSG m; int got; } COWPEEK;
 static BOOL (WINAPI *g_cw_peek)(MSG *, HWND, UINT, UINT, UINT);
@@ -257,8 +259,8 @@ static HRESULT cow_wait(DWORD flags, DWORD ms, ULONG n, HANDLE *h, DWORD *idx, i
                 p.got = 0;
                 if (flags & 0x10 /* COWAIT_DISPATCH_WINDOW_MESSAGES */) p.got = g_cw_peek(&p.m, NULL, 0, 0, 1) != 0;
                 else {
-                    etw(GetCurrentThreadId(), cow_enum, (LPARAM)&p);
-                    if (!p.got) p.got = g_cw_peek(&p.m, NULL, 0x03E0 /* WM_DDE_FIRST */, 0x03E8, 1) || g_cw_peek(&p.m, NULL, 0x000F /* WM_PAINT */, 0x000F, 1);
+                    p.got = g_cw_peek(&p.m, NULL, 0x03E0 /* WM_DDE_FIRST */, 0x03E8, 1) || g_cw_peek(&p.m, NULL, 0x000F /* WM_PAINT */, 0x000F, 1);
+                    if (!p.got) etw(GetCurrentThreadId(), cow_enum, (LPARAM)&p);     /* last: a look for other messages makes what came meanwhile an old one, for which the wait does not end */
                 }
                 if (!p.got) break;
                 if (p.m.message == 0x0012 /* WM_QUIT */) { *quit = 1; *code = (int)p.m.wParam; served++; continue; }
@@ -268,8 +270,8 @@ static HRESULT cow_wait(DWORD flags, DWORD ms, ULONG n, HANDLE *h, DWORD *idx, i
             if (served) { if (left) continue; return CS_CALLPENDING; }
             if (!left) return CS_CALLPENDING;
             /* MsgWait...'s "all" would want a message as well as the handles: look at them every 20 ms instead */
-            r = kex_MsgWaitForMultipleObjectsEx(all ? 0 : n, all ? NULL : h, all && left > 20 ? 20 : left, flags & 0x10 ? 0x00FF : 0x0068 /* QS_SENDMESSAGE|QS_PAINT|QS_POSTMESSAGE */, alert ? 2 : 0);
-            if (r == WAIT_OBJECT_0 + (all ? 0 : n) || (all && r == WAIT_TIMEOUT)) continue;
+            r = kex_MsgWaitForMultipleObjectsEx(all ? 0 : n, all ? NULL : h, all && left > 20 ? 20 : !(flags & 0x10) && left > 100 ? 100 : left, flags & 0x10 ? 0x00FF : 0x0068 /* QS_SENDMESSAGE|QS_PAINT|QS_POSTMESSAGE */, alert ? 2 : 0);
+            if (r == WAIT_OBJECT_0 + (all ? 0 : n) || ((all || !(flags & 0x10)) && r == WAIT_TIMEOUT)) continue;
         }
         if (r == WAIT_FAILED) return HRESULT_FROM_WIN32(GetLastError());
         if (r == WAIT_TIMEOUT) return CS_CALLPENDING;
