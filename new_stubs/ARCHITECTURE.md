@@ -285,6 +285,10 @@ debugging only plus the page probe (KEXCLICK/KEXGAP/KEXLATE/KEXLONG/KEXEVT) on t
   NtAllocateVirtualMemory, Nt(Un)MapViewOfSection, NtQueryInformationFile, Rtl* memory/PC helpers. ntcrt_ext.c: the
   116 C library names NT's NTDLL exports (lazy jumps into MSVCRT). psapi/: KernelEx's PSAPI rebuilt with
   GetModuleInformation/GetMappedFileName*/EnumProcessModulesEx/GetPerformanceInfo (KEXSETUP replaces PSAPI.DLL).
+- filever_ext.c, large files (2026-12-23): Windows 98's VERSION.DLL maps the whole file into the shared arena and fails with error 8 when a few
+  hundred MB are in use. GetFileVersionInfoSize(Ex)A/W and GetFileVersionInfo(Ex)A/W then read the version resource with plain file reads and
+  give Windows' functions a small temporary DLL with that resource alone, so the layout of the answer is Windows' own. Found on a clean disk:
+  Edge's setup next to Google Chrome's still open installer stopped with 0xa0430233 (its version check of the 240 MB package). probes/verbig.c.
 - peb_ext.c, large modules (16 MB of code and more; 2026-12-23): the places that read the PEB are looked up once in the FILE (1 MB blocks)
   and kept in `KexNG\PebSites` (value name: link time, checksum, image size, code size; at most 12 files); every place is checked again before
   it is used. Searching the loaded image read all of chrome.dll (270 MB) page by page: Chrome's first start after a restart 23 s, now 15 s.

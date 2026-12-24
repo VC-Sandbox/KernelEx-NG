@@ -1731,6 +1731,8 @@ GetFileVersionInfoA VERSION
 GetFileVersionInfoW VERSION
 GetFileVersionInfoExA VERSION
 GetFileVersionInfoExW VERSION
+GetFileVersionInfoSizeA VERSION
+GetFileVersionInfoSizeW VERSION
 GetFileVersionInfoSizeExW VERSION
 GetFileVersionInfoSizeExA VERSION
 

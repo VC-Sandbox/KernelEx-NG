@@ -115,6 +115,8 @@ Build history (most recent first)
       hang while shutting down (each seen once in tests). One freeze happened in the driver of Windows 98's Task Monitor;
       switching that off may help: Start, Run, MSCONFIG, Startup, remove the tick at TaskMonitor, restart.
     - Google Chrome: after an uninstall setup.exe is removed at the next restart. Its updater's self-check no longer crashes.
+    - Setups of very large programs no longer fail when another large setup is still open (the version of a file could not
+      be read then).
     - Programs that draw their own title bar no longer show the Windows 98 one over it for a moment.
     - Programs can start others with long parameter lists (Windows 98 refused them), and many smaller functions of
       Windows 2000 to 10 that Edge's setup and browser ask for are there.
