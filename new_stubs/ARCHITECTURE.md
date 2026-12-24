@@ -684,6 +684,11 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
   helper thread was the last one in 19 of 41 runs of Excel 2010 as a chart server: OLEAUT32's detach waits for that very thread, EXCEL.EXE stayed
   with one thread, and Windows did not shut down any more. kex_ExitProcess now ends the other threads and waits for them (2 s at most for all; one in a
   DllMain cannot be ended), then calls Windows. lastdet: detach on another thread 20 of 20 before, 0 of 20 now. KexNG\ExitEndThreads=0: as before.
+- **Chromium starts without a page on a very busy PC: Chromium's own limit, not a lost message.** Beside a program that takes two thirds of the
+  processor about one start in four (builds before and after 216) ends with "Untitled - Chromium" and no page. Every operation of the network service's
+  pipe was recorded: it talks with the browser from its first message on and is still reading when it ends itself, 14.7 s after that message; Chromium
+  gives a new child process 15 s to be connected. A second service is started, the pages' requests of the first are gone. Not the locks: a build without
+  kex_xlock does it too, and priority at the locks (tried, taken back) did not help; not ImgSecLazy.
 - **Module list** (peb_ext.c make_ldr_entry): a module unloaded by another thread between the Toolhelp snapshot and the look at its headers crashed
   Word, PowerPoint and Publisher 2010 at their start now and then (80010105 for the program that started them).
 - **Integer atoms** (uilimit_ext.c): KernelEx's AddAtomW, FindAtomW, GlobalAddAtomW and GlobalFindAtomW read MAKEINTATOM(n) as the address of a text.
