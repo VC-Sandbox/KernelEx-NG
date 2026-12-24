@@ -231,9 +231,10 @@ DWORD KEXAPI kex_FormatMessageA(DWORD flags, LPCVOID src, DWORD msgid, DWORD lan
     if (!prev) prev = (T_FMA)(void *)kex_prev_impl("KERNEL32.DLL", "FormatMessageA");
     if (!prev) prev = (T_FMA)(void *)FormatMessageA;
     if (flags & FORMAT_MESSAGE_FROM_HMODULE) src = kex_ntdll_real((HMODULE)src);
-    {   DWORD r = prev(flags, src, msgid, lang, buf, size, args);
+    {   DWORD r; if (flags & FORMAT_MESSAGE_FROM_HMODULE) SetLastError(0);
+        r = prev(flags, src, msgid, lang, buf, size, args);
         /* nothing in the module: NT goes on to the system's texts, Windows 98 stops there */
-        if (!r && (flags & FORMAT_MESSAGE_FROM_HMODULE) && (flags & FORMAT_MESSAGE_FROM_SYSTEM)) r = prev(flags & ~FORMAT_MESSAGE_FROM_HMODULE, NULL, msgid, lang, buf, size, args);
+        if (!r && (flags & FORMAT_MESSAGE_FROM_HMODULE) && (flags & FORMAT_MESSAGE_FROM_SYSTEM) && GetLastError() != ERROR_INSUFFICIENT_BUFFER) r = prev(flags & ~FORMAT_MESSAGE_FROM_HMODULE, NULL, msgid, lang, buf, size, args);
         return r; }
 }
 DWORD KEXAPI kex_FormatMessageW(DWORD flags, LPCVOID src, DWORD msgid, DWORD lang, LPWSTR buf, DWORD size, va_list *args)
@@ -249,8 +250,9 @@ DWORD KEXAPI kex_FormatMessageW(DWORD flags, LPCVOID src, DWORD msgid, DWORD lan
          * characters without it. Java 8's update scheduler (jusched.exe, flags 1300h) turns every character below 20h
          * among the returned count into a space - that took the NUL too, and the next wcslen read past the heap
          * block: "JUSCHED caused an invalid page fault" at every Windows start. */
-        DWORD r = prev(flags, src, msgid, lang, buf, size, args);
-        if (!r && (flags & FORMAT_MESSAGE_FROM_HMODULE) && (flags & FORMAT_MESSAGE_FROM_SYSTEM)) return kex_FormatMessageW(flags & ~FORMAT_MESSAGE_FROM_HMODULE, NULL, msgid, lang, buf, size, args);
+        DWORD r; if (flags & FORMAT_MESSAGE_FROM_HMODULE) SetLastError(0);
+        r = prev(flags, src, msgid, lang, buf, size, args);
+        if (!r && (flags & FORMAT_MESSAGE_FROM_HMODULE) && (flags & FORMAT_MESSAGE_FROM_SYSTEM) && GetLastError() != ERROR_INSUFFICIENT_BUFFER) return kex_FormatMessageW(flags & ~FORMAT_MESSAGE_FROM_HMODULE, NULL, msgid, lang, buf, size, args);
         if (!r && wsa_text(flags, msgid)) {                    /* build 176 */
             WCHAR *t = wsa_copy(wsa_text(flags, msgid)); DWORD n2;
             if (!t) { SetLastError(ERROR_NOT_ENOUGH_MEMORY); return 0; }

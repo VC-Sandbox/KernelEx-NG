@@ -626,7 +626,9 @@ SIZE_T KEXAPI kex_VirtualQuery(LPCVOID a, PMEMORY_BASIC_INFORMATION m, SIZE_T n)
  * asking whether there is one. A process that has ended has none: page fault in the caller at KERNEL32+152e5 with the lock held, and
  * Windows stood still when the caller's crash handler then waited for the Win16 lock (Chromium's crash handler looking at a child that had
  * just ended; probes/deadproc.c tries all such functions, only these two fault). The question is asked under the same lock, which is
- * kept until the call is over: the process cannot lose its last thread in between. NT fails with ERROR_ACCESS_DENIED. */
+ * kept until the call is over: the process cannot lose its last thread in between. NT fails with ERROR_ACCESS_DENIED.
+ * Not covered, as in Windows itself: a process just ending by itself (ExitProcess marks it, then waits for this lock) while it is asked
+ * about without pause; Windows' own VirtualQueryEx hangs in the same place. */
 typedef void (WINAPI *SYSLEVEL)(void *);
 static SYSLEVEL g_k32_enter, g_k32_leave; static BYTE *g_k32_lock;
 BYTE *kex_k32_object(HANDLE h, int type); int kex_process_alive(HANDLE ph);           /* chrome_ext.c */
@@ -670,9 +672,11 @@ static SIZE_T query_ex(HANDLE h, LPCVOID a, PMEMORY_BASIC_INFORMATION m, SIZE_T 
 }
 static BOOL protect_ex(HANDLE h, LPVOID a, SIZE_T n, DWORD prot, PDWORD old)
 {
-    BOOL l, r;
+    BOOL l, r; DWORD was = 0;
     if (!target_enter(h, &l)) { SetLastError(ERROR_ACCESS_DENIED); return FALSE; }
-    r = VirtualProtectEx(h, a, n, prot, old); target_leave(l);
+    /* not the caller's pointer: Windows writes through it after giving back the lock once, and an exception for a bad one would leave us with ours held */
+    r = VirtualProtectEx(h, a, n, prot, &was); target_leave(l);
+    if (r) *old = was;
     return r;
 }
 static BOOL has_ended(HANDLE h) { BOOL l; if (!target_enter(h, &l)) { SetLastError(ERROR_ACCESS_DENIED); return TRUE; } target_leave(l); return FALSE; }

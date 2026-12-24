@@ -5654,6 +5654,7 @@ static void laa_table_check(void)
     if (r) lvf((LPVOID)(ULONG_PTR)r, 0, MEM_RELEASE);
     laa_unfill(); free(c);
 }
+static void test_bad_oldprot(void);
 /* build NEXT: functions that look into another process, when it has ended or is just ending: an answer, no fault (mem_ext.c) */
 static void test_ended_process(void)
 {
@@ -7361,6 +7362,36 @@ static DWORD pa_call(void (WINAPI *f)(HANDLE, const DWORD *, const void *, const
     __asm__ volatile("movl %0, %%fs:0" :: "r"(fr.prev) : "memory");
     return fr.code;
 }
+/* build NEXT: VirtualProtectEx of another process with a bad pointer for the old protection: the exception must not leave KERNEL32's lock
+ * held (all of Windows waited for this thread then); FormatMessage of a module with too small a buffer says so, also with FROM_SYSTEM */
+static volatile DWORD g_bp_code;
+static void WINAPI bp_call(HANDLE h, const DWORD *vpe, const void *stub, const BYTE *ty, void *obj)
+{ (void)stub; (void)ty; (void)obj; ((BOOL (WINAPI *)(HANDLE, LPVOID, SIZE_T, DWORD, PDWORD))(ULONG_PTR)vpe)(h, (LPVOID)0x401000, 0x1000, PAGE_EXECUTE_READWRITE, (PDWORD)(ULONG_PTR)0x7FFE0000); }
+static HANDLE g_bp_child;
+static DWORD WINAPI bp_thread(LPVOID vpe) { g_bp_code = pa_call(bp_call, g_bp_child, (const DWORD *)vpe, NULL, NULL, NULL); if (!g_bp_code) g_bp_code = 1; Sleep(2500); return 0; }
+static void test_bad_oldprot(void)
+{
+    typedef SIZE_T (WINAPI *T_VQE)(HANDLE, LPCVOID, PMEMORY_BASIC_INFORMATION, SIZE_T); typedef BOOL (WINAPI *T_VPE)(HANDLE, LPVOID, SIZE_T, DWORD, PDWORD); typedef DWORD (WINAPI *T_FM)(DWORD, LPCVOID, DWORD, DWORD, void *, DWORD, va_list *);
+    T_VQE vqe = (T_VQE)(void *)GetProcAddress(kx, "VirtualQueryEx"); T_VPE vpe = (T_VPE)(void *)GetProcAddress(kx, "VirtualProtectEx"); T_FM fm[2]; int i;
+    char exe[MAX_PATH], cmd[MAX_PATH * 2]; STARTUPINFOA si; PROCESS_INFORMATION pi; MEMORY_BASIC_INFORMATION m; DWORD id, t, old = 0xCCCCCCCC; HANDLE th; HMODULE wi; WCHAR b[512];
+    LOG("[bad pointers and small buffers]\n"); fm[0] = (T_FM)(void *)GetProcAddress(kx, "FormatMessageA"); fm[1] = (T_FM)(void *)GetProcAddress(kx, "FormatMessageW");
+    CHECK(vqe && vpe && fm[0] && fm[1], "exports"); if (!vqe || !vpe || !fm[0] || !fm[1]) return;
+    GetModuleFileNameA(NULL, exe, MAX_PATH); sprintf(cmd, "\"%s\" laaidle 9000", exe); ZeroMemory(&si, sizeof(si)); si.cb = sizeof(si);
+    if (!CreateProcessA(NULL, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) { CHECK(0, "child (%lu)", GetLastError()); return; }
+    Sleep(500); CHECK(vpe(pi.hProcess, (LPVOID)0x401000, 0x1000, PAGE_EXECUTE_READWRITE, &old) && old && old != 0xCCCCCCCC, "VirtualProtectEx of a living process, old protection %lx", old);
+    g_bp_child = pi.hProcess; g_bp_code = 0; th = CreateThread(NULL, 0, bp_thread, (LPVOID)(ULONG_PTR)vpe, 0, &id);
+    for (i = 0; i < 100 && !g_bp_code; i++) Sleep(20);
+    CHECK(g_bp_code == EXCEPTION_ACCESS_VIOLATION, "a bad pointer for the old protection: %lx", g_bp_code);
+    t = GetTickCount(); i = vqe(pi.hProcess, (LPCVOID)0x400000, &m, sizeof(m)) == sizeof(m); t = GetTickCount() - t; CHECK(i && t < 1000, "  and other threads go on (%lu ms)", t);
+    if (th) { WaitForSingleObject(th, 10000); CloseHandle(th); }
+    TerminateProcess(pi.hProcess, 0); CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
+    if ((wi = LoadLibraryA("WININET.DLL"))) {
+        for (i = 0; i < 2; i++) { DWORD n, e, big; SetLastError(0); n = fm[i](FORMAT_MESSAGE_FROM_HMODULE | FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, wi, 12007, 0, b, 8, NULL); e = GetLastError();
+            big = fm[i](FORMAT_MESSAGE_FROM_HMODULE | FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, wi, 12007, 0, b, 512, NULL);
+            CHECK(!big || (!n && e == ERROR_INSUFFICIENT_BUFFER), "FormatMessage%c, 8 characters of room for %lu: %lu, error %lu", i ? 'W' : 'A', big, n, e); }
+        FreeLibrary(wi);
+    }
+}
 static void *WINAPI pa_alloc(SIZE_T n) { return HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, n); }
 static void WINAPI pa_free(void *p) { HeapFree(GetProcessHeap(), 0, p); }
 static void test_ndrptrs(void)
@@ -8477,7 +8508,7 @@ int main(int argc, char **argv)
         return finish(g_fail);
     }
     if (argc > 1 && !strcmp(argv[1], "laa")) {          /* build 131: [above 2 GB] alone */
-        test_laa(); test_alias_end(); test_ended_process();
+        test_laa(); test_alias_end(); test_ended_process(); test_bad_oldprot();
         LOG("\n%d passed, %d failed\n", g_pass, g_fail);
         return finish(g_fail);
     }
@@ -8549,7 +8580,7 @@ int main(int argc, char **argv)
     test_discard();
     test_laa();
     test_alias_end();
-    test_ended_process();
+    test_ended_process(); test_bad_oldprot();
     test_installer();
     LOG("\n%d passed, %d failed\n", g_pass, g_fail);
     return finish(g_fail);
