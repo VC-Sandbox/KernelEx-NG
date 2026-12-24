@@ -5688,6 +5688,77 @@ static void test_ended_process(void)
     CHECK(!rpm(pi.hProcess, (LPCVOID)0x400000, &m, 16, &got), "ReadProcessMemory of an ended process fails"); CloseHandle(pi.hProcess);
     CHECK(vqe(GetCurrentProcess(), exe, &m, sizeof(m)) == sizeof(m) && m.State == MEM_COMMIT, "VirtualQueryEx of this process");
 }
+/* build NEXT: the table of named objects' descriptors (token_ext.c) - full of entries of programs that were ended by force it must take new ones,
+ * keep those of living objects, and go on refusing what a descriptor refuses. Only with KexNG\SandboxEnforce=1. */
+typedef struct { BYTE rev, z; WORD ctl; const void *owner, *group, *sacl, *dacl; } ASDK;
+typedef HANDLE (WINAPI *T_CEV)(LPSECURITY_ATTRIBUTES, BOOL, BOOL, LPCSTR); typedef HANDLE (WINAPI *T_OEV)(DWORD, BOOL, LPCSTR);
+static T_CEV g_ocev; static T_OEV g_ooev;
+static BOOL osd_funcs(void) { g_ocev = (T_CEV)(void *)GetProcAddress(kx, "CreateEventA"); g_ooev = (T_OEV)(void *)GetProcAddress(kx, "OpenEventA"); return g_ocev && g_ooev; }
+/* an event whose DACL grants Everyone exactly mask (low: its label is low integrity) */
+static HANDLE osd_event(const char *name, DWORD mask, BOOL low)
+{
+    static const BYTE every[12] = { 1, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0 }, lowsid[12] = { 1, 1, 0, 0, 0, 0, 0, 16, 0, 0x10, 0, 0 };
+    BYTE d[28], l[28]; ASDK sd; SECURITY_ATTRIBUTES sa; ZeroMemory(d, 28); ZeroMemory(l, 28); ZeroMemory(&sd, sizeof(sd));
+    d[0] = 2; *(WORD *)(d + 2) = 28; *(WORD *)(d + 4) = 1; *(WORD *)(d + 10) = 20; *(DWORD *)(d + 12) = mask; memcpy(d + 16, every, 12);
+    l[0] = 2; *(WORD *)(l + 2) = 28; *(WORD *)(l + 4) = 1; l[8] = 0x11; *(WORD *)(l + 10) = 20; *(DWORD *)(l + 12) = 1; memcpy(l + 16, lowsid, 12);
+    sd.rev = 1; sd.ctl = (WORD)(4 | (low ? 0x10 : 0)); sd.dacl = d; sd.sacl = low ? l : NULL; sa.nLength = sizeof(sa); sa.lpSecurityDescriptor = &sd; sa.bInheritHandle = FALSE;
+    return g_ocev(&sa, TRUE, FALSE, name);
+}
+static DWORD osd_mask(HANDLE h)            /* what the DACL of h grants, 0 = not the one osd_event made */
+{
+    typedef DWORD (WINAPI *T_GSI)(HANDLE, DWORD, DWORD, PSID *, PSID *, PACL *, PACL *, PSECURITY_DESCRIPTOR *); static T_GSI g; PACL a = NULL; PSECURITY_DESCRIPTOR sd = NULL; DWORD m = 0;
+    if (!g) g = (T_GSI)(void *)GetProcAddress(kx, "GetSecurityInfo");
+    if (h && g && !g(h, 6 /* SE_KERNEL_OBJECT */, DACL_SECURITY_INFORMATION, NULL, NULL, &a, NULL, &sd) && a && a->AceCount == 1) m = *(DWORD *)((BYTE *)a + 12);
+    if (sd) LocalFree(sd);
+    return m;
+}
+static int osd_child(const char *tag, int n, const char *ready)
+{
+    char dll[MAX_PATH], *bs, nm[64]; int i, ok = 0; HANDLE r;
+    GetModuleFileNameA(NULL, dll, MAX_PATH); if ((bs = strrchr(dll, '\\'))) { bs[1] = 0; strcat(dll, "kexnt.dll"); }
+    if (!(kx = LoadLibraryA(dll)) || !osd_funcs()) return 1;
+    for (i = 0; i < n; i++) { sprintf(nm, "KXOSD_%s_%d", tag, i); if (osd_event(nm, 0x120000 | i, FALSE)) ok++; }
+    if (ok == n && (r = OpenEventA(EVENT_MODIFY_STATE, FALSE, ready)) != NULL) SetEvent(r);
+    Sleep(120000); return 0;
+}
+static void test_osd_table(void)
+{
+    char exe[MAX_PATH], cmd[MAX_PATH * 2], nm[64]; STARTUPINFOA si; PROCESS_INFORMATION pi, live; HANDLE ready, h, lowev = NULL, tok = NULL, rt = NULL, it = NULL; HKEY k; DWORD v = 0, vl = sizeof(v), e = 0; int i, round, good = 0, mine = 0, started = 0; PSID il = NULL; BOOL ok;
+    LOG("[descriptors of named objects, table full]\n");
+    if (!RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\KexNG", 0, KEY_READ, &k)) { RegQueryValueExA(k, "SandboxEnforce", NULL, NULL, (BYTE *)&v, &vl); RegCloseKey(k); }
+    if (!v) { LOG("    SandboxEnforce=0: no descriptors are kept - skipped\n"); return; }
+    CHECK(osd_funcs(), "CreateEventA, OpenEventA"); if (!g_ocev || !g_ooev) return;
+    GetModuleFileNameA(NULL, exe, MAX_PATH); ready = CreateEventA(NULL, FALSE, FALSE, "KXOSD_READY"); ZeroMemory(&live, sizeof(live));
+    for (round = 0; round < 5; round++) {                  /* the first child lives on; the others are ended by force: 480 entries, the tables hold 352 */
+        ZeroMemory(&si, sizeof(si)); si.cb = sizeof(si); sprintf(cmd, "\"%s\" osdchild %s %d KXOSD_READY", exe, round ? "dead" : "live", round ? 120 : 40);
+        if (!CreateProcessA(NULL, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) break;
+        if (WaitForSingleObject(ready, 30000) == WAIT_OBJECT_0) started++;
+        CloseHandle(pi.hThread); if (!round) { live = pi; continue; }
+        TerminateProcess(pi.hProcess, 0); WaitForSingleObject(pi.hProcess, 10000); CloseHandle(pi.hProcess);
+    }
+    CHECK(started == 5, "children with named events (%d of 5)", started);
+    for (i = 0; i < 40; i++) { sprintf(nm, "KXOSD_new_%d", i); h = osd_event(nm, 0x130000 | i, FALSE); if (osd_mask(h) == (0x130000UL | i)) mine++; if (h) CloseHandle(h); }
+    CHECK(mine == 40, "descriptors of new objects are kept (%d of 40)", mine);
+    for (i = 0; i < 40; i++) { sprintf(nm, "KXOSD_live_%d", i); h = g_ooev(READ_CONTROL | SYNCHRONIZE, FALSE, nm); if (osd_mask(h) == (0x120000UL | i)) good++; if (h) CloseHandle(h); }
+    CHECK(good == 40, "descriptors of a living program's objects are still there (%d of 40)", good);
+    /* and they are obeyed: a low-integrity restricted token */
+    lowev = osd_event("KXOSD_low", EVENT_ALL_ACCESS, TRUE);
+    ok = OpenProcessToken(GetCurrentProcess(), TOKEN_ALL_ACCESS, &tok) && DuplicateTokenEx(tok, TOKEN_ALL_ACCESS, NULL, SecurityImpersonation, TokenImpersonation, &it) && ConvertStringSidToSidW(L"S-1-16-4096", &il);
+    if (ok) { TOKEN_MANDATORY_LABEL lab; lab.Label.Attributes = SE_GROUP_INTEGRITY; lab.Label.Sid = il; ok = SetTokenInformation(it, TokenIntegrityLevel, &lab, sizeof(lab) + GetLengthSid(il)); }
+    CHECK(ok && lowev, "a low-integrity token and an object for it (%lu)", GetLastError());
+    if (ok && SetThreadToken(NULL, it)) {
+        SetLastError(0); h = g_ooev(EVENT_MODIFY_STATE, FALSE, "KXOSD_live_3"); e = GetLastError(); CHECK(!h && e == ERROR_ACCESS_DENIED, "low integrity: another program's event refused (%p, %lu)", h, e); if (h) CloseHandle(h);
+        SetLastError(0); h = g_ooev(EVENT_MODIFY_STATE, FALSE, "KXOSD_low"); e = GetLastError(); CHECK(h != NULL, "low integrity: the event labelled low opens (%lu)", e); if (h) CloseHandle(h);
+        SetThreadToken(NULL, NULL);
+    } else CHECK(0, "SetThreadToken (%lu)", GetLastError());
+    if (il) LocalFree(il);
+    if (it) CloseHandle(it);
+    if (rt) CloseHandle(rt);
+    if (tok) CloseHandle(tok);
+    if (lowev) CloseHandle(lowev);
+    if (live.hProcess) { TerminateProcess(live.hProcess, 0); CloseHandle(live.hProcess); }
+    if (ready) CloseHandle(ready);
+}
 static volatile LONG g_laa_churn_bad, g_laa_churn_ok;
 static DWORD WINAPI laa_churn(LPVOID p)
 {
@@ -8382,6 +8453,7 @@ int main(int argc, char **argv)
     }
     if (argc > 3 && !strcmp(argv[1], "laachild")) return laa_child(argv[2], argv[3]);   /* [above 2 GB] */
     if (argc > 3 && !strcmp(argv[1], "aliaschild")) return alias_child(argv[2], argv[3]);
+    if (argc > 4 && !strcmp(argv[1], "osdchild")) return osd_child(argv[2], atoi(argv[3]), argv[4]);
     if (argc > 1 && !strcmp(argv[1], "laaidle")) { Sleep(argc > 2 ? atoi(argv[2]) : 20000); return 0; }
     if (argc > 1 && !strcmp(argv[1], "pipechild")) {      /* child half of the [named pipes] test */
         char dllpath[MAX_PATH], *bs;
@@ -8429,7 +8501,7 @@ int main(int argc, char **argv)
         return finish(g_fail);
     }
     if (argc > 1 && !strcmp(argv[1], "laa")) {          /* build 131: [above 2 GB] alone */
-        test_laa(); test_alias_end(); test_ended_process();
+        test_laa(); test_alias_end(); test_ended_process(); test_osd_table();
         LOG("\n%d passed, %d failed\n", g_pass, g_fail);
         return finish(g_fail);
     }
@@ -8502,6 +8574,7 @@ int main(int argc, char **argv)
     test_laa();
     test_alias_end();
     test_ended_process();
+    test_osd_table();
     test_installer();
     LOG("\n%d passed, %d failed\n", g_pass, g_fail);
     return finish(g_fail);
