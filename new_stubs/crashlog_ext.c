@@ -365,15 +365,21 @@ static DWORD g_lock_owner;
 /* One report. kind: "exception" (first chance, from the vectored logger) or "UNHANDLED exception" (it reached
  * the program's unhandled-exception filter: what Chromium's crash reporter saw before it ended the process). */
 static void put_str_at(DWORD p);
+/* build NEXT: the lock for a report. A fault inside a report, not caught by anybody, comes here again on the same thread (unhandled_wrapper): it waited for
+ * ever for the lock it held itself. Access 2010, closed after it had been started with a database, stayed that way with one thread, and Windows
+ * did not restart (memory snapshot 2026-12-24). FALSE: this thread is in a report already, or the lock stays taken: nothing is written. */
+static BOOL rep_in(DWORD me)
+{
+    if (g_lock_owner == me || g_lock == kex_spin_me() || !kex_spin_try((volatile LONG *)&g_lock, 2000)) return FALSE;
+    g_lock_owner = me; return TRUE;
+}
 static void report(PEXCEPTION_POINTERS ep, const char *kind)
 {
     PEXCEPTION_RECORD r = ep->ExceptionRecord; PCONTEXT c = ep->ContextRecord;
     const char *name = code_name(r->ExceptionCode);
     DWORD addr = (DWORD)r->ExceptionAddress, i, ebp, *st, me = GetCurrentThreadId();
     int n;
-    if (g_lock_owner == me) return;                 /* fault inside our own reporting */
-    kex_spin_acquire((volatile LONG *)&g_lock);
-    g_lock_owner = me;
+    if (!rep_in(me)) return;                        /* fault inside our own reporting */
 
     put("=== "); put(kind); put(" "); hex(r->ExceptionCode, 8); put(" "); put(name ? name : "(code)");
     put("  thread "); hex(GetCurrentThreadId(), 8); put("  tick "); dec(GetTickCount()); put("\r\n");
@@ -551,8 +557,7 @@ static void cxx_throw_line(PEXCEPTION_RECORD er, PCONTEXT cx)
     static volatile LONG count;
     DWORD obj = (DWORD)er->ExceptionInformation[1], ti = (DWORD)er->ExceptionInformation[2], i;
     DWORD me = GetCurrentThreadId();
-    if (InterlockedIncrement((LONG *)&count) > 400) return;
-    kex_spin_acquire((volatile LONG *)&g_lock); g_lock_owner = me;
+    if (InterlockedIncrement((LONG *)&count) > 400 || !rep_in(me)) return;
     put("--- C++ throw at "); hex((DWORD)(ULONG_PTR)er->ExceptionAddress, 8); put(" object "); hex(obj, 8);
     if (ti && !IsBadReadPtr((void *)(ULONG_PTR)ti, 16)) {
         DWORD cta = *(DWORD *)(ULONG_PTR)(ti + 12);
@@ -607,15 +612,26 @@ static LONG CALLBACK crash_logger(PEXCEPTION_POINTERS ep)
  * filter is returned. */
 static LPTOP_LEVEL_EXCEPTION_FILTER g_app_filter;
 static LONG g_filter_wrapped;
+/* build NEXT: a DLL that faults in its DLL_PROCESS_DETACH while the program ends. NT catches that around every DllMain (LdrShutdownProcess), the program's
+ * filter never hears of it. Windows 98 asked the filter. Measured: Access 2010, started with a database and closed: OLEAUT32 reads memory it has given
+ * back already, Office's filter enters a critical section that is deleted by now, that is an access violation again (KernelEx's check), which goes to
+ * the filter again, 310 times, until the stack was used up; the process stayed and Windows did not restart. Now Windows goes on ending the
+ * process at the first one (probes/exitdet.c mode 8). */
 static LONG WINAPI unhandled_wrapper(PEXCEPTION_POINTERS ep)
 {
+    {   BOOL kex_ct_exiting(void);   /* threadterm_ext.c */
+        if (kex_ct_exiting()) {
+            if (g_armed) report(ep, "exception while the program ends, not given to its filter (as on NT)");
+            return EXCEPTION_EXECUTE_HANDLER;
+        }
+    }
     if (g_armed) {
         report(ep, "UNHANDLED exception (reached the program's filter)");
         {   void kex_pipe_recent(void (*put)(const char *));   /* pipe_ext.c, build 80 */
             DWORD me = GetCurrentThreadId();
-            kex_spin_acquire((volatile LONG *)&g_lock); g_lock_owner = me;
-            put("  last pipe writes of this process (oldest first):\r\n"); kex_pipe_recent(put); put("\r\n"); flush();
-            g_lock_owner = 0; InterlockedExchange((LONG *)&g_lock, 0); }
+            if (rep_in(me)) {
+                put("  last pipe writes of this process (oldest first):\r\n"); kex_pipe_recent(put); put("\r\n"); flush();
+                g_lock_owner = 0; InterlockedExchange((LONG *)&g_lock, 0); } }
         kex_prof_report("crash");
     }
     {   LONG r = g_app_filter ? g_app_filter(ep) : EXCEPTION_CONTINUE_SEARCH;
@@ -673,7 +689,7 @@ static void snapshot(int nr)
 {
     T_OPENTHREAD ot = (T_OPENTHREAD)(void *)kex_prev_impl("KERNEL32.DLL", "OpenThread");
     HANDLE s; THREADENTRY32 te; DWORD me = GetCurrentThreadId(), pid = GetCurrentProcessId(); int i;
-    kex_spin_acquire((volatile LONG *)&g_lock); g_lock_owner = me;
+    if (!rep_in(me)) return;
     put("=== THREAD SNAPSHOT "); dec(nr); put("  tick "); dec(GetTickCount()); put("\r\n  completion ports (handle queued waiting posted last-post taken last-take):\r\n");
     for (i = 0; ; i++) {
         DWORD v[7]; int r = kex_iocp_stat(i, v), k;
@@ -696,7 +712,7 @@ static void snapshot(int nr)
         c.ContextFlags = CONTEXT_FULL; ok = 0;
         if (SuspendThread(h) != 0xFFFFFFFF) { ok = GetThreadContext(h, &c); ResumeThread(h); }
         CloseHandle(h);
-        kex_spin_acquire((volatile LONG *)&g_lock); g_lock_owner = me;
+        if (!rep_in(me)) { te.dwSize = sizeof(te); continue; }
         put("--- thread "); hex(te.th32ThreadID, 8);
         if ((nm = thread_name(te.th32ThreadID)) != NULL) { put(" \""); put(nm); put("\""); }
         put("  priority "); dec((DWORD)(te.tpBasePri + te.tpDeltaPri));
@@ -719,7 +735,7 @@ static void snapshot(int nr)
         te.dwSize = sizeof(te);
     } while (Thread32Next(s, &te));
     CloseHandle(s);
-    kex_spin_acquire((volatile LONG *)&g_lock); put("=== end of snapshot\r\n\r\n"); flush(); InterlockedExchange((LONG *)&g_lock, 0);
+    if (rep_in(me)) { put("=== end of snapshot\r\n\r\n"); flush(); g_lock_owner = 0; InterlockedExchange((LONG *)&g_lock, 0); }
 }
 static DWORD WINAPI snapshot_thread(LPVOID p)
 {

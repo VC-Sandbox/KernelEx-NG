@@ -149,7 +149,7 @@ static int rich_text(HWND w, WNDPROC prev, UINT m, WPARAM wp, LPARAM lp, BOOL wi
     DWORD le; int r;
     if (!IS_TEXT(m)) return 0;
     le = GetLastError(); r = rich_text1(w, prev, m, wp, lp, wide, caller, out);
-    if (!r) SetLastError(le);
+    SetLastError(le);
     return r;
 }
 int kex_rich_text(HWND w, UINT m, WPARAM wp, LPARAM lp, BOOL wide, void *caller, DWORD *out) { return rich_text(w, NULL, m, wp, lp, wide, caller, out); }

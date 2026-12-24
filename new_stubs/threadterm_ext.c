@@ -86,6 +86,8 @@ void kex_ct_ending(void)
 void kex_ct_exit_begins(void) { g_end_tid = GetCurrentThreadId(); }
 /* veh_ext.c: another thread of this process is in ExitProcess (NT would have ended this one by now). Not a question of Windows' own mark
  * (kex_proc_ending): ExitProcess waits for the loader lock first, which this thread may hold */
+/* crashlog_ext.c: the calling thread itself is in ExitProcess */
+BOOL kex_ct_exiting(void) { return g_end_tid && g_end_tid == GetCurrentThreadId(); }
 BOOL kex_ct_leftover(void) { return g_end_tid && g_end_tid != GetCurrentThreadId(); }
 
 /* TerminateProcess of another process (crashlog_ext.c, job_ext.c): its creation lock held across the call */
