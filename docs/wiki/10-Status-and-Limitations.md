@@ -111,6 +111,7 @@ leaves the empty folders; at most 64 links.
 - **Publisher:** its PDFs contain the text only, no pictures, shapes or table lines.
 - **OneNote:** no handwriting recognition, no contextual spelling.
 - **SharePoint Workspace:** closing takes 13 to 20 seconds when the account server does not answer; an open dialog of it blocks the restart of Windows.
+  Ended by force during its first-start wizard, it can crash at every later start (build 215 too); deleting its folder under Local Settings\Application Data helps.
 - **Access:** can crash when it is closed within seconds of its very first start.
 - **Printing:** PostScript files are large.
 - **PowerPoint started again after it was ended by force** crashed some seconds after its start in builds 216 and 217 (about a quarter to half of such
