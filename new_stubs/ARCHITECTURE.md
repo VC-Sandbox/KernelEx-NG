@@ -296,6 +296,9 @@ debugging only plus the page probe (KEXCLICK/KEXGAP/KEXLATE/KEXLONG/KEXEVT) on t
   gone or marked as being ended (+44h 10000800h; `kex_spin_slow`, ntproc_ext.c). Processes left behind after each round of the stress run:
   before 12, 15, ... 99, now 0 or 1. The one: a helper thread created while TerminateProcess ran is missed by Windows 98; kexnt's pipe worker
   looks at the process database's mark (+20h 10000000h, `kex_proc_ending`) and leaves.
+- Window stations and desktops (token_ext.c TUO) are counted from the handles and processes that exist (`uo_sweep`, before each new one):
+  a process that ended kept its desktop's count, every browser start left one of 32 places taken, and after some 15 rounds of the stress
+  run Chromium's sandbox stopped each start (error 11). probes/deskleak.c: old build fails at round 29, new one passes 250.
 - imgsec_ext.c, large images on demand (2026-12-23): Chromium, Chrome and Edge map their main DLL (270 MB) as SEC_IMAGE at the start of every
   process, call PrefetchVirtualMemory and unmap it. The view was filled at once: 4.5 s, 270 MB of memory and of disk reads per process.
   Images of 32 MB and more are now only reserved; a vectored handler reads a 64 KB block when it is touched (`KexNG\ImgSecLazy`=0: as before).

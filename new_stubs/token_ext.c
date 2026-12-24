@@ -136,10 +136,10 @@ typedef struct {
 
 typedef struct { DWORD pid; LONG slot; DWORD restricted; LONG winsta, desk; DWORD edb, claimed, nochild; } TPROC;   /* nochild: PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY restricted it */   /* edb: the process's environment block (PDB+40h) - ids are reused */   /* primary token of a process; its window station and desktop (record + 1, 0 = WinSta0 / Default) */
 typedef struct { DWORD tid, pid; LONG slot; DWORD stack, claimed; } TTHR;    /* impersonation token of a thread; stack: its stack base (ids are reused) */
-typedef struct { void *obj; LONG slot; LONG uo; } THND;             /* handle (kernel object) -> token (slot) or window station / desktop (uo = record + 1, slot -1) */
+typedef struct { void *obj; LONG slot; LONG uo; DWORD pid; } THND;             /* handle (kernel object) -> token (slot) or window station / desktop (uo = record + 1, slot -1) */
 #define UO_NAME 64
 typedef struct { LONG refs; DWORD kind, builtin; LONG parent; WCHAR name[UO_NAME]; DWORD il, ilpol, dacl_len; BYTE dacl[256]; } TUO;   /* kind 1 window station, 2 desktop */
-#define NUO 32
+#define NUO 96
 #define OSD_DACL 192
 typedef struct { void *obj; DWORD type, il, ilpol, dacl_len; BYTE dacl[OSD_DACL]; } TOSD;   /* named object -> its DACL */
 
@@ -166,7 +166,7 @@ typedef struct {
     TUO   uo[NUO];
     TGRANT grant[NGRANT];
 } TTAB;
-#define TTAB_MAGIC 0x4B585439UL       /* 'KXT9' (layout 9: folder grants; layout 8: AppContainers; layout 7: larger tables; layout 6: nochild; layout 5 added claimed flags against reused ids) */
+#define TTAB_MAGIC 0x4B58543AUL       /* 'KXT:' (layout 10: the owner of a handle, 96 desktops; layout 9: folder grants; layout 8: AppContainers; layout 7: larger tables; layout 6: nochild; layout 5 added claimed flags against reused ids) */
 
 static TTAB *g_t; static HANDLE g_tmtx; static LONG g_tinit;
 static TTAB *tab(void)
@@ -357,7 +357,7 @@ static HANDLE hnd_new(LONG slot)     /* lock held */
     if (!(o = kex_handle_obj(h))) { CloseHandle(h); SetLastError(ERROR_INVALID_HANDLE); return NULL; }
     drop_stale(o);
     if (e->obj) e = hnd_find(NULL);                      /* drop_stale cannot fill e, but keep the free entry certain */
-    e->obj = o; e->slot = slot; e->uo = 0; slot_ref(slot);
+    e->obj = o; e->slot = slot; e->uo = 0; e->pid = GetCurrentProcessId(); slot_ref(slot);
     hnote(1, h);
     return h;
 }
@@ -1789,9 +1789,29 @@ static LONG uo_find(DWORD kind, const WCHAR *name, LONG parent)
         if (g_t->uo[i].kind == kind && (kind == 1 || g_t->uo[i].parent == parent) && weq_i(g_t->uo[i].name, name)) return i;
     return -1;
 }
+/* window stations and desktops nobody has any more: counted from the handles and processes that exist, not from the running count.
+ * 2026-12-24: a process that ended kept its desktop's count up, so every start of Chrome or Edge left a desktop behind; with
+ * all 32 places taken CreateDesktop failed and Chromium's sandbox stopped the browser at its start (error 11, cannot create
+ * desktop) - after some 15 rounds of the stress run, until Windows was restarted. probes/deskleak.c. */
+static void uo_sweep(void)
+{
+    LONG r, n; int i, kind;
+    for (i = 0; i < NPROC; i++) if (g_t->proc[i].pid && !pid_alive(g_t->proc[i].pid)) { slot_unref(g_t->proc[i].slot); memset(&g_t->proc[i], 0, sizeof(TPROC)); }
+    for (i = 0; i < NHND; i++) if (g_t->hnd[i].obj && g_t->hnd[i].uo > 0 && g_t->hnd[i].pid && !pid_alive(g_t->hnd[i].pid)) memset(&g_t->hnd[i], 0, sizeof(THND));
+    for (kind = 2; kind; kind--)                                   /* desktops first: they keep their window station */
+        for (r = 0; r < NUO; r++) {
+            TUO *u = &g_t->uo[r];
+            if (u->kind != (DWORD)kind) continue;
+            for (n = 0, i = 0; i < NHND; i++) if (g_t->hnd[i].obj && g_t->hnd[i].uo == r + 1) n++;
+            for (i = 0; i < NPROC; i++) if (g_t->proc[i].pid && (g_t->proc[i].desk == r + 1 || g_t->proc[i].winsta == r + 1)) n++;
+            if (kind == 1) for (i = 0; i < NUO; i++) if (g_t->uo[i].kind == 2 && g_t->uo[i].parent == r) n++;
+            if (n || u->builtin) u->refs = n; else memset(u, 0, sizeof(*u));
+        }
+}
 static LONG uo_new(DWORD kind, const WCHAR *name, LONG parent, DWORD builtin)
 {
     LONG i;
+    if (!builtin) uo_sweep();
     for (i = 0; i < NUO; i++) if (!g_t->uo[i].kind) {
         memset(&g_t->uo[i], 0, sizeof(TUO));
         g_t->uo[i].kind = kind; g_t->uo[i].parent = parent; g_t->uo[i].builtin = builtin; g_t->uo[i].il = IL_MEDIUM; g_t->uo[i].ilpol = 1;
@@ -1815,7 +1835,7 @@ static HANDLE uo_handle(LONG r)
         if (!e || !(h = CreateEventA(NULL, TRUE, FALSE, NULL))) { SetLastError(ERROR_NOT_ENOUGH_MEMORY); return NULL; }
         if (!(o = kex_handle_obj(h))) { CloseHandle(h); SetLastError(ERROR_INVALID_HANDLE); return NULL; }
         drop_stale(o);
-        e->obj = o; e->slot = -1; e->uo = r + 1; g_t->uo[r].refs++;
+        e->obj = o; e->slot = -1; e->uo = r + 1; e->pid = GetCurrentProcessId(); g_t->uo[r].refs++;
         hnote(1, h);
     }
     return h;
