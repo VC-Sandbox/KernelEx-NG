@@ -112,7 +112,8 @@ static void left(HANDLE h)                  /* this thread of the program is goi
 /* DllMain. Attach runs on the new thread, detach on the leaving one, both under Windows' loader lock. */
 void kex_svc_thread_attach(void)
 {
-    int i = slot_of(GetCurrentThreadId());
+    int i = slot_of(GetCurrentThreadId()); void kex_lock_new_thread(void);
+    kex_lock_new_thread();                              /* ntproc_ext.c */
     if (i >= 0 && g_seen[i]) { InterlockedExchange((LONG *)&g_svc[i], 0); InterlockedDecrement((LONG *)&g_nsvc); }   /* the id of one that was terminated */
     else if (i >= 0) g_seen[i] = 1;
     InterlockedIncrement((LONG *)&g_nthr);
