@@ -520,9 +520,13 @@ static void list_unlink(BYTE *e)
  * FullDllName 24h, BaseDllName 2Ch, Flags 34h, LoadCount 38h, TlsIndex 3Ah, HashLinks 3Ch, TimeDateStamp 44h */
 static BYTE *make_ldr_entry(BYTE *base, DWORD size, const char *full, const char *name, BOOL is_exe)
 {
-    IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)(base + ((IMAGE_DOS_HEADER *)base)->e_lfanew);
-    BYTE *e = (BYTE *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, 0xB0);
-    if (!e) return NULL;
+    /* build NEXT: another thread may unload the module between the Toolhelp snapshot and here (Word, PowerPoint and Publisher 2010 crashed at
+     * their start now and then, reading base + 3Ch): the headers are copied, not trusted. NULL: it is gone. */
+    int __cdecl kex_peek_copy(void *to, const void *from, DWORD n);                  /* hang_ext.c */
+    IMAGE_DOS_HEADER dh; IMAGE_NT_HEADERS32 nh, *nt = &nh; BYTE *e;
+    if (IsBadReadPtr(base, sizeof(dh)) || !kex_peek_copy(&dh, base, sizeof(dh)) || dh.e_magic != IMAGE_DOS_SIGNATURE ||
+        IsBadReadPtr(base + dh.e_lfanew, sizeof(nh)) || !kex_peek_copy(&nh, base + dh.e_lfanew, sizeof(nh))) return NULL;
+    if (!(e = (BYTE *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, 0xB0))) return NULL;
     PPTR(e, 0x18) = base;
     PPTR(e, 0x1C) = nt->OptionalHeader.AddressOfEntryPoint ? base + nt->OptionalHeader.AddressOfEntryPoint : NULL;
     P32(e, 0x20) = size ? size : nt->OptionalHeader.SizeOfImage;
@@ -573,6 +577,7 @@ static void scan_modules(void)
             kex_trace("peb patch", (DWORD)(ULONG_PTR)base, g_stat_sites - before, g_stat_unhandled, 0);
         }
         r->ldr = make_ldr_entry(base, me.modBaseSize, me.szExePath, me.szModule, base == (BYTE *)exe);
+        if (!r->ldr) g_nmods--;                       /* gone (or no memory): not a module we know; looked at again next time */
     } while (Module32Next(snap, &me));
     CloseHandle(snap);
     /* modules that went away: unlink from the Ldr lists, forget them (entry memory is kept) */

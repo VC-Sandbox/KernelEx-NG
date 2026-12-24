@@ -667,6 +667,13 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
   fault at the same place, each deeper in the stack, stops it: its loader lock is given back and the thread ends itself (put to sleep in the
   middle of an exception it is not ended by Windows). The exit counts from the first instruction of kex_ExitProcess: writing the log and Windows' own
   mark come later. In a program that is not ending the same loop ends the program after 100 rounds, as NT does when the stack is used up.
+- **The end of a program runs in NT's order** (ntproc_ext.c kex_exit_end_others, probes/lastdet.c). Windows 98's ExitProcess marks all threads for their end,
+  the calling one too, and the DLLs' process detach runs on whichever dies last; NT ends the others first and detaches on the caller. OLEAUT32's
+  helper thread was the last one in 19 of 41 runs of Excel 2010 as a chart server: OLEAUT32's detach waits for that very thread, EXCEL.EXE stayed
+  with one thread, and Windows did not shut down any more. kex_ExitProcess now ends the other threads and waits for them (2 s at most for all; one in a
+  DllMain cannot be ended), then calls Windows. lastdet: detach on another thread 20 of 20 before, 0 of 20 now. KexNG\ExitEndThreads=0: as before.
+- **Module list** (peb_ext.c make_ldr_entry): a module unloaded by another thread between the Toolhelp snapshot and the look at its headers crashed
+  Word, PowerPoint and Publisher 2010 at their start now and then (80010105 for the program that started them).
 - **Integer atoms** (uilimit_ext.c): KernelEx's AddAtomW, FindAtomW, GlobalAddAtomW and GlobalFindAtomW read MAKEINTATOM(n) as the address of a text.
   Access 2010 crashed whenever it opened an existing database (AddAtomW(MAKEINTATOM(0x422))).
 

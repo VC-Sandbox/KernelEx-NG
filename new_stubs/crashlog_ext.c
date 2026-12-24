@@ -974,8 +974,9 @@ VOID KEXAPI kex_ExitProcess(UINT code)
         SetErrorMode(SEM_NOGPFAULTERRORBOX | SEM_FAILCRITICALERRORS);
         RaiseException(EXCEPTION_ACCESS_VIOLATION, 0, 0, NULL);
     }
-    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_IDLE);
+    { void kex_exit_prepare(void); kex_exit_prepare(); }
     { void kex_ct_ending(void); kex_ct_ending(); }               /* threadterm_ext.c: no thread half-created now */
+    { BOOL kex_exit_end_others(void); if (!kex_exit_end_others()) SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_IDLE); }   /* ntproc_ext.c: NT's order, for sure */
     ExitProcess(code);
 }
 

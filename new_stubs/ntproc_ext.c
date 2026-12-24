@@ -71,6 +71,42 @@ static NTSTATUS each_thread(HANDLE process, BOOL resume)        /* each_thread_p
     return n || !bad ? ST_OK : ST_UNSUCCESSFUL;
 }
 
+/* build NEXT, kex_ExitProcess (crashlog_ext.c). NT's ExitProcess ends all other threads, then the calling thread runs the DLLs' process detach.
+ * Windows 98 marks every thread for its end, the calling one too, and the detach runs on whichever dies last. Mostly the caller, which KernelEx
+ * gives idle priority for that; but a thread that is just waking or holds a lock can take longer. OLEAUT32's helper thread was the last one in
+ * 19 of 41 runs of Excel 2010 as a chart server: OLEAUT32's detach waits for the end of that very thread, the process stayed, and Windows did
+ * not shut down any more. So the others are ended first, and waited for (all together at most 2 s: one in a DllMain may not end).
+ * TRUE: nobody else is left. KexNG\\ExitEndThreads=0: as before (A/B). */
+void kex_exit_prepare(void) { each_thread_prepare(); }           /* before any lock */
+BOOL kex_exit_end_others(void)
+{
+    HANDLE s, t[64]; THREADENTRY32 te; DWORD pid = GetCurrentProcessId(), me = GetCurrentThreadId(), t0 = GetTickCount(), v = 1, n = sizeof(v), w; HKEY hk; int pass, k, i; BOOL all = TRUE;
+    if (!g_ot || GetVersion() < 0x80000000UL) return FALSE;
+    if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\KexNG", 0, KEY_QUERY_VALUE, &hk) == ERROR_SUCCESS) {
+        if (RegQueryValueExA(hk, "ExitEndThreads", NULL, NULL, (BYTE *)&v, &n) != ERROR_SUCCESS) v = 1;
+        RegCloseKey(hk);
+        if (!v) return FALSE;
+    }
+    for (pass = 0; pass < 8; pass++) {                       /* 64 at a time, and those that were just being made */
+        if ((s = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0)) == INVALID_HANDLE_VALUE) return FALSE;
+        te.dwSize = sizeof(te); k = 0;
+        if (Thread32First(s, &te)) do {
+            if (te.th32OwnerProcessID != pid || te.th32ThreadID == me) continue;
+            if ((t[k] = g_ot(THREAD_TERMINATE | SYNCHRONIZE, FALSE, te.th32ThreadID)) != NULL) k++;
+        } while (k < 64 && Thread32Next(s, &te));
+        CloseHandle(s);
+        if (!k) return all;
+        for (i = 0; i < k; i++) TerminateThread(t[i], 0);
+        for (all = TRUE, i = 0; i < k; i++) {
+            w = GetTickCount() - t0;
+            if (WaitForSingleObject(t[i], w < 2000 ? 2000 - w : 0) != WAIT_OBJECT_0) all = FALSE;
+            CloseHandle(t[i]);
+        }
+        if (!all) return FALSE;
+    }
+    return FALSE;
+}
+
 /* Windows 98's own protection of its locks: while a thread's "must complete" count is above zero, suspending or terminating it
  * waits until the count is zero again. KERNEL32 raises it in _EnterSysLevel and lowers it in _LeaveSysLevel (ordinals 97, 98), for
  * whatever lock record they get; the functions for the count alone are not exported. So: a record of our own on the stack that

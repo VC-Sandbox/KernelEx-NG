@@ -109,7 +109,9 @@ Build history (most recent first)
       the sandbox support on): KernelEx-NG's sandbox driver could install itself twice.
     - Fixed: after many starts of sandboxed browsers or SharePoint Workspace, pages stopped loading.
     - Fixed: Windows could freeze while a large program was loading slowly (KernelEx-NG's own watch for hanging programs).
-    - Fixed: a browser process could stay behind after closing; Windows then hung at a black screen when it was restarted.
+    - Fixed: a program could stay behind after closing (Excel after a chart in PowerPoint, Microsoft Edge); Windows then hung at
+      a black screen when it was restarted or shut down.
+    - Fixed: Word, PowerPoint and Publisher 2010 crashed at their start now and then.
     - Fixed: memory above 2 GB of a program that was ended by force stayed taken until the next restart.
     - Pictures drawn through GDI+ into large bitmaps are complete.
     - KEXSETUP recognises all of KernelEx-NG's own DLLs when it is installed over an older build.
