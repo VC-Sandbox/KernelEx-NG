@@ -124,6 +124,12 @@ leaves the empty folders; at most 64 links.
 Beside a program that takes most of the processor, Chromium, Google Chrome and Edge can start with an empty page ("Untitled"). Chromium gives each new process
 15 seconds to connect and ends it after that; the requests of the pages are lost with it. F5 in the empty tab or a new start of the browser helps.
 
+## Known problem: a rare freeze with several browsers
+
+In long tests that open and close Google Chrome, Edge and Chromium all the time, Windows stood still once in about 90 rounds (build 217, 2026-12-24). Edge was making a
+thread, Windows needed the disk for it, and that disk access never ended; 31 threads waited for KERNEL32's lock behind it. The cause is not known, nor whether
+earlier builds do it too. Save your work before long browser sessions.
+
 ## What a long session uses up
 
 Some things are gone until the next restart, also with plain Windows 98 programs (`probes/soakcyc.c`, `probes/soakmon.c`):
