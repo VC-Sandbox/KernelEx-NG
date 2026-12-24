@@ -24,7 +24,7 @@
 DWORD kex_pid_of(HANDLE ph);
 DWORD kex_pid_real(DWORD id);
 
-static volatile LONG g_on = -1, g_ending;
+static volatile LONG g_on = -1, g_ending; static volatile DWORD g_end_tid;   /* thread that ends the process */
 static HANDLE g_mtx; static volatile LONG g_init;
 
 static int on(void)
@@ -77,10 +77,16 @@ void kex_ct_leave(void)
 void kex_ct_ending(void)
 {
     HANDLE m;
+    g_end_tid = GetCurrentThreadId();
     if (!on()) return;
     InterlockedExchange(&g_ending, 1);
     if ((m = own_mutex())) WaitForSingleObject(m, 3000);
 }
+
+void kex_ct_exit_begins(void) { g_end_tid = GetCurrentThreadId(); }
+/* veh_ext.c: another thread of this process is in ExitProcess (NT would have ended this one by now). Not a question of Windows' own mark
+ * (kex_proc_ending): ExitProcess waits for the loader lock first, which this thread may hold */
+BOOL kex_ct_leftover(void) { return g_end_tid && g_end_tid != GetCurrentThreadId(); }
 
 /* TerminateProcess of another process (crashlog_ext.c, job_ext.c): its creation lock held across the call */
 BOOL kex_term_other(HANDLE h, UINT code)

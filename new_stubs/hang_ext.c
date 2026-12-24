@@ -157,12 +157,29 @@ static int hang_stack_max(void)
 
 /* 2026-12-20: the dumped thread runs on after GetThreadContext, so its stack can go away between a check and a read: a
  * KEXDUMP while Mypal 78 was ending crashed a content process here (page fault reading the first word past its freed
- * stack, EDI = 075c0000). Its stack and the wait handle list are now read only through peek() = ReadProcessMemory,
- * which on Windows 98 answers FALSE for an unreadable address instead of faulting. */
+ * stack, EDI = 075c0000). Its stack and the wait handle list are now read only through peek(), which answers FALSE for an
+ * unreadable address instead of faulting.
+ * build NEXT: by a copy of our own under an exception frame, no longer ReadProcessMemory. Windows 98 has that carried out by some thread of the
+ * process it reads, whatever that thread is doing. It took the main thread of Chromium while it was loading a page of chrome.dll inside the
+ * FAT driver; the word asked for lay in another page of chrome.dll that was not loaded yet either: the thread waited for itself, everybody who
+ * wanted the disk waited behind it, and Windows stood still (memory snapshot 2026-12-24). Here only the watcher waits. */
+int __cdecl kex_peek_copy(void *to, const void *from, DWORD n);     /* 1, or 0 after a fault */
+__asm__(
+    ".text\n.globl _kex_peek_copy\n_kex_peek_copy:\n\t"
+    "pushl %ebp\n\tmovl %esp, %ebp\n\tpushl %ebx\n\tpushl %esi\n\tpushl %edi\n\t"
+    "pushl $_kex_peek_eh\n\tpushl %fs:0\n\tmovl %esp, %fs:0\n\t"
+    "cld\n\tmovl 8(%ebp), %edi\n\tmovl 12(%ebp), %esi\n\tmovl 16(%ebp), %ecx\n\trep movsb\n\tmovl $1, %eax\n"
+    "1:\n\tpopl %fs:0\n\taddl $4, %esp\n\tpopl %edi\n\tpopl %esi\n\tpopl %ebx\n\tpopl %ebp\n\tret\n"
+    "2:\n\txorl %eax, %eax\n\tjmp 1b\n"
+    "_kex_peek_eh:\n\t"                                /* (record, frame, context, -) cdecl */
+    "movl 4(%esp), %eax\n\ttestl $6, 4(%eax)\n\tjnz 3f\n\t"      /* being unwound: not ours */
+    "movl 12(%esp), %eax\n\tmovl 8(%esp), %ecx\n\t"
+    "movl $2b, 0xB8(%eax)\n\tmovl %ecx, 0xC4(%eax)\n\t"            /* Eip, Esp: our frame record */
+    "xorl %eax, %eax\n\tret\n"                          /* ExceptionContinueExecution */
+    "3:\n\tmovl $1, %eax\n\tret\n");
 static BOOL peek(DWORD a, void *out, DWORD n)
 {
-    DWORD got = 0;
-    return a >= 0x10000 && ReadProcessMemory(GetCurrentProcess(), (LPCVOID)(ULONG_PTR)a, out, n, &got) && got == n;
+    return a >= 0x10000 && !IsBadReadPtr((const void *)(ULONG_PTR)a, n) && kex_peek_copy(out, (const void *)(ULONG_PTR)a, n);
 }
 static DWORD g_dst[2048];                  /* stack words of the thread being dumped (dumps run one at a time) */
 static void dump_thread(DWORD tid, HANDLE h)
@@ -179,7 +196,7 @@ static void dump_thread(DWORD tid, HANDLE h)
     ebp = c.Ebp;
     for (n = 0; n < 32; n++) {
         DWORD f[6]; int k;
-        if (!peek(ebp, f, 8)) break;
+        if ((ebp & 3) || ebp < c.Esp || ebp - c.Esp > 0x400000 || !peek(ebp, f, 8)) break;     /* code without frames keeps anything in EBP */
         hput("    "); hwhere(f[1]);
         if (peek(ebp + 8, f + 2, 16)) {                                                        /* build 190 */
             hput("  args"); for (k = 2; k < 6; k++) { hput(" "); hhex(f[k], 8); }

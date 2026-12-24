@@ -2702,6 +2702,8 @@ socket WS2_32
 GetSecurityInfo ADVAPI32
 SetSecurityInfo ADVAPI32
 # M5 S5b (uilimit_ext.c): global atoms per process for JOB_OBJECT_UILIMIT_GLOBALATOMS
+AddAtomW KERNEL32
+FindAtomW KERNEL32
 GlobalAddAtomA KERNEL32
 GlobalAddAtomW KERNEL32
 GlobalFindAtomA KERNEL32

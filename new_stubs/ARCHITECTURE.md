@@ -628,7 +628,7 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
 - Comments past 64 KB: Office hands each picture of a page to its PDF writer as one GdiComment with the uncompressed or lightly packed pixels.
   Windows 98 keeps only the size modulo 65536 of it and answers TRUE (probes/gdicmt.c), so every photograph was missing in PDFs, without a
   message, whatever its file format; flat drawings were small enough. cm_comment writes a mark, cm_close puts the data in its place in the
-  finished metafile: SetEnhMetaFileBits up to 16 MB, a temporary file KXM*.TMP above (probes/emfbig16.c), deleted with the metafile.
+  finished metafile: SetEnhMetaFileBits up to 16 MB, a temporary file KXE*.TMP above (probes/emfbig16.c), deleted with the metafile.
   Limits: Publisher's PDFs still have no pictures (see there). With the HP DeskJet 500 as default printer Greek and
   Cyrillic text of a PowerPoint PDF is visible but cannot be searched; with a LaserJet or PostScript printer it can.
 - Glyph numbers a font does not have, recorded into an enhanced metafile: GDI.EXE faults, with raster and TrueType fonts and in plain Windows 98
@@ -664,6 +664,20 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
 - kextest "prnrepair", "bdjob".
 
 ## Build NEXT - long sessions: what is lost for good
+
+- **The hang watcher froze Windows (one of about 17 cold starts of Chromium on a busy PC).** hang_ext.c read the stacks of its own process with
+  ReadProcessMemory. Windows 98 lets a thread of the process that is read do the copy (VWIN32 c02a1f0f), whatever it is doing: here the main thread, inside
+  the FAT driver while loading a page of chrome.dll; the address asked for (a value in EBP that was no frame) lay in another page not loaded
+  yet. The thread waited for itself, 15 more waited for the FAT driver. Now peek() copies on the watcher's own thread under an exception
+  frame, and EBP is only followed inside the stack. Do not use ReadProcessMemory on the own process.
+- **A thread that faults in its own exception handler while the program ends** (veh_ext.c leftover_loop, probes/exitloop.c). Windows 98 ends the other
+  threads in ExitProcess, but not one that holds the loader lock (in a DllMain). If such a thread faults over and over until its stack is used up, it can
+  never be ended: the process stays, and the restart of Windows hangs at a black screen (Microsoft Edge, 1 of some 110 runs). The fourth
+  fault at the same place, each deeper in the stack, stops it: its loader lock is given back and the thread ends itself (put to sleep in the
+  middle of an exception it is not ended by Windows). The exit counts from the first instruction of kex_ExitProcess: writing the log and Windows' own
+  mark come later. In a program that is not ending the same loop ends the program after 100 rounds, as NT does when the stack is used up.
+- **Integer atoms** (uilimit_ext.c): KernelEx's AddAtomW, FindAtomW, GlobalAddAtomW and GlobalFindAtomW read MAKEINTATOM(n) as the address of a text.
+  Access 2010 crashed whenever it opened an existing database (AddAtomW(MAKEINTATOM(0x422))).
 
 - laa_ext.c: blocks above 2 GB of an ended program could stay for ever. The table of lent blocks lived only as long as a program that
   used it, and "has the owner ended" was asked by process id, which Windows 98 gives to the next program at once. Measured: 8 MB per run

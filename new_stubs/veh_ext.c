@@ -533,6 +533,38 @@ static void av_address(PCONTEXT c, PEXCEPTION_RECORD rec)
     rec->ExceptionInformation[1] = ea;
 }
 
+/* build NEXT: the other threads run on while Windows 98 ends a process (NT ends them first), and one whose exception handler faults itself,
+ * always at the same place, uses up its stack. Windows 98 cannot end a thread in that state: the process stays, and the
+ * restart of Windows hangs at a black screen (memory snapshot 2026-12-24: Microsoft Edge, 1 of some 110 runs; the thread was in the DllMain
+ * of a DLL whose C runtime called through a stale pointer; probes/exitloop.c). Windows does not end a thread that holds the loader lock before it
+ * gives the lock back. So such a thread is stopped after a few rounds and its loader lock given back: Windows ends it at that moment.
+ * A handler that repairs its faults never gets deeper and is left alone.
+ * The same loop in a program that is not ending: after 100 rounds the program is ended, as NT does when no stack is left for an exception. */
+static void loader_lock_leave(void)
+{
+    typedef void (WINAPI *T_SYSLEVEL)(void *); FARPROC kex_k32_ordinal(DWORD ord);            /* fade_ext.c */
+    T_SYSLEVEL in = (T_SYSLEVEL)(void *)kex_k32_ordinal(97), out = (T_SYSLEVEL)(void *)kex_k32_ordinal(98); BYTE *pdb; DWORD *l, a[8] = { 4, 0, 0, 0, 1, 0, 0, 0 }, me; int i;
+    __asm__ volatile("movl %%fs:0x30, %0" : "=r"(pdb));
+    if (!in || !out || !pdb || IsBadReadPtr(l = (DWORD *)(pdb + 0x60), 24) || *(BYTE *)l != 4) return;
+    in(a); me = a[2]; out(a);                                   /* how a lock names its owner: seen on one of our own */
+    if (a[1] || !me) return;
+    for (i = 0; i < 16 && l[1] && l[2] == me; i++) out(l);
+}
+static void leftover_loop(PCONTEXT ctx)
+{
+    static struct { DWORD tid, eip, esp, n; } v; BOOL kex_ct_leftover(void); DWORD t = GetCurrentThreadId(); void kex_crashnote(const char *w, DWORD a, DWORD b, DWORD c, DWORD d); BOOL left;
+    if (v.tid == t && v.eip == ctx->Eip && ctx->Esp < v.esp && v.esp - ctx->Esp < 0x4000) v.n++; else { v.n = 1; v.tid = t; v.eip = ctx->Eip; }
+    v.esp = ctx->Esp;                                         /* one record: with two such threads at once it takes longer */
+    if (v.n < 4) return;
+    left = kex_ct_leftover(); if (!left && v.n < 100) return;
+    kex_crashnote(left ? "process is ending: a thread that faults in its own exception handler over and over is stopped (address, stack)"
+                       : "a thread faults in its own exception handler without end: the program is ended, as on NT (address, stack)", v.eip, v.esp, 0, 0);
+    loader_lock_leave();
+    if (!left) TerminateProcess(GetCurrentProcess(), 0xC00000FD);
+    TerminateThread(GetCurrentThread(), 0);                   /* itself: asleep in the middle of an exception it would not be ended either */
+    for (;;) Sleep(INFINITE);
+}
+
 /* Returns 1 = continue execution with *ctx, 0 = let the 9x dispatcher continue. cdecl, called from asm. */
 int __cdecl kex_veh_dispatch(PCONTEXT ctx, PEXCEPTION_RECORD rec)
 {
@@ -542,6 +574,7 @@ int __cdecl kex_veh_dispatch(PCONTEXT ctx, PEXCEPTION_RECORD rec)
     PVOID bp_addr = NULL;
     DWORD le = GetLastError();
     if (teb_tls_fix(ctx, rec)) { SetLastError(le); return 1; }   /* build 132: kexnt's own fix, before any handler */
+    leftover_loop(ctx);
     av_address(ctx, rec);                                     /* build 132: NT's faulting address for every handler */
     if (g_veh.next == &g_veh) return 0;
     if (TlsGetValue(g_veh_guard_tls)) return 0;            /* exception inside a vectored handler */

@@ -103,8 +103,9 @@ leaves the empty folders; at most 64 links.
   server. "Check Name" takes about 3.5 minutes when the server does not answer. The people pane's lists stay empty (Windows Search 4).
   Searches like `from:name` do not work. The Mail applet of the Control Panel sometimes crashes.
 - **Word:** Alt-code characters are lost; Cambria is shown slanted; dashed lines of a drawing pasted from another program print solid; Greek
-  text in a PDF cannot be searched.
-- **Excel:** charts cannot be saved as TIF; chart labels can be some pixels off after scrolling until the chart is drawn again.
+  text in a PDF cannot be searched. A document with an equation has a wrong page count and cannot be printed or exported as PDF (also in build 215;
+  probably because Cambria Math only comes as a .TTC file, which Windows 98 cannot use).
+- **Excel:** charts cannot be saved as TIF; axis numbers and labels of a chart can jump some pixels when it is drawn again (also in build 215).
 - **PowerPoint:** a BMP file that is itself cut short is lost when saving as .ppt. In a PDF made with the HP DeskJet 500 as default printer Greek and
   Cyrillic text cannot be searched.
 - **Publisher:** its PDFs contain the text only, no pictures, shapes or table lines.

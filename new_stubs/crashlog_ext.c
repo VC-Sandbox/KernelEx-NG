@@ -964,6 +964,7 @@ static void log_exit(const char *what, DWORD code, DWORD ebp)
  * DLL process-detach runs in an NT-like order. PDB98: Flags at +0x20, fTerminating = 0x10000000. */
 VOID KEXAPI kex_ExitProcess(UINT code)
 {
+    { void kex_ct_exit_begins(void); kex_ct_exit_begins(); }     /* threadterm_ext.c: first of all, what follows takes its time */
     BYTE *pdb; __asm__ volatile("movl %%fs:0x30, %0" : "=r"(pdb));
     { void kex_laa_exit_note(void); kex_laa_exit_note(); }          /* build 123 */
     { void kex_msicompat_exit(void); kex_msicompat_exit(); }        /* build 125 */

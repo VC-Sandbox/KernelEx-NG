@@ -86,7 +86,7 @@ static LRESULT put(HWND w, WNDPROC prev, UINT m, WPARAM wp, LPARAM lp)
 }
 static BOOL fits_ansi(const WCHAR *s) { BOOL no = FALSE; WideCharToMultiByte(CP_ACP, WC_NO_BEST_FIT_CHARS, s, -1, NULL, 0, NULL, &no); return !no; }
 /* returns 1 when the message was done here, its result in *out */
-static int rich_text(HWND w, WNDPROC prev, UINT m, WPARAM wp, LPARAM lp, BOOL wide, void *caller, DWORD *out)
+static int rich_text1(HWND w, WNDPROC prev, UINT m, WPARAM wp, LPARAM lp, BOOL wide, void *caller, DWORD *out)
 {
     WNDPROC uni; WCHAR *t = NULL; DWORD le; int n, r = 0; HANDLE hp;
     if (!IS_TEXT(m)) return 0;
@@ -141,6 +141,15 @@ static int rich_text(HWND w, WNDPROC prev, UINT m, WPARAM wp, LPARAM lp, BOOL wi
     }
     if (t) HeapFree(hp, 0, t);
     if (r) SetLastError(le);
+    return r;
+}
+/* looking at the window and the modules leaves its own error codes: they are not the program's */
+static int rich_text(HWND w, WNDPROC prev, UINT m, WPARAM wp, LPARAM lp, BOOL wide, void *caller, DWORD *out)
+{
+    DWORD le; int r;
+    if (!IS_TEXT(m)) return 0;
+    le = GetLastError(); r = rich_text1(w, prev, m, wp, lp, wide, caller, out);
+    if (!r) SetLastError(le);
     return r;
 }
 int kex_rich_text(HWND w, UINT m, WPARAM wp, LPARAM lp, BOOL wide, void *caller, DWORD *out) { return rich_text(w, NULL, m, wp, lp, wide, caller, out); }

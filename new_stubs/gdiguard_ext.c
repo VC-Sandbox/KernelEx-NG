@@ -2936,9 +2936,9 @@ static HENHMETAFILE cm_open(const char *file, const BYTE *q, DWORD n)
     if (!ge) return NULL;
     if (!file) {
         WIN32_FIND_DATAA fd; w = GetTempPathA(sizeof dir - 16, dir); if (!w || w >= sizeof dir - 16) return NULL;
-        lstrcpyA(t, dir); lstrcatA(t, "KXM*.TMP"); h = FindFirstFileA(t, &fd);
+        lstrcpyA(t, dir); lstrcatA(t, "KXE*.TMP"); h = FindFirstFileA(t, &fd);
         if (h != INVALID_HANDLE_VALUE) { do { lstrcpyA(t, dir); lstrcatA(t, fd.cFileName); DeleteFileA(t); } while (FindNextFileA(h, &fd)); FindClose(h); }   /* one in use stays: it is open */
-        if (!GetTempFileNameA(dir, "KXM", 0, t)) return NULL;
+        if (!GetTempFileNameA(dir, "KXE", 0, t)) return NULL;
     }
     h = CreateFileA(file ? file : t, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL); if (h == INVALID_HANDLE_VALUE) return NULL;
     ok = WriteFile(h, q, n, &w, NULL) && w == n; CloseHandle(h);
