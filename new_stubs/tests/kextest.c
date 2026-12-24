@@ -7913,6 +7913,15 @@ static void test_gdipic(void)
         if (!st) { scan(20, 20, 0, 0x26200A, NULL, &bm); gfx(bm, &gr); dr = draw(gr, im, 0, 0, 20, 20); if (gr) delg(gr); pixel(bm, 10, 5, &up); pixel(bm, 10, 14, &down); if (bm) disp(bm); disp(im); }
         CHECK(!st && !dr && up == 0xFF0000FF && down == 0xFFFF0000, "Windows metafile, %s: blue above red (%d %d %08lx %08lx)", k ? "a picture two bytes short" : "a picture recorded in bands", st, dr, up, down);
     }
+    {   /* a bitmap in plain memory (from 8 MB on): GdipGetDC gives the picture, not a filler colour, and takes back what is drawn; nothing of it is left */
+        T_G gd = (T_G)(void *)GetProcAddress(g, "GdipGetDC"), rd = (T_G)(void *)GetProcAddress(g, "GdipReleaseDC"), sp = (T_G)(void *)GetProcAddress(g, "GdipBitmapSetPixel"); void *bm = NULL, *gr = NULL; HDC d; COLORREF seen = 0; DWORD c1 = 0, c2 = 0, bad = 0;
+        if (gd && rd && sp && !scan(2200, 1100, 0, 0x22009, NULL, &bm) && !gfx(bm, &gr)) {
+            sp(bm, 2100, 1090, 0xFF1040C0);
+            for (i = 0; i < 40; i++) { d = NULL; if (gd(gr, &d) || !d) { bad++; continue; } if (GetPixel(d, 2100, 1090) != RGB(0x10, 0x40, 0xC0)) bad++; seen = GetPixel(d, 2100, 1090); SetPixel(d, 7 + i, 9, RGB(1, 2, 3)); if (rd(gr, d)) bad++; }
+            pixel(bm, 7, 9, &c1); pixel(bm, 46, 9, &c2); delg(gr); disp(bm);
+            CHECK(!bad && (c1 & 0xFFFFFF) == 0x010203 && (c2 & 0xFFFFFF) == 0x010203, "GdipGetDC of a bitmap of 2200 x 1100, 40 times (%lu wrong, %06lx, %08lx %08lx)", bad, seen, c1, c2);
+        } else CHECK(0, "a bitmap of 2200 x 1100");
+    }
     CHECK(HeapValidate(GetProcessHeap(), 0, NULL), "the heap is in order");
     DeleteFileA(a);
 }

@@ -7634,6 +7634,29 @@ GpStatus WINGDIPAPI GdipGetDC(GpGraphics *graphics, HDC *hdc)
         GpRectF bounds;
         BITMAPINFOHEADER bmih;
         int i;
+        GpBitmap *bmp = graphics->image && graphics->image->type == ImageTypeBitmap ? (GpBitmap*)graphics->image : NULL;
+
+        graphics->temp_copy = FALSE;
+        /* KernelEx-NG (build NEXT): a bitmap GDI can draw to, but which is in plain memory (a large one or the caller's own): a DC with
+         * its real pixels, taken back in GdipReleaseDC. With the constant color a program that copies from the DC got that instead of the picture. */
+        if (bmp && bmp->bits && bmp->format & PixelFormatGDI && !(bmp->format & (PixelFormatAlpha|PixelFormatIndexed)))
+        {
+            int row = (((bmp->format >> 8) & 255) * bmp->width + 31) / 32 * 4, used = (((bmp->format >> 8) & 255) * bmp->width + 7) / 8;
+
+            if (!(hbitmap = create_scan0_dib(bmp->width, bmp->height, bmp->format, &graphics->temp_bits))) return GenericError;
+            if (!(temp_hdc = CreateCompatibleDC(0)))
+            {
+                DeleteObject(hbitmap);
+                return GenericError;
+            }
+            for (i = 0; i < bmp->height; i++) memcpy(graphics->temp_bits + i * row, bmp->bits + i * bmp->stride, used);
+            SelectObject(temp_hdc, hbitmap);
+            graphics->temp_copy = TRUE;
+            graphics->temp_hbitmap = hbitmap;
+            *hdc = graphics->temp_hdc = temp_hdc;
+            graphics->busy = TRUE;
+            return Ok;
+        }
 
         stat = get_graphics_bounds(graphics, &bounds);
         if (stat != Ok)
@@ -7711,6 +7734,16 @@ GpStatus WINGDIPAPI GdipReleaseDC(GpGraphics *graphics, HDC hdc)
         DWORD* pos;
         int i;
 
+        GdiFlush();
+        if (graphics->temp_copy)
+        {
+            GpBitmap *bmp = (GpBitmap*)graphics->image;
+            int row = (((bmp->format >> 8) & 255) * bmp->width + 31) / 32 * 4, used = (((bmp->format >> 8) & 255) * bmp->width + 7) / 8;
+
+            for (i = 0; i < bmp->height; i++) memcpy(bmp->bits + i * bmp->stride, graphics->temp_bits + i * row, used);
+            goto done;
+        }
+
         /* Find the pixels that have changed, and mark them as opaque. */
         pos = (DWORD*)graphics->temp_bits;
         for (i=0; i<(graphics->temp_hbitmap_width * graphics->temp_hbitmap_height); i++)
@@ -7727,7 +7760,11 @@ GpStatus WINGDIPAPI GdipReleaseDC(GpGraphics *graphics, HDC hdc)
             graphics->temp_hbitmap_width, graphics->temp_hbitmap_height,
             graphics->temp_hbitmap_width * 4, PixelFormat32bppARGB);
 
-        /* Clean up. */
+    done:
+        /* Clean up. KernelEx-NG (build NEXT): the DC first. Windows 98 says yes to deleting a bitmap that is selected in one, but keeps it:
+         * memory and descriptors were gone for good, after 16 rounds with 3000 x 2000 points no large bitmap could be made any more. */
+        DeleteDC(graphics->temp_hdc);
+        graphics->temp_hdc = NULL;
         DeleteObject(graphics->temp_hbitmap);
         graphics->temp_hbitmap = NULL;
     }

@@ -52,6 +52,8 @@
 
 COLORREF ARGB2COLORREF(ARGB color);
 HBITMAP ARGB2BMP(ARGB color);
+/* KernelEx-NG, image.c */
+HBITMAP create_scan0_dib(INT width, INT height, PixelFormat format, BYTE **bits);
 extern INT arc2polybezier(GpPointF * points, REAL x1, REAL y1, REAL x2, REAL y2,
     REAL startAngle, REAL sweepAngle);
 extern REAL gdiplus_atan2(REAL dy, REAL dx);
@@ -278,6 +280,7 @@ struct GpGraphics{
     int temp_hbitmap_height;
     BYTE *temp_bits;
     HDC temp_hdc;
+    BOOL temp_copy;   /* KernelEx-NG: temp_bits is a copy of the bitmap itself, in its own format */
 };
 
 struct GpBrush{

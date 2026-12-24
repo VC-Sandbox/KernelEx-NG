@@ -589,6 +589,10 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
   - gdiguard_ext.c bd_delete: before a section of 8 MB or more is deleted, 60 tiny ones are made, and deleted after it. They are at the head of
     the list then and the row stays whole: 20 large bitmaps in a row 3072 entries instead of 8192 and a failure (probes/ldtpad.c), 6 ms each.
     (Earlier test builds kept deleted bitmaps for the next one instead; no longer.)
+  - gdiplus.dll GdipGetDC / GdipReleaseDC: a bitmap in plain memory in a format GDI knows (large, or over memory of the caller) gets a DIB section with its own pixels
+    for as long as the DC is out, and they are copied back; Wine gives a DC with a filler colour, so a program that copied from it got that. The DC is
+    deleted before its bitmap: Windows 98 answers TRUE for deleting a selected one, but keeps it (also with alpha in build 215:
+    16 rounds with 3000 x 2000 points filled the table). probes/gdipdc.c; kextest [gdiplus.dll].
   - gdiplus.dll: bitmaps of 8 MB and more in plain memory, GdipCreateBitmapFromGdiDib without a DIB section between. Two of the three page
     bitmaps of a Word print were ours.
   - GetDIBits maps the whole bitmap a second time however few lines are wanted: from a large section the pixels are copied (bd_copy, each

@@ -1815,7 +1815,7 @@ static GpStatus get_screen_resolution(REAL *xres, REAL *yres)
     return Ok;
 }
 
-static HBITMAP create_scan0_dib(INT width, INT height, PixelFormat format, BYTE **bits)
+HBITMAP create_scan0_dib(INT width, INT height, PixelFormat format, BYTE **bits)
 {
     char bmibuf[FIELD_OFFSET(BITMAPINFO, bmiColors[256])];
     BITMAPINFO *pbmi = (BITMAPINFO *)bmibuf;
@@ -1872,7 +1872,7 @@ GpStatus WINGDIPAPI GdipCreateBitmapFromScan0(INT width, INT height, INT stride,
 
     /* KernelEx-NG (build NEXT): from 8 MB on in plain memory, as formats with alpha are anyway, and so where no DIB section can be made. Each
      * large DIB section takes a row of up to thousands of descriptors from a table of 8192 for the whole of Windows 98: one picture on
-     * a page of Word 2010 took three of 2021 and left the system 42 new threads. */
+     * a page of Word 2010 took three of 2021 and left the system 42 new threads. GdipGetDC makes one for as long as the DC is out. */
     if ((ULONGLONG)dib_stride * height < BIG_BITMAP && format & PixelFormatGDI && !(format & (PixelFormatAlpha|PixelFormatIndexed)) && !scan0 &&
         (hbitmap = create_scan0_dib(width, height, format, &bits)))
     {
