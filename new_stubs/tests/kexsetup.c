@@ -1471,15 +1471,24 @@ static void read_old_list(void)
     g_oldlist[0] = 0;
     if ((l = fopen(lst, "r"))) { n = fread(g_oldlist, 1, sizeof(g_oldlist) - 1, l); g_oldlist[n] = 0; fclose(l); }
 }
-/* Our stubs are linked by LLD, which adds a ".buildid" section; Microsoft's DLLs never have one.
- * Used when KEXNG.LST lost its "stub:" lines (a failed run rewrites the list). */
+/* Is this DLL one of ours? Used when KEXNG.LST has no "stub:" line for it: a failed run rewrites the list, and so does an
+ * older build installed over a newer one, which lists only the stubs it knows. Our stubs import KEXNT.DLL, our winhttp.dll
+ * asks for KEXSCHAN.DLL, our gdiplus.dll names KernelEx-NG; stubs linked by LLD (old builds) have a ".buildid" section.
+ * No DLL of Windows has any of these. */
 static BOOL looks_like_our_stub(const char *path)
 {
-    char buf[4096]; FILE *f = fopen(path, "rb"); size_t n, i;
+    static const char *const mark[] = { "kexnt.dll", "kexschan", "KernelEx-NG" };
+    static char buf[16384 + 16]; FILE *f = fopen(path, "rb"); size_t n, i, keep = 0; int k; BOOL first = TRUE, hit = FALSE;
     if (!f) return FALSE;
-    n = fread(buf, 1, sizeof(buf), f); fclose(f);
-    for (i = 0; i + 8 <= n; i++) if (!memcmp(buf + i, ".buildid", 8)) return TRUE;
-    return FALSE;
+    while (!hit && (n = fread(buf + keep, 1, 16384, f)) > 0) {
+        n += keep;
+        if (first) { for (i = 0; i + 8 <= n && i < 4096 && !hit; i++) hit = !memcmp(buf + i, ".buildid", 8); first = FALSE; }
+        for (i = 0; i < n && !hit; i++)
+            if ((buf[i] | 0x20) == 'k') for (k = 0; k < 3 && !hit; k++) { size_t l = strlen(mark[k]); hit = i + l <= n && !strnicmp(buf + i, mark[k], l); }
+        keep = n < 15 ? n : 15; memmove(buf, buf + n - keep, keep);
+    }
+    fclose(f);
+    return hit;
 }
 
 static BOOL was_our_stub(const char *name)

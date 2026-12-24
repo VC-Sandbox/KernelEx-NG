@@ -7584,7 +7584,7 @@ static void test_gdipic(void)
         0,0,0,255,218,0,14,4,1,0,2,0,3,0,4,0,0,63,0,95,195,97,32,127,127,255,217
  };
     T_KP kpa = (T_KP)(void *)GetProcAddress(kx, "GetKerningPairsA"), kpw = (T_KP)(void *)GetProcAddress(kx, "GetKerningPairsW"); T_GP gcp = (T_GP)(void *)GetProcAddress(kx, "GetCharacterPlacementA");
-    static const char *const face[3] = { "Arial", "Constantia", "Cambria" }; char a[MAX_PATH], got[64]; WCHAR w[MAX_PATH]; BYTE b[512], *f; DWORD n, i, tok = 0, px; HDC dc; HFONT h, old; SIZE s, s2; HANDLE fh; HMODULE g;
+    static const char *const face[3] = { "Arial", "Constantia", "Cambria" }; char a[MAX_PATH], got[64]; WCHAR w[MAX_PATH]; BYTE b[512], *f; DWORD n, i, tok = 0, px; HDC dc; HFONT h, old; SIZE s, s2; HANDLE fh; HMODULE g = NULL;
     T_G start, load, draw, scan, gfx, pixel, disp, delg, gw; UINT k; BOOL ours = FALSE;
     LOG("[gdiplus.dll: damaged pictures, CMYK; kerning]\n");
     CHECK(kpa && kpw && gcp, "exports"); if (!kpa || !kpw || !gcp) return;
@@ -7613,7 +7613,9 @@ static void test_gdipic(void)
         }
         CloseHandle(fh);
     }
-    if (!ours || !(g = LoadLibraryA(a))) { LOG("    skipped: %s is not KernelEx-NG's\n", a); return; }
+    /* with .NET 2.0 installed the loader hands out Microsoft's from its folder even for this path (loader_ext.c, gdiplus_pick) */
+    if (ours && (g = LoadLibraryA(a))) { char m[MAX_PATH]; m[0] = 0; GetModuleFileNameA(g, m, MAX_PATH); if (lstrcmpiA(m, a)) { FreeLibrary(g); lstrcpyA(a, m[0] ? m : "gdiplus.dll"); ours = FALSE; } }
+    if (!ours || !g) { LOG("    skipped: %s is not KernelEx-NG's\n", a); return; }
     start = (T_G)(void *)GetProcAddress(g, "GdiplusStartup"); load = (T_G)(void *)GetProcAddress(g, "GdipLoadImageFromFile"); draw = (T_G)(void *)GetProcAddress(g, "GdipDrawImageRectI");
     scan = (T_G)(void *)GetProcAddress(g, "GdipCreateBitmapFromScan0"); gfx = (T_G)(void *)GetProcAddress(g, "GdipGetImageGraphicsContext"); pixel = (T_G)(void *)GetProcAddress(g, "GdipBitmapGetPixel");
     disp = (T_G)(void *)GetProcAddress(g, "GdipDisposeImage"); delg = (T_G)(void *)GetProcAddress(g, "GdipDeleteGraphics"); gw = (T_G)(void *)GetProcAddress(g, "GdipGetImageWidth");
