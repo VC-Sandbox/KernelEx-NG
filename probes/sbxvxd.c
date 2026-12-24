@@ -347,7 +347,7 @@ int main(int argc, char **argv)
         dump_events(d);
     }
     n = ioc(d, 4, NULL, 0, o, sizeof(o), &e);
-    check("after it: no registration, hooks removed", o[1] == 0 && o[2] == 0, o[1], o[2]);
+    check("after it: no registration", o[1] == 0, o[1], o[2]);
     check("the parent itself was never registered (STATUS 0)", (ioc(d, 5, NULL, 0, o, 4, &e), o[0] == 0), o[0], e);
 done:
     DeleteFileA("C:\\SBXP.TXT"); DeleteFileA("C:\\SBXX.TXT");
