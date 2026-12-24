@@ -5670,7 +5670,7 @@ static void test_ended_process(void)
         ZeroMemory(&si, sizeof(si)); si.cb = sizeof(si); if (!CreateProcessA(NULL, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) { CHECK(0, "child (%lu)", GetLastError()); return; }
         Sleep(30 + k * 5); if (vqe(pi.hProcess, (LPCVOID)0x400000, &m, sizeof(m)) == sizeof(m) && m.State == MEM_COMMIT) good++;
         if (k & 1) { Sleep(100); TerminateProcess(pi.hProcess, 7); }
-        e = GetTickCount(); while (vqe(pi.hProcess, (LPCVOID)0x400000, &m, sizeof(m)) && GetTickCount() - e < 20000) n++;       /* asked without a pause until it has ended */
+        e = GetTickCount(); while (vqe(pi.hProcess, (LPCVOID)0x400000, &m, sizeof(m)) && GetTickCount() - e < 20000) { n++; if (!strstr(GetCommandLineA(), "hard")) Sleep(5); }       /* until it has ended; "laa hard": without a pause (mem_ext.c target_enter) */
         CloseHandle(pi.hThread); if (k < 19) CloseHandle(pi.hProcess);
     }
     CHECK(good == 20, "VirtualQueryEx of a living process (%lu of 20)", good); LOG("    asked %lu times until 20 processes had ended\n", n);

@@ -627,8 +627,8 @@ SIZE_T KEXAPI kex_VirtualQuery(LPCVOID a, PMEMORY_BASIC_INFORMATION m, SIZE_T n)
  * Windows stood still when the caller's crash handler then waited for the Win16 lock (Chromium's crash handler looking at a child that had
  * just ended; probes/deadproc.c tries all such functions, only these two fault). The question is asked under the same lock, which is
  * kept until the call is over: the process cannot lose its last thread in between. NT fails with ERROR_ACCESS_DENIED.
- * Not covered, as in Windows itself: a process just ending by itself (ExitProcess marks it, then waits for this lock) while it is asked
- * about without pause; Windows' own VirtualQueryEx hangs in the same place. */
+ * A process that is just ending by itself: ExitProcess marks it, then waits for this lock, while the call waits for its thread. Windows' own
+ * function hangs there (probes/conkill.c ask); a marked one is refused here, which leaves the moment between our look and the call. */
 typedef void (WINAPI *SYSLEVEL)(void *);
 static SYSLEVEL g_k32_enter, g_k32_leave; static BYTE *g_k32_lock;
 BYTE *kex_k32_object(HANDLE h, int type); int kex_process_alive(HANDLE ph);           /* chrome_ext.c */
@@ -659,6 +659,9 @@ static int target_enter(HANDLE h, BOOL *locked)
         th = list && !IsBadReadPtr(list, 12) && list[0] && !IsBadReadPtr((void *)(ULONG_PTR)list[0], 12) ? *(BYTE **)(ULONG_PTR)(list[0] + 8) : NULL;
         ok = th && !IsBadReadPtr(th, 0x58) && *(DWORD *)(th + 0x54);                      /* its ring-0 thread */
     }
+    /* ExitProcess has begun there (it sets this bit, then waits for the lock we hold): the ring-0 half of the call waits for that thread to
+     * run, for ever, and all of Windows with it. Our own process is allowed: this thread is running. */
+    { BYTE *me; __asm__ volatile("movl %%fs:0x30, %0" : "=r"(me)); if (ok && p && p != me && !IsBadReadPtr(p, 0x54) && (p[0x22] & 0x80)) ok = 0; }
     if (!ok) { g_k32_leave(g_k32_lock); *locked = FALSE; }
     return ok;
 }

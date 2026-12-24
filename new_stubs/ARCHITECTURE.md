@@ -636,8 +636,11 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
   Windows stood still. kexnt asks first, under the same lock (the one VirtualQueryEx itself takes), and keeps it until the call is over:
   ERROR_ACCESS_DENIED as on NT. VirtualAllocEx refuses an ended process too. probes/deadproc.c tried 24 such functions, no other faults;
   kextest [a process that has ended]. The old protection goes to a variable of ours first: a bad pointer of the caller would fault with the
-  lock still held (kextest [bad pointers and small buffers]). Still open, in Windows' own functions as well: a process that is just ending by
-  itself while another asks about it without any pause.
+  lock still held (kextest [bad pointers and small buffers]). A process that is just ending by
+  itself: ExitProcess marks it ([pdb+22h] bit 7) and waits for the lock, while the ring-0 half of the call waits for its thread. Windows' own
+  function hangs there (probes/conkill.c ask: 4 of 4 runs, a plain Windows 98 program), often all of Windows with it, or a console window is
+  left behind that blocks the next restart. A marked process is refused now. What stays open is the moment between our look and the call:
+  kextest "laa hard" (asks without a pause) hung in none of 14 fresh starts, but left its window behind once; the normal test pauses 5 ms.
 - fmtmsg_ext.c, res_ext.c: FormatMessageA/W, FindResource(Ex)A/W and EnumResourceNamesA/W translate the handle of the NTDLL stand-in
   (ntfacade_ext.c); Windows faults with a module handle it does not know. Chromium's crash handler came there once the query above no longer
   faulted. FROM_HMODULE with FROM_SYSTEM goes on to the system's texts as on NT, unless only the caller's buffer was too small.
