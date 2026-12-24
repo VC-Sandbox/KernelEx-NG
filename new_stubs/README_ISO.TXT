@@ -116,7 +116,7 @@ Build history (most recent first)
     - Fixed: Word, PowerPoint and Publisher 2010 crashed at their start now and then.
     - Fixed: memory above 2 GB of a program that was ended by force stayed taken until the next restart.
     - Pictures drawn through GDI+ into large bitmaps are complete.
-    - KEXSETUP recognises all of KernelEx-NG's own DLLs when it is installed over an older build.
+    - KEXSETUP replaces nearly all of KernelEx-NG's own DLLs when it is installed over an older build (before: some stayed old).
     Known limits:
     - On a very busy or slow PC a Chromium-based browser can start without showing its page: Chromium gives its processes
       15 seconds to connect. Press F5, or close the browser and start it again.
