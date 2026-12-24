@@ -1223,7 +1223,7 @@ HANDLE KEXAPI kex_CreateFileA_0(LPCSTR name, DWORD access, DWORD share, LPSECURI
         int kex_ntroute_createfile(LPCWSTR, DWORD, DWORD, LPSECURITY_ATTRIBUTES, DWORD, DWORD, HANDLE, HANDLE *); HANDLE rh; WCHAR w[MAX_PATH];
         if (name && MultiByteToWideChar(AreFileApisANSI() ? CP_ACP : CP_OEMCP, 0, name, -1, w, MAX_PATH) &&
             kex_ntroute_createfile(w, access, share, sa, disp, flags, templ, &rh)) return rh; }
-    { BOOL kex_tok_file_ok(DWORD, DWORD); if (!kex_tok_file_ok(access, flags)) return INVALID_HANDLE_VALUE; }   /* M5 S1 (token_ext.c) */
+    { BOOL kex_tok_file_ok(const char *, LPCWSTR, DWORD, DWORD); if (!kex_tok_file_ok(name, NULL, access, flags)) return INVALID_HANDLE_VALUE; }   /* M5 S1 (token_ext.c) */
     {
         HANDLE h = create_file_a_kex(name, access, share, sa, disp, flags, templ);
         DWORD le = GetLastError();
@@ -1246,7 +1246,7 @@ HANDLE KEXAPI kex_CreateFileW_0(LPCWSTR name, DWORD access, DWORD share, LPSECUR
     {   /* M5 S2: through a sandbox broker's patched NtCreateFile (ntroute_ext.c) */
         int kex_ntroute_createfile(LPCWSTR, DWORD, DWORD, LPSECURITY_ATTRIBUTES, DWORD, DWORD, HANDLE, HANDLE *); HANDLE rh;
         if (kex_ntroute_createfile(name, access, share, sa, disp, flags, templ, &rh)) return rh; }
-    { BOOL kex_tok_file_ok(DWORD, DWORD); if (!kex_tok_file_ok(access, flags)) return INVALID_HANDLE_VALUE; }   /* M5 S1 (token_ext.c) */
+    { BOOL kex_tok_file_ok(const char *, LPCWSTR, DWORD, DWORD); if (!kex_tok_file_ok(NULL, name, access, flags)) return INVALID_HANDLE_VALUE; }   /* M5 S1 (token_ext.c) */
     n = WideCharToMultiByte(cp, 0, name, -1, NULL, 0, NULL, NULL);
     if (n <= 0) { SetLastError(ERROR_INVALID_NAME); return INVALID_HANDLE_VALUE; }
     if (n > (int)sizeof(stack) && !(a = (char *)HeapAlloc(GetProcessHeap(), 0, n))) { SetLastError(ERROR_NOT_ENOUGH_MEMORY); return INVALID_HANDLE_VALUE; }

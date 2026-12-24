@@ -1056,7 +1056,7 @@ api-ms-win-security-base-l1-1-0 IsValidSid advapi32
 api-ms-win-security-base-l1-1-0 IsWellKnownSid advapi32
 api-ms-win-security-base-l1-1-0 MakeAbsoluteSD advapi32
 api-ms-win-security-base-l1-1-0 MakeSelfRelativeSD advapi32
-api-ms-win-security-base-l1-1-0 MapGenericMask advapi32
+api-ms-win-security-base-l1-1-0 MapGenericMask kexnt
 api-ms-win-security-base-l1-1-0 ObjectCloseAuditAlarmW advapi32
 api-ms-win-security-base-l1-1-0 ObjectDeleteAuditAlarmW advapi32
 api-ms-win-security-base-l1-1-0 ObjectOpenAuditAlarmW advapi32
@@ -1126,7 +1126,7 @@ api-ms-win-security-lsapolicy-l1-1-0 LsaRetrievePrivateData advapi32
 api-ms-win-security-lsapolicy-l1-1-0 LsaStorePrivateData advapi32
 # --- api-ms-win-security-provider-l1-1-0
 api-ms-win-security-provider-l1-1-0 GetExplicitEntriesFromAclW advapi32
-api-ms-win-security-provider-l1-1-0 GetNamedSecurityInfoW advapi32
+api-ms-win-security-provider-l1-1-0 GetNamedSecurityInfoW kexnt
 api-ms-win-security-provider-l1-1-0 GetSecurityInfo advapi32
 api-ms-win-security-provider-l1-1-0 SetEntriesInAclW advapi32
 api-ms-win-security-provider-l1-1-0 SetNamedSecurityInfoW advapi32

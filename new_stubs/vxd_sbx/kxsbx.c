@@ -15,8 +15,10 @@
  *                      flags: 1 reads only below the read prefixes, 2 no writes except the exact write paths,
  *                      4 enforce (else audit: verdicts logged, nothing refused), 8 children inherit the registration.
  *                      strings: uppercase UTF-16, NUL-terminated. A read prefix "C:\X\" covers the subtree, "C:\X\*"
- *                      the files directly in C:\X. A write path is exact or "C:\X\KEX*.LOG" (one star, no subfolder). Each registration keeps its own set
+ *                      the files directly in C:\X. A write path is exact, "C:\X\KEX*.LOG" (one star, no subfolder) or "C:\X\" (the folder and everything below). Each registration keeps its own set
  *                      (identical sets are shared, NSET distinct sets at once; none free -> 8).
+ *   IOCTL 9  GRANT     in: {Win32 process id, uppercase UTF-16 path}: that process may also write there ("C:\X\": the folder and
+ *                      everything below; else exactly that file). Refused (5) for a registered caller. Ends with the process.
  *   IOCTL 3  LOG       in: {first sequence number}  out: {next sequence number, count, entries (64 bytes each)}
  *   IOCTL 4  DIAG      out: {current process handle, registrations, hook installed, IDT 21h/30h/31h (2 DWORDs each),
  *                      PM vector 31h (selector, offset), then per registration {process handle, flags, how (1 registered,
@@ -30,7 +32,7 @@
 #include "winhack.h"
 #include "vmm.h"
 
-#define KXSBX_VERSION 1
+#define KXSBX_VERSION 2      /* 2: IOCTL 9, write paths that are folders */
 #define NREG 64
 #define NLOG 2048
 #define PFX_BYTES 4096
@@ -90,6 +92,11 @@ static DWORD g_seq;
 #define NSET 8
 typedef struct { DWORD refs, nread, nwrite, words; WORD pfx[PFX_BYTES / 2]; } PSET;   /* read prefixes, then write paths, each NUL-terminated */
 static PSET g_set[NSET];
+/* IOCTL 9: paths a process may write in addition, given by a process that is not registered (a sandbox broker). Kept by Win32
+ * process id, so a grant may come before the process registers; gone with the process. */
+#define NGR 48
+typedef struct { DWORD pid; WORD n, path[262]; } GRANT;
+static GRANT g_gr[NGR];
 
 DWORD __declspec(naked) __cdecl k_InstallHook(IFSHOOK fn) { VxDJmp(IFSMgr, InstallFileSystemApiHook) }
 DWORD __declspec(naked) __cdecl k_RemoveHook(IFSHOOK fn) { VxDJmp(IFSMgr, RemoveFileSystemApiHook) }
@@ -198,6 +205,7 @@ static int read_ok(const PSET *ps, const WORD *path, int n)
 	}
 	return 0;
 }
+static int pfx_ok(const WORD *s, int l, const WORD *path, int n);
 static int write_ok(const PSET *ps, const WORD *path, int n)
 {
 	const WORD *s = ps->pfx; DWORD i; int k;
@@ -205,6 +213,7 @@ static int write_ok(const PSET *ps, const WORD *path, int n)
 	for (i = 0; i < ps->nwrite; i++, s = pfx_next(s)) {
 		int l, st;
 		for (l = 0; s[l]; l++) ;
+		if (l > 3 && s[l - 1] == '\\') { if (pfx_ok(s, l, path, n)) return 1; continue; }   /* a folder and everything below */
 		for (st = 0; st < l && s[st] != '*'; st++) ;
 		if (st == l) {                                                        /* an exact path */
 			for (k = 0; k < n && path[k] == s[k]; k++) ;
@@ -221,6 +230,39 @@ static int write_ok(const PSET *ps, const WORD *path, int n)
 		if (k == n - (l - st - 1)) return 1;
 	}
 	return 0;
+}
+
+/* s (l characters) covers path: "C:\X\" the folder and everything below, else exactly */
+static int pfx_ok(const WORD *s, int l, const WORD *path, int n)
+{
+	int k, m = l;
+	if (l > 3 && s[l - 1] == '\\') { if (n == l - 1) m = l - 1; else if (n < l) return 0; }
+	else if (n != l) return 0;
+	for (k = 0; k < m && path[k] == s[k]; k++) ;
+	return k == m;
+}
+static int grant_ok(DWORD pid, const WORD *path, int n)
+{
+	DWORD i;
+	for (i = 0; i < NGR; i++) if (g_gr[i].pid == pid && pfx_ok(g_gr[i].path, g_gr[i].n, path, n)) return 1;
+	return 0;
+}
+static DWORD do_grant(DWORD *in, DWORD cb)
+{
+	const WORD *w = (const WORD *)(in + 1); DWORD n, max, i, f; GRANT *g = 0;
+	if (cb < 4 + 8 || !in[0] || (in[0] < 0x80000000UL)) return 87;
+	if (reg_find(cur_proc())) return 5;                                                /* never from a registered process */
+	max = (cb - 4) / 2;
+	for (n = 0; n < max && w[n]; n++) ;
+	if (n == max || n < 4 || n > 260 || w[1] != ':' || w[2] != '\\') return 87;
+	for (i = 0; i < n; i++) if (w[i] == '*') return 87;
+	if (grant_ok(in[0], w, (int)n)) return 0;
+	f = flags_irq();
+	for (i = 0; i < NGR; i++) if (!g_gr[i].pid) { g = &g_gr[i]; break; }
+	if (g) { for (i = 0; i <= n; i++) g->path[i] = w[i]; g->n = (WORD)n; g->pid = in[0]; }
+	restore_irq(f);
+	evt(21, cur_proc(), in[0], g ? n : 0xFFFFFFFFUL);
+	return g ? 0 : 8;
 }
 
 /* 0 allow, 1 would deny (audit), 2 deny */
@@ -247,13 +289,13 @@ static int judge(REG *r, int fn, int drive, BYTE *pir, DWORD proc)
 	}
 	n = full_path(drive, pp, path, 260);
 	if (n < 0) { path[0] = '?'; path[1] = 0; n = 1; }
-	if (wr && (r->flags & F_WRITE) && (n == 1 || !write_ok(&g_set[r->set], path, n))) verdict = 1;
+	if (wr && (r->flags & F_WRITE) && (n == 1 || (!write_ok(&g_set[r->set], path, n) && !grant_ok(r->pid, path, n)))) verdict = 1;
 	if (!wr && (r->flags & F_READ) && (n == 1 || !read_ok(&g_set[r->set], path, n))) verdict = 1;
 	if (verdict && (r->flags & F_ENFORCE)) verdict = 2;
 	if (verdict) log_add(proc, 0, fn, verdict, opt, fl, (BYTE)drive, path, n);
 	if (fn == FN_RENAME && !verdict && (r->flags & F_WRITE)) {
 		BYTE *pp2 = *(BYTE **)(pir + 0x10);                                              /* the new name */
-		if ((n = full_path(drive, pp2, path, 260)) < 0 || !write_ok(&g_set[r->set], path, n)) verdict = (r->flags & F_ENFORCE) ? 2 : 1;
+		if ((n = full_path(drive, pp2, path, 260)) < 0 || (!write_ok(&g_set[r->set], path, n) && !grant_ok(r->pid, path, n))) verdict = (r->flags & F_ENFORCE) ? 2 : 1;
 	}
 	return verdict;
 }
@@ -957,6 +999,9 @@ DWORD __stdcall KXSBX_ioctl(DWORD vm, struct DIOCParams *p)
 	case 2:
 		if (!in) return 87;
 		return do_register(in, p->cbInBuffer);
+	case 9:
+		if (!in) return 87;
+		return do_grant(in, p->cbInBuffer);
 	case 3:
 		if (!in || p->cbInBuffer < 4 || !out || p->cbOutBuffer < 8 + sizeof(LOGE)) return 87;
 		{
@@ -1027,6 +1072,7 @@ void __stdcall KXSBX_proc_msg(DWORD msg, DWORD hp)
 		r = 0;
 		{ DWORD i; for (i = 0; i < NREG; i++) if (g_reg[i].proc && g_reg[i].pid == hp) { r = &g_reg[i]; break; } }
 		if (r) { if (g_set[r->set].refs) g_set[r->set].refs--; r->proc = 0; r->pid = 0; r->flags = 0; g_nreg--; }
+		{ DWORD i; for (i = 0; i < NGR; i++) if (g_gr[i].pid == hp) g_gr[i].pid = 0; }
 		restore_irq(f);
 		if (r) { log_add(cur, hp, 0x82, 0, 0, 0, 0, (const WORD *)L"DESTROY", 7); hook_off(); }
 	}

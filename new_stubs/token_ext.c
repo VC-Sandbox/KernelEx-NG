@@ -30,6 +30,8 @@
  * Written from the documentation only.
  */
 #include "kexnt_common.h"
+/* do the first n characters agree (no C library in kexnt) */
+static inline int kx_differ(const char *a, const char *b, int n) { for (; n > 0; n--, a++, b++) { if (*a != *b) return 1; if (!*a) return 0; } return 0; }
 
 void *kex_handle_obj(HANDLE h);                         /* procspawn_ext.c */
 DWORD KEXAPI kex_GetThreadId(HANDLE thread);            /* chrome_ext.c: raw Windows 98 thread id */
@@ -149,6 +151,11 @@ typedef struct { void *obj; DWORD type, il, ilpol, dacl_len; BYTE dacl[OSD_DACL]
 #define NTHR  512
 #define NHND  1024
 #define NOSD  96
+/* build 216: the entries a program put into a file's or folder's DACL for an AppContainer package or capability SID
+ * (SetNamedSecurityInfo). FAT keeps no descriptors, so they last as long as a program using this table runs; Chromium sets them
+ * at every start. */
+#define NGRANT 96
+typedef struct { DWORD used, mask, flags; BYTE sid[56]; char path[MAX_PATH]; } TGRANT;   /* flags: ACE flags; path: grant_path() form */
 typedef struct {
     DWORD magic, gen, next_id;
     TOK   slot[NSLOT];
@@ -157,8 +164,9 @@ typedef struct {
     THND  hnd[NHND];
     TOSD  osd[NOSD];
     TUO   uo[NUO];
+    TGRANT grant[NGRANT];
 } TTAB;
-#define TTAB_MAGIC 0x4B585438UL       /* 'KXT8' (layout 8: AppContainers; layout 7: larger tables; layout 6: nochild; layout 5 added claimed flags against reused ids) */
+#define TTAB_MAGIC 0x4B585439UL       /* 'KXT9' (layout 9: folder grants; layout 8: AppContainers; layout 7: larger tables; layout 6: nochild; layout 5 added claimed flags against reused ids) */
 
 static TTAB *g_t; static HANDLE g_tmtx; static LONG g_tinit;
 static TTAB *tab(void)
@@ -506,6 +514,11 @@ static DWORD map_generic(DWORD m, const MAPPING *g)
 static BOOL sid_in(const TOK *k, int restricted_pass, const BYTE *sid, BOOL for_deny)
 {
     TSID s; int i;
+    if (restricted_pass == 3) {                                    /* only what names this package or one of its capabilities */
+        if (tsid_eq(k->acsid, sid)) return TRUE;
+        for (i = 0; i < (int)k->ncap; i++) if (tsid_eq(k->cap[i], sid)) return TRUE;
+        return FALSE;
+    }
     if (restricted_pass == 2) {                                    /* AppContainer pass: package, capabilities, ALL (RESTRICTED) APPLICATION PACKAGES */
         if (tsid_eq(k->acsid, sid)) return TRUE;
         for (i = 0; i < (int)k->ncap; i++) if (tsid_eq(k->cap[i], sid)) return TRUE;
@@ -596,6 +609,9 @@ static DWORD ac_check(const TOK *k, const void *sd, DWORD desired, const MAPPING
         if (pol & 2) deny |= g->r;
         if (pol & 4) deny |= g->x;
         deny &= ~(READ_CONTROL | SYNCHRONIZE);
+        /* a right granted to the AppContainer by name is not taken away by the label: NT programs give an AppContainer (low
+         * integrity) write access to an unlabelled folder with an allow entry alone (Chromium's network data folder) */
+        if (k->ac && dacl) deny &= ~dacl_pass(k, 3, owner, dacl, dpresent, maxall ? 0 : want, maxall, g);
         got &= ~deny;
     }
     if (maxall) { *ok = got != 0 && (got & want) == want; return got; }
@@ -650,6 +666,62 @@ static void *sd_fixed(BYTE *buf, int kind)
     s[3] = &ap; s[4] = &rp; m[3] = m[4] = GENERIC_READ | GENERIC_EXECUTE;
     return sd_build(buf, s, m, 5, NULL);
 }
+/* ---- folder grants (build 216). One form for a path: full, long names, ASCII upper case (as KXSBX.VXD compares), no trailing
+ * backslash except a root's. FALSE = not a drive path. */
+static BOOL grant_path(const char *name, char *out)
+{
+    char f[MAX_PATH], l[MAX_PATH], *part; DWORD n; int i;
+    if (!name || !*name) return FALSE;
+    if (!kx_differ(name, "\\\\?\\", 4) || !kx_differ(name, "\\\\.\\", 4)) name += 4;
+    n = GetFullPathNameA(name, MAX_PATH, f, &part);
+    if (!n || n >= MAX_PATH || f[1] != ':' || f[2] != '\\') return FALSE;
+    for (i = 0; f[i] && f[i] != '~'; i++) ;
+    if (f[i]) {                                                     /* short names: the file itself may not exist yet */
+        n = GetLongPathNameA(f, l, MAX_PATH);
+        if (n && n < MAX_PATH) lstrcpyA(f, l);
+        else if (part && part > f + 3) {
+            char c[MAX_PATH]; lstrcpyA(c, part); part[-1] = 0;
+            n = GetLongPathNameA(f, l, MAX_PATH);
+            if (n && n + 1 + (DWORD)lstrlenA(c) < MAX_PATH) { lstrcpyA(f, l); lstrcatA(f, "\\"); lstrcatA(f, c); }
+            else return FALSE;
+        }
+    }
+    for (i = 0; f[i]; i++) out[i] = (f[i] >= 'a' && f[i] <= 'z') ? (char)(f[i] - 32) : f[i];
+    if (i > 3 && out[i - 1] == '\\') i--;
+    out[i] = 0;
+    return TRUE;
+}
+/* does the entry apply to path p (grant_path form)? Below its folder only when files and subfolders inherit it. */
+static BOOL grant_covers(const TGRANT *g, const char *p)
+{
+    int l = lstrlenA(g->path);
+    if (!g->used || kx_differ(p, g->path, l)) return FALSE;
+    if (!p[l]) return !(g->flags & 8);                              /* INHERIT_ONLY_ACE */
+    if ((g->flags & 7) != 3) return FALSE;                          /* OBJECT_INHERIT and CONTAINER_INHERIT, no NO_PROPAGATE */
+    return p[l] == '\\' || g->path[l - 1] == '\\';
+}
+/* the enforced descriptor of one path: the fixed one and the grants that apply. b: FSDMAX bytes; masks mapped when asked. */
+#define FSDMAX 1400
+static void *sd_file(BYTE *b, const char *path, BOOL mapped)
+{
+    ASD *sd = (ASD *)sd_fixed(b, 6); BYTE *acl = (BYTE *)sd->dacl, *p = acl + acl_size(acl); char c[MAX_PATH]; int i;
+    if (path && tab() && grant_path(path, c)) {
+        tlock();
+        for (i = 0; i < NGRANT; i++) {
+            const TGRANT *g = &g_t->grant[i]; DWORD l;
+            if (!grant_covers(g, c)) continue;
+            l = tsid_len(g->sid);
+            if (p + 8 + l > b + FSDMAX) break;
+            p[0] = 0; p[1] = (BYTE)(lstrcmpA(g->path, c) ? 0x13 : g->flags & 0x0F);   /* INHERITED_ACE below the folder */
+            *(WORD *)(p + 2) = (WORD)(8 + l); *(DWORD *)(p + 4) = g->mask; memcpy(p + 8, g->sid, l);
+            p += 8 + l; ++*(WORD *)(acl + 4);
+        }
+        tunlock();
+        *(WORD *)(acl + 2) = (WORD)(p - acl);
+    }
+    if (mapped) for (i = 0, p = acl + 8; i < *(WORD *)(acl + 4); i++, p += *(WORD *)(p + 2)) *(DWORD *)(p + 4) = map_generic(*(DWORD *)(p + 4), &M_FILE);
+    return sd;
+}
 /* default DACL of a token without one: the user and SYSTEM full access */
 static void *sd_default(BYTE *buf, const TOK *creator)
 {
@@ -675,6 +747,91 @@ BOOL kex_tok_check_fixed(int kind, DWORD desired)
     got = ac_check(&k, sd_fixed(b, kind), desired ? desired : MAXIMUM_ALLOWED, mapping_of(kind == 8 ? 6 : kind), &ok);
     if (!ok) { deny_note("--- sandbox: access denied (object kind 6 file/7 key/8 net, desired, granted, thread)", kind, desired, got); SetLastError(ERROR_ACCESS_DENIED); }
     return ok;
+}
+/* a file by name: as kind 6, with the folder grants for an AppContainer */
+BOOL kex_tok_check_path(const char *path, DWORD desired)
+{
+    TOK k; BYTE b[FSDMAX]; BOOL ok; DWORD got;
+    if (!kex_tok_active()) return TRUE;
+    effective(&k);
+    if (!k.ac) return kex_tok_check_fixed(6, desired);
+    got = ac_check(&k, sd_file(b, path, FALSE), desired ? desired : MAXIMUM_ALLOWED, &M_FILE, &ok);
+    if (!ok) { static LONG n; if (InterlockedIncrement(&n) <= 40) { char t[MAX_PATH + 80]; lstrcpyA(t, "--- sandbox: file access denied (desired, granted): "); lstrcpynA(t + lstrlenA(t), path ? path : "-", MAX_PATH - 1); kex_crashnote(t, desired, got, 0, 0); }
+        SetLastError(ERROR_ACCESS_DENIED); }
+    return ok;
+}
+BOOL kex_tok_check_path_w(LPCWSTR path, DWORD desired)
+{
+    char a[MAX_PATH];
+    if (!kex_tok_active()) return TRUE;
+    if (!path || !WideCharToMultiByte(AreFileApisANSI() ? CP_ACP : CP_OEMCP, 0, path, -1, a, MAX_PATH, NULL, NULL)) return kex_tok_check_fixed(6, desired);
+    return kex_tok_check_path(a, desired);
+}
+/* SetNamedSecurityInfo(file, DACL): replaces the grants recorded for this path. Kept are the allow entries for a package or a
+ * capability SID; for everybody else the fixed descriptor stays (FAT). KXSBX.VXD gets them for the processes they name. */
+#define GRANT_WRITE 0x10116UL                                       /* FILE_WRITE_DATA | APPEND | EA | ATTRIBUTES | DELETE */
+static BOOL grant_names(const TGRANT *g, const TOK *k) { return k->ac && sid_in(k, 3, g->sid, FALSE); }
+HANDLE kex_sbx_dev(void);
+DWORD kex_fgrant_set(const char *path, const BYTE *dacl)
+{
+    char c[MAX_PATH]; const BYTE *ace; int i, j, n; DWORD e = ERROR_SUCCESS, left = 0;
+    static const BYTE au[8] = { 0, 0, 0, 0, 0, 15, 0, 0 };
+    if (!tab() || !grant_path(path, c)) return ERROR_SUCCESS;
+    if (!kex_tok_check_fixed(6, WRITE_DAC)) return ERROR_ACCESS_DENIED;
+    {   static LONG nn; if (InterlockedIncrement(&nn) <= 40) { char t[MAX_PATH + 80]; lstrcpyA(t, "--- sandbox: file permissions set (entries in the DACL): "); lstrcatA(t, c); kex_crashnote(t, dacl ? *(const WORD *)(dacl + 4) : 0, 0, 0, 0); } }
+    tlock();
+    for (i = 0; i < NGRANT; i++) if (g_t->grant[i].used && !lstrcmpA(g_t->grant[i].path, c)) memset(&g_t->grant[i], 0, sizeof(TGRANT));
+    if (dacl) for (n = *(const WORD *)(dacl + 4), ace = dacl + 8, i = 0; i < n; i++, ace += *(const WORD *)(ace + 2)) {
+        WORD sz = *(const WORD *)(ace + 2); const BYTE *s = ace + 8; DWORD l, m, sub;
+        if (sz < 8 || ace + sz > dacl + acl_size(dacl)) break;
+        if (ace[0] || (ace[1] & 0x10) || sz < 16) continue;         /* allow entries set here, not inherited ones */
+        l = tsid_len(s); sub = *(const DWORD *)(s + 8);
+        if (memcmp(s + 2, au, 6) || s[1] < 2 || (sub != 2 && sub != 3) || l > sizeof(g_t->grant[0].sid) || 8 + l > sz) continue;
+        if (s[1] == 2 && sub == 2) continue;                        /* ALL (RESTRICTED) APPLICATION PACKAGES: the fixed descriptor's */
+        m = map_generic(*(const DWORD *)(ace + 4), &M_FILE);
+        for (j = 0; j < NGRANT && g_t->grant[j].used; j++) ;
+        if (j == NGRANT) { e = ERROR_NOT_ENOUGH_MEMORY; break; }
+        g_t->grant[j].mask = m; g_t->grant[j].flags = ace[1] & 0x0F; memcpy(g_t->grant[j].sid, s, l); lstrcpyA(g_t->grant[j].path, c); g_t->grant[j].used = 1; left++;
+    }
+    tunlock();
+    if (left) {   /* running AppContainers: outside the lock, one process at a time */
+        DWORD blob[4 + MAX_PATH]; WCHAR *w = (WCHAR *)(blob + 1); DWORD got; HANDLE dev = INVALID_HANDLE_VALUE;
+        kex_crashnote("--- sandbox: file permissions recorded for AppContainers (entries, error)", left, e, 0, 0);
+        for (i = 0; i < NPROC; i++) {
+            DWORD pid = 0, sub = 0;
+            tlock();
+            if (g_t->proc[i].pid && g_t->proc[i].slot >= 0) for (j = 0; j < NGRANT; j++) {
+                const TGRANT *g = &g_t->grant[j];
+                if (g->used && (g->mask & GRANT_WRITE) && !lstrcmpA(g->path, c) && grant_names(g, &g_t->slot[g_t->proc[i].slot])) { pid = g_t->proc[i].pid; if ((g->flags & 7) == 3) sub = 1; }
+            }
+            tunlock();
+            if (!pid || pid == GetCurrentProcessId()) continue;
+            if (dev == INVALID_HANDLE_VALUE && (dev = kex_sbx_dev()) == INVALID_HANDLE_VALUE) break;
+            blob[0] = pid; n = MultiByteToWideChar(CP_ACP, 0, c, -1, w, MAX_PATH);
+            if (!n) break;
+            if (sub && w[n - 2] != '\\') { w[n - 1] = '\\'; w[n++] = 0; }
+            { BOOL ok = DeviceIoControl(dev, 9, blob, 4 + n * 2, NULL, 0, &got, NULL); if (!ok) kex_crashnote("--- sandbox: KXSBX.VXD did not take a folder grant (process, error)", pid, GetLastError(), 0, 0); }
+        }
+    }
+    return e;
+}
+/* the write grants of this process's own token, as KXSBX write paths (a folder with a trailing backslash); returns the count.
+ * i: running index, -1 at the end */
+int kex_fgrant_own(int i, char *out)
+{
+    TPROC *p; int r = -1;
+    if (!tab()) return -1;
+    tlock();
+    if ((p = proc_find(GetCurrentProcessId())) != NULL)
+        for (; i < NGRANT; i++) {
+            const TGRANT *g = &g_t->grant[i];
+            if (!g->used || !(g->mask & GRANT_WRITE) || !grant_names(g, &g_t->slot[p->slot])) continue;
+            lstrcpyA(out, g->path);
+            if ((g->flags & 7) == 3 && out[lstrlenA(out) - 1] != '\\') lstrcatA(out, "\\");
+            r = i + 1; break;
+        }
+    tunlock();
+    return r;
 }
 /* a process: its own token's default DACL and integrity label protect it */
 BOOL kex_tok_check_process(DWORD real_pid, DWORD desired)
@@ -1280,6 +1437,18 @@ BOOL kex_tok_membership(HANDLE tok, PSID sid, PBOOL is)
     SetLastError(ERROR_SUCCESS);
     return TRUE;
 }
+/* Windows 98's MapGenericMask does nothing (probes/mapgen.c). Chromium maps GENERIC_READ | GENERIC_EXECUTE with it before the access
+ * check of its own chrome.exe; unmapped the check fails, the sandboxed network service does not start, Chromium starts it again
+ * without the first page's request: the page stayed blank until F5 (0 of 8 starts with the sandbox, 2026-12-23). */
+VOID KEXAPI kex_MapGenericMask(PDWORD mask, PGENERIC_MAPPING g)
+{
+    DWORD m = *mask;
+    if (m & GENERIC_READ) m |= g->GenericRead;
+    if (m & GENERIC_WRITE) m |= g->GenericWrite;
+    if (m & GENERIC_EXECUTE) m |= g->GenericExecute;
+    if (m & GENERIC_ALL) m |= g->GenericAll;
+    *mask = m & 0x0FFFFFFF;
+}
 /* AccessCheck: needs an impersonation token, as on NT */
 BOOL kex_tok_accesscheck(PSECURITY_DESCRIPTOR sd, HANDLE tok, DWORD desired, PGENERIC_MAPPING gm, PPRIVILEGE_SET ps,
                          LPDWORD pslen, LPDWORD granted, LPBOOL status)
@@ -1352,10 +1521,11 @@ BOOL kex_tok_revert(void) { return kex_tok_set_thread(NULL, NULL); }
 
 /* ================================================================ helpers for other files' wrappers */
 /* CreateFile & co.: the file's (fixed) descriptor. TRUE = allowed. */
-BOOL kex_tok_file_ok(DWORD access, DWORD flags)
+BOOL kex_tok_file_ok(const char *name, LPCWSTR namew, DWORD access, DWORD flags)
 {
     if (!kex_tok_active()) return TRUE;
-    return kex_tok_check_fixed(6, access | SYNCHRONIZE | FILE_READ_ATTRIBUTES | ((flags & FILE_FLAG_DELETE_ON_CLOSE) ? DELETE : 0));
+    return (namew ? kex_tok_check_path_w(namew, access | SYNCHRONIZE | FILE_READ_ATTRIBUTES | ((flags & FILE_FLAG_DELETE_ON_CLOSE) ? DELETE : 0)) :
+        kex_tok_check_path(name, access | SYNCHRONIZE | FILE_READ_ATTRIBUTES | ((flags & FILE_FLAG_DELETE_ON_CLOSE) ? DELETE : 0)));
 }
 /* after Create<Object>(sa, ..., name): an existing object is opened with 'access' (NT: Create* asks for all access) */
 HANDLE kex_tok_after_create(HANDLE h, int kind, LPSECURITY_ATTRIBUTES sa, BOOL named, DWORD access)
@@ -2171,6 +2341,40 @@ DWORD KEXAPI kex_GetSecurityInfo(HANDLE h, DWORD objtype, DWORD info, PSID *owne
     if (objtype == 4 /* SE_REGISTRY_KEY */ && !regsec_off()) return regkey_get(h, info, owner, group, dacl, sacl, sd);
     if (UOON()) { DWORD e = kex_sec_get(h, objtype, info, owner, group, dacl, sacl, sd); if (e && e != 0xFFFFFFFF) failnote("--- GetSecurityInfo refused (error, object type, caller, -)", e, objtype); if (e != 0xFFFFFFFF) return e; }
     return f ? f(h, objtype, info, owner, group, dacl, sacl, sd) : ERROR_CALL_NOT_IMPLEMENTED;
+}
+/* build 216: GetNamedSecurityInfo of a file, where the sandbox support is on: the descriptor that is really enforced for files
+ * (sd_file: SYSTEM, Administrators, Users full; AppContainers read and execute, and what a program granted them). KernelEx's own answer is "Everyone full", which
+ * says nothing about AppContainers: Chromium asked it whether its sandboxed network service may read chrome.exe, got "no", and did
+ * not start it ("Sandbox cannot access executable"). */
+static DWORD file_named_get(LPCWSTR name, DWORD info, PSID *owner, PSID *group, PACL *dacl, PACL *sacl, PSECURITY_DESCRIPTOR *out)
+{
+    char a[MAX_PATH * 2]; BYTE b[FSDMAX], *acl; PSECURITY_DESCRIPTOR sd; RSD *s;
+    if (!name || !(owner || group || dacl || sacl || out)) return ERROR_INVALID_PARAMETER;
+    if (!WideCharToMultiByte(CP_ACP, 0, name, -1, a, sizeof(a), NULL, NULL)) return ERROR_FILENAME_EXCED_RANGE;
+    if (GetFileAttributesA(!kx_differ(a, "\\\\?\\", 4) && a[5] == ':' ? a + 4 : a) == INVALID_FILE_ATTRIBUTES) return GetLastError();
+    acl = (BYTE *)((ASD *)sd_file(b, a, TRUE))->dacl;
+    if (!(sd = sd_self(info & 0x1F, acl, FALSE, IL_MEDIUM, 1))) return ERROR_NOT_ENOUGH_MEMORY;
+    s = (RSD *)sd;
+    if (owner) *owner = s->owner ? (PSID)((BYTE *)sd + s->owner) : NULL;
+    if (group) *group = s->group ? (PSID)((BYTE *)sd + s->group) : NULL;
+    if (dacl) *dacl = s->dacl ? (PACL)((BYTE *)sd + s->dacl) : NULL;
+    if (sacl) *sacl = s->sacl ? (PACL)((BYTE *)sd + s->sacl) : NULL;
+    if (out) *out = sd;                                             /* without it NT leaks the block as well */
+    return ERROR_SUCCESS;
+}
+DWORD KEXAPI kex_GetNamedSecurityInfoW(LPWSTR name, DWORD type, DWORD info, PSID *owner, PSID *group, PACL *dacl, PACL *sacl, PSECURITY_DESCRIPTOR *sd)
+{
+    typedef DWORD (WINAPI *T_GNSI)(LPWSTR, DWORD, DWORD, PSID *, PSID *, PACL *, PACL *, PSECURITY_DESCRIPTOR *);
+    PREVF(T_GNSI, f, "ADVAPI32.DLL", "GetNamedSecurityInfoW");
+    if (type == 1 /* SE_FILE_OBJECT */ && UOON()) return file_named_get(name, info, owner, group, dacl, sacl, sd);
+    return f ? f(name, type, info, owner, group, dacl, sacl, sd) : ERROR_CALL_NOT_IMPLEMENTED;
+}
+DWORD KEXAPI kex_GetNamedSecurityInfoA(LPSTR name, DWORD type, DWORD info, PSID *owner, PSID *group, PACL *dacl, PACL *sacl, PSECURITY_DESCRIPTOR *sd)
+{
+    WCHAR w[MAX_PATH * 2];
+    if (!name) return ERROR_INVALID_PARAMETER;
+    if (!MultiByteToWideChar(CP_ACP, 0, name, -1, w, MAX_PATH * 2)) return ERROR_FILENAME_EXCED_RANGE;
+    return kex_GetNamedSecurityInfoW(w, type, info, owner, group, dacl, sacl, sd);
 }
 DWORD KEXAPI kex_SetSecurityInfo(HANDLE h, DWORD objtype, DWORD info, PSID owner, PSID group, PACL dacl, PACL sacl)
 {

@@ -104,7 +104,7 @@ static void note_move(const char *api, LPCWSTR from, LPCWSTR to, BOOL ok, DWORD 
     kex_crashlog_text(t);
 }
 /* M5 S1: token checks (token_ext.c) */
-BOOL kex_tok_check_fixed(int kind, DWORD desired);
+BOOL kex_tok_check_path_w(LPCWSTR path, DWORD desired);
 /* 2026-12-19: with any junction/link registered (link_ext.c), MoveFile(Ex)W went to kex_MoveFileExA and returned from
  * there, without build 147's FILE_SHARE_DELETE handling (sharedel_ext.c): a move of a file this process still holds
  * open was refused (5/32), or - with MOVEFILE_COPY_ALLOWED, which plain MoveFileW implies - the file was copied and the
@@ -300,7 +300,7 @@ BOOL KEXAPI kex_MoveFileExW_0(LPCWSTR from, LPCWSTR to, DWORD flags)
     typedef BOOL (WINAPI *T)(LPCWSTR, LPCWSTR, DWORD); static T p; BOOL r; DWORD le;
     if (!p) p = (T)(void *)kex_prev_impl("KERNEL32.DLL", "MoveFileExW");
     if (!p) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
-    if (!kex_tok_check_fixed(6, DELETE | FILE_GENERIC_WRITE)) return FALSE;   /* M5 S1 */
+    if (!kex_tok_check_path_w(from, DELETE) || (to && !kex_tok_check_path_w(to, FILE_GENERIC_WRITE))) return FALSE;   /* M5 S1 */
     if (from && to) { char fa[MAX_PATH], ta[MAX_PATH]; w2a(from, fa, MAX_PATH); w2a(to, ta, MAX_PATH);   /* build 216 */
         if (mv_before(fa, ta, flags, &r)) { le = GetLastError(); note_move("MoveFileExW", from, to, r, le, flags); SetLastError(le); return r; } }
     {   /* build 149: junctions / symbolic links (link_ext.c) */
@@ -350,7 +350,7 @@ BOOL KEXAPI kex_DeleteFileW_0(LPCWSTR name)
     typedef BOOL (WINAPI *T)(LPCWSTR); static T p; BOOL r; DWORD le;
     if (!p) p = (T)(void *)kex_prev_impl("KERNEL32.DLL", "DeleteFileW");
     if (!p) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
-    if (!kex_tok_check_fixed(6, DELETE)) return FALSE;   /* M5 S1 */
+    if (!kex_tok_check_path_w(name, DELETE)) return FALSE;   /* M5 S1 */
     if (kex_mv_gone_w(name)) { SetLastError(0); return TRUE; }   /* build 216: moved away by this process, still in use */
     {   /* build 149: junctions / symbolic links (link_ext.c) */
         int kex_link_any(void); int kex_link_delete(LPCSTR name, char *t, LPCSTR *use); char na[MAX_PATH], t[MAX_PATH]; LPCSTR use; int lr;
@@ -371,7 +371,7 @@ BOOL KEXAPI kex_CreateDirectoryW(LPCWSTR name, LPSECURITY_ATTRIBUTES sa)
     typedef BOOL (WINAPI *T)(LPCWSTR, LPSECURITY_ATTRIBUTES); static T p; BOOL r; DWORD le;
     if (!p) p = (T)(void *)kex_prev_impl("KERNEL32.DLL", "CreateDirectoryW");
     if (!p) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
-    if (!kex_tok_check_fixed(6, FILE_GENERIC_WRITE)) return FALSE;   /* M5 S1 */
+    if (!kex_tok_check_path_w(name, FILE_GENERIC_WRITE)) return FALSE;   /* M5 S1 */
     {   BOOL kex_link_create_dir_w(LPCWSTR name, LPSECURITY_ATTRIBUTES sa, BOOL *done); BOOL done;   /* build 149: link_ext.c */
         r = kex_link_create_dir_w(name, sa, &done); if (done) return r; }
     r = p(name, sa); le = GetLastError();

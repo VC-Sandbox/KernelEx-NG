@@ -336,6 +336,7 @@ BOOL KEXAPI kex_GetFileAttributesExA(LPCSTR name, GET_FILEEX_INFO_LEVELS lv, LPV
 }
 /* M5 S1: token checks (token_ext.c) */
 BOOL kex_tok_check_fixed(int kind, DWORD desired);
+BOOL kex_tok_check_path(const char *path, DWORD desired);
 BOOL KEXAPI kex_GetFileAttributesExW_0(LPCWSTR name, GET_FILEEX_INFO_LEVELS lv, LPVOID info)
 {
     typedef BOOL (WINAPI *T)(LPCWSTR, GET_FILEEX_INFO_LEVELS, LPVOID); PREVF(T, "GetFileAttributesExW");
@@ -493,7 +494,7 @@ BOOL KEXAPI kex_CreateDirectoryA(LPCSTR name, LPSECURITY_ATTRIBUTES sa)
 {
     typedef BOOL (WINAPI *T)(LPCSTR, LPSECURITY_ATTRIBUTES); PREVF(T, "CreateDirectoryA");
     char t[MAX_PATH];
-    if (!kex_tok_check_fixed(6, FILE_GENERIC_WRITE)) return FALSE;   /* M5 S1 */
+    if (!kex_tok_check_path(name, FILE_GENERIC_WRITE)) return FALSE;   /* M5 S1 */
     return p(kex_link_path(name, t, 0), sa);
 }
 BOOL kex_link_create_dir_w(LPCWSTR name, LPSECURITY_ATTRIBUTES sa, BOOL *done)   /* fpath_ext.c kex_CreateDirectoryW */
@@ -559,7 +560,7 @@ BOOL KEXAPI kex_DeleteFileA_0(LPCSTR name)
 {
     typedef BOOL (WINAPI *T)(LPCSTR); PREVF(T, "DeleteFileA");
     char t[MAX_PATH]; LPCSTR use; int r;
-    if (!kex_tok_check_fixed(6, DELETE)) return FALSE;   /* M5 S1 */
+    if (!kex_tok_check_path(name, DELETE)) return FALSE;   /* M5 S1 */
     if (kex_mv_gone(name)) { SetLastError(0); return TRUE; }
     r = kex_link_delete(name, t, &use);
     return r >= 0 ? (BOOL)r : p(use);
@@ -578,7 +579,7 @@ BOOL KEXAPI kex_MoveFileExA_0(LPCSTR from, LPCSTR to, DWORD fl)
 {
     typedef BOOL (WINAPI *T)(LPCSTR, LPCSTR, DWORD); PREVF(T, "MoveFileExA");
     char t1[MAX_PATH], t2[MAX_PATH]; LPCSTR f, d; BOOL r;
-    if (!kex_tok_check_fixed(6, DELETE | FILE_GENERIC_WRITE)) return FALSE;   /* M5 S1 */
+    if (!kex_tok_check_path(from, DELETE) || (to && !kex_tok_check_path(to, FILE_GENERIC_WRITE))) return FALSE;   /* M5 S1 */
     if (!kex_link_move(from, to, t1, t2, &f, &d)) return p(from, to, fl);
     r = p(f, d, fl);
     if (r && to) { DWORD le = GetLastError(); moved(f, d); SetLastError(le); }

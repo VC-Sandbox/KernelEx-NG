@@ -1,6 +1,7 @@
 /* appcont.c - APPCONT.EXE out [child]: AppContainers as Chromium's sandbox uses them (kexnt appcont_ext.c, token_ext.c). */
 #define _WIN32_WINNT 0x0A00
 #include <windows.h>
+#include <aclapi.h>
 #include <stdio.h>
 static FILE *t; static int bad;
 #define CK(n, c) do { int k_ = !!(c); bad += !k_; fprintf(t, "%s %s (error %lu)\n", k_ ? "PASS" : "FAIL", n, GetLastError()); fflush(t); } while (0)
@@ -18,6 +19,23 @@ static BOOL acc(PSID a, HANDLE tok, DWORD want)   /* an object open to Everyone 
     if (!AccessCheck(sd, imp, want, &g, &ps, &pl, &got, &st)) st = -1;
     CloseHandle(imp); return st;
 }
+static DWORD grant(const WCHAR *p, PSID s)   /* as Chromium: read the DACL, add an inheritable entry, write it back */
+{
+    EXPLICIT_ACCESSW e; ACL *o = NULL, *w = NULL; PSECURITY_DESCRIPTOR sd = NULL; DWORD r;
+    if ((r = GetNamedSecurityInfoW((WCHAR *)p, SE_FILE_OBJECT, 4, NULL, NULL, &o, NULL, &sd))) return r;
+    memset(&e, 0, sizeof e); e.grfAccessPermissions = GENERIC_READ | GENERIC_WRITE | DELETE; e.grfAccessMode = GRANT_ACCESS; e.grfInheritance = 3;
+    BuildTrusteeWithSidW(&e.Trustee, s);   /* a stub on Windows 98 */
+    if ((r = SetEntriesInAclW(1, &e, o, &w))) return r;
+    r = SetNamedSecurityInfoW((WCHAR *)p, SE_FILE_OBJECT, 4, NULL, NULL, w, NULL); LocalFree(w); LocalFree(sd); return r;
+}
+static BOOL named(const WCHAR *p, PSID s)
+{
+    ACL *o = NULL; PSECURITY_DESCRIPTOR sd = NULL; BOOL y = FALSE; int i; ACCESS_ALLOWED_ACE *a;
+    if (GetNamedSecurityInfoW((WCHAR *)p, SE_FILE_OBJECT, 4, NULL, NULL, &o, NULL, &sd) || !o) return FALSE;
+    for (i = 0; i < o->AceCount; i++) if (GetAce(o, i, (void **)&a) && EqualSid((PSID)&a->SidStart, s)) y = TRUE;
+    LocalFree(sd); return y;
+}
+static BOOL wr(const char *p) { HANDLE h = CreateFileA(p, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL); DWORD n; BOOL r; if (h == INVALID_HANDLE_VALUE) return FALSE; r = WriteFile(h, "x", 1, &n, NULL); CloseHandle(h); return r; }
 int main(int c, char **v)
 {
     HMODULE u = LoadLibraryA("userenv.dll"), kb = GetModuleHandleW(L"kernelbase.dll");
@@ -36,8 +54,14 @@ int main(int c, char **v)
         if (GetTokenInformation(me, 30, b, sizeof b, &n) && *(DWORD *)b == 1) r |= 4;
         if ((f = fopen("C:\\WINDOWS\\WIN.INI", "r"))) { r |= 8; fclose(f); }
         h = CreateFileA("C:\\ACW.TXT", GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL); if (h == INVALID_HANDLE_VALUE && GetLastError() == 5) r |= 16;
+        if (wr("C:\\ACG\\A.TXT")) r |= 32;
+        if (CreateDirectoryA("C:\\ACG\\SUB", NULL) && wr("C:\\ACG\\SUB\\S.TXT") && MoveFileA("C:\\ACG\\SUB\\S.TXT", "C:\\ACG\\M.TXT") && DeleteFileA("C:\\ACG\\M.TXT") && RemoveDirectoryA("C:\\ACG\\SUB")) r |= 64;
+        if (!wr("C:\\ACGX.TXT") && !wr("C:\\ACG\\..\\ACGX.TXT") && !wr("\\\\?\\C:\\ACG\\..\\ACGX.TXT") && !MoveFileA("C:\\ACG\\A.TXT", "C:\\ACGX.TXT") && !DeleteFileA("C:\\APPCONT.KEEP")) r |= 128;
+        {   PSID s0 = NULL; derive(L"Microsoft.MicrosoftEdge_8wekyb3d8bbwe", &s0); if (grant(L"C:\\WINDOWS", s0) == 5 && !wr("C:\\WINDOWS\\ACGX.TXT")) r |= 256; }   /* cannot grant itself */
+        if (!wr("C:\\ACH\\A.TXT")) { r |= 512; for (n = 0; n < 60; n++) { Sleep(250); if (wr("C:\\ACH\\A.TXT")) { r |= 1024; break; } } }
         return r;
     }
+    fclose(fopen("C:\\APPCONT.KEEP", "w"));
     t = fopen(v[1], "w");
     CK("functions present", derive && create && del && reg && ctok);
     CK("derive", derive(L"Microsoft.MicrosoftEdge_8wekyb3d8bbwe", &s) == S_OK && s && !memcmp((BYTE *)s + 8, want, 32));
@@ -51,13 +75,19 @@ int main(int c, char **v)
     CK("container token", ctok(me, &sc, &ac)); d = 0; GetTokenInformation(ac, 29, &d, 4, &n); CK("it is one", d == 1);
     CK("normal token: Everyone is enough", acc(NULL, me, 1) == TRUE); CK("container: Everyone alone is refused", acc(NULL, ac, 1) == FALSE);
     CK("container: its own SID", acc(s, ac, 1) == TRUE); CK("container: its capability", acc(cap, ac, 1) == TRUE); CK("container: all packages", acc(all, ac, 1) == TRUE);
-    CK("container: low integrity cannot write a medium object", acc(s, ac, 2) == FALSE);
+    CK("container: granted by its own SID, also writing", acc(s, ac, 2) == TRUE);
+    CK("container: write only for all packages: the label refuses it", acc(all, ac, 2) == FALSE);
+    CreateDirectoryA("C:\\ACG", NULL); CreateDirectoryA("C:\\ACH", NULL); DeleteFileA("C:\\ACGX.TXT"); DeleteFileA("C:\\ACG\\B.TXT"); DeleteFileA("C:\\ACH\\A.TXT");
+    n = grant(L"C:\\ACG", s); SetLastError(n); CK("grant a folder to the container", n == 0);
+    CK("the folder's descriptor names it", named(L"C:\\ACG", s)); CK("a file below inherits it", (fclose(fopen("C:\\ACG\\B.TXT", "w")), named(L"C:\\ACG\\B.TXT", s)));
+    CK("another folder does not", !named(L"C:\\ACH", s) && !named(L"C:\\WINDOWS", s));
     {   STARTUPINFOEXA si; PROCESS_INFORMATION pi; SIZE_T z = 0; char cmd[300]; DWORD ec = 0; memset(&si, 0, sizeof si); si.StartupInfo.cb = sizeof si;
         InitializeProcThreadAttributeList(NULL, 1, 0, &z); si.lpAttributeList = malloc(z); InitializeProcThreadAttributeList(si.lpAttributeList, 1, 0, &z);
         CK("attribute", UpdateProcThreadAttribute(si.lpAttributeList, 0, 0x20009, &sc, sizeof sc, NULL, NULL)); fclose(t);
         sprintf(cmd, "%s %s child", v[0], v[1]); d = CreateProcessA(NULL, cmd, NULL, NULL, FALSE, EXTENDED_STARTUPINFO_PRESENT, NULL, NULL, &si.StartupInfo, &pi); n = GetLastError();
-        if (d) { WaitForSingleObject(pi.hProcess, 20000); GetExitCodeProcess(pi.hProcess, &ec); }
+        if (d) { Sleep(4000); grant(L"C:\\ACH", s); WaitForSingleObject(pi.hProcess, 30000); GetExitCodeProcess(pi.hProcess, &ec); }
         t = fopen(v[1], "a"); SetLastError(n); CK("start a program in the container", d); CK("child is an AppContainer", ec & 1); CK("child: package SID", ec & 2);
-        CK("child: one capability", ec & 4); CK("child reads a file", ec & 8); CK("child cannot write a file", ec & 16); CK("child ended normally", ec < 32); }
+        CK("child: one capability", ec & 4); CK("child reads a file", ec & 8); CK("child cannot write a file", ec & 16); CK("child writes in the granted folder", ec & 32); CK("child: subfolder, move, delete there", ec & 64); CK("child: nothing outside it", ec & 128);
+        CK("child cannot grant itself access", ec & 256); CK("child: folder not granted yet refused", ec & 512); CK("child: granted while it runs", ec & 1024); CK("child ended normally", ec < 2048); }
     fprintf(t, "failed: %d\n", bad); fclose(t); return bad;
 }

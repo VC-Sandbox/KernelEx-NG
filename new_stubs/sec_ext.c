@@ -11,6 +11,8 @@
  * so these only describe security for callers that build and pass descriptors around.
  */
 #include "kexnt_common.h"
+/* do the first n characters agree (no C library in kexnt) */
+static inline int kx_differ(const char *a, const char *b, int n) { for (; n > 0; n--, a++, b++) { if (*a != *b) return 1; if (!*a) return 0; } return 0; }
 
 typedef struct { BYTE AclRevision, Sbz1; WORD AclSize, AceCount, Sbz2; } KACL;
 typedef struct { BYTE Revision, Sbz1; WORD Control; PVOID Owner, Group; KACL *Sacl, *Dacl; } KSD;
@@ -160,6 +162,19 @@ static const BYTE *ea_sid(const KEA *e, DWORD *len)
     *len = 8 + 4 * s[1];
     return s;
 }
+/* SET_ACCESS (2), DENY_ACCESS (3) and REVOKE_ACCESS (4) replace what the old ACL says about the trustee: its allow entries go, for
+ * SET_ACCESS also its deny entries. GRANT_ACCESS (1) adds. */
+static BOOL ea_drops(ULONG n, const KEA *ea, const BYTE *ace)
+{
+    ULONG i; DWORD sl; const BYTE *s; WORD sz = *(const WORD *)(ace + 2);
+    if (ace[0] > 1 || (ace[1] & 0x10 /* INHERITED_ACE */) || sz < 16) return FALSE;
+    for (i = 0; i < n; i++) {
+        if (ea[i].mode < 2 || ea[i].mode > 4 || (ace[0] == 1 && ea[i].mode != 2)) continue;
+        s = ea_sid(&ea[i], &sl);
+        if (sz >= 8 + sl && !memcmp(ace + 8, s, sl)) return TRUE;
+    }
+    return FALSE;
+}
 static DWORD set_entries(ULONG n, const KEA *ea, KACL *old, KACL **out)
 {
     DWORD size = sizeof(KACL), i, sl, oldbytes = 0; BYTE *p; KACL *acl;
@@ -188,17 +203,37 @@ static DWORD set_entries(ULONG n, const KEA *ea, KACL *old, KACL **out)
                 CopyMemory(p + 8, s, sl); p += asz; acl->AceCount++;
             }
     }
-    if (oldbytes) { CopyMemory(p, old + 1, oldbytes); acl->AceCount = (WORD)(acl->AceCount + old->AceCount); }
+    if (oldbytes) {
+        const BYTE *a = (const BYTE *)(old + 1), *e = a + oldbytes;
+        for (; a + 4 <= e; a += *(const WORD *)(a + 2)) if (!ea_drops(n, ea, a)) { WORD sz = *(const WORD *)(a + 2); CopyMemory(p, a, sz); p += sz; acl->AceCount++; }
+    }
     *out = acl;
     return ERROR_SUCCESS;
 }
 DWORD KEXAPI kex_SetEntriesInAclW(ULONG n, void *ea, KACL *old, KACL **out) { return set_entries(n, (const KEA *)ea, old, out); }
 DWORD KEXAPI kex_SetEntriesInAclA(ULONG n, void *ea, KACL *old, KACL **out) { return set_entries(n, (const KEA *)ea, old, out); }
+/* build 216: the trustee helpers. Windows 98's BuildTrusteeWithSidW is a stub that leaves the structure as it is: Chromium's
+ * entry for its network capability had no SID and became one for Everyone, so its sandboxed network service could not write its
+ * folder (cookies, cache). Documented behaviour: they fill in the structure, nothing else. */
+static void trustee(KTRUSTEE *t, DWORD form, void *name) { if (!t) return; t->multi = NULL; t->mop = 0; t->form = form; t->type = 0; t->name = name; }
+VOID KEXAPI kex_BuildTrusteeWithSidW(KTRUSTEE *t, PSID sid) { trustee(t, 0, sid); }
+VOID KEXAPI kex_BuildTrusteeWithSidA(KTRUSTEE *t, PSID sid) { trustee(t, 0, sid); }
+VOID KEXAPI kex_BuildTrusteeWithNameW(KTRUSTEE *t, LPWSTR name) { trustee(t, 1, name); }
+VOID KEXAPI kex_BuildTrusteeWithNameA(KTRUSTEE *t, LPSTR name) { trustee(t, 1, name); }
+VOID KEXAPI kex_BuildExplicitAccessWithNameW(KEA *e, LPWSTR name, DWORD perm, DWORD mode, DWORD inherit) { if (e) { e->perm = perm; e->mode = mode; e->inherit = inherit; trustee(&e->t, 1, name); } }
+VOID KEXAPI kex_BuildExplicitAccessWithNameA(KEA *e, LPSTR name, DWORD perm, DWORD mode, DWORD inherit) { if (e) { e->perm = perm; e->mode = mode; e->inherit = inherit; trustee(&e->t, 1, name); } }
+LPWSTR KEXAPI kex_GetTrusteeNameW(KTRUSTEE *t) { return t ? (LPWSTR)t->name : NULL; }
+LPSTR KEXAPI kex_GetTrusteeNameA(KTRUSTEE *t) { return t ? (LPSTR)t->name : NULL; }
+DWORD KEXAPI kex_GetTrusteeTypeW(KTRUSTEE *t) { return t ? t->type : 0; }
+DWORD KEXAPI kex_GetTrusteeTypeA(KTRUSTEE *t) { return t ? t->type : 0; }
+DWORD KEXAPI kex_GetTrusteeFormW(KTRUSTEE *t) { return t ? t->form : 2 /* TRUSTEE_BAD_FORM */; }
+DWORD KEXAPI kex_GetTrusteeFormA(KTRUSTEE *t) { return t ? t->form : 2; }
 DWORD KEXAPI kex_SetNamedSecurityInfoA(char *name, DWORD type, DWORD info, PVOID owner, PVOID group, PVOID dacl, PVOID sacl)
 {
-    (void)info; (void)owner; (void)group; (void)dacl; (void)sacl;
+    (void)owner; (void)group; (void)sacl;
     if (!name) return ERROR_INVALID_PARAMETER;
-    if (type == 1 /* SE_FILE_OBJECT */ && GetFileAttributesA(name) == INVALID_FILE_ATTRIBUTES) return GetLastError();
+    if (type == 1 /* SE_FILE_OBJECT */ && GetFileAttributesA(!kx_differ(name, "\\\\?\\", 4) && name[5] == ':' ? name + 4 : name) == INVALID_FILE_ATTRIBUTES) return GetLastError();
+    if (type == 1 && (info & 4 /* DACL */)) { DWORD kex_fgrant_set(const char *path, const BYTE *dacl); return kex_fgrant_set(name, (const BYTE *)dacl); }   /* build 216: entries for AppContainers (token_ext.c) */
     return ERROR_SUCCESS;
 }
 DWORD KEXAPI kex_SetNamedSecurityInfoW(WCHAR *name, DWORD type, DWORD info, PVOID owner, PVOID group, PVOID dacl, PVOID sacl)
