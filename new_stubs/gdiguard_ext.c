@@ -1852,13 +1852,13 @@ static BOOL bd_delete(HBITMAP b)                                    /* a large s
 {
     typedef HBITMAP (WINAPI *T_CD)(HDC, const BITMAPINFO *, UINT, void **, HANDLE, DWORD); typedef BOOL (WINAPI *T_D)(HGDIOBJ);
     T_CD cd = (T_CD)(void *)kex_sysproc("GDI32.DLL", "CreateDIBSection"); T_D del = (T_D)(void *)kex_sysproc("GDI32.DLL", "DeleteObject");
-    HBITMAP pad[BD_PAD]; BITMAPINFO bi; void *p; int n = 0; BOOL r; DWORD le;
+    HBITMAP pad[BD_PAD]; BITMAPINFO bi; void *p; int n = 0; BOOL r; DWORD le, was = GetLastError();
     if (!del) return FALSE;
     ZeroMemory(&bi, sizeof bi); bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER); bi.bmiHeader.biWidth = bi.bmiHeader.biHeight = 4; bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 32;
     while (cd && n < BD_PAD && (pad[n] = cd(NULL, &bi, DIB_RGB_COLORS, &p, NULL, 0)) != NULL) n++;
     SetLastError(0); r = del(b); le = GetLastError();
     while (n) del(pad[--n]);
-    SetLastError(le);
+    SetLastError(r ? was : le);
     return r;
 }
 HBITMAP KEXAPI kex_CreateDIBSection(HDC dc, const BITMAPINFO *bi, UINT use, VOID **bits, HANDLE sec, DWORD off)
