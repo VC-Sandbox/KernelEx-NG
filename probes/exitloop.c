@@ -12,8 +12,8 @@
 #include <string.h>
 #ifdef DLL
 static volatile LONG done; static int ok;
-static int CALLBACK bad(EXCEPTION_RECORD *r, void *f, CONTEXT *c, void *d) { (void)r; (void)f; (void)c; (void)d; return *(volatile int *)1; }
-static int CALLBACK good(EXCEPTION_RECORD *r, void *f, CONTEXT *c, void *d) { (void)r; (void)f; (void)d; c->Ecx = (DWORD)(ULONG_PTR)&done; return ExceptionContinueExecution; }
+static int __cdecl bad(EXCEPTION_RECORD *r, void *f, CONTEXT *c, void *d) { (void)r; (void)f; (void)c; (void)d; return *(volatile int *)1; }
+static int __cdecl good(EXCEPTION_RECORD *r, void *f, CONTEXT *c, void *d) { (void)r; (void)f; (void)d; c->Ecx = (DWORD)(ULONG_PTR)&done; return ExceptionContinueExecution; }
 static void work(void)
 {
     DWORD reg[2], old; int i; reg[1] = (DWORD)(ULONG_PTR)(ok ? (void *)good : (void *)bad);

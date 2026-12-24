@@ -7402,6 +7402,21 @@ static void test_bdjob(void)
     if (t == 2) { b = cd(NULL, &bi, 0, (void **)&bits, NULL, 0); if (b) dob(b); ed(p); CHECK(!b || !GetObjectType(b), "a bitmap deleted in a print job is gone"); }
     DeleteDC(p); DeleteDC(m); DeleteFileA(f); ReleaseDC(NULL, s);
 }
+/* build NEXT: integer atoms through the W functions (Access 2010 opens a database with one); text messages leave the last error alone */
+static void test_intatom(void)
+{
+    HMODULE k = GetModuleHandleA("KEXNT.DLL"); static const char *const n[4] = { "AddAtomW", "FindAtomW", "GlobalAddAtomW", "GlobalFindAtomW" }; int i; HWND w; WCHAR t[8];
+    LRESULT (WINAPI *cw)(WNDPROC, HWND, UINT, WPARAM, LPARAM) = (void *)GetProcAddress(k, "CallWindowProcW"); WNDPROC f; DWORD e;
+    LOG("[integer atoms, last error of text messages]\n");
+    for (i = 0; i < 4; i++) {
+        ATOM (WINAPI *a)(LPCWSTR) = (void *)GetProcAddress(k, n[i]); ATOM r = a ? a((LPCWSTR)(ULONG_PTR)0x422) : 0, r2 = a ? a(L"kextest atom") : 0; static ATOM last;
+        CHECK(a && r == 0x422, "%s(MAKEINTATOM(0x422)) = %x", n[i], r); CHECK(r2 && (!(i & 1) || r2 == last), "%s(text) = %x", n[i], r2); last = r2; if (i == 3) GlobalDeleteAtom(r2);
+    }
+    if (!cw) return;
+    w = CreateWindowExA(0, "EDIT", "abc", WS_POPUP, 0, 0, 50, 20, NULL, NULL, NULL, NULL); f = (WNDPROC)(ULONG_PTR)GetWindowLongA(w, GWL_WNDPROC);
+    SetLastError(4711); i = (int)cw(f, w, WM_GETTEXTLENGTH, 0, 0); e = GetLastError(); CHECK(i == 3 && e == 4711, "CallWindowProcW(WM_GETTEXTLENGTH) = %d, last error %lu", i, e);
+    SetLastError(4711); i = (int)cw(f, w, WM_GETTEXT, 8, (LPARAM)t); e = GetLastError(); CHECK(e == 4711, "CallWindowProcW(WM_GETTEXT) = %d, last error %lu", i, e); DestroyWindow(w);
+}
 /* build NEXT: comments of more than 64 KB in an enhanced metafile (Office's PDF pictures), and a large picture in one */
 typedef struct { int recs, n; DWORD len[8], bad, dib; } CMTREC;
 static int CALLBACK bigcmt_rec(HDC d, HANDLETABLE *t, const ENHMETARECORD *r, int n, LPARAM l)
@@ -8485,7 +8500,7 @@ static const struct { const char *n; void (*f)(void); } g_only[] = {
     { "svcshape", test_svcshape },
     { "ntobj", test_ntobj },
     { "mitig", test_mitig },
-    { "pids", test_pids }, { "aes", test_aes }, { "oddio", test_oddio }, { "emfxform", test_emfxform }, { "wxorigin", test_wxorigin }, { "drawtextbig", test_drawtextbig }, { "enumraster", test_enumraster }, { "rasterglyph", test_rasterglyph }, { "printing", test_printing }, { "ndrptrs", test_ndrptrs }, { "publisher", test_publisher }, { "pdfpages", test_pdfpages }, { "bigprint", test_bigprint }, { "prnrepair", test_prnrepair }, { "bdjob", test_bdjob }, { "bigcmt", test_bigcmt }, { "queuewait", test_queuewait }, { "blkconnect", test_blkconnect }, { "imgmany", test_imgmany }, { "manyobj", test_manyobj }, { "variant64", test_variant64 },
+    { "pids", test_pids }, { "aes", test_aes }, { "oddio", test_oddio }, { "emfxform", test_emfxform }, { "wxorigin", test_wxorigin }, { "drawtextbig", test_drawtextbig }, { "enumraster", test_enumraster }, { "rasterglyph", test_rasterglyph }, { "printing", test_printing }, { "ndrptrs", test_ndrptrs }, { "publisher", test_publisher }, { "pdfpages", test_pdfpages }, { "bigprint", test_bigprint }, { "prnrepair", test_prnrepair }, { "bdjob", test_bdjob }, { "bigcmt", test_bigcmt }, { "intatom", test_intatom }, { "queuewait", test_queuewait }, { "blkconnect", test_blkconnect }, { "imgmany", test_imgmany }, { "manyobj", test_manyobj }, { "variant64", test_variant64 },
     { "shm", test_shm },
     { "stubs", test_stubs },
     { "spawn", test_spawn },
@@ -8683,7 +8698,7 @@ int main(int argc, char **argv)
     test_ntreg();
     test_svcshape();
     test_ntobj();
-    test_pids(); test_aes(); test_oddio(); test_printing(); test_ndrptrs(); test_publisher(); test_pdfpages(); test_bigprint(); test_prnrepair(); test_bdjob(); test_bigcmt(); test_emfxform(); test_wxorigin(); test_drawtextbig(); test_enumraster(); test_rasterglyph(); test_queuewait(); test_blkconnect();
+    test_pids(); test_aes(); test_oddio(); test_printing(); test_ndrptrs(); test_publisher(); test_pdfpages(); test_bigprint(); test_prnrepair(); test_bdjob(); test_bigcmt(); test_intatom(); test_emfxform(); test_wxorigin(); test_drawtextbig(); test_enumraster(); test_rasterglyph(); test_queuewait(); test_blkconnect();
     test_office2010net(); test_office2010misc(); test_stgex(); test_gdipic(); test_envblock(); test_xwnd(); test_shcrdir(); test_imgmany(); test_manyobj(); test_variant64();
     test_shm();
     test_stubs();

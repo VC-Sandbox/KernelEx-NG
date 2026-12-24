@@ -664,7 +664,11 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
 - **A thread that faults in its own exception handler while the program ends** (veh_ext.c leftover_loop, probes/exitloop.c). Windows 98 ends the other
   threads in ExitProcess, but not one that holds the loader lock (in a DllMain). If such a thread faults over and over until its stack is used up, it can
   never be ended: the process stays, and the restart of Windows hangs at a black screen (Microsoft Edge, 1 of some 110 runs). The fourth
-  fault at the same place, each deeper in the stack, stops it: its loader lock is given back and Windows ends it.
+  fault at the same place, each deeper in the stack, stops it: its loader lock is given back and the thread ends itself (put to sleep in the
+  middle of an exception it is not ended by Windows). The exit counts from the first instruction of kex_ExitProcess: writing the log and Windows' own
+  mark come later. In a program that is not ending the same loop ends the program after 100 rounds, as NT does when the stack is used up.
+- **Integer atoms** (uilimit_ext.c): KernelEx's AddAtomW, FindAtomW, GlobalAddAtomW and GlobalFindAtomW read MAKEINTATOM(n) as the address of a text.
+  Access 2010 crashed whenever it opened an existing database (AddAtomW(MAKEINTATOM(0x422))).
 
 - laa_ext.c: blocks above 2 GB of an ended program could stay for ever. The table of lent blocks lived only as long as a program that
   used it, and "has the owner ended" was asked by process id, which Windows 98 gives to the next program at once. Measured: 8 MB per run

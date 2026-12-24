@@ -83,6 +83,7 @@ void kex_ct_ending(void)
     if ((m = own_mutex())) WaitForSingleObject(m, 3000);
 }
 
+void kex_ct_exit_begins(void) { g_end_tid = GetCurrentThreadId(); }
 /* veh_ext.c: another thread of this process is in ExitProcess (NT would have ended this one by now). Not a question of Windows' own mark
  * (kex_proc_ending): ExitProcess waits for the loader lock first, which this thread may hold */
 BOOL kex_ct_leftover(void) { return g_end_tid && g_end_tid != GetCurrentThreadId(); }

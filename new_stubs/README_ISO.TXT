@@ -102,11 +102,14 @@ Build history (most recent first)
     - Outlook: search box, junk filter, contact cards, Auto Account Setup, the Mail applet in the Control Panel.
     - Protected View opens files. PowerPoint leaves no parts of frames on the slide.
     - SharePoint Workspace closes in seconds instead of minutes.
+    - Access opens existing databases (it crashed).
     - Fixed: characters were missing or wrong in text boxes (rich edit) with some letters of other alphabets.
     Programs in general:
     - Fixed: Windows restarted by itself, mostly while a Chromium-based browser was starting (build 216 and earlier, with
       the sandbox support on): KernelEx-NG's sandbox driver could install itself twice.
     - Fixed: after many starts of sandboxed browsers or SharePoint Workspace, pages stopped loading.
+    - Fixed: Windows could freeze while a large program was loading slowly (KernelEx-NG's own watch for hanging programs).
+    - Fixed: a browser process could stay behind after closing; Windows then hung at a black screen when it was restarted.
     - Fixed: memory above 2 GB of a program that was ended by force stayed taken until the next restart.
     - Pictures drawn through GDI+ into large bitmaps are complete.
     - KEXSETUP recognises all of KernelEx-NG's own DLLs when it is installed over an older build.

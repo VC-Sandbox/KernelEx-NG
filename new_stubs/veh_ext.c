@@ -538,7 +538,8 @@ static void av_address(PCONTEXT c, PEXCEPTION_RECORD rec)
  * restart of Windows hangs at a black screen (memory snapshot 2026-12-24: Microsoft Edge, 1 of some 110 runs; the thread was in the DllMain
  * of a DLL whose C runtime called through a stale pointer; probes/exitloop.c). Windows does not end a thread that holds the loader lock before it
  * gives the lock back. So such a thread is stopped after a few rounds and its loader lock given back: Windows ends it at that moment.
- * A handler that repairs its faults never gets deeper and is left alone. */
+ * A handler that repairs its faults never gets deeper and is left alone.
+ * The same loop in a program that is not ending: after 100 rounds the program is ended, as NT does when no stack is left for an exception. */
 static void loader_lock_leave(void)
 {
     typedef void (WINAPI *T_SYSLEVEL)(void *); FARPROC kex_k32_ordinal(DWORD ord);            /* fade_ext.c */
@@ -551,14 +552,16 @@ static void loader_lock_leave(void)
 }
 static void leftover_loop(PCONTEXT ctx)
 {
-    static struct { DWORD tid, eip, esp, n; } v; BOOL kex_ct_leftover(void); DWORD t; void kex_crashnote(const char *w, DWORD a, DWORD b, DWORD c, DWORD d);
-    if (!kex_ct_leftover()) return;
-    t = GetCurrentThreadId();
+    static struct { DWORD tid, eip, esp, n; } v; BOOL kex_ct_leftover(void); DWORD t = GetCurrentThreadId(); void kex_crashnote(const char *w, DWORD a, DWORD b, DWORD c, DWORD d); BOOL left;
     if (v.tid == t && v.eip == ctx->Eip && ctx->Esp < v.esp && v.esp - ctx->Esp < 0x4000) v.n++; else { v.n = 1; v.tid = t; v.eip = ctx->Eip; }
     v.esp = ctx->Esp;                                         /* one record: with two such threads at once it takes longer */
     if (v.n < 4) return;
-    kex_crashnote("process is ending: a thread that faults in its own exception handler over and over is stopped (address, stack)", v.eip, v.esp, 0, 0);
+    left = kex_ct_leftover(); if (!left && v.n < 100) return;
+    kex_crashnote(left ? "process is ending: a thread that faults in its own exception handler over and over is stopped (address, stack)"
+                       : "a thread faults in its own exception handler without end: the program is ended, as on NT (address, stack)", v.eip, v.esp, 0, 0);
     loader_lock_leave();
+    if (!left) TerminateProcess(GetCurrentProcess(), 0xC00000FD);
+    TerminateThread(GetCurrentThread(), 0);                   /* itself: asleep in the middle of an exception it would not be ended either */
     for (;;) Sleep(INFINITE);
 }
 

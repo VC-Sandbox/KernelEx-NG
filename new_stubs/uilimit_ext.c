@@ -386,6 +386,20 @@ static int to_a(LPCWSTR s, char *a, LPCSTR *out)
     if (!WideCharToMultiByte(CP_ACP, 0, s, -1, a, 256, NULL, NULL)) { SetLastError(ERROR_INVALID_PARAMETER); return 0; }
     *out = a; return 1;
 }
+/* build NEXT: an integer atom (MAKEINTATOM) is a number, not a string. KernelEx's W functions converted "the text at address 0x422": Access 2010 opens a
+ * database with AddAtomW(MAKEINTATOM(0x422)) and crashed in KEXBASES.DLL. */
+ATOM KEXAPI kex_AddAtomW(LPCWSTR s)
+{
+    typedef ATOM (WINAPI *T)(LPCWSTR); static FARPROC c;
+    if (!HIWORD((ULONG_PTR)s)) return AddAtomA((LPCSTR)s);
+    return prev("AddAtomW", &c) ? ((T)(void *)c)(s) : 0;
+}
+ATOM KEXAPI kex_FindAtomW(LPCWSTR s)
+{
+    typedef ATOM (WINAPI *T)(LPCWSTR); static FARPROC c;
+    if (!HIWORD((ULONG_PTR)s)) return FindAtomA((LPCSTR)s);
+    return prev("FindAtomW", &c) ? ((T)(void *)c)(s) : 0;
+}
 ATOM KEXAPI kex_GlobalAddAtomA(LPCSTR s)
 {
     static FARPROC c; typedef ATOM (WINAPI *T)(LPCSTR);
@@ -395,6 +409,7 @@ ATOM KEXAPI kex_GlobalAddAtomA(LPCSTR s)
 ATOM KEXAPI kex_GlobalAddAtomW(LPCWSTR s)
 {
     static FARPROC c; typedef ATOM (WINAPI *T)(LPCWSTR); char a[256]; LPCSTR x;
+    if (!HIWORD((ULONG_PTR)s)) return kex_GlobalAddAtomA((LPCSTR)s);          /* MAKEINTATOM, see kex_AddAtomW */
     if (ATOMS_ON()) return to_a(s, a, &x) ? AddAtomA(x) : 0;
     return prev("GlobalAddAtomW", &c) ? ((T)(void *)c)(s) : 0;
 }
@@ -407,6 +422,7 @@ ATOM KEXAPI kex_GlobalFindAtomA(LPCSTR s)
 ATOM KEXAPI kex_GlobalFindAtomW(LPCWSTR s)
 {
     static FARPROC c; typedef ATOM (WINAPI *T)(LPCWSTR); char a[256]; LPCSTR x;
+    if (!HIWORD((ULONG_PTR)s)) return kex_GlobalFindAtomA((LPCSTR)s);
     if (ATOMS_ON()) return to_a(s, a, &x) ? FindAtomA(x) : 0;
     return prev("GlobalFindAtomW", &c) ? ((T)(void *)c)(s) : 0;
 }
