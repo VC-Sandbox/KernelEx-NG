@@ -121,6 +121,7 @@ Build history (most recent first)
     - On a very busy or slow PC a Chromium-based browser can start without showing its page: Chromium gives its processes
       15 seconds to connect. Press F5, or close the browser and start it again.
     - Word 2010: documents with an equation cannot be printed or saved as PDF.
+    - PowerPoint 2010 can crash when it is started again right after it was ended by force (less often than in build 216).
     - The full list for Office 2010 is in docs/wiki/10-Status-and-Limitations.md of the source.
   Build 216 (@DATE@): Microsoft Edge 159 (Microsoft's 32-bit MSI for businesses) installs, starts and browses. Google Chrome
     and Edge need the sandbox support; it is now on for these two by itself, SBXON.REG is no longer needed (see above).
