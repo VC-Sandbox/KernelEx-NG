@@ -285,6 +285,12 @@ debugging only plus the page probe (KEXCLICK/KEXGAP/KEXLATE/KEXLONG/KEXEVT) on t
   NtAllocateVirtualMemory, Nt(Un)MapViewOfSection, NtQueryInformationFile, Rtl* memory/PC helpers. ntcrt_ext.c: the
   116 C library names NT's NTDLL exports (lazy jumps into MSVCRT). psapi/: KernelEx's PSAPI rebuilt with
   GetModuleInformation/GetMappedFileName*/EnumProcessModulesEx/GetPerformanceInfo (KEXSETUP replaces PSAPI.DLL).
+- Locks inside kexnt's machine-wide locks (2026-12-24): a thread that holds KXNP_LOCK, KXTOKEN_LOCK, ... cannot be ended (kex_mc_enter), but the
+  OTHER threads of its process are. If one of them held a lock the first still needs, the machine-wide lock was lost: 40-minute stress run,
+  every new browser stopped in CreateNamedPipe; owner thread in ring_consume -> kex_crashnote, spinning on the log's lock whose holder was
+  dead. Rule: a process-local lock that is taken inside a machine-wide one must itself be held under kex_mc_enter, and its waiters must not stand
+  in the queue protected (the crash reporter suspends threads while it holds the log lock). Notes: note_in / note_out, given up after 0.3 s;
+  CS_IN / CS_OUT for g_ops_cs and g_lock_cs. probes/pipekill.c: old build lost the lock in round 2, new one 85 rounds.
 - imgsec_ext.c, large images on demand (2026-12-23): Chromium, Chrome and Edge map their main DLL (270 MB) as SEC_IMAGE at the start of every
   process, call PrefetchVirtualMemory and unmap it. The view was filled at once: 4.5 s, 270 MB of memory and of disk reads per process.
   Images of 32 MB and more are now only reserved; a vectored handler reads a 64 KB block when it is touched (`KexNG\ImgSecLazy`=0: as before).

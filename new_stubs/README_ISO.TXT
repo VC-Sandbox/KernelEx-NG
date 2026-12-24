@@ -109,6 +109,8 @@ Build history (most recent first)
     - Google Chrome no longer shows an error at the first start of Windows after it was installed.
     - Fixed: with the sandbox support on, a browser process that crashed, stopped responding or was ended by the browser
       could make every modern program started afterwards hang until Windows was restarted.
+    - Fixed: when a browser ended one of its processes at the wrong moment, no browser could be started any more until
+      Windows was reset (found in a 40-minute test that kept opening and closing Chrome, Edge and Chromium).
     - Fixed: Windows could hang when a browser process ended while its crash report was being written (a fault in Windows
       98's own VirtualQueryEx; programs under KernelEx-NG now get an error instead, as on Windows NT).
     - Fixed: Windows could hang at a black screen while shutting down or restarting when a modern program was still running

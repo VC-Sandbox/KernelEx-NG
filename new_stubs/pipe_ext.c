@@ -493,6 +493,9 @@ typedef struct op {
 static HANDLE g_work, g_thread;
 static OP *g_ops;
 static CRITICAL_SECTION g_ops_cs;
+/* taken inside a machine-wide lock: its holder must not be ended either (kex_mc_enter), or that lock is never given back */
+#define CS_IN(c) do { kex_mc_enter(); EnterCriticalSection(&c); } while (0)
+#define CS_OUT(c) do { LeaveCriticalSection(&c); kex_mc_leave(); } while (0)
 static BOOL g_ops_cs_ok;
 
 void kex_iocp_done(HANDLE h, LPOVERLAPPED ov, DWORD bytes, DWORD err, BOOL immediate);   /* iocp_ext.c */
@@ -569,13 +572,13 @@ static DWORD WINAPI worker(LPVOID unused)
         OP **pp, *o; BOOL any = FALSE, progressed = FALSE;
         if (g_ops) {                              /* lock order everywhere: arena mutex, then g_ops_cs */
             lock();
-            EnterCriticalSection(&g_ops_cs);
+            CS_IN(g_ops_cs);
             for (pp = &g_ops; (o = *pp) != NULL; ) {
                 if (op_step(o)) { *pp = o->next; HeapFree(GetProcessHeap(), 0, o); progressed = TRUE; }
                 else pp = &o->next;
             }
             any = g_ops != NULL;
-            LeaveCriticalSection(&g_ops_cs);
+            CS_OUT(g_ops_cs);
             unlock();
         }
         if (progressed) changed();
@@ -609,9 +612,9 @@ static BOOL queue_op(int type, int slot, int side, HANDLE h, LPOVERLAPPED ov, BY
     o->h = h; o->ov = ov; o->buf = buf; o->len = len; o->done = done;
     ov->Internal = S_PENDING_K; ov->InternalHigh = done;
     ResetEvent(ov->hEvent ? ov->hEvent : h);
-    EnterCriticalSection(&g_ops_cs);
+    CS_IN(g_ops_cs);
     o->next = g_ops; g_ops = o;
-    LeaveCriticalSection(&g_ops_cs);
+    CS_OUT(g_ops_cs);
     SetEvent(g_work);
     SetLastError(ERROR_IO_PENDING);
     return FALSE;
@@ -1641,12 +1644,12 @@ void kex_pipe_close_ops(HANDLE h)
     OP **pp, *o; int n = 0;
     if (!g_ops_cs_ok || !g_ops || !g_ar || !is_event_handle(h)) return;
     lock();                                       /* lock order everywhere: arena mutex, then g_ops_cs */
-    EnterCriticalSection(&g_ops_cs);
+    CS_IN(g_ops_cs);
     for (pp = &g_ops; (o = *pp) != NULL; ) {
         if (o->h == h) { complete(o, S_CANCELLED_K); *pp = o->next; HeapFree(GetProcessHeap(), 0, o); n++; }
         else pp = &o->next;
     }
-    LeaveCriticalSection(&g_ops_cs);
+    CS_OUT(g_ops_cs);
     unlock();
     if (n) changed();
 }
@@ -1655,10 +1658,10 @@ static int cancel_ops(HANDLE h, LPOVERLAPPED ov)
 {
     OP *o; int n = 0;
     if (!g_ops_cs_ok) return 0;
-    EnterCriticalSection(&g_ops_cs);
+    CS_IN(g_ops_cs);
     for (o = g_ops; o; o = o->next)
         if (o->h == h && (!ov || o->ov == ov)) { o->cancel = TRUE; n++; }
-    LeaveCriticalSection(&g_ops_cs);
+    CS_OUT(g_ops_cs);
     if (n) SetEvent(g_work);
     return n;
 }
