@@ -3233,6 +3233,12 @@ Results: WPFSTEP 14/14 (RenderTargetBitmap pixel FFFF0000), WPF 5/5 (PNG), XPS 3
   (probes/exitdet.c modes 0-8). Access 2010 with a database: OLEAUT32's DllMain reads memory given back already; Office's filter then enters a deleted
   critical section, which faults again, about 310 times until the stack is used up; the process stayed with the loader lock.
 - crashlog_ext.c rep_in: a report never waits for its own lock again (a fault inside a report came back on the same thread) and gives up after 2 s.
+- pipe_ext.c g_async / fview_ext.c SetEndOfFile: data loss. Windows 98 has no transfer at an offset; kexnt moves the file pointer, which all copies of a handle
+  share. On NT a handle opened with FILE_FLAG_OVERLAPPED keeps its pointer. Outlook 2010 sets the pointer of its .pst to the new size and calls SetEndOfFile while
+  another thread writes through a copy of the handle: the file was cut at that thread's position and later filled up with zeros (trace: 513 of 1058 writes lost,
+  all behind the cut, all others there). The pointer is put back after each transfer at an offset (handles opened overlapped and their copies in the process),
+  SetFilePointer(Ex) on them waits for a transfer under way, zero-fill + SetEndOfFile are one step. probes/growrace.c, kextest test_asyncpos.
+  Not covered: a copy of the handle in another process.
 - shm_ext.c second_handle / fpath_ext.c kex_fpath_mapped: Windows 98 destroys a program's file handle when two mapping objects made from it both have a view and
   the second is given back; the file stays open inside Windows (DeleteFile error 5, no exclusive open) until Windows is restarted. Same with KERNEL32's own
   functions (probes/growmap.c modes N). Each further writable mapping of a handle is made from a file handle of its own now, closed right after

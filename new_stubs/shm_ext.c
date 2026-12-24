@@ -501,7 +501,12 @@ BOOL KEXAPI kex_DuplicateHandle(HANDLE sp, HANDLE h, HANDLE tp, LPHANDLE out, DW
     {   /* build 82: pipe ends handed to other processes (Chromium/ipcz introductions) - with the outcome */
         BOOL kex_pipe_end_info(HANDLE h, char *out, int cb, int *server); char nm[48]; int srv = 0;
         BOOL pe = is_self_process(sp) && !is_self_process(tp) && kex_pipe_end_info(h, nm, sizeof(nm), &srv);
+        BOOL kex_async_file(HANDLE h); void kex_async_copy(HANDLE from, HANDLE to); void kex_async_close(HANDLE h); BOOL as = is_self_process(sp) && kex_async_file(h);
         r = dh(sp, h, tp, out, access, inherit, opts);
+        if (r && out && is_self_process(sp) && is_self_process(tp)) {          /* build NEXT: a copy is a file opened for overlapped I/O too */
+            if (as) kex_async_copy(h, *out); else kex_async_close(*out);
+            if (as && (opts & DUPLICATE_CLOSE_SOURCE) && *out != h) kex_async_close(h);
+        }
         if (pe || (!r && (!is_self_process(tp) || !is_self_process(sp)))) {
             static LONG k; char t[200]; DWORD le = GetLastError();
             if (InterlockedIncrement(&k) <= 60) {

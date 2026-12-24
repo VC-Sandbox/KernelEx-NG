@@ -1806,6 +1806,8 @@ CryptUnprotectData CRYPT32
 ReadDirectoryChangesW KERNEL32
 FlushViewOfFile KERNEL32
 SetEndOfFile KERNEL32
+SetFilePointer KERNEL32
+SetFilePointerEx KERNEL32
 WSARecvFrom WS2_32
 WSASendTo WS2_32
 WSARecv WS2_32

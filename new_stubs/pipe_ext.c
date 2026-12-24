@@ -1217,6 +1217,7 @@ static HANDLE create_file_a_kex(LPCSTR name, DWORD access, DWORD share, LPSECURI
         return h; }
 }
 
+void kex_async_opened(HANDLE h, DWORD flags);               /* below: opened for overlapped I/O? */
 HANDLE KEXAPI kex_CreateFileA_0(LPCSTR name, DWORD access, DWORD share, LPSECURITY_ATTRIBUTES sa,
                               DWORD disp, DWORD flags, HANDLE templ)
 {
@@ -1233,7 +1234,7 @@ HANDLE KEXAPI kex_CreateFileA_0(LPCSTR name, DWORD access, DWORD share, LPSECURI
         DWORD le = GetLastError();
         if (h != INVALID_HANDLE_VALUE && (le != ERROR_ALREADY_EXISTS || (disp != CREATE_ALWAYS && disp != OPEN_ALWAYS))) le = 0;   /* build 190/191: as NT (see CreateFileW) */
         { void kex_fpath_note(HANDLE h, LPCSTR name); BOOL kex_dir_is(HANDLE h); if (h != INVALID_HANDLE_VALUE && !kex_dir_is(h)) kex_fpath_note(h, name); }   /* build 149: also files opened with BACKUP_SEMANTICS */
-        kex_fview_file_opened(h, access);                  /* fview_ext.c: can this handle write? */
+        kex_async_opened(h, flags); kex_fview_file_opened(h, access);                  /* fview_ext.c: can this handle write? */
         SetLastError(le);
         return h;
     }
@@ -1274,7 +1275,7 @@ HANDLE KEXAPI kex_CreateFileW_0(LPCWSTR name, DWORD access, DWORD share, LPSECUR
     { void kex_sd_opened(HANDLE h, const char *path, DWORD share, DWORD flags); if (h != INVALID_HANDLE_VALUE) kex_sd_opened(h, a, share, flags); }   /* build 147 */
     { void kex_sd_created(const char *path, DWORD access, DWORD disp); if (h != INVALID_HANDLE_VALUE) kex_sd_created(a, access, disp); }   /* build 152 */
     { void kex_dl_note(const char *api, const char *path, BOOL ok, DWORD err, DWORD x); kex_dl_note("CreateFileW", a, h != INVALID_HANDLE_VALUE, le, disp); }
-    kex_fview_file_opened(h, access);                      /* fview_ext.c */
+    kex_async_opened(h, flags); kex_fview_file_opened(h, access);                      /* fview_ext.c */
     if (a != stack) HeapFree(GetProcessHeap(), 0, a);
     SetLastError(le);
     return h;
@@ -1353,6 +1354,49 @@ void kex_fpos_unlock(HANDLE h)
     LeaveCriticalSection(&g_fpos[i]);
     InterlockedDecrement(&g_fpos_busy[i]);
 }
+
+/* build NEXT: handles opened with FILE_FLAG_OVERLAPPED, and copies of them. NT does not touch their file pointer when it reads or writes at an offset;
+ * Windows 98 has no such call, so kexnt moves the pointer, which all copies of the handle share. Outlook 2010 sets the pointer of its mail file to the
+ * new size and calls SetEndOfFile while another thread writes mails through a copy: the file was cut in the middle of the mails (trace: all 513
+ * writes behind the cut lost, all 545 others there; probes/growrace.c). The pointer is put back now after each such transfer, moving
+ * it waits for a transfer under way, and SetEndOfFile is one step (fview_ext.c). One bit per handle value. */
+static volatile LONG g_async[2048];                    /* handles up to 40000h */
+static void async_set(HANDLE h, BOOL on)
+{
+    DWORD v = (DWORD)(ULONG_PTR)h >> 2; LONG o, b;
+    if (v >= sizeof(g_async) * 8) return;
+    b = (LONG)(1UL << (v & 31));
+    do o = g_async[v >> 5]; while (InterlockedCompareExchange(&g_async[v >> 5], on ? o | b : o & ~b, o) != o);
+}
+BOOL kex_async_file(HANDLE h) { DWORD v = (DWORD)(ULONG_PTR)h >> 2; return v < sizeof(g_async) * 8 && ((g_async[v >> 5] >> (v & 31)) & 1); }
+void kex_async_opened(HANDLE h, DWORD flags) { async_set(h, (flags & FILE_FLAG_OVERLAPPED) != 0); }
+void kex_async_copy(HANDLE from, HANDLE to) { async_set(to, kex_async_file(from)); }       /* shm_ext.c DuplicateHandle */
+void kex_async_close(HANDLE h) { if (kex_async_file(h)) async_set(h, FALSE); }             /* sec_ext.c CloseHandle */
+DWORD KEXAPI kex_SetFilePointer(HANDLE h, LONG lo, PLONG hi, DWORD how)
+{
+    DWORD r, e;
+    if (!kex_async_file(h)) return SetFilePointer(h, lo, hi, how);
+    kex_fpos_lock(h); r = SetFilePointer(h, lo, hi, how); e = GetLastError(); kex_fpos_unlock(h); SetLastError(e);
+    return r;
+}
+BOOL KEXAPI kex_SetFilePointerEx(HANDLE h, LARGE_INTEGER to, PLARGE_INTEGER now, DWORD how)
+{
+    typedef BOOL (WINAPI *T_SFPE)(HANDLE, LARGE_INTEGER, PLARGE_INTEGER, DWORD); static T_SFPE prev; FARPROC kex_prev_impl(const char *dll, const char *name);
+    BOOL r, a = kex_async_file(h); DWORD e = GetLastError(), lo; LONG hi = to.HighPart;
+    if (!prev) { prev = (T_SFPE)(void *)kex_prev_impl("KERNEL32.DLL", "SetFilePointerEx"); SetLastError(e); }
+    if (a) kex_fpos_lock(h);
+    if (prev) { r = prev(h, to, now, how); e = GetLastError(); }
+    else {
+        SetLastError(NO_ERROR); lo = SetFilePointer(h, (LONG)to.LowPart, &hi, how);
+        r = lo != INVALID_SET_FILE_POINTER || GetLastError() == NO_ERROR; if (!r) e = GetLastError();
+        if (r && now) { now->LowPart = lo; now->HighPart = hi; }
+    }
+    if (a) kex_fpos_unlock(h);
+    SetLastError(e); return r;
+}
+/* around a transfer at an offset, under the lock */
+static DWORD async_save(HANDLE h, LONG *hi) { *hi = 0; return kex_async_file(h) ? SetFilePointer(h, 0, hi, FILE_CURRENT) : INVALID_SET_FILE_POINTER; }
+static void async_back(HANDLE h, DWORD lo, LONG hi) { DWORD e = GetLastError(); if (lo != INVALID_SET_FILE_POINTER) SetFilePointer(h, (LONG)lo, &hi, FILE_BEGIN); SetLastError(e); }
 
 /* Build 99: proof, not assumption. After every emulated read/write at an offset (still under the lock) the file
  * pointer must stand exactly at offset + bytes moved. If it does not, someone moved it while we were using it -
@@ -1509,11 +1553,12 @@ BOOL KEXAPI kex_ReadFile_0(HANDLE h, LPVOID buf, DWORD n, LPDWORD got, LPOVERLAP
         return TRUE;
     }
     if (ov && GetLastError() == ERROR_INVALID_PARAMETER) {
-        LONG high = (LONG)ov->OffsetHigh; BOOL r;
-        SetLastError(le);
+        LONG high = (LONG)ov->OffsetHigh, phi; BOOL r; DWORD plo;
         kex_fpos_lock(h);
+        plo = async_save(h, &phi);
+        SetLastError(le);
         if (SetFilePointer(h, ov->Offset, &high, FILE_BEGIN) == INVALID_SET_FILE_POINTER && GetLastError() != NO_ERROR) {
-            le = GetLastError(); kex_fpos_unlock(h); SetLastError(le);
+            le = GetLastError(); async_back(h, plo, phi); kex_fpos_unlock(h); SetLastError(le);
             return FALSE;
         }
         if (ov->hEvent) ResetEvent(ov->hEvent);
@@ -1521,6 +1566,7 @@ BOOL KEXAPI kex_ReadFile_0(HANDLE h, LPVOID buf, DWORD n, LPDWORD got, LPOVERLAP
         r = disk_rw(h, (BYTE *)buf, n, (LPDWORD)&ov->InternalHigh, 0);
         le = GetLastError();
         if (r) fpos_check(h, ov->Offset, ov->OffsetHigh, (DWORD)ov->InternalHigh, 0);
+        async_back(h, plo, phi);
         kex_fpos_unlock(h);
         ov->Internal = 0;
         if (ov->hEvent) SetEvent(ov->hEvent);
@@ -1557,20 +1603,21 @@ BOOL KEXAPI kex_WriteFile_0(HANDLE h, LPCVOID buf, DWORD n, LPDWORD put, LPOVERL
         return TRUE;
     }
     if (ov && GetLastError() == ERROR_INVALID_PARAMETER) {
-        LONG high = (LONG)ov->OffsetHigh; BOOL r; DWORD pos;
+        LONG high = (LONG)ov->OffsetHigh, phi; BOOL r; DWORD pos, plo;
         /* Offset and OffsetHigh both 0xFFFFFFFF = "write at the end of the file" (documented for WriteFile). Java's
          * append mode (FileOutputStream(f, true), FileWriter(f, true)) writes that way; taken as a position it failed
          * with "The parameter is incorrect" and the file stayed empty. */
         BOOL append = ov->Offset == 0xFFFFFFFF && ov->OffsetHigh == 0xFFFFFFFF;
         OVERLAPPED at = *ov;                            /* where the data really goes; the program's structure keeps its -1 */
-        SetLastError(le);
         kex_fpos_lock(h);
+        plo = async_save(h, &phi);
+        SetLastError(le);
         if (append) high = 0;
         else kex_zero_gap(h, ov->Offset, ov->OffsetHigh);    /* build 92: a write past the end - zeros in between */
         SetLastError(NO_ERROR);
         pos = SetFilePointer(h, append ? 0 : (LONG)ov->Offset, &high, append ? FILE_END : FILE_BEGIN);
         if (pos == INVALID_SET_FILE_POINTER && GetLastError() != NO_ERROR) {
-            le = GetLastError(); kex_fpos_unlock(h); SetLastError(le);
+            le = GetLastError(); async_back(h, plo, phi); kex_fpos_unlock(h); SetLastError(le);
             return FALSE;
         }
         at.Offset = pos; at.OffsetHigh = (DWORD)high;
@@ -1579,6 +1626,7 @@ BOOL KEXAPI kex_WriteFile_0(HANDLE h, LPCVOID buf, DWORD n, LPDWORD put, LPOVERL
         r = disk_rw(h, (BYTE *)buf, n, (LPDWORD)&ov->InternalHigh, 1);
         le = GetLastError();
         if (r) fpos_check(h, at.Offset, at.OffsetHigh, (DWORD)ov->InternalHigh, 1);
+        async_back(h, plo, phi);
         kex_fpos_unlock(h);
         ov->Internal = 0;
         if (ov->hEvent) SetEvent(ov->hEvent);

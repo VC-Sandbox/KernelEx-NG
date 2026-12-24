@@ -8376,6 +8376,31 @@ static HRESULT WINAPI wb_full(WBTS *s)      /* a buffer of 8 characters: nothing
 }
 static HRESULT WINAPI wb_empty(WBTS *s) { return S_OK; }
 /* build NEXT: a file mapped in pieces, each piece a mapping object of its own from the same file handle (the journal of Outlook's mail file) */
+static void test_asyncpos(void)
+{
+    typedef HANDLE (WINAPI *T_CF)(LPCSTR, DWORD, DWORD, LPSECURITY_ATTRIBUTES, DWORD, DWORD, HANDLE); typedef BOOL (WINAPI *T_WF)(HANDLE, LPCVOID, DWORD, LPDWORD, LPOVERLAPPED);
+    typedef BOOL (WINAPI *T_RF)(HANDLE, LPVOID, DWORD, LPDWORD, LPOVERLAPPED); typedef BOOL (WINAPI *T_DH)(HANDLE, HANDLE, HANDLE, LPHANDLE, DWORD, BOOL, DWORD); typedef BOOL (WINAPI *T_CH)(HANDLE);
+    typedef DWORD (WINAPI *T_SP)(HANDLE, LONG, PLONG, DWORD); typedef BOOL (WINAPI *T_SE)(HANDLE);
+    HMODULE kx = GetModuleHandleA("kexnt.dll"); T_CF cf = (T_CF)(void *)GetProcAddress(kx, "CreateFileA"); T_WF wf = (T_WF)(void *)GetProcAddress(kx, "WriteFile");
+    T_RF rf = (T_RF)(void *)GetProcAddress(kx, "ReadFile"); T_DH dh = (T_DH)(void *)GetProcAddress(kx, "DuplicateHandle"); T_CH ch = (T_CH)(void *)GetProcAddress(kx, "CloseHandle");
+    T_SP sp = (T_SP)(void *)GetProcAddress(kx, "SetFilePointer"); T_SE se = (T_SE)(void *)GetProcAddress(kx, "SetEndOfFile");
+    char d[MAX_PATH], n[MAX_PATH], b[512]; HANDLE f, c = NULL; OVERLAPPED o; DWORD g = 0, fl; int k;
+    LOG("[file position and overlapped I/O]\n");
+    if (!cf || !wf || !rf || !dh || !ch || !sp || !se) { CHECK(0, "exports missing"); return; }
+    GetTempPathA(sizeof(d), d); GetTempFileNameA(d, "ap", 0, n); memset(b, 7, sizeof(b));
+    for (k = 0; k < 2; k++) {                                 /* 0: overlapped - the position stays; 1: ordinary - it follows the transfer */
+        fl = k ? 0 : FILE_FLAG_OVERLAPPED; f = cf(n, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, fl, NULL);
+        CHECK(f != INVALID_HANDLE_VALUE, "create %d", k); if (f == INVALID_HANDLE_VALUE) continue;
+        CHECK(dh(GetCurrentProcess(), f, GetCurrentProcess(), &c, 0, FALSE, DUPLICATE_SAME_ACCESS), "duplicate %d", k);
+        sp(f, 0x4000, NULL, FILE_BEGIN); memset(&o, 0, sizeof(o)); o.Offset = 0x1000; o.hEvent = CreateEventA(NULL, TRUE, FALSE, NULL);
+        CHECK(wf(c, b, sizeof(b), &g, &o) || GetLastError() == ERROR_IO_PENDING, "write %d", k);
+        CHECK(sp(f, 0, NULL, FILE_CURRENT) == (k ? 0x1200u : 0x4000u), "position after a write through a copy %d: %lx", k, sp(f, 0, NULL, FILE_CURRENT));
+        if (!k) { CHECK(se(f) && GetFileSize(f, NULL) == 0x4000, "SetEndOfFile at the position set before: %lx", GetFileSize(f, NULL)); o.Offset = 0x1000; b[0] = 0;
+            CHECK((rf(c, b, sizeof(b), &g, &o) || GetLastError() == ERROR_IO_PENDING) && b[0] == 7 && sp(f, 0, NULL, FILE_CURRENT) == 0x4000, "read back: %d at %lx", b[0], sp(f, 0, NULL, FILE_CURRENT)); }
+        CloseHandle(o.hEvent); ch(c); ch(f);
+    }
+    DeleteFileA(n);
+}
 static void test_growmap(void)
 {
     char d[MAX_PATH], n[MAX_PATH], b[4] = { 0 }; HANDLE f, m[3] = { 0 }; BYTE *v[3] = { 0 }; DWORD g; int i, ok = 0; BOOL r;
@@ -8836,7 +8861,7 @@ int main(int argc, char **argv)
     test_alias_end();
     test_ended_process(); test_bad_oldprot(); test_osd_table();
     test_installer();
-    test_growmap();
+    test_growmap(); test_asyncpos();
     LOG("\n%d passed, %d failed\n", g_pass, g_fail);
     return finish(g_fail);
 }
