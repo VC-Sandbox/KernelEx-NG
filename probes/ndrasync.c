@@ -124,7 +124,7 @@ int main(int argc, char **argv)
       t = GetTickCount(); for (i = 0; i < 300; i++) { RpcAsyncInitializeHandle(&m[i], sizeof(m[i])); m[i].NotificationType = RpcNotificationTypeNone; a.a = &m[i]; a.x = i; start(0, &a); }
       for (n = 0; n < 300 && GetTickCount() - t < 60000; ) { for (n = i = 0; i < 300; i++) n += RpcAsyncGetCallStatus(&m[i]) != RPC_S_ASYNC_CALL_PENDING; Sleep(10); }
       for (i = 0; i < 300; i++) { v = -1; if (!RpcAsyncCompleteCall(&m[i], &v) && v == i + 1) good++; } CHECK("300 calls at once", good == 300, "%d good, %lu ms", good, GetTickCount() - t); }
-    /* build NEXT, second round: cancelled calls, handles, memory */
+    /* build 217, second round: cancelled calls, handles, memory */
     { RPC_ASYNC_STATE *s = VirtualAlloc(NULL, 4096, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE); handle_t h2 = NULL; struct { void *a; handle_t h; LONG ms, x; LONG ret; } a = { s, NULL, 700, 41, 0 };
       RpcBindingCopy(h, &h2); a.h = h2; v = -1;
       RpcAsyncInitializeHandle(s, sizeof(*s)); s->NotificationType = RpcNotificationTypeEvent; s->u.hEvent = ev; ResetEvent(ev);

@@ -1,5 +1,5 @@
 /*
- * kexoledb.c - KEXOLEDB.DLL: remoting (proxy/stub) for the OLE DB 2.5 interfaces Windows 98 has none for. KernelEx-NG, build NEXT.
+ * kexoledb.c - KEXOLEDB.DLL: remoting (proxy/stub) for the OLE DB 2.5 interfaces Windows 98 has none for. KernelEx-NG, build 217.
  *
  * OLE DB providers may live in a server program of their own. COM then needs a proxy/stub per interface; for OLE DB that is
  * MSDAPS.DLL. Windows 98 SE carries MDAC 2.1, whose MSDAPS stops at OLE DB 2.0: QueryInterface of a session in another

@@ -2373,7 +2373,7 @@ RegQueryValueW ADVAPI32
 OpenPrinterW WINSPOOL.DRV
 ClosePrinter WINSPOOL.DRV
 EnumPrintersW WINSPOOL.DRV
-# build NEXT: Office 2010's printing (spool_ext.c). Windows XP's WINSPOOL has these four by number too (201-204), and Word / OneNote
+# build 217: Office 2010's printing (spool_ext.c). Windows XP's WINSPOOL has these four by number too (201-204), and Word / OneNote
 # import them by number, where Windows 98 has other functions
 GetDefaultPrinterA WINSPOOL.DRV,WINSPOOL.DRV@201!
 SetDefaultPrinterA WINSPOOL.DRV,WINSPOOL.DRV@202!
@@ -2393,7 +2393,7 @@ IsValidDevmodeA WINSPOOL.DRV
 DocumentPropertiesA WINSPOOL.DRV
 GetPrinterA WINSPOOL.DRV
 EnumPrintersA WINSPOOL.DRV
-# build NEXT: the common print dialogs (prndlg_ext.c), compound files (stgex_ext.c), GDI's questions about metafiles
+# build 217: the common print dialogs (prndlg_ext.c), compound files (stgex_ext.c), GDI's questions about metafiles
 PrintDlgA COMDLG32
 PrintDlgW COMDLG32
 PageSetupDlgA COMDLG32
@@ -2773,16 +2773,16 @@ VariantChangeType OLEAUT32,OLEAUT32@12
 VariantChangeTypeEx OLEAUT32,OLEAUT32@147
 SafeArrayCreate OLEAUT32,OLEAUT32@15
 SafeArrayCreateVector OLEAUT32,OLEAUT32@411
-# build NEXT: Windows 98 only has the names (stgex_ext.c)
+# build 217: Windows 98 only has the names (stgex_ext.c)
 StgOpenStorageEx OLE32
 StgCreateStorageEx OLE32
-# build NEXT: Unicode on NT, ANSI on Windows 98 (assoc_ext.c)
+# build 217: Unicode on NT, ANSI on Windows 98 (assoc_ext.c)
 SHCreateDirectory SHELL32,SHELL32@165
 RpcBindingFree RPCRT4
 RpcBindingCopy RPCRT4
 RpcBindingReset RPCRT4
 TerminateThread KERNEL32
-# build NEXT: characters missing in raster fonts (fontinfo_ext.c)
+# build 217: characters missing in raster fonts (fontinfo_ext.c)
 ScriptGetCMap USP10
 # build 216 (pkgname_ext.c): package full-name parsers (Windows 8+ KERNEL32)
 PackageIdFromFullName KERNEL32

@@ -1,5 +1,5 @@
 /*
- * kexwbrk.c - KEXWBRK.DLL: a language-neutral word breaker (IWordBreaker). KernelEx-NG, build NEXT.
+ * kexwbrk.c - KEXWBRK.DLL: a language-neutral word breaker (IWordBreaker). KernelEx-NG, build 217.
  *
  * Windows 2000 and XP carry word breakers for the Indexing Service and list them under
  * HKLM\SYSTEM\CurrentControlSet\Control\ContentIndex\Language\<name> (Locale, WBreakerClass). Programs use them for searches of

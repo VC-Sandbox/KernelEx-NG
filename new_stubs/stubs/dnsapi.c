@@ -1,4 +1,4 @@
-/* dnsapi.dll for Windows 98 SE: DnsQuery (build NEXT: SRV questions; build 128..: every question answered "no records").
+/* dnsapi.dll for Windows 98 SE: DnsQuery (build 217: SRV questions; build 128..: every question answered "no records").
  * Windows 98's Winsock resolves names to addresses only. Outlook 2010 finds the Autodiscover server of a mail domain through the SRV record
  * _autodiscover._tcp.<domain>. A SRV question is sent (RFC 1035 / 2782, UDP port 53) to the DNS servers IPHLPAPI knows. Everything else
  * still gets DNS_INFO_NO_RECORDS: browsers ask for address records here only to learn their lifetime.

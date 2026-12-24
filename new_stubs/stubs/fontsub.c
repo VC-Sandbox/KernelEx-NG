@@ -1,4 +1,4 @@
-/* fontsub.dll for Windows 98 SE (build NEXT): CreateFontPackage - a TrueType font reduced to the glyphs a document uses.
+/* fontsub.dll for Windows 98 SE (build 217): CreateFontPackage - a TrueType font reduced to the glyphs a document uses.
  *
  * Windows has the DLL since Windows 2000; Office 2010's PDF export (MSO.DLL) embeds every font through it. Without it a text in Latin-1
  * came out with an empty font in the file, any other text ended the export with 80004005.

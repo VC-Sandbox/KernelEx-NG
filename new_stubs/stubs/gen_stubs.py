@@ -35,7 +35,7 @@ for dll, funcs in dlls.items():
         ordn = ''
         if '%' in name:                          # build 128: export by this ordinal too (MMDevAPI #17)
             name, o = name.split('%'); ordn = f' @{int(o)}'
-        if name.endswith('@c'):                  # build NEXT: a cdecl function, always written by hand in stubs/<base>.c
+        if name.endswith('@c'):                  # build 217: a cdecl function, always written by hand in stubs/<base>.c
             if beh != 'custom':
                 sys.exit(f"{name}: cdecl functions must be custom")
             d.append(f"    {name[:-2]}{ordn}")

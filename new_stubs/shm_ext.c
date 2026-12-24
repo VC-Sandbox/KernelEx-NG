@@ -434,7 +434,7 @@ BOOL KEXAPI kex_DuplicateHandle(HANDLE sp, HANDLE h, HANDLE tp, LPHANDLE out, DW
     DWORD granted = 0, want; BOOL known, r; BOOL fdisk = FALSE; char fdisk_path[MAX_PATH];
     if (!dh) dh = (T_DH)(void *)kex_prev_impl("KERNEL32.DLL", "DuplicateHandle");
     if (!dh) dh = (T_DH)(void *)DuplicateHandle;
-    { BOOL kex_alias_is_dev(HANDLE h); if ((opts & DUPLICATE_CLOSE_SOURCE) && is_self_process(sp) && kex_alias_is_dev(h)) { SetLastError(ERROR_INVALID_HANDLE); return FALSE; } }   /* build NEXT, as CloseHandle */
+    { BOOL kex_alias_is_dev(HANDLE h); if ((opts & DUPLICATE_CLOSE_SOURCE) && is_self_process(sp) && kex_alias_is_dev(h)) { SetLastError(ERROR_INVALID_HANDLE); return FALSE; } }   /* build 217, as CloseHandle */
     {   /* M5 S6: strict handle checks - a source handle of this process that Windows does not know */
         int kex_mitig_strict(void); void kex_mitig_invalid_handle(HANDLE); void *kex_handle_obj(HANDLE);
         if (kex_mitig_strict() && is_self_process(sp) && h != (HANDLE)(ULONG_PTR)0xCAFE && h != GetCurrentProcess() &&
@@ -563,7 +563,7 @@ static LONG view_add(void *a, DWORD h, DWORD off, DWORD n, DWORD ebp)
         g_views[free_slot].addr = a; g_views[free_slot].count = 1; g_views[free_slot].exposed = 0;
         g_views[free_slot].bytes = n;
         if (!n || kex_trace_enabled()) {   /* build 138: n = 0 maps the whole section - its size is needed by kex_shm_in_view */
-            /* build NEXT: all regions of the view, not only the first one. A SEC_RESERVE section whose first pages the other
+            /* build 217: all regions of the view, not only the first one. A SEC_RESERVE section whose first pages the other
              * process has committed already has a short first region: commits behind it were refused as "not in a view of
              * this program" (Clip Organizer 2010 and MDAC's shared rowset memory: 0x8007000E after every added clip). */
             MEMORY_BASIC_INFORMATION m; DWORD t = 0; void *base = NULL;     /* of a view at an offset: a - offset, not a */
@@ -918,7 +918,7 @@ LPVOID KEXAPI kex_MapViewOfFileEx_0(HANDLE h, DWORD access, DWORD hi, DWORD lo, 
          * and only if no other handed-out view shares its 64 KB window (Chromium unmaps AlignDown(view, 64 KB)) */
         if (c == 1 && try_expose(r)) return r;
         if ((a = alias_view(r, n)) != NULL) return a;           /* 64 KB-aligned alias of its own */
-        /* build NEXT: the first view of a SEC_RESERVE section whose pages are still reserved cannot be aliased (nothing to
+        /* build 217: the first view of a SEC_RESERVE section whose pages are still reserved cannot be aliased (nothing to
          * lock), but its address is this view's alone; it only shares its 64 KB window with another view. It is handed out
          * as it is. Failing it (error 8, probes/rsvview.c: 8 of 12) depended on where Windows 98 happened to place it: Outlook
          * 2010's MAPI heap is such a section, and now and then "Cannot start Microsoft Outlook" was the answer. */

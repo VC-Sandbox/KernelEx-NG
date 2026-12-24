@@ -5,7 +5,7 @@
  * is shown / hidden / enabled / retitled leaves a line, and every UI thread gets a WM_NULL with a 300 ms limit: a line when it stops
  * answering and one when it answers again (with the time in between). While C:\WINTIME.DMP exists,
  * kexnt is asked for a thread dump (KEXHANG_<program>.LOG) each time that happens;
- * the file is copied to <logfile>H when the program ends (its next start begins a new one). Build NEXT (SharePoint Workspace:
+ * the file is copied to <logfile>H when the program ends (its next start begins a new one). Build 217 (SharePoint Workspace:
  * how long does it not answer?).  i686-w64-mingw32-gcc -O2 -o wintime.exe wintime.c -luser32
  */
 #include <windows.h>

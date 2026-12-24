@@ -413,7 +413,7 @@ HGLOBAL KEXAPI kex_GlobalReAlloc(HGLOBAL h, SIZE_T n, UINT flags)
     return r;
 }
 
-/* ---- CoTaskMemFree in a DLL that is being unloaded (build NEXT) ----
+/* ---- CoTaskMemFree in a DLL that is being unloaded (build 217) ----
  * Windows 98 writes both links of its free list into a block the moment it is freed, at +0 and +4. NT keeps small freed blocks in
  * front of the heap with one link at +0. The ink analyser of Office 2010 (IACOM2.DLL) destroys each of its global smart pointers
  * twice when it is unloaded (once by its own atexit entry, once by a routine that runs all of them again), so 24-byte objects are

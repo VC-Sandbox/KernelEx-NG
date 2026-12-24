@@ -1,5 +1,5 @@
 /*
- * xwnd_ext.c - SetWindowLong(GWL_STYLE / GWL_EXSTYLE) on another process' window (build NEXT).
+ * xwnd_ext.c - SetWindowLong(GWL_STYLE / GWL_EXSTYLE) on another process' window (build 217).
  *
  * Windows 98's SetWindowLong does nothing for a window of another process and returns 0 without an error, for every index
  * (probe probes/xwnd.c; SetParent, SetWindowPos, ShowWindow and UpdateWindow do work across processes). NT changes it.

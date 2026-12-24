@@ -471,7 +471,7 @@ NTSTATUS KEXAPI kex_NtClose(HANDLE h)
 {
     void kex_section_forget(HANDLE h);
     if (h == (HANDLE)(ULONG_PTR)0xCAFE) return STATUS_SUCCESS;   /* token placeholder (sec_ext.c, nttoken_ext.c) */
-    { BOOL kex_alias_is_dev(HANDLE h); if (kex_alias_is_dev(h)) return STATUS_INVALID_HANDLE_K; }   /* build NEXT, shm_ext.c */
+    { BOOL kex_alias_is_dev(HANDLE h); if (kex_alias_is_dev(h)) return STATUS_INVALID_HANDLE_K; }   /* build 217, shm_ext.c */
     kex_section_forget(h);                                        /* shm_ext.c */
     { void kex_imgsec_forget(HANDLE s); kex_imgsec_forget(h); }   /* build 215 */
     if (remove_key((HKEY)h)) return reg_status(RegCloseKey((HKEY)h));
@@ -696,7 +696,7 @@ LONG KEXAPI kex_RegQueryValueExW(HKEY h, LPCWSTR name, LPDWORD res, LPDWORD type
         return r; }
 }
 
-/* ---------------------------------------------------------------- RegQueryValueW (build NEXT)
+/* ---------------------------------------------------------------- RegQueryValueW (build 217)
  * The default value of a key or of a subkey. KernelEx passed this to the Unicode layer (UNICOWS.DLL), which allocates
  * *cb bytes on the stack even when data is NULL - where *cb is output only and may hold anything. Word 2010 asks
  * this way for "{class}\\Implemented Categories\\{category}" with an unset *cb when a clip is inserted: *cb was a stack

@@ -42,7 +42,7 @@
 #define VERSION_MAGIC  0xdbc01001
 #define VERSION_MAGIC2 0xdbc01002
 #define VALID_MAGIC(x) (((x) & 0xfffff000) == 0xdbc01000)
-#define TENSION_CONST (1.0 / 3.0)   /* KernelEx-NG (build NEXT): it was 0.3; Microsoft's control points are exactly a third */
+#define TENSION_CONST (1.0 / 3.0)   /* KernelEx-NG (build 217): it was 0.3; Microsoft's control points are exactly a third */
 
 #define GIF_DISPOSE_UNSPECIFIED 0
 #define GIF_DISPOSE_DO_NOT_DISPOSE 1
@@ -251,7 +251,7 @@ struct GpGraphics{
     HWND hwnd;
     BOOL owndc;
     BOOL alpha_hdc;
-    BOOL pens_as_shapes;  /* KernelEx-NG (build NEXT) */
+    BOOL pens_as_shapes;  /* KernelEx-NG (build 217) */
     BOOL printer_display;
     GpImage *image;
     ImageType image_type;
@@ -384,7 +384,7 @@ struct GpImage{
     UINT frame_count, current_frame;
     ColorPalette *palette;
     REAL xres, yres;
-    /* KernelEx-NG (build NEXT), without WIC: a TIFF file that is being written with several pictures (kx/kxencode.c), and the
+    /* KernelEx-NG (build 217), without WIC: a TIFF file that is being written with several pictures (kx/kxencode.c), and the
      * file a picture was read from when it has more of them */
     void *pages;
     BYTE *file;
@@ -451,7 +451,7 @@ struct GpMetafile{
     /* playback */
     GpGraphics *playback_graphics;
     HDC playback_dc;
-    /* KernelEx-NG (build NEXT): the DC as the program gave it, and as GDI's records left it */
+    /* KernelEx-NG (build 217): the DC as the program gave it, and as GDI's records left it */
     struct playback_state
     {
         HGDIOBJ objects[3];
@@ -465,7 +465,7 @@ struct GpMetafile{
     HRGN program_clip;
     BOOL state_known;     /* record_state is filled */
     int saved_levels;     /* EMR_SAVEDC records that are open */
-    BOOL beyond_gdi;      /* KernelEx-NG (build NEXT): played something that GDI's records cannot hold */
+    BOOL beyond_gdi;      /* KernelEx-NG (build 217): played something that GDI's records cannot hold */
     GpPointF playback_points[3];
     GpRectF src_rect;
     HANDLETABLE *handle_table;
@@ -477,7 +477,7 @@ struct GpMetafile{
     GpRegion *clip; /* clip region within the metafile */
     struct list containers;
     struct emfplus_object objtable[EmfPlusObjectTableSize];
-    BYTE *partial_object; /* KernelEx-NG (build NEXT): an object that comes in several records */
+    BYTE *partial_object; /* KernelEx-NG (build 217): an object that comes in several records */
     DWORD partial_flags, partial_size, partial_total;
 };
 
@@ -625,11 +625,11 @@ static inline void init_memory_buffer(struct memory_buffer *mbuf, const BYTE *bu
     mbuf->pos = 0;
 }
 
-#define MAX_REGION_DEPTH 1000   /* KernelEx-NG (build NEXT): of a region in a file; the functions for regions are recursive */
+#define MAX_REGION_DEPTH 1000   /* KernelEx-NG (build 217): of a region in a file; the functions for regions are recursive */
 
 static inline const void *buffer_read(struct memory_buffer *mbuf, INT size)
 {
-    if (size >= 0 && mbuf->size - mbuf->pos >= size)   /* KernelEx-NG (build NEXT): sizes from damaged files */
+    if (size >= 0 && mbuf->size - mbuf->pos >= size)   /* KernelEx-NG (build 217): sizes from damaged files */
     {
         const void *data = mbuf->buffer + mbuf->pos;
         mbuf->pos += size;

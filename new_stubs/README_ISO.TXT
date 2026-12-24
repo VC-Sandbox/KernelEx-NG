@@ -92,7 +92,7 @@ Explorer crash diagnosis (EXPLDBG) - independent of KernelEx-NG
   c) The log is appended after each crash. Run EXPLDBG.BAT again after each Windows start.
 
 Build history (most recent first)
-  Build NEXT (@DATE@): Microsoft Office 2010, all programs. Install this build over the old one; Office stays installed.
+  Build 217 (@DATE@): Microsoft Office 2010, all programs. Install this build over the old one; Office stays installed.
     Close Google Chrome, Edge and other modern browsers first and restart Windows right after the installation.
     - Printing: Word, Excel, PowerPoint, Publisher, OneNote and Outlook print with Windows 98's own printer drivers, with
       pictures. After a Word printout with a large picture Windows could start hardly any programs any more (fixed).
@@ -123,7 +123,7 @@ Build history (most recent first)
     - Word 2010: documents with an equation cannot be printed or saved as PDF.
     - PowerPoint 2010 can crash when it is started again right after it was ended by force (less often than in build 216).
     - The full list for Office 2010 is in docs/wiki/10-Status-and-Limitations.md of the source.
-  Build 216 (@DATE@): Microsoft Edge 159 (Microsoft's 32-bit MSI for businesses) installs, starts and browses. Google Chrome
+  Build 216 (2026-12-24): Microsoft Edge 159 (Microsoft's 32-bit MSI for businesses) installs, starts and browses. Google Chrome
     and Edge need the sandbox support; it is now on for these two by itself, SBXON.REG is no longer needed (see above).
     - Edge can be uninstalled in Add/Remove Programs (its setup refuses that on newer versions of Windows, where Edge is
       a part of the system).

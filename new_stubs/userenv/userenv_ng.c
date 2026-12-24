@@ -94,7 +94,7 @@ BOOL WINAPI DeleteLinkFileA(INT csidl, LPCSTR sub, LPCSTR name, BOOL delete_subd
     return TRUE;
 }
 
-/* build NEXT: CreateEnvironmentBlock / DestroyEnvironmentBlock (KernelEx's versions only returned FALSE). Office 2010's
+/* build 217: CreateEnvironmentBlock / DestroyEnvironmentBlock (KernelEx's versions only returned FALSE). Office 2010's
  * Protected View makes the environment of its sandboxed process with it, puts the process' own TEMP folder in and
  * passes the block to CreateProcessAsUserW; without a block the file did not open ("Word experienced an error trying
  * to open the file"). Windows 98 has one environment for everything, so the block holds this process' variables

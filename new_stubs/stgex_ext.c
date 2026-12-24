@@ -1,4 +1,4 @@
-/* stgex_ext.c - StgOpenStorageEx and StgCreateStorageEx for modern programs (build NEXT).
+/* stgex_ext.c - StgOpenStorageEx and StgCreateStorageEx for modern programs (build 217).
  *
  * Windows 98's OLE32 (4.71.2900) exports both, but they only return STG_E_UNIMPLEMENTEDFUNCTION, whatever the file, the mode
  * and the format (probe stgex.c); StgOpenStorage and StgCreateDocfile open and make the same compound files. Office 2010 checks

@@ -1,11 +1,11 @@
 /*
- * fontinfo_ext.c - GDI32 questions about a font that Windows 98 cannot answer (build NEXT): GdiRealizationInfo, GetFontUnicodeRanges.
+ * fontinfo_ext.c - GDI32 questions about a font that Windows 98 cannot answer (build 217): GdiRealizationInfo, GetFontUnicodeRanges.
  *
  * Both are needed by Office 2010's PDF export; without the first its own Uniscribe (USP10.DLL) did not work at all.
  */
 #include "kexnt_common.h"
 
-/* build NEXT: an unofficial function of GDI32 since Windows 2000: which realised font a DC has. Newer copies of Uniscribe that programs
+/* build 217: an unofficial function of GDI32 since Windows 2000: which realised font a DC has. Newer copies of Uniscribe that programs
  * bring along (Office 2010's USP10.DLL) ask for it before anything else and give up on FALSE: every Script* call failed with
  * ERROR_PROC_NOT_FOUND, and with them KernelEx's own glyph functions, which use whatever USP10.DLL is loaded (GetGlyphIndicesW
  * answered GDI_ERROR, GetCharWidthI rubbish; probes/glyphi.c). The program needs a number that is the same only for the same font
@@ -103,7 +103,7 @@ DWORD KEXAPI kex_GetFontUnicodeRanges(HDC dc, LPGLYPHSET out)
     return size;
 }
 
-/* build NEXT: characters a raster font does not have. Windows 98's MS Sans Serif, System, Courier ... name 0x20-0xFF as their range, but most of
+/* build 217: characters a raster font does not have. Windows 98's MS Sans Serif, System, Courier ... name 0x20-0xFF as their range, but most of
  * 0x80-0x9F (the typographic characters of code page 1252: curly quotes, dashes, ellipsis, bullet, trade mark) hold the picture of the font's
  * default character, a bar. Uniscribe's ScriptGetCMap and GetGlyphIndicesW looked at the range only and said "there", so a program that
  * would take such a character from another font (Mypal, any Gecko) drew the bar (probes/rasterglyph.c). Such a character is missing: S_FALSE,

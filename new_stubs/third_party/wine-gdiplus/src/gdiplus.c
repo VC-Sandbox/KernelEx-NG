@@ -408,7 +408,7 @@ void calc_curve_bezier_endp(REAL xend, REAL yend, REAL xadj, REAL yadj,
     REAL tension, REAL *x, REAL *y)
 {
     /* tangent at endpoints is the line from the endpoint to the adjacent point */
-    /* KernelEx-NG (build NEXT): it was rounded */
+    /* KernelEx-NG (build 217): it was rounded */
     *x = tension * (xadj - xend) + xend;
     *y = tension * (yadj - yend) + yend;
 }
@@ -466,7 +466,7 @@ void convert_32bppARGB_to_32bppPARGB(UINT width, UINT height,
 /* recursive deletion of GpRegion nodes */
 void delete_element(region_element* element)
 {
-    if (!element) return;   /* KernelEx-NG (build NEXT): a copy that failed half way */
+    if (!element) return;   /* KernelEx-NG (build 217): a copy that failed half way */
     switch(element->type)
     {
         case RegionDataRect:

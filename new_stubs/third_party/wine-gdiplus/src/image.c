@@ -46,7 +46,7 @@ HRESULT WINAPI WICCreateImagingFactory_Proxy(UINT, IWICImagingFactory**);
 #define PIXELFORMATBPP(x) ((x) ? ((x) >> 8) & 255 : 24)
 #define WMF_PLACEABLE_KEY 0x9ac6cdd7
 
-#define BIG_BITMAP 0x800000   /* KernelEx-NG (build NEXT), see GdipCreateBitmapFromScan0 */
+#define BIG_BITMAP 0x800000   /* KernelEx-NG (build 217), see GdipCreateBitmapFromScan0 */
 static const struct
 {
     const WICPixelFormatGUID *wic_format;
@@ -1419,7 +1419,7 @@ GpStatus WINGDIPAPI GdipCloneImage(GpImage *image, GpImage **cloneImage)
         result->bounds = metafile->bounds;
         result->unit = metafile->unit;
         result->metafile_type = metafile->metafile_type;
-        /* KernelEx-NG (build NEXT): these were left out, so units other than pixels had a size of 0 in the copy */
+        /* KernelEx-NG (build 217): these were left out, so units other than pixels had a size of 0 in the copy */
         result->printer_display = metafile->printer_display;
         result->logical_dpix = metafile->logical_dpix;
         result->logical_dpiy = metafile->logical_dpiy;
@@ -1480,7 +1480,7 @@ GpStatus WINGDIPAPI GdipCreateBitmapFromGdiDib(GDIPCONST BITMAPINFO* info,
     if (!info || !bits || !bitmap)
         return InvalidParameter;
 
-    /* KernelEx-NG (build NEXT): a large one without the way through a DIB section, see GdipCreateBitmapFromScan0 */
+    /* KernelEx-NG (build 217): a large one without the way through a DIB section, see GdipCreateBitmapFromScan0 */
     if (info->bmiHeader.biSize >= sizeof(BITMAPINFOHEADER) && info->bmiHeader.biPlanes == 1 && info->bmiHeader.biCompression == BI_RGB &&
         (info->bmiHeader.biBitCount == 24 || info->bmiHeader.biBitCount == 32) && info->bmiHeader.biWidth > 0 && info->bmiHeader.biHeight &&
         ((ULONGLONG)info->bmiHeader.biWidth * info->bmiHeader.biBitCount + 31) / 32 * 4 * abs(info->bmiHeader.biHeight) >= BIG_BITMAP)
@@ -1855,7 +1855,7 @@ GpStatus WINGDIPAPI GdipCreateBitmapFromScan0(INT width, INT height, INT stride,
     stat = get_screen_resolution(&xres, &yres);
     if (stat != Ok) return stat;
 
-    /* KernelEx-NG (build NEXT): the products could overflow, which gave a picture of 134217729 points a row of 4 bytes */
+    /* KernelEx-NG (build 217): the products could overflow, which gave a picture of 134217729 points a row of 4 bytes */
     if ((ULONGLONG)width * PIXELFORMATBPP(format) > 0x7fffffe0 ||
             ((ULONGLONG)width * PIXELFORMATBPP(format) + 31) / 32 * 4 * height > 0x7fffffff ||
             (!scan0 && stride && (ULONGLONG)abs(stride) * height > 0x7fffffff))
@@ -1870,7 +1870,7 @@ GpStatus WINGDIPAPI GdipCreateBitmapFromScan0(INT width, INT height, INT stride,
     if(stride == 0)
         stride = dib_stride;
 
-    /* KernelEx-NG (build NEXT): from 8 MB on in plain memory, as formats with alpha are anyway, and so where no DIB section can be made. Each
+    /* KernelEx-NG (build 217): from 8 MB on in plain memory, as formats with alpha are anyway, and so where no DIB section can be made. Each
      * large DIB section takes a row of up to thousands of descriptors from a table of 8192 for the whole of Windows 98: one picture on
      * a page of Word 2010 took three of 2021 and left the system 42 new threads. GdipGetDC makes one for as long as the DC is out. */
     if ((ULONGLONG)dib_stride * height < BIG_BITMAP && format & PixelFormatGDI && !(format & (PixelFormatAlpha|PixelFormatIndexed)) && !scan0 &&
@@ -2255,7 +2255,7 @@ GpStatus WINGDIPAPI GdipGetImageDimension(GpImage *image, REAL *width,
         return InvalidParameter;
 
     if(image->type == ImageTypeMetafile){
-        /* KernelEx-NG (build NEXT): in 0.01 mm, as Microsoft's (probes/gdipframe.c) */
+        /* KernelEx-NG (build 217): in 0.01 mm, as Microsoft's (probes/gdipframe.c) */
         *height = units_to_pixels(((GpMetafile*)image)->bounds.Height, ((GpMetafile*)image)->unit,
                                   image->yres, ((GpMetafile*)image)->printer_display) * 2540.0 / image->yres;
         *width = units_to_pixels(((GpMetafile*)image)->bounds.Width, ((GpMetafile*)image)->unit,
@@ -2322,7 +2322,7 @@ GpStatus WINGDIPAPI GdipGetImageHeight(GpImage *image, UINT *height)
 
     if(image->type == ImageTypeMetafile)
         *height = gdip_round(units_to_pixels(((GpMetafile*)image)->bounds.Height, ((GpMetafile*)image)->unit,
-                                  image->yres, ((GpMetafile*)image)->printer_display));   /* KernelEx-NG (build NEXT): it was cut off */
+                                  image->yres, ((GpMetafile*)image)->printer_display));   /* KernelEx-NG (build 217): it was cut off */
     else if(image->type == ImageTypeBitmap)
         *height = ((GpBitmap*)image)->height;
     else
@@ -2432,7 +2432,7 @@ GpStatus WINGDIPAPI GdipGetImageWidth(GpImage *image, UINT *width)
 
     if(image->type == ImageTypeMetafile)
         *width = gdip_round(units_to_pixels(((GpMetafile*)image)->bounds.Width, ((GpMetafile*)image)->unit,
-                                 image->xres, ((GpMetafile*)image)->printer_display));   /* KernelEx-NG (build NEXT): it was cut off */
+                                 image->xres, ((GpMetafile*)image)->printer_display));   /* KernelEx-NG (build 217): it was cut off */
     else if(image->type == ImageTypeBitmap)
         *width = ((GpBitmap*)image)->width;
     else
@@ -4052,7 +4052,7 @@ static GpStatus select_frame_wic(GpImage *image, UINT active_frame)
     return Ok;
 }
 
-/* KernelEx-NG (build NEXT): another picture of a TIFF file that was read without WIC */
+/* KernelEx-NG (build 217): another picture of a TIFF file that was read without WIC */
 static GpStatus select_frame_kx(GpImage *image, UINT active_frame)
 {
     GpBitmap *bitmap = (GpBitmap *)image, *frame;
@@ -4408,7 +4408,7 @@ static GpStatus load_wmf(IStream *stream, GpMetafile **metafile)
     start.QuadPart = is_placeable ? sizeof(pfh) : 0;
     seek.QuadPart = 0;
 
-    /* KernelEx-NG (build NEXT): the file can be shorter than its header says; Microsoft's GDI+ draws what is there */
+    /* KernelEx-NG (build 217): the file can be shorter than its header says; Microsoft's GDI+ draws what is there */
     /* a stream that cannot tell its end is read as long as the header says */
     hr = IStream_Seek(stream, seek, STREAM_SEEK_END, &end);
     if (FAILED(hr)) end.QuadPart = (ULONGLONG)mh.mtSize * 2;
@@ -4482,7 +4482,7 @@ static GpStatus load_emf(IStream *stream, GpMetafile **metafile)
     hr = IStream_Seek(stream, seek, STREAM_SEEK_SET, NULL);
     if (FAILED(hr)) return hresult_to_status(hr);
 
-    if (emh.nBytes & 3) return OutOfMemory;     /* KernelEx-NG (build NEXT): as Microsoft's */
+    if (emh.nBytes & 3) return OutOfMemory;     /* KernelEx-NG (build 217): as Microsoft's */
 
     buf = malloc(emh.nBytes);
     if (!buf) return OutOfMemory;
@@ -4651,7 +4651,7 @@ GpStatus WINGDIPAPI GdipImageSelectActiveFrame(GpImage *image, GDIPCONST GUID *d
         return Ok;
     }
 
-    if (!image->decoder && image->file)   /* KernelEx-NG (build NEXT) */
+    if (!image->decoder && image->file)   /* KernelEx-NG (build 217) */
     {
         stat = select_frame_kx(image, frame);
         image_unlock(image);
@@ -4782,7 +4782,7 @@ GpStatus WINGDIPAPI GdipSaveImageToFile(GpImage *image, GDIPCONST WCHAR* filenam
 
     stat = GdipSaveImageToStream(image, stream, clsidEncoder, encoderParams);
 
-    if (FAILED(IStream_Commit(stream, STGC_DEFAULT)) && stat == Ok)   /* KernelEx-NG (build NEXT): a full disk */
+    if (FAILED(IStream_Commit(stream, STGC_DEFAULT)) && stat == Ok)   /* KernelEx-NG (build 217): a full disk */
         stat = Win32Error;
     IStream_Release(stream);
     return stat;
@@ -4824,7 +4824,7 @@ static GpStatus initialize_encoder_wic(IStream *stream, REFGUID container, GpIma
 
 GpStatus terminate_encoder_wic(GpImage *image)
 {
-    if (image->pages)   /* KernelEx-NG (build NEXT) */
+    if (image->pages)   /* KernelEx-NG (build 217) */
     {
         void *pages = image->pages;
         image->pages = NULL;
@@ -4889,12 +4889,12 @@ static GpStatus encode_frame_wic(IWICBitmapEncoder *encoder, GpImage *image, int
             VariantInit(&filter_value);
             V_VT(&filter_value) = VT_UI1;
             V_UI1(&filter_value) = WICPngFilterNone;
-            /* KernelEx-NG (build NEXT): the WIC that .NET 3.0 installs on Windows 98 does not know this option; no reason to fail */
+            /* KernelEx-NG (build 217): the WIC that .NET 3.0 installs on Windows 98 does not know this option; no reason to fail */
             IPropertyBag2_Write(encoderoptions, 1, &filter_option, &filter_value);
         }
         else if (SUCCEEDED(hr) && IsEqualGUID(&container_format, &GUID_ContainerFormatJpeg) && quality >= 0)
         {
-            PROPBAG2 quality_option = { .pstrName = (LPOLESTR) L"ImageQuality" };     /* KernelEx-NG (build NEXT) */
+            PROPBAG2 quality_option = { .pstrName = (LPOLESTR) L"ImageQuality" };     /* KernelEx-NG (build 217) */
             VARIANT quality_value;
             VariantInit(&quality_value);
             V_VT(&quality_value) = VT_R4;
@@ -5016,7 +5016,7 @@ static GpStatus encode_image_wic(GpImage *image, IStream *stream,
     REFGUID container, GDIPCONST EncoderParameters *params)
 {
     GpStatus status, terminate_status;
-    /* KernelEx-NG (build NEXT): only TIFF takes more pictures, as in Microsoft's GDI+ */
+    /* KernelEx-NG (build 217): only TIFF takes more pictures, as in Microsoft's GDI+ */
     BOOL several = has_encoder_param_long(params, EncoderSaveFlag, EncoderValueMultiFrame) &&
         IsEqualGUID(container, &GUID_ContainerFormatTiff);
 
@@ -5025,7 +5025,7 @@ static GpStatus encode_image_wic(GpImage *image, IStream *stream,
 
     status = initialize_encoder_wic(stream, container, image);
 
-    /* KernelEx-NG (build NEXT): Windows 98 without WIC */
+    /* KernelEx-NG (build 217): Windows 98 without WIC */
     if (status != Ok && !kx_has_wic())
         return kx_encode_fallback(image, stream, IsEqualGUID(container, &GUID_ContainerFormatBmp) ? 'B' :
             IsEqualGUID(container, &GUID_ContainerFormatPng) ? 'P' : IsEqualGUID(container, &GUID_ContainerFormatTiff) ? 'T' :
@@ -5072,12 +5072,12 @@ static GpStatus encode_image_jpeg(GpImage *image, IStream* stream,
 static GpStatus encode_image_gif(GpImage *image, IStream* stream,
     GDIPCONST EncoderParameters* params)
 {
-    /* KernelEx-NG (build NEXT): the encoder of WIC wants a palette and refuses pictures without one */
+    /* KernelEx-NG (build 217): the encoder of WIC wants a palette and refuses pictures without one */
     terminate_encoder_wic(image);
     return kx_encode_fallback(image, stream, 'G', params, NULL);
 }
 
-/* KernelEx-NG (build NEXT): a metafile is drawn into a bitmap of its own size, 96 dpi, transparent where nothing is drawn (measured
+/* KernelEx-NG (build 217): a metafile is drawn into a bitmap of its own size, 96 dpi, transparent where nothing is drawn (measured
  * with Microsoft's GDI+, probes/gdipsave.c; as BMP and JPEG the rest is black) */
 static GpStatus encode_metafile(GpImage *image, IStream *stream, encode_image_func encode_image, GDIPCONST EncoderParameters *params)
 {
@@ -5164,7 +5164,7 @@ GpStatus WINGDIPAPI GdipSaveAddImage(GpImage *image, GpImage *additional_image,
     if (!image || !additional_image || !params)
         return InvalidParameter;
 
-    if (image->pages)   /* KernelEx-NG (build NEXT) */
+    if (image->pages)   /* KernelEx-NG (build 217) */
     {
         if (has_encoder_param_long(params, EncoderSaveFlag, EncoderValueFlush))
             return terminate_encoder_wic(image);
@@ -6013,7 +6013,7 @@ GpStatus kx_to_palette(const BitmapData *d, const ColorPalette *pal, BOOL spread
 /*****************************************************************************
  * GdipBitmapConvertFormat [GDIPLUS.@]
  *
- * KernelEx-NG (build NEXT), from its documentation; it was not implemented. The dither patterns are all done as error diffusion.
+ * KernelEx-NG (build 217), from its documentation; it was not implemented. The dither patterns are all done as error diffusion.
  */
 GpStatus WINGDIPAPI GdipBitmapConvertFormat(GpBitmap *bitmap, PixelFormat format, DitherType dithertype,
     PaletteType palettetype, ColorPalette *palette, REAL alphathreshold)
@@ -6250,7 +6250,7 @@ static GpStatus create_optimal_palette(ColorPalette *palette, INT desired,
     if (hr != S_OK)
     {
         GdipBitmapUnlockBits(bitmap, &data);
-        /* KernelEx-NG (build NEXT): without WIC; Excel 2010 failed to save a chart as GIF */
+        /* KernelEx-NG (build 217): without WIC; Excel 2010 failed to save a chart as GIF */
         if ((status = GdipBitmapLockBits(bitmap, NULL, ImageLockModeRead, PixelFormat32bppARGB, &data)) != Ok)
             return status;
         status = kx_optimal_palette(&data, desired, transparent, palette);

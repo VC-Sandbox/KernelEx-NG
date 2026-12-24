@@ -9,7 +9,7 @@
  *
  *   I_RpcExceptionFilter      as documented for RpcExceptionFilter: EXCEPTION_CONTINUE_SEARCH for the fatal exceptions
  *                             (access violation, stack overflow, breakpoint, ...), else EXCEPTION_EXECUTE_HANDLER
- *   NdrAsyncClientCall, RpcAsync...  asynchronous calls: rpcasync_ext.c (build NEXT; before that every call failed)
+ *   NdrAsyncClientCall, RpcAsync...  asynchronous calls: rpcasync_ext.c (build 217; before that every call failed)
  */
 #include "kexnt_common.h"
 
@@ -36,7 +36,7 @@ int KEXAPI kex_I_RpcExceptionFilter(unsigned long code)
     return 1;            /* EXCEPTION_EXECUTE_HANDLER */
 }
 
-/* RpcAsync..., NdrAsyncClientCall: rpcasync_ext.c (build NEXT) */
+/* RpcAsync..., NdrAsyncClientCall: rpcasync_ext.c (build 217) */
 
 /* RpcImpersonateClient / RpcRevertToSelf: Windows 98's RPCRT4 answers RPC_S_CANNOT_SUPPORT (1764) for both, also
  * inside a server call (probes/ndr5.c Imp). Windows 98 runs everything in one security context, so impersonating the
@@ -262,12 +262,12 @@ static void lrpc_note(unsigned long svc, unsigned long lvl)
     static volatile LONG n;
     if (InterlockedIncrement(&n) <= 3) kex_crashnote("RPC: local binding without the requested authentication (service, level, -, -)", svc, lvl, 0, 0);
 }
-/* build NEXT: decided before the call, no longer after error 1747: that error came from the wrong version number in kexnt's SSPI table
+/* build 217: decided before the call, no longer after error 1747: that error came from the wrong version number in kexnt's SSPI table
  * (kex_InitSecurityInterfaceA). With NTLM found, Windows 98 asks the local server for its principal name first and waits
  * without end when there is none ("Cannot start Microsoft Outlook"). */
 #define LRPC_NOAUTH(b, svc, lvl, call_none) \
     if ((svc) != 0 && is_lrpc_binding(b)) { lrpc_note(svc, lvl); return (call_none); }
-/* build NEXT: RPC_C_AUTHN_GSS_NEGOTIATE (9) on a network binding. Negotiate picks Kerberos in a domain and NTLM otherwise; Windows 98 has
+/* build 217: RPC_C_AUTHN_GSS_NEGOTIATE (9) on a network binding. Negotiate picks Kerberos in a domain and NTLM otherwise; Windows 98 has
  * NTLM for RPC but not Negotiate (1747), so Outlook 2010 never sent a byte to an Exchange server ("The connection to Microsoft
  * Exchange is unavailable"; it asks for Negotiate with packet privacy). After exactly that error NTLM is taken - an Exchange server accepts
  * both. NTLM does not use the principal name, but without one Windows 98 asks the server for it first and fails with

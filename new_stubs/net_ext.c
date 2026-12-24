@@ -194,7 +194,7 @@ ULONG KEXAPI kex_GetAdaptersAddresses(ULONG fam, ULONG flags, PVOID res, PVOID a
     return r;
 }
 
-/* build NEXT: GetIfTable / GetIfEntry. Windows 98 gives dwOperStatus as MIB-II numbers it (1 up, 2 down; measured: 1 for every
+/* build 217: GetIfTable / GetIfEntry. Windows 98 gives dwOperStatus as MIB-II numbers it (1 up, 2 down; measured: 1 for every
  * adapter), Windows NT as its own list: 0 not operational, 2 disconnected, 4 connected, 5 operational. Outlook 2010 looks for
  * 4 or 5 and said "Network Connection Not Available" in the new-account wizard with the network working (OLMAPI32 408a693b). An adapter
  * that is up counts as operational when it has an address (the dial-up adapter is always "up" on Windows 98). For every program kexnt
@@ -232,7 +232,7 @@ DWORD KEXAPI kex_GetIfEntry(MIB_IFROW *e)
     return r;
 }
 
-/* build NEXT: GetBestInterfaceEx (Vista) through Windows 98's GetBestInterface; build 189 answered "not supported". Outlook 2010 asks
+/* build 217: GetBestInterfaceEx (Vista) through Windows 98's GetBestInterface; build 189 answered "not supported". Outlook 2010 asks
  * for the way to 0.0.0.0 before it connects to an Exchange server, and said "Your network adapter does not have a default
  * gateway" (OLMAPI32 40887769). IPv6 does not exist on Windows 98. */
 DWORD KEXAPI kex_GetBestInterfaceEx(struct sockaddr *dest, DWORD *index)

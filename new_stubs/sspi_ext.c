@@ -7,7 +7,7 @@
  *     credential/context handle KEXSCHAN made (dwUpper = KS_HANDLE_TAG_VALUE) go to KEXSCHAN.DLL (schannel/kexschan.c,
  *     TLS 1.2/1.3 by mbedTLS), loaded on first use;
  *   - everything else goes to Windows 98's SECUR32 (ANSI calls; EncryptMessage/DecryptMessage = its SealMessage/
- *     UnsealMessage). Build NEXT: the Unicode calls too, with the strings converted: Windows 98 has NTLM, only not in
+ *     UnsealMessage). Build 217: the Unicode calls too, with the strings converted: Windows 98 has NTLM, only not in
  *     Unicode. Before, EnumerateSecurityPackagesW named TLS only (Outlook 2010's list "Logon network security" was empty).
  * Windows 98 programs never reach this file (gate state not MODERN -> Windows 98's SECUR32), so Internet Explorer and
  * Outlook Express keep Windows 98's own SChannel. Buffers made here or in KEXSCHAN carry the KS_BUF_MAGIC tag, so
@@ -89,7 +89,7 @@ typedef LONG (WINAPI *T_HPP)(PSecHandle, PVOID *);
 #define CALL_KS(type, name, ...)  do { type f_ = (type)(void *)ks(name); return f_ ? f_(__VA_ARGS__) : K_SEC_BADH; } while (0)
 #define CALL_98(type, name, ...)  do { type f_ = (type)(void *)w98(name); return f_ ? f_(__VA_ARGS__) : K_SEC_UNSUP; } while (0)
 
-/* ---------------------------------------------------------------------------------------------- Unicode -> Windows 98 (build NEXT) */
+/* ---------------------------------------------------------------------------------------------- Unicode -> Windows 98 (build 217) */
 typedef struct { char *User; ULONG UserLength; char *Domain; ULONG DomainLength; char *Password; ULONG PasswordLength; ULONG Flags;
                  char u[256], d[256], p[256]; } IDA;        /* SEC_WINNT_AUTH_IDENTITY_A + room for its strings */
 static BOOL to_a(const WCHAR *w, int n, char *a, int cb)      /* n -1: up to the terminator; FALSE: does not fit */
@@ -138,7 +138,7 @@ LONG KEXAPI kex_AcquireCredentialsHandleW(LPWSTR p, LPWSTR pkg, ULONG use, PVOID
                                           PCredHandle cred, PTimeStamp exp)
 {
     if (tls_w(pkg)) { T_ACH f = (T_ACH)(void *)ks("AcquireCredentialsHandleW"); return f ? f(p, pkg, use, luid, auth, fn, arg, cred, exp) : K_SEC_NOPKG; }
-    {   /* build NEXT: Windows 98's own packages (NTLM) through its ANSI call */
+    {   /* build 217: Windows 98's own packages (NTLM) through its ANSI call */
         T_ACH f = (T_ACH)(void *)w98("AcquireCredentialsHandleA"); char pn[64], princ[256]; LONG r; IDA id; void *ida = NULL;
         if (!f || !pkg || !to_a(pkg, -1, pn, sizeof(pn)) || (p && !to_a(p, -1, princ, sizeof(princ)))) return K_SEC_NOPKG;
         memset(&id, 0, sizeof(id));
@@ -397,7 +397,7 @@ PVOID KEXAPI kex_InitSecurityInterfaceA(void)
         g_ta.EncryptMessage = (ENCRYPT_MESSAGE_FN)(void *)kex_EncryptMessage;
         g_ta.DecryptMessage = (DECRYPT_MESSAGE_FN)(void *)kex_DecryptMessage;
         g_ta.SetContextAttributesA = (SET_CONTEXT_ATTRIBUTES_FN_A)(void *)kex_SetContextAttributesA;
-        /* build NEXT: version 1, as Windows 98's own table has. Windows 98's RPCRT4 (its only user of this table) refuses any other
+        /* build 217: version 1, as Windows 98's own table has. Windows 98's RPCRT4 (its only user of this table) refuses any other
          * version: every authenticated RPC binding of a modern program failed with RPC_S_UNKNOWN_AUTHN_SERVICE (1747), NTLM too. */
         InterlockedExchange((LONG *)&g_ta.dwVersion, SECURITY_SUPPORT_PROVIDER_INTERFACE_VERSION);
     }

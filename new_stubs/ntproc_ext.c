@@ -71,7 +71,7 @@ static NTSTATUS each_thread(HANDLE process, BOOL resume)        /* each_thread_p
     return n || !bad ? ST_OK : ST_UNSUCCESSFUL;
 }
 
-/* build NEXT, kex_ExitProcess (crashlog_ext.c). NT's ExitProcess ends all other threads, then the calling thread runs the DLLs' process detach.
+/* build 217, kex_ExitProcess (crashlog_ext.c). NT's ExitProcess ends all other threads, then the calling thread runs the DLLs' process detach.
  * Windows 98 marks every thread for its end, the calling one too, and the detach runs on whichever dies last. Mostly the caller, which KernelEx
  * gives idle priority for that; but a thread that is just waking or holds a lock can take longer. OLEAUT32's helper thread was the last one in
  * 19 of 41 runs of Excel 2010 as a chart server: OLEAUT32's detach waits for the end of that very thread, the process stayed, and Windows did

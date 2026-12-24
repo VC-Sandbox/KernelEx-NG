@@ -4,7 +4,7 @@
  *   INTERNET_OPTION_CONNECT_TIMEOUT 5 s and one retry  4 blocking connect in one thread, closesocket from another after 3 s
  *   5 WININET request in one thread, InternetCloseHandle from another after 3 s
  * Build with subsystem 4.0 (Windows 98's own answer) and 5.1 (through KernelEx-NG). Windows XP is documented to need 21 s for 1 (3 + 6 + 12; not measured).
- * i686-w64-mingw32-gcc -O2 -o conntime.exe conntime.c -lws2_32 -lwininet -Wl,--subsystem,console:5.1. Build NEXT.
+ * i686-w64-mingw32-gcc -O2 -o conntime.exe conntime.c -lws2_32 -lwininet -Wl,--subsystem,console:5.1. Build 217.
  */
 #include <winsock2.h>
 #include <windows.h>

@@ -3,7 +3,7 @@
  * vk_swiftshader.dll got no TLS because kexnt remembered modules by address). */
 #include <windows.h>
 __declspec(dllexport) int kexnotls_dummy(void) { return 1; }
-/* build NEXT, kextest office2010net: task blocks freed while this DLL is unloaded, by the function given (kexnt's CoTaskMemFree), the first half twice */
+/* build 217, kextest office2010net: task blocks freed while this DLL is unloaded, by the function given (kexnt's CoTaskMemFree), the first half twice */
 __declspec(dllexport) void (WINAPI *kexnotls_free)(void *); __declspec(dllexport) LONG *kexnotls_blk[64]; __declspec(dllexport) int *kexnotls_moved;
 BOOL WINAPI DllMain(HINSTANCE h, DWORD r, LPVOID p)
 {

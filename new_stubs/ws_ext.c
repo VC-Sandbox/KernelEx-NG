@@ -62,7 +62,7 @@ VOID KEXAPI kex_freeaddrinfo(struct addrinfo *ai)
     }
 }
 
-/* build NEXT: a name no DNS server answered for. Windows 98 asks for 17 s (1.5 + 2.5 + 4.5 + 8.5) and begins again at the
+/* build 217: a name no DNS server answered for. Windows 98 asks for 17 s (1.5 + 2.5 + 4.5 + 8.5) and begins again at the
  * next lookup of the same name. Windows XP's DNS client is documented to answer "failed" at once for 30 s after such a
  * failure (NetFailureCacheTime; not measured). Programs try a name again and again: SharePoint Workspace 2010 looks its
  * account server up twice per attempt with a lock held that its window needs when it closes. So the failure is
@@ -451,7 +451,7 @@ static struct hostent *ghbn_traced(const char *tag, T_GHBN real, T_WSAGLE gle, c
     struct hostent *h; DWORD t0 = GetTickCount();
     DWORD known;
     if (!real) { trace_name(tag, name, 0xDEAD, 0, 0); return NULL; }
-    if ((known = silent_known(name)) != 0) { SetLastError(known); return NULL; }     /* build NEXT */
+    if ((known = silent_known(name)) != 0) { SetLastError(known); return NULL; }     /* build 217 */
     h = real(name);
     if (kex_prof_enabled()) kex_prof_sock(5, 0, (LONG)(GetTickCount() - t0));
     if (!h) {

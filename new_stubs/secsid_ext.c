@@ -84,7 +84,7 @@ static BOOL put_groups(int first, int count, void *buf, DWORD len, PDWORD ret)
     return TRUE;
 }
 
-/* build NEXT: TokenDefaultDacl. Every token Windows NT makes has a default DACL: the user and SYSTEM, full access. "None" (a NULL
+/* build 217: TokenDefaultDacl. Every token Windows NT makes has a default DACL: the user and SYSTEM, full access. "None" (a NULL
  * pointer) was answered here; Office 2010 copies that list to add its own entry when it starts a program for Protected View
  * (a file from the Internet cache, an attachment), reads through the pointer and crashed (MSO.DLL+fbdde2). token_ext.c treats a
  * token without one of its own by the same two entries. */

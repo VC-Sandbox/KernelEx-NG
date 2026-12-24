@@ -1,4 +1,4 @@
-/* enumraster.c: full name and style in font enumerations, raster and TrueType fonts (build NEXT); writes C:\MIEN.TXT */
+/* enumraster.c: full name and style in font enumerations, raster and TrueType fonts (build 217); writes C:\MIEN.TXT */
 #include <windows.h>
 #include <stdio.h>
 static FILE *f;

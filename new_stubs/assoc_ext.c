@@ -283,7 +283,7 @@ HRESULT kex_shelllink_wrap(void *real, const GUID *riid, void **out)
     return hr;
 }
 
-/* ---- build NEXT: SHCreateDirectory, SHELL32 ordinal 165 ----
+/* ---- build 217: SHCreateDirectory, SHELL32 ordinal 165 ----
  * NT's takes a Unicode path, Windows 98's an ANSI one: given a Unicode path it returns 0 = done and makes nothing
  * (probes/shcrdir.c). Outlook 2010 makes its folder for opened attachments (Temporary Internet Files\Content.Outlook\XXXXXXXX) with it: no
  * attachment opened ("The operation failed", later "Cannot create file ... check your permissions for the folder") and none could be

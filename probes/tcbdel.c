@@ -5,7 +5,7 @@
  * in GetTcpTable and deletes it with SetTcpEntry (MIB_TCP_STATE_DELETE_TCB). Printed: what connect returns, whether the socket
  * is still blocking, whether the same socket can be connected to a listener afterwards and carries data.
  * Runs: 1 plain  2 bound to a local port first  3 WSAConnect  4 socket of WSOCK32 (Winsock 1.1)  5 two at once to the same address, one deleted
- * i686-w64-mingw32-gcc -O2 -o tcbdel.exe tcbdel.c -lws2_32 -Wl,--subsystem,console:4.0 (4.0 = Windows 98's own Winsock). Build NEXT.
+ * i686-w64-mingw32-gcc -O2 -o tcbdel.exe tcbdel.c -lws2_32 -Wl,--subsystem,console:4.0 (4.0 = Windows 98's own Winsock). Build 217.
  */
 #include <winsock2.h>
 #include <windows.h>

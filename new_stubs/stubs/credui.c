@@ -1,4 +1,4 @@
-/* credui.dll for Windows 98 SE: CredUIPromptForCredentialsW with a dialog of our own (build NEXT). Until then the call answered "the
+/* credui.dll for Windows 98 SE: CredUIPromptForCredentialsW with a dialog of our own (build 217). Until then the call answered "the
  * user cancelled", so a program could never ask for a name and password through it: Outlook 2010 asks so for Exchange,
  * Autodiscover and HTTP servers. Windows 98 has no store for such credentials: they go to the caller only. */
 #include <windows.h>

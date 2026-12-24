@@ -26,7 +26,7 @@
  *   - each procedure without its Oi2 extension (flag 0x40 cleared, the bytes dropped), type offsets moved, a
  *     top-level [range] parameter turned into the plain base-type parameter.
  * Not translated (passed on unchanged, so they fail as before; the first per process is noted in KEXCRASH): notify
- * routines, pipes (asynchronous procedures: rpcasync_ext.c, build NEXT), and any type the rewriter does not know (it stops at the first unknown
+ * routines, pipes (asynchronous procedures: rpcasync_ext.c, build 217), and any type the rewriter does not know (it stops at the first unknown
  * byte instead of guessing a length). On the server a procedure that cannot be translated goes to the system engine
  * as it is; the other procedures of the interface still work. Stubs of Version <= 0x20000 always go straight to the
  * system engine.
@@ -154,7 +154,7 @@ static void nx_arms(NX *x, unsigned *p)              /* union arms: count|align<
     }
 }
 
-/* build NEXT: FC_BOGUS_ARRAY whose elements are pointers, named in place: attributes and an offset (or a simple string). Only
+/* build 217: FC_BOGUS_ARRAY whose elements are pointers, named in place: attributes and an offset (or a simple string). Only
  * the forms that pa_mine() below can marshal; Windows 98's engine cannot (see there). */
 static int nx_corr_ok(const u8 *c) { u8 h = c[0] & 0xf0; return (h == 0x10 || h == 0x20 || h == 0x40) && (h == 0x40 || c[1] == 0 || (c[1] >= 0x54 && c[1] <= 0x58)); }
 static void nx_ptr_array(NX *x, unsigned *p)
@@ -267,7 +267,7 @@ done:
     return res;
 }
 
-/* ======================================================================== arrays of pointers (build NEXT)
+/* ======================================================================== arrays of pointers (build 217)
  * PowerPoint's and Word's Insert > Chart (Office 2010) failed with 800706E6. The chart engine in OART.DLL talks to Excel through
  * COM interfaces of its own (ChDataSource, ChDataSourceFactory, ChDataSink; stub version 0x50002), and one of their types is an
  * array of [unique] pointers to arrays of double, whose length is a member of the structure around both. MIDL writes that as a
@@ -472,7 +472,7 @@ static unsigned ndr_proc_corr(const u8 *p, unsigned *hdrp, unsigned *extp)
     i += 4;                                       /* procnum, stack size */
     if (p[0] == 0) i += p[i] == 0x32 ? 4 : 6;     /* explicit handle: primitive 4 bytes, generic/context 6 */
     oi2 = p[i + 4]; hdr = i + 6;
-    if (oi2 & (0x08 | 0x20)) return 0;            /* pipes, async uuid; 0x80 async handle: rpcasync_ext.c (build NEXT) */
+    if (oi2 & (0x08 | 0x20)) return 0;            /* pipes, async uuid; 0x80 async handle: rpcasync_ext.c (build 217) */
     if (oi2 & 0x40) {
         ext = p[hdr]; flags2 = p[hdr + 1];
         if (ext < 2 || (flags2 & ~0x07)) return 0;   /* notify routines or unknown flags */

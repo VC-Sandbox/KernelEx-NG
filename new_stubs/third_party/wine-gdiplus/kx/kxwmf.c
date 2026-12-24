@@ -1,4 +1,4 @@
-/* kxwmf.c - KernelEx-NG (build NEXT): WMF files are checked before Windows gets them.
+/* kxwmf.c - KernelEx-NG (build 217): WMF files are checked before Windows gets them.
  * The player of Windows 98 (PlayMetaFile, SetWinMetaFileBits) believes everything in the file. A record of length 0 is played for ever, and
  * all of Windows stands still; the number of a function is an index into a table without a check, 0xFFFF jumps somewhere in GDI, and no
  * program starts any more. Native programs do that, too; here only the records Windows can take are handed on; pictures and texts with

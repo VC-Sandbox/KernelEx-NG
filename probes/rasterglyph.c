@@ -1,4 +1,4 @@
-/* rasterglyph.c: which characters raster fonts are said to have, and what they draw (build NEXT); writes C:\MIGI.TXT */
+/* rasterglyph.c: which characters raster fonts are said to have, and what they draw (build 217); writes C:\MIGI.TXT */
 #include <windows.h>
 #include <usp10.h>
 #include <stdio.h>

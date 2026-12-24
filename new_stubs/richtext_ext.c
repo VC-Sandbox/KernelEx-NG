@@ -1,4 +1,4 @@
-/* richtext_ext.c (build NEXT) - the text of a Unicode rich edit control.
+/* richtext_ext.c (build 217) - the text of a Unicode rich edit control.
  *
  * RICHED20.DLL (Windows 98's and Office 2010's) registers its class RichEdit20W on Windows 98 with RegisterClassA, but the class's procedure
  * takes and gives UTF-16 in WM_SETTEXT, WM_GETTEXT and EM_REPLACESEL. On NT the class is a Unicode one and USER32 converts for the ANSI

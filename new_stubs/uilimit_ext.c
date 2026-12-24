@@ -386,7 +386,7 @@ static int to_a(LPCWSTR s, char *a, LPCSTR *out)
     if (!WideCharToMultiByte(CP_ACP, 0, s, -1, a, 256, NULL, NULL)) { SetLastError(ERROR_INVALID_PARAMETER); return 0; }
     *out = a; return 1;
 }
-/* build NEXT: an integer atom (MAKEINTATOM) is a number, not a string. KernelEx's W functions converted "the text at address 0x422": Access 2010 opens a
+/* build 217: an integer atom (MAKEINTATOM) is a number, not a string. KernelEx's W functions converted "the text at address 0x422": Access 2010 opens a
  * database with AddAtomW(MAKEINTATOM(0x422)) and crashed in KEXBASES.DLL. */
 ATOM KEXAPI kex_AddAtomW(LPCWSTR s)
 {

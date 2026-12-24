@@ -51,7 +51,7 @@ static inline void matrix_multiply(GDIPCONST REAL * left, GDIPCONST REAL * right
     memcpy(out, temp, 6 * sizeof(REAL));
 }
 
-/* KernelEx-NG (build NEXT): Microsoft's GDI+ inverts every matrix whose determinant is not 0 (probes/gdipinv.c). Here one below 1e-5
+/* KernelEx-NG (build 217): Microsoft's GDI+ inverts every matrix whose determinant is not 0 (probes/gdipinv.c). Here one below 1e-5
  * was refused unless it only scaled. Office 2010 draws in EMU: the clip of a turned shape could not be taken back to its coordinates,
  * and PowerPoint's and Excel's PDF export lost the shape. */
 static double matrix_det(GDIPCONST GpMatrix *matrix)

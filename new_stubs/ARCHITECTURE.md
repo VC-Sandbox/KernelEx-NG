@@ -600,7 +600,7 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
 - prof_ext.c: Gecko child processes ("-contentproc ... <type>") write KEXPROF_<exe>_<type>_<pid>.LOG; before, every
   Firefox/Mypal/Basilisk child overwrote KEXPROF_<exe>.LOG.
 
-## Build NEXT - printing and PDF export, repairs after an independent check
+## Build 217 - printing and PDF export, repairs after an independent check
 
 - PDF export lost every rotated shape: MSO.DLL inverts the DC's matrix with GDI+ in EMU (1/1524 pixel at 600 dpi, determinant 4e-7), and
   KernelEx-NG's gdiplus.dll called everything below 1e-5 singular; the clip region then stayed untransformed, half a point wide. Microsoft's
@@ -666,7 +666,7 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
   25 MB).
 - kextest "prnrepair", "bdjob".
 
-## Build NEXT - long sessions: what is lost for good
+## Build 217 - long sessions: what is lost for good
 
 - **The hang watcher froze Windows (one of about 17 cold starts of Chromium on a busy PC).** hang_ext.c read the stacks of its own process with
   ReadProcessMemory. Windows 98 lets a thread of the process that is read do the copy (VWIN32 c02a1f0f), whatever it is doing: here the main thread, inside
@@ -752,7 +752,7 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
   Build 215 also froze once with an ngen.exe thread owning KERNEL32's lock; cause unknown, not seen in 10 starts of c19.
 - probes/soakmon.c logs arena, LDT, resources, memory, processes; probes/soakcyc.c runs a program N times and ends or kills it.
 
-## Build NEXT - printing, second part: names, print dialogs, keys
+## Build 217 - printing, second part: names, print dialogs, keys
 
 - spool_ext.c: dmDeviceName is the printer's name for a modern program (Windows 98 has the driver's there; the common print dialog then
   chose the wrong one of two printers with one driver; probes/prndm.c) in DocumentPropertiesA/W, GetPrinterA/W, EnumPrintersA/W, and
@@ -767,14 +767,14 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
   (probes/metaprn.c), so it is TRUE there; with a plain FALSE the frame was printed and the bars were not.
 - reloc_pad.py keeps the PE checksum right.
 
-## Build NEXT - Publisher 2010
+## Build 217 - Publisher 2010
 
 - Crash after "Blank A4": StgCreateStorageEx (stgex_ext.c). Page out of sight and not to be scrolled to: SetScrollInfo & co. with SB_CTL on
   a scroll bar of the program's own window class; NT sends such a window the SBM_ messages (probes/sbctl.c; gdiguard_ext.c own_scrollbar).
 - Pictures missing on paper: window origins beyond 16 bits. Windows 98 draws rightly modulo 65536 but answers GetWindowOrgEx, GetClipBox
   and DPtoLP without the high part (probes/bigorg.c; bo_*).
 
-## Build NEXT - large pictures to a printer (PowerPoint 2010 notes pages)
+## Build 217 - large pictures to a printer (PowerPoint 2010 notes pages)
 
 - Notes pages were blank on screen and paper. With the font functions below they are drawn, but the slide on them goes to the printer as one
   StretchBlt of 3006 x 2256 x 24 bits. Above about 15 MB Windows 98's LaserJet driver gives up (EndPage -1) and its PostScript driver writes a
@@ -784,7 +784,7 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
   mask and a picture, and the second one made EndPage fail on the LaserJet.
 - The notes' text and page number were lost through the missing transform, see point 9 below.
 
-## Build NEXT - PDF export of Office 2010 (all programs)
+## Build 217 - PDF export of Office 2010 (all programs)
 
 - Never worked before: Publisher and Word ended with 80004005 or crashed. Eight causes in a row, each measured:
   1. ExtTextOutW/TextOutW into an enhanced metafile made for a printer: GDI.EXE faults (probes/emftext.c). Recorded as characters of the
@@ -807,9 +807,9 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
      kextest "emfxform" works out the places from the metafile's records (24 ways to set a transform, SaveDC/RestoreDC).
 - Limits: Publisher's PDFs lack pictures, shapes, table lines and WordArt (their places stand in comment records in full 32 bits,
   while Windows 98 keeps 16 in the others, probes/emfbig.c; taking the comments' places modulo 65536 did not bring them back, the
-  cause is open). Word, Excel and PowerPoint: photographs were missing until "comments past 64 KB" (build NEXT, repairs above).
+  cause is open). Word, Excel and PowerPoint: photographs were missing until "comments past 64 KB" (build 217, repairs above).
 
-## Build NEXT - Office 2010: Clip Organizer, Outlook's search box, MSOSYNC
+## Build 217 - Office 2010: Clip Organizer, Outlook's search box, MSOSYNC
 
 - Clip Organizer (MSTORE.EXE + its database server MSTORDB.EXE) "cannot complete the operation, 0x80004002" at every start: it uses OLE DB 2.5
   row objects between two processes, and Windows 98's MDAC 2.1 has no proxies for them. KEXOLEDB.DLL (oledb/kexoledb.c) has our own for
@@ -887,7 +887,7 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
 - kexdbg: `-bp` works with `-attach`; a label starting with `*` prints the callers.
 - kextest: office2010misc. probes/gdipwine.c: GIF.
 
-## Build NEXT - printing from Office 2010
+## Build 217 - printing from Office 2010
 
 - Word 2010: "There is no printer installed"; PowerPoint: ActivePrinter empty, PrintOut 80004005; Excel: unknown printer. Measured with
   probes/prnw.c on build 215: GetDefaultPrinterW error 124; GetPrinterW, GetPrinterDriverW, EnumJobsW error 120 (stubs);
@@ -905,7 +905,7 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
   PostScript and LaserJet drivers print the number asked for; Word repeats the pages itself.
 - kextest [printer calls]. Also used by .NET's System.Printing/System.Drawing.Printing and every XP program with a print dialog of its own.
 
-## Build NEXT - charts in PowerPoint 2010 and Word 2010 (NDR arrays of pointers)
+## Build 217 - charts in PowerPoint 2010 and Word 2010 (NDR arrays of pointers)
 
 - Insert > Chart / Shapes.AddChart failed with 800706E6 (1766, RPC_S_INTERNAL_ERROR). OART.DLL's interfaces to Excel (ChDataSource,
   ChDataSource3, ChDataSourceFactory, ChDataSink; NT 5 NDR) have an array of pointers to arrays of double: FC_BOGUS_ARRAY with
@@ -917,13 +917,13 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
   RPCRT4's data section are changed only in a process that brings such a type. An RPCRT4 without these tables: refused as before.
 - kextest [NDR arrays of pointers]: rows, a NULL row and the encoded form through NdrMesTypeEncode2/Decode2.
 
-## Build NEXT - a DLL whose .reloc ends on a page boundary
+## Build 217 - a DLL whose .reloc ends on a page boundary
 
 - One kexnt.dll had a .reloc of exactly 18000h bytes at the end of the image: Windows 98's KERNEL32 (bff8585c) reads the word behind the
   last block when it relocates a DLL, and the program died in LoadLibrary (kextest, which loads a second copy). The same can
   happen to any size of kexnt. reloc_pad.py (Makefile) gives such a file one more page in memory.
 
-## Build NEXT - a sound input for test PCs (probe, no product change)
+## Build 217 - a sound input for test PCs (probe, no product change)
 
 - probes/wavetone: WAVETONE.DRV, a 16-bit wave-in + mixer driver for Windows 98 (GNU as .code16, NE file written by wavetone.py) that
   "records" 8 s of 440 Hz and a 2 s sweep, on the clock. QEMU's SB16 cannot record. Copy to SYSTEM; SYSTEM.INI [drivers] wave1=,
@@ -937,7 +937,7 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
   the recording falls back to 4 kbps voice. OneNote's own arithmetic, not Windows 98's. The options page then shows "Windows Media
   Audio 9 Voice" again although 4 kbps stays in use; pressing OK there once stores the shown codec (tried once).
 
-## Build NEXT - servers that do not answer (SharePoint Workspace 2010 closes slowly)
+## Build 217 - servers that do not answer (SharePoint Workspace 2010 closes slowly)
 
 - Symptom: GROOVE.EXE "is not responding" for up to 45 s when Windows is shut down. Its window thread waits for a critical section whose
   owner, a worker, is inside WININET: in gethostbyname (no DNS server answers) or in a blocking connect (the server's address does not
@@ -964,7 +964,7 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
   and a name only kexnt's query finds is still found. Limit: the name keeps failing for up to 30 s after the network is back.
 - Probes conntime.c, dnstime.c (4.0 build = Windows 98's own times), tcbdel.c, connlim.c, wintime.c; kextest blkconnect.
 
-## Build NEXT - gdiplus.dll: pen lines where Microsoft's GDI+ draws them (PowerPoint 2010 frames)
+## Build 217 - gdiplus.dll: pen lines where Microsoft's GDI+ draws them (PowerPoint 2010 frames)
 
 - PowerPoint 2010's leftover frame edges (title clicked and left, typed in, moved, resized): not GDI, but our gdiplus.dll (Wine's).
   PowerPoint sets PixelOffsetModeHalf and draws the frames as one pixel GDI+ pens; it invalidates the pixels Microsoft's GDI+
@@ -1065,7 +1065,7 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
 - Not ours: after maximizing, the slide's bottom border is white until the next full repaint. PowerPoint fills the page to
   y = 234.82 over the border row and then repaints only [16,234); Microsoft's GDI+ would cover that row to 82 %.
 
-## Build NEXT - Outlook 2010 junk filter, people pane, Exchange set-up; OneNote 2010 ink
+## Build 217 - Outlook 2010 junk filter, people pane, Exchange set-up; OneNote 2010 ink
 
 - dataload_ext.c (called from loader_ext.c, ntfacade_ext.c): a program's own data container loaded with LOAD_LIBRARY_AS_DATAFILE is read into
   private memory. Outlook's junk filter unprotects and rewrites a part of OUTLFLTR.DAT; Windows 98's view is shared by all processes, so the
@@ -1148,7 +1148,7 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
   no recognizer in the package's File table), Windows XP Tablet Edition / Vista supply it. OneNote 2010 has no contextual spelling option.
 - kextest office2010net.
 
-## Build NEXT - Office 2010: "a problem with this file", Protected View
+## Build 217 - Office 2010: "a problem with this file", Protected View
 
 **97-2003 files reported as damaged** ("Word has detected a problem with this file. Opening it may be dangerous.", Excel the same,
 PowerPoint could not save .ppt). The files are good. Office File Validation (GKWord/GKExcel/GKPowerPoint.dll) opens the file itself with
@@ -1243,7 +1243,7 @@ calls, a hanging owner, a full table and its recovery, a Windows 98 program as t
   and SaveDC level, and ExtTextOutW is drawn in device space. Probe wxscale.c.
 - Not done on purpose: Office's own OGL.DLL (component condition "VersionNT < 600") - with it OneNote's page is not cleared.
 - Open: PowerPoint's leftover frame edges; the invalidated region ends one column before the drawn right edge ([41,287) against
-  x = 287). PathToRegion equals NT's (probe pathrgn.c). Cause and fix: Build NEXT.
+  x = 287). PathToRegion equals NT's (probe pathrgn.c). Cause and fix: Build 217.
 
 ## Build 214 - RpcImpersonateClient with SandboxEnforce=1 (Office 2007 setup 0x800703F0)
 
@@ -2703,7 +2703,7 @@ upgrade keeps mscoree.dll; 4.8 suite CORE20 24/1 (RSA), NET35 10, NET40 13, WF 3
 Microsoft's gdiplus.dll). .NET 4.8 needs .NET 4.0 installed first (it brings the shim Windows 7 has built in).
 RSA 1024: Windows 98 SE's export-restricted Base provider refuses exchange keys above 512 bits (NTE_BAD_FLAGS); the
 128-bit providers come with Internet Explorer 6 - a Microsoft prerequisite, not emulated.
-(Build NEXT, measured again: CORE20 "crypto" 80090009 is this CryptGenKey(AT_KEYEXCHANGE, 04000001) from mscorwks. RSABASE.DLL 5.0.1877.3 of
+(Build 217, measured again: CORE20 "crypto" 80090009 is this CryptGenKey(AT_KEYEXCHANGE, 04000001) from mscorwks. RSABASE.DLL 5.0.1877.3 of
 Windows 98 SE refuses it, 5.0.1877.7 of Internet Explorer 6 makes it, in a plain Windows 98 program too: probes/rsaprov.c. Not a
 regression - build 191 fails the same way. Run CORE20 on a disk with Internet Explorer 6.)
 GDI+ for .NET 4.x WinForms (loader_ext.c gdiplus_pick): .NET 2.0 (part of the 3.5 SP1 setup) installs Microsoft's GDI+

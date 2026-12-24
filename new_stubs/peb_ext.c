@@ -520,7 +520,7 @@ static void list_unlink(BYTE *e)
  * FullDllName 24h, BaseDllName 2Ch, Flags 34h, LoadCount 38h, TlsIndex 3Ah, HashLinks 3Ch, TimeDateStamp 44h */
 static BYTE *make_ldr_entry(BYTE *base, DWORD size, const char *full, const char *name, BOOL is_exe)
 {
-    /* build NEXT: another thread may unload the module between the Toolhelp snapshot and here (Word, PowerPoint and Publisher 2010 crashed at
+    /* build 217: another thread may unload the module between the Toolhelp snapshot and here (Word, PowerPoint and Publisher 2010 crashed at
      * their start now and then, reading base + 3Ch): the headers are copied, not trusted. NULL: it is gone. */
     int __cdecl kex_peek_copy(void *to, const void *from, DWORD n);                  /* hang_ext.c */
     IMAGE_DOS_HEADER dh; IMAGE_NT_HEADERS32 nh, *nt = &nh; BYTE *e;

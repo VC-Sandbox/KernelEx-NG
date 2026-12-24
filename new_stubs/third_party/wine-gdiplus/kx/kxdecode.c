@@ -202,7 +202,7 @@ out:
 
 static DWORD le16(const BYTE *p) { return p[0] | p[1] << 8; }
 static DWORD le32(const BYTE *p) { return le16(p) | le16(p + 2) << 16; }
-/* Build NEXT: BMP, read here. Windows 98's LoadImage, which did it before, ended the program at files that store their rows from the
+/* Build 217: BMP, read here. Windows 98's LoadImage, which did it before, ended the program at files that store their rows from the
  * top down and at damaged headers, and knew no color masks (probes/gdipbmp.c). Colors as Microsoft's GDI+ has them: always opaque,
  * indexes behind the palette are black, 5 bits become 8 by repeating them, or by repeating the last bit in files with color masks.
  * Pixels that an RLE file leaves out get the first color (Microsoft's show whatever was in the memory). Pixels behind the file's end are
@@ -296,7 +296,7 @@ static KIMG *bmp_decode(const BYTE *d, SIZE_T n)
  * "Invalid or unsupported image format." for every JPEG of its dialogs (GDIPDBG: all failing streams start FF D8 FF).
  * OleLoadPicture (OLEAUT32, Windows 98 with Internet Explorer) decodes JPEG into a bitmap; GetDIBits copies it out as
  * 32-bit BGRA, opaque. */
-/* Build NEXT: OLEAUT32's decoder never comes back from a file that is cut short, or has a wrong length, an unknown marker or a wrong
+/* Build 217: OLEAUT32's decoder never comes back from a file that is cut short, or has a wrong length, an unknown marker or a wrong
  * Huffman table, frame or scan header in it (probes/gdipcut.c; Microsoft's GDI+ refuses the damaged ones). So all of that is checked
  * first, what follows a fault behind the first scan is left out, and the file ends in "end of image" markers for longer than one
  * segment can be. */
@@ -409,7 +409,7 @@ GpStatus kx_tiff_load(const BYTE *d, DWORD n, UINT page, GpBitmap **bitmap, UINT
 GpStatus kx_gif_load(const BYTE *d, DWORD n, GpBitmap **bitmap);
 
 /* the whole stream -> PNG/BMP/JPEG decoder -> a 32bppPARGB GpBitmap; format = ImageFormatPNG / ImageFormatBMP.
- * TIFF and GIF (build NEXT) keep their own pixel format. Of a TIFF with several pictures the file is kept for
+ * TIFF and GIF (build 217) keep their own pixel format. Of a TIFF with several pictures the file is kept for
  * GdipImageSelectActiveFrame: *file (HeapFree), *size and *frames. */
 GpStatus kx_decode_fallback(IStream *st, GpImage **image, GUID *format, BYTE **file, DWORD *size, UINT *frames)
 {

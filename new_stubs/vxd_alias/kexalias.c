@@ -90,7 +90,7 @@ ULONG __declspec(naked) __cdecl k_HeapFree(PVOID p, ULONG flags)
 	VMMJmp(_HeapFree);
 }
 
-/* Version 7 (build NEXT): the owner of each alias. A program that is killed, crashes or ends without unmapping never sends
+/* Version 7 (build 217): the owner of each alias. A program that is killed, crashes or ends without unmapping never sends
  * IOCTL 2, and the pages of an alias belong to no process: they stayed for ever (SharePoint Workspace 2010: 4 MB of
  * shared arena each time it was ended by force). Windows closes the device handle of every process that ends and tells the
  * VxD (DIOC_CLOSEHANDLE): what was made through that handle goes then. */

@@ -324,7 +324,7 @@ LONG KEXAPI kex_RpcCancelThreadEx(HANDLE th, LONG timeout)                      
     return f ? f(th) : 1764L /* RPC_S_CANNOT_SUPPORT */;
 }
 
-/* ---- metafiles in files with long names (build NEXT) ----
+/* ---- metafiles in files with long names (build 217) ----
  * Windows 98's GetMetaFile, CopyMetaFile and CreateMetaFile are 16-bit code: they take 8.3 names only - any long file or
  * folder name gives NULL - and a file that is open for writing brings GDI's own full-screen box "Windows cannot find ..."
  * (probe: MIA.WMF works, "Mi long name.wmf" and "Mi long name dir\\a.wmf" do not). Office's picture code writes the metafile to
@@ -394,7 +394,7 @@ HMETAFILE KEXAPI kex_CopyMetaFileA(HMETAFILE m, LPCSTR name) { return mf_to(m, n
 HMETAFILE KEXAPI kex_CopyMetaFileW(HMETAFILE m, LPCWSTR name) { return mf_to(m, NULL, name); }
 
 /* ---- LoadStringW ------------------------------------------------------------------------------------------------------
- * build NEXT: NT looks at the low 16 bits of a string's number. Outlook 2010 passes 0x1ADB1 for the text of its "a program is trying
+ * build 217: NT looks at the low 16 bits of a string's number. Outlook 2010 passes 0x1ADB1 for the text of its "a program is trying
  * to access..." question (string 0xADB1 of OUTLLIBR.DLL); KernelEx's LoadStringW looked in block 0x1ADC, which no DLL has, and the
  * question came up without its text. */
 FARPROC kex_prev_impl(const char *, const char *);
@@ -406,7 +406,7 @@ int KEXAPI kex_LoadStringW(HINSTANCE h, UINT id, LPWSTR b, int n)
     return p(h, id & 0xFFFF, b, n);
 }
 
-/* ---- a dropped or copied list of files with Unicode names (build NEXT) ----
+/* ---- a dropped or copied list of files with Unicode names (build 217) ----
  * DROPFILES.fWide: Windows 98's DragQueryFile takes every list for ANSI, "C:\MIPIC.JPG" in Unicode is a file "C" there. Clip
  * Organizer 2010 copies clips with such a list; pasted into Word: "Word cannot obtain the data for the C link." A Unicode list
  * is read here; an ANSI list goes to Windows, as before. */

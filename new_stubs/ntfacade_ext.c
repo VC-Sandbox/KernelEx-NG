@@ -419,7 +419,7 @@ BOOL KEXAPI kex_FreeLibrary(HMODULE h)
     if (!p) return FALSE;
     fwd_pin_target(h);
     {   BOOL r = p(h); DWORD e = GetLastError(); void kex_sd_module_freed(void); void kex_hold_end(void);
-        kex_hold_end();                                    /* bigheap_ext.c: task blocks held for the unloaded DLL (build NEXT) */
+        kex_hold_end();                                    /* bigheap_ext.c: task blocks held for the unloaded DLL (build 217) */
         if (r) kex_sd_module_freed();                      /* sharedel_ext.c: renamed/deleted files of loaded DLLs (build 152) */
         SetLastError(e); return r; }
 }

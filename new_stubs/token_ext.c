@@ -114,7 +114,7 @@ static const DWORD g_gattr_default[NG] = { 7, 0xF, 7, 7, 7, 0xC0000007 };
 #define TMAX_CAP  16
 #define TF_WRITE_RESTRICTED 1
 #define TF_SANDBOX_INERT    2
-#define TF_NULL_DACL        4   /* build NEXT: the default DACL was set to NULL (reported so; the checks go on using sd_default's two entries) */
+#define TF_NULL_DACL        4   /* build 217: the default DACL was set to NULL (reported so; the checks go on using sd_default's two entries) */
 #define IL_UNTRUSTED 0x0000
 #define IL_LOW       0x1000
 #define IL_MEDIUM    0x2000
@@ -169,7 +169,7 @@ typedef struct {
 } TTAB;
 #define TTAB_MAGIC 0x4B58543BUL       /* 'KXT;' (layout 11: who makes a desktop; layout 10: the owner of a handle, 96 desktops; layout 9: folder grants; layout 8: AppContainers; layout 7: larger tables; layout 6: nochild; layout 5 added claimed flags against reused ids) */
 
-/* build NEXT: 96 descriptors were too few, and those of programs that were ended by force stayed for ever: SharePoint Workspace 2010 and a few
+/* build 217: 96 descriptors were too few, and those of programs that were ended by force stayed for ever: SharePoint Workspace 2010 and a few
  * programs ended by force filled the table, no descriptor was kept any more, and sandboxed Chromium was refused its own pipe (FATAL
  * platform_channel.cc:112, no page loaded). A full table is now cleared of objects that are gone (osd_gc), and there is a second table for
  * more. The section's name carries the layout: a kexnt.dll of another build may be running beside this one until Windows restarts, and each
@@ -873,7 +873,7 @@ BOOL kex_tok_check_process(DWORD real_pid, DWORD desired)
     if (!ok) { deny_note("--- sandbox: OpenProcess denied (pid, desired, granted, thread)", real_pid, desired, got); SetLastError(ERROR_ACCESS_DENIED); }
     return ok;
 }
-/* build NEXT: may process CALLER change a window of process OWNER (xwnd_ext.c)? NT's UIPI compares the two processes' integrity
+/* build 217: may process CALLER change a window of process OWNER (xwnd_ext.c)? NT's UIPI compares the two processes' integrity
  * levels (primary tokens, not a thread's impersonation). A process without an entry has the full token. Real process ids. */
 BOOL kex_tok_window_ok(DWORD caller, DWORD owner)
 {
@@ -1330,7 +1330,7 @@ BOOL kex_tok_get(HANDLE tok, DWORD cls, LPVOID buf, DWORD len, PDWORD ret)
     case 5: tsid_mk(&x, 5, 5, 21, 0, 0, 0, 513); return put_sid1(&x, 4, 0, buf, len, ret);          /* TokenPrimaryGroup */
     case 6:                                                                                          /* TokenDefaultDacl */
         if (k.flags & TF_NULL_DACL) return put_dw(0, buf, len, ret);
-        if (!k.dacl_len) { BOOL kex_default_dacl(void *, DWORD, PDWORD); return kex_default_dacl(buf, len, ret); }   /* build NEXT: what sd_default uses (secsid_ext.c) */
+        if (!k.dacl_len) { BOOL kex_default_dacl(void *, DWORD, PDWORD); return kex_default_dacl(buf, len, ret); }   /* build 217: what sd_default uses (secsid_ext.c) */
         if (!need(4 + k.dacl_len, len, ret, buf)) return FALSE;
         *(DWORD *)buf = (DWORD)(ULONG_PTR)((BYTE *)buf + 4);
         memcpy((BYTE *)buf + 4, k.dacl, k.dacl_len);
@@ -1777,7 +1777,7 @@ static int reg_route_a(int create, HKEY k, LPCSTR sub, DWORD opt, REGSAM sam, LP
     if (sub && !MultiByteToWideChar(CP_ACP, 0, sub, -1, w, MAX_PATH)) return 0;
     return kex_ntroute_regkey(create, k, sub ? w : NULL, opt, sam, sa, out, disp, e);
 }
-void kex_prn_regkeys(HKEY root, LPCWSTR sub);   /* spool_ext.c: NT's printer list in the registry (build NEXT) */
+void kex_prn_regkeys(HKEY root, LPCWSTR sub);   /* spool_ext.c: NT's printer list in the registry (build 217) */
 static void prn_regkeys_a(HKEY k, LPCSTR sub)
 {
     WCHAR w[MAX_PATH];

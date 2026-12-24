@@ -4,7 +4,7 @@
  * b: 70 connects at once (more than kexnt watches)  c: the same socket again to the same address  d: WSAConnect; WSOCK32; bound to address and port
  * g: closed early, 60 times, a non-blocking UDP socket made at once
  * e: threads that open and close sockets during 40 connects  f: 200 quick connects and how many threads that leaves  x: exit in the middle of a connect
- * i686-w64-mingw32-gcc -O2 -o connlim.exe connlim.c -lws2_32 -Wl,--subsystem,console:5.1 (4.0 = Windows 98's own). Build NEXT.
+ * i686-w64-mingw32-gcc -O2 -o connlim.exe connlim.c -lws2_32 -Wl,--subsystem,console:5.1 (4.0 = Windows 98's own). Build 217.
  */
 #include <winsock2.h>
 #include <windows.h>

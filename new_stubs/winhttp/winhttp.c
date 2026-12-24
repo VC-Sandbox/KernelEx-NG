@@ -833,7 +833,7 @@ static void hdr_remove(sbuf *b, const char *name)
     }
 }
 
-/* build NEXT: WinHttpSendRequest again on the same handle (after 401) with the same headers: a line that is there already is not added
+/* build 217: WinHttpSendRequest again on the same handle (after 401) with the same headers: a line that is there already is not added
  * a second time. Outlook 2010 asks an Autodiscover server five times and had "Content-Type: text/xml" five times in the last request. */
 #define K_ADDREQ_ONCE 1u
 static int hdr_has(const char *b, const char *name, const char *v, size_t vn)

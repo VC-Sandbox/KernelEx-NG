@@ -222,7 +222,7 @@ static WCHAR *wsa_copy(const WCHAR *t)
     return r;
 }
 
-/* build NEXT: the module handle may be kexnt's stand-in for NTDLL (ntfacade_ext.c). Windows does not know it and faults (KERNEL32+e1e1):
+/* build 217: the module handle may be kexnt's stand-in for NTDLL (ntfacade_ext.c). Windows does not know it and faults (KERNEL32+e1e1):
  * Chromium's crash handler asks for the text of an NTSTATUS that way. Its messages are those of the real NTDLL. */
 HMODULE kex_ntdll_real(HMODULE h);
 DWORD KEXAPI kex_FormatMessageA(DWORD flags, LPCVOID src, DWORD msgid, DWORD lang, LPSTR buf, DWORD size, va_list *args)

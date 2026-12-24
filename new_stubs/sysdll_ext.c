@@ -527,7 +527,7 @@ HRESULT KEXAPI kex_SHGetKnownFolderPath(const GUID *id, DWORD flags, HANDLE toke
     return S_OK;
 }
 
-/* build NEXT: an address we hand out and keep must stay valid. Up to build 215 a DLL that was already there was used without a
+/* build 217: an address we hand out and keep must stay valid. Up to build 215 a DLL that was already there was used without a
  * reference of our own (GetModuleHandle). Clip Organizer 2010 does LoadLibrary("shfolder.dll"), GetProcAddress, call,
  * FreeLibrary each time it wants a folder: the first call left SHFOLDER's SHGetFolderPathW in kex_SHGetFolderPathW, the next
  * one jumped into the freed DLL (crash at File, Add Clips to Organizer, On My Own). One reference per DLL and process now;
@@ -872,7 +872,7 @@ int KEXAPI kex_GetWindowRgnBox(HWND h, LPRECT rc)
 
 /* ================================================ GDI32 =============================================== */
 typedef BOOL (WINAPI *ALPHABLEND)(HDC, int, int, int, int, HDC, int, int, int, int, DWORD);
-/* build NEXT: three questions of Windows XP's GDI32 that Windows 98 does not have. Office 2007's own GDI+ (OGL.DLL) asks for
+/* build 217: three questions of Windows XP's GDI32 that Windows 98 does not have. Office 2007's own GDI+ (OGL.DLL) asks for
  * GdiIsMetaPrintDC with GetProcAddress and calls the answer unchecked when it draws a shape for a printer: charts and shapes hung in
  * "Printing". A "metafile print DC" records a page as an EMF that is printed afterwards. Windows 98 does this for drivers like the
  * LaserJet's: between StartPage and EndPage the printer's DC is of type OBJ_ENHMETADC (probes/metaprn.c); PostScript stays OBJ_DC.
@@ -1022,7 +1022,7 @@ DWORD KEXAPI kex_NetShareEnum(LPWSTR server, DWORD level, LPBYTE *buf, DWORD pre
 DWORD KEXAPI kex_NetShareDel(LPWSTR server, LPWSTR share, DWORD reserved) { (void)server; (void)share; (void)reserved; return ERROR_NOT_SUPPORTED; }
 /* build 189: functions Outlook 2007's OLMAPI32.DLL delay-loads (a missing one ends the program with c06d007f when first
  * used). Windows 98 has none of these services; each answers as NT does when the feature is absent. */
-/* GetBestInterfaceEx: net_ext.c (build NEXT) */
+/* GetBestInterfaceEx: net_ext.c (build 217) */
 int KEXAPI kex_WSANSPIoctl(HANDLE lookup, DWORD code, PVOID in, DWORD nin, PVOID out, DWORD nout, LPDWORD ret, PVOID compl)
 { (void)lookup; (void)code; (void)in; (void)nin; (void)out; (void)nout; (void)compl; if (ret) *ret = 0; SetLastError(10045 /* WSAEOPNOTSUPP */); return -1; }
 DWORD KEXAPI kex_RasGetEntryPropertiesW(LPCWSTR book, LPCWSTR entry, PVOID ras, LPDWORD size, LPBYTE dev, LPDWORD devsize)

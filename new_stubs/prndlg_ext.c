@@ -1,5 +1,5 @@
 /*
- * prndlg_ext.c - the common print dialogs for modern programs (build NEXT).
+ * prndlg_ext.c - the common print dialogs for modern programs (build 217).
  *
  *   PrintDlgA/W, PageSetupDlgA/W   Windows' own dialogs. The DEVMODE they return carries the printer's name in dmDeviceName, as
  *                                  on NT; Windows 98's has the driver's (see kex_dm_name in spool_ext.c)

@@ -548,7 +548,7 @@ int KEXAPI kex_select(int nfds, fd_set *rd, fd_set *wr, fd_set *ex, const struct
     return r;
 }
 
-/* ---------------------------------------------------------------- how long a blocking connect() tries (build NEXT)
+/* ---------------------------------------------------------------- how long a blocking connect() tries (build 217)
  * To an address that does not answer, Windows 98 sends four SYNs (0, 3, 9, 21 s) and gives up after 45 s (probe
  * conntime.c). Windows XP is documented to send three (TcpMaxConnectRetransmissions 2), which makes 21 s; that was not
  * measured. WININET's synchronous requests connect with a blocking socket and no limit of their own

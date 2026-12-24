@@ -621,7 +621,7 @@ SIZE_T KEXAPI kex_VirtualQuery(LPCVOID a, PMEMORY_BASIC_INFORMATION m, SIZE_T n)
     return r;
 }
 
-/* ---- build NEXT: functions that look into another process, when that process has ended.
+/* ---- build 217: functions that look into another process, when that process has ended.
  * Windows 98's VirtualQueryEx and VirtualProtectEx take KERNEL32's lock, fetch the first thread of the process and read through it without
  * asking whether there is one. A process that has ended has none: page fault in the caller at KERNEL32+152e5 with the lock held, and
  * Windows stood still when the caller's crash handler then waited for the Win16 lock (Chromium's crash handler looking at a child that had
@@ -764,7 +764,7 @@ LPVOID KEXAPI kex_VirtualAllocEx(HANDLE hp, LPVOID a, SIZE_T n, DWORD type, DWOR
     DWORD pid = kex_process_id(hp); LPVOID r;
     if (!pid) { SetLastError(ERROR_INVALID_HANDLE); return NULL; }
     if (pid == GetCurrentProcessId()) return kex_VirtualAlloc(a, n, type, prot);
-    if (has_ended(hp)) return NULL;                               /* build NEXT: a block for a process that is gone */
+    if (has_ended(hp)) return NULL;                               /* build 217: a block for a process that is gone */
     if (a) {                                                     /* inside a block this process gave the target */
         if (xb_find((DWORD)(ULONG_PTR)a, (DWORD)n, pid) < 0) { SetLastError(ERROR_INVALID_ADDRESS); return NULL; }
         return VirtualAlloc(a, n, type & (MEM_COMMIT | MEM_RESERVE), fix_protect(prot));

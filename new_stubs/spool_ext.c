@@ -12,7 +12,7 @@
  *                  with the size; no printers -> TRUE, 0 bytes. (kexbasen's version answered the size query with
  *                  error 87 when a printer exists - its HeapFree(NULL) - and with 4294967212 bytes when none does.)
  *
- * build NEXT: what Office 2010 prints with. KernelEx sent these to unicows or to nothing (error 120/124), so Word had "no printer
+ * build 217: what Office 2010 prints with. KernelEx sent these to unicows or to nothing (error 120/124), so Word had "no printer
  * installed". All are Windows 98's ANSI calls converted here with NT's size rules:
  *   GetDefaultPrinterA/W, SetDefaultPrinterA/W   (also as WINSPOOL ordinals 201-204, Windows XP's numbers)
  *   GetPrinterW 1, 2, 4-9; GetPrinterDriverW 1-3; GetPrinterDataW/ExW; EnumJobsW, GetJobW; EnumPortsW
@@ -40,7 +40,7 @@ static const char g_server_tag[] = "kexnt local print server";
 
 static FARPROC prev(const char *name) { return kex_prev_impl("WINSPOOL.DRV", name); }
 
-/* build NEXT: Windows 98's WINSPOOL does one call at a time per process: while a thread waits for the spooler, every call of
+/* build 217: Windows 98's WINSPOOL does one call at a time per process: while a thread waits for the spooler, every call of
  * another thread fails with ERROR_INVALID_PARAMETER (a "busy" flag, not a lock). NT's spooler calls can overlap, and Word
  * 2010's File > Print does it: a background thread lists the printers while the main thread asks about the default one; the
  * list failed with error 87 and the page said "No Printers Installed" for good. So a call that failed with 87 is repeated
@@ -279,7 +279,7 @@ BOOL KEXAPI kex_EnumPrintersW(DWORD flags, LPWSTR name, DWORD level, LPBYTE buf,
     return r;
 }
 
-/* build NEXT: the calls Office 2010 makes before it believes in a printer. Measured on build 215 with a working PostScript
+/* build 217: the calls Office 2010 makes before it believes in a printer. Measured on build 215 with a working PostScript
  * printer (probes/prnw.c): GetDefaultPrinterW failed with error 124 (kexbasen's version), GetPrinterW, GetPrinterDriverW,
  * EnumJobsW with error 120 (Windows 98's stubs), GetPrinterDataW "succeeded" with nothing, and Windows XP's WINSPOOL
  * ordinals 203 / 204 (GetDefaultPrinterW / SetDefaultPrinterW, imported by number by Word and OneNote) were Windows 98's
@@ -665,7 +665,7 @@ BOOL KEXAPI kex_EnumPrintersA(DWORD flags, LPSTR name, DWORD level, LPBYTE buf, 
     return r;
 }
 
-/* build NEXT: Windows NT keeps the printers of a user in the registry, HKCU\Software\Microsoft\Windows NT\CurrentVersion:
+/* build 217: Windows NT keeps the printers of a user in the registry, HKCU\Software\Microsoft\Windows NT\CurrentVersion:
  * Devices ("name" = "winspool,port"), PrinterPorts ("winspool,port,15,45") and Windows\Device ("name,winspool,port").
  * Windows 98 has the same three only in WIN.INI ([Devices], [PrinterPorts], [windows] device). Excel 2010 takes a printer's
  * port from Devices: without it Application.ActivePrinter was "unknown printer (check your Control Panel)" (measured: with

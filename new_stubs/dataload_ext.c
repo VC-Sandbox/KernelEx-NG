@@ -1,5 +1,5 @@
 /*
- * dataload_ext.c - LoadLibraryEx(LOAD_LIBRARY_AS_DATAFILE) of a program's own data container (build NEXT).
+ * dataload_ext.c - LoadLibraryEx(LOAD_LIBRARY_AS_DATAFILE) of a program's own data container (build 217).
  *
  * NT gives each process a view of its own of a file loaded as data, so a program may make a part of it writable
  * (VirtualProtect, PAGE_WRITECOPY) and change its private copy. Windows 98 puts the view into the shared arena: its pages belong

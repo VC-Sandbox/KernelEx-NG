@@ -44,7 +44,7 @@ struct path_list_node_t {
     struct path_list_pool *pool;
 };
 
-/* KernelEx-NG (build NEXT): the nodes of a list come from blocks. One allocation per point was most of the time of a curve. */
+/* KernelEx-NG (build 217): the nodes of a list come from blocks. One allocation per point was most of the time of a curve. */
 struct path_list_block
 {
     struct path_list_block *next;
@@ -135,13 +135,13 @@ static INT path_list_count(path_list_node_t *node)
     return count;
 }
 
-/* KernelEx-NG (build NEXT): FALSE for NaN and infinity */
+/* KernelEx-NG (build 217): FALSE for NaN and infinity */
 static BOOL is_finite(REAL value)
 {
     return value - value == 0.0;
 }
 
-/* KernelEx-NG (build NEXT): 4096 pieces are enough for a quarter of a circle of 10^7 pixels (error 0.2). Without a limit the
+/* KernelEx-NG (build 217): 4096 pieces are enough for a quarter of a circle of 10^7 pixels (error 0.2). Without a limit the
  * flatness test never succeeds for NaN, or where the points are so far away that neighbouring floats are pixels apart.
  * Paths of many curves get 256 pieces each, to bound the memory; that is enough for curves of 10000 pixels. */
 #define MAX_BEZIER_DEPTH 12
@@ -1956,7 +1956,7 @@ static void widen_joint(const GpPointF *p1, const GpPointF *p2, const GpPointF *
     {
     case LineJoinRound:
     {
-        /* KernelEx-NG (build NEXT): an arc around the outer side of the corner, in steps of at most 10 degrees */
+        /* KernelEx-NG (build 217): an arc around the outer side of the corner, in steps of at most 10 degrees */
         double dx0 = p2->X - p1->X, dy0 = p2->Y - p1->Y, dx1 = p3->X - p2->X, dy1 = p3->Y - p2->Y;
         double length_0 = sqrt(dx0*dx0 + dy0*dy0), length_1 = sqrt(dx1*dx1 + dy1*dy1);
         double cross = dx0*dy1 - dy0*dx1, dot = dx0*dx1 + dy0*dy1, angle, start, radius = pen_width / 2.0;
@@ -1998,7 +1998,7 @@ static void widen_joint(const GpPointF *p1, const GpPointF *p2, const GpPointF *
             }
             else if (pen->join == LineJoinMiter && pen->miterlimit >= 1.0)
             {
-                /* KernelEx-NG (build NEXT): the corner is cut off square at the miter limit */
+                /* KernelEx-NG (build 217): the corner is cut off square at the miter limit */
                 double ux = p2->X - p1->X, uy = p2->Y - p1->Y, vx = p3->X - p2->X, vy = p3->Y - p2->Y;
                 double lu = sqrt(ux*ux + uy*uy), lv = sqrt(vx*vx + vy*vy), mx, my, lm, along, t;
 
@@ -2034,7 +2034,7 @@ static void widen_cap(const GpPointF *endpoint, const GpPointF *nextpoint,
 {
     if (endpoint->X == nextpoint->X && endpoint->Y == nextpoint->Y)
     {
-        /* KernelEx-NG (build NEXT): no direction; the code below would divide by zero */
+        /* KernelEx-NG (build 217): no direction; the code below would divide by zero */
         *last_point = add_path_list_node(*last_point, endpoint->X, endpoint->Y, PathPointTypeLine);
         return;
     }
@@ -2167,7 +2167,7 @@ static void add_anchor(const GpPointF *endpoint, const GpPointF *nextpoint,
     REAL pen_width = max(line_width, 2.0 * pixel);
 
     if (endpoint->X == nextpoint->X && endpoint->Y == nextpoint->Y)
-        return;     /* KernelEx-NG (build NEXT): no direction */
+        return;     /* KernelEx-NG (build 217): no direction */
 
     switch (cap)
     {
@@ -2316,7 +2316,7 @@ static void add_anchor(const GpPointF *endpoint, const GpPointF *nextpoint,
             TRACE("GpCustomLineCap fill: %d basecap: %d inset: %f join: %d scale: %f pen_width:%f\n",
                 custom->fill, custom->basecap, custom->inset, custom->join, custom->scale, pen_width);
 
-        /* KernelEx-NG (build NEXT): measured on Microsoft's GDI+, only filled caps have a least size */
+        /* KernelEx-NG (build 217): measured on Microsoft's GDI+, only filled caps have a least size */
         if (!custom->fill)
             pen_width = max(line_width, pixel);
 
@@ -2351,7 +2351,7 @@ static void add_anchor(const GpPointF *endpoint, const GpPointF *nextpoint,
             const BYTE *types = custom->pathdata.Types;
             INT start, end;
 
-            /* KernelEx-NG (build NEXT): each figure of a program's cap backwards (customlinecap.c makes the adjustable arrow the
+            /* KernelEx-NG (build 217): each figure of a program's cap backwards (customlinecap.c makes the adjustable arrow the
              * right way round). Where the cap covers the line, the directions of both decide
              * whether the pixels are set (winding rule); measured on Microsoft's GDI+, with the cap's own direction it was the
              * other way round, and the arrows of PowerPoint 2010 had holes. */
@@ -2461,7 +2461,7 @@ static void widen_closed_figure(const GpPointF *points, int start, int end,
     (*last_point)->type |= PathPointTypeCloseSubpath;
 }
 
-/* KernelEx-NG (build NEXT): the part [*from,*to] of a segment (lengths from its start) that crosses the visible area, or
+/* KernelEx-NG (build 217): the part [*from,*to] of a segment (lengths from its start) that crosses the visible area, or
  * *from = *to = length */
 static void visible_part(const GpPointF *p0, const GpPointF *p1, double length, const GpRectF *visible, double *from, double *to)
 {
@@ -2528,7 +2528,7 @@ static BOOL widen_dashed_figure(const GpPointF *points, int count, BOOL closed, 
         break;
     }
 
-    /* KernelEx-NG (build NEXT): every repetition starts with a dash (measured), so with an odd number of entries the last dash
+    /* KernelEx-NG (build 217): every repetition starts with a dash (measured), so with an odd number of entries the last dash
      * and the first one of the next repetition are one: a single entry gives a solid line. */
     dash_count = pattern_count & ~1;
     for (i = 0; i < pattern_count; i++)
@@ -2651,7 +2651,7 @@ done:
     return TRUE;
 }
 
-/* KernelEx-NG (build NEXT): replaces "path" by the outline of its lines. "flat" holds the same path without curves.
+/* KernelEx-NG (build 217): replaces "path" by the outline of its lines. "flat" holds the same path without curves.
  * Dashes outside "visible" (NULL: everything counts) may be left out. "pixel" is the least width of dashes and caps. */
 static GpStatus widen_flat_path(GpPath *path, const GpPath *flat, GpPen *pen, REAL pen_width, REAL pixel, const GpRectF *visible)
 {
@@ -2766,7 +2766,7 @@ GpStatus WINGDIPAPI GdipWidenPath(GpPath *path, GpPen *pen, GpMatrix *matrix,
 
     status = GdipClonePath(path, &flat_path);
 
-    /* KernelEx-NG (build NEXT): the tolerance is meant for the result. A path in small units got as many points as units. */
+    /* KernelEx-NG (build 217): the tolerance is meant for the result. A path in small units got as many points as units. */
     if (matrix && pen->unit != UnitPixel)
     {
         const REAL *m = matrix->matrix;
@@ -2790,7 +2790,7 @@ GpStatus WINGDIPAPI GdipWidenPath(GpPath *path, GpPen *pen, GpMatrix *matrix,
     return status;
 }
 
-/* KernelEx-NG (build NEXT): for drawing. The path, the width and "visible", the area that can be seen, are in the same units; a
+/* KernelEx-NG (build 217): for drawing. The path, the width and "visible", the area that can be seen, are in the same units; a
  * pixel is "pixel" of them, so the least sizes of dashes and caps are pixels and not world units. */
 GpStatus widen_pixel_path(GpPath *path, GpPen *pen, REAL width, REAL pixel, REAL flatness, const GpRectF *visible)
 {

@@ -3,7 +3,7 @@
  *   DNSTIME a.example b.example : gethostbyname one after the other, then getaddrinfo when there is one
  *   -p : all names at the same time, one thread each, plus gethostname + gethostbyname(own name)
  * Build twice: subsystem 4.0 = Windows 98's own answer, 5.1 = through KernelEx-NG.
- * i686-w64-mingw32-gcc -O2 -o dnstime.exe dnstime.c -lws2_32 -Wl,--subsystem,console:5.1 (or 4.0). Build NEXT.
+ * i686-w64-mingw32-gcc -O2 -o dnstime.exe dnstime.c -lws2_32 -Wl,--subsystem,console:5.1 (or 4.0). Build 217.
  */
 #include <winsock2.h>
 #include <windows.h>

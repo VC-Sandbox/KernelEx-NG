@@ -1,4 +1,4 @@
-/* ntdsapi.dll for Windows 98 SE (build NEXT): DsMakeSpn - composes a service principal name from its parts, no directory involved.
+/* ntdsapi.dll for Windows 98 SE (build 217): DsMakeSpn - composes a service principal name from its parts, no directory involved.
  * Written from the public documentation: <service class>/<host>[:<port>][/<service name>]; the host is the instance name, or the
  * service name when no instance name is given; the service name is left out when it equals the host. */
 #include <windows.h>

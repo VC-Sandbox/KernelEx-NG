@@ -1,5 +1,5 @@
 /* setparent.c - does SetParent(w, NULL) / ShowWindow(w, SW_HIDE) on a hidden window activate it? Windows 98: SetParent does
- * (build NEXT, gdiguard_ext.c, SetParent with HWND_MESSAGE). Native program, no KernelEx-NG function. Writes C:\SETPAR.TXT
+ * (build 217, gdiguard_ext.c, SetParent with HWND_MESSAGE). Native program, no KernelEx-NG function. Writes C:\SETPAR.TXT
  * i686-w64-mingw32-gcc -O2 -s -o setparent.exe setparent.c -Wl,--subsystem,windows:4.0 */
 #include <windows.h>
 #include <stdio.h>

@@ -83,7 +83,7 @@ void kx_dbg(const char *lvl, const char *fn, int line, const char *fmt, ...)
 /* PolyDraw: Windows 95/98/Me's GDI32 does not support it, and Wine's gdiplus builds every path and region with it.
  * The real one is tried first; when it fails the figure is drawn with MoveToEx/LineTo/PolyBezierTo/CloseFigure,
  * which 98 supports inside BeginPath/EndPath and outside it - except CloseFigure, which needs a path: drawn directly, a
- * rectangle lacked its last side (build NEXT, probes/gdipline.c), so the closing line is drawn with LineTo there. */
+ * rectangle lacked its last side (build 217, probes/gdipline.c), so the closing line is drawn with LineTo there. */
 #undef PolyDraw
 BOOL WINAPI kx_PolyDraw(HDC hdc, const POINT *pt, const BYTE *types, int n)
 {

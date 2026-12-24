@@ -1,4 +1,4 @@
-/* kxjpeg4.c - KernelEx-NG (build NEXT): JPEG files with four inks (CMYK and YCCK, as Photoshop writes them).
+/* kxjpeg4.c - KernelEx-NG (build 217): JPEG files with four inks (CMYK and YCCK, as Photoshop writes them).
  * OLEAUT32's decoder takes them for something else: a black or red picture. Own code, from ITU-T T.81 (baseline and progressive, Huffman);
  * the segments were checked by jpeg_sane (kxdecode.c) before. The way from ink to light is a small model of its own, fitted to what
  * Microsoft's GDI+ 5.2 shows for 6561 mixtures (greatest difference 2 of 255). GPL-2.0 like the rest of KernelEx-NG. */

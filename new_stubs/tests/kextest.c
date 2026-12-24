@@ -5574,7 +5574,7 @@ static void laa_child_run(const char *mode)
     CHECK(freed == 4, "laachild %s: its blocks above 2 GB freed after it ended (%lu of 4)", mode, freed);
     if (!strcmp(mode, "closes")) CHECK(code == 0, "a program that closes all its handles keeps its memory above 2 GB (%lu; 20-23 = block gone, 19 = not released)", code);
 }
-/* build NEXT: second views (KEXALIAS.VXD) of a program that ends without unmapping them */
+/* build 217: second views (KEXALIAS.VXD) of a program that ends without unmapping them */
 static int alias_child(const char *how, const char *out)
 {
     typedef HANDLE (WINAPI *T_CFM)(HANDLE, LPSECURITY_ATTRIBUTES, DWORD, DWORD, DWORD, LPCSTR); typedef LPVOID (WINAPI *T_MV)(HANDLE, DWORD, DWORD, DWORD, SIZE_T);
@@ -5618,7 +5618,7 @@ static void test_alias_end(void)
         CHECK(ms < 5000, "second view at %lx is gone after its program %s", b, k == 1 ? "was killed" : "ended");
     }
 }
-/* build NEXT: Windows 98 gives the id of an ended process to the next one; the ended one's blocks must not wait for that one to end */
+/* build 217: Windows 98 gives the id of an ended process to the next one; the ended one's blocks must not wait for that one to end */
 static void laa_id_reused(void)
 {
     char exe[MAX_PATH], cmd[MAX_PATH * 2], tmp[MAX_PATH]; STARTUPINFOA si; PROCESS_INFORMATION pi; HANDLE h[6]; DWORD b[4] = {0, 0, 0, 0}, id, ms, freed = 0; int i, n = 0, same = 0; FILE *f;
@@ -5637,7 +5637,7 @@ static void laa_id_reused(void)
     CHECK(freed == 4, "blocks above 2 GB freed although another program has the id of their ended owner (%lu of 4)", freed);
     while (n) { TerminateProcess(h[--n], 0); CloseHandle(h[n]); }
 }
-/* build NEXT: the table has the layout of builds 123-215 (an older kexnt.dll may run beside this one), and its count is right */
+/* build 217: the table has the layout of builds 123-215 (an older kexnt.dll may run beside this one), and its count is right */
 static void laa_table_check(void)
 {
     typedef struct { DWORD magic, version, count, bytes; struct { DWORD base, size, pid, state; } e[4096]; } T; DWORD r = laa_fill(), i, used = 0, mine = 0; HANDLE m, x; const T *t; T *c = (T *)malloc(sizeof(T));
@@ -5655,7 +5655,7 @@ static void laa_table_check(void)
     laa_unfill(); free(c);
 }
 static void test_bad_oldprot(void);
-/* build NEXT: functions that look into another process, when it has ended or is just ending: an answer, no fault (mem_ext.c) */
+/* build 217: functions that look into another process, when it has ended or is just ending: an answer, no fault (mem_ext.c) */
 static void test_ended_process(void)
 {
     typedef SIZE_T (WINAPI *T_VQE)(HANDLE, LPCVOID, PMEMORY_BASIC_INFORMATION, SIZE_T); typedef BOOL (WINAPI *T_VPE)(HANDLE, LPVOID, SIZE_T, DWORD, PDWORD); typedef LPVOID (WINAPI *T_VAE)(HANDLE, LPVOID, SIZE_T, DWORD, DWORD);
@@ -5689,7 +5689,7 @@ static void test_ended_process(void)
     CHECK(!rpm(pi.hProcess, (LPCVOID)0x400000, &m, 16, &got), "ReadProcessMemory of an ended process fails"); CloseHandle(pi.hProcess);
     CHECK(vqe(GetCurrentProcess(), exe, &m, sizeof(m)) == sizeof(m) && m.State == MEM_COMMIT, "VirtualQueryEx of this process");
 }
-/* build NEXT: the table of named objects' descriptors (token_ext.c) - full of entries of programs that were ended by force it must take new ones,
+/* build 217: the table of named objects' descriptors (token_ext.c) - full of entries of programs that were ended by force it must take new ones,
  * keep those of living objects, and go on refusing what a descriptor refuses. Only with KexNG\SandboxEnforce=1. */
 typedef struct { BYTE rev, z; WORD ctl; const void *owner, *group, *sacl, *dacl; } ASDK;
 typedef HANDLE (WINAPI *T_CEV)(LPSECURITY_ATTRIBUTES, BOOL, BOOL, LPCSTR); typedef HANDLE (WINAPI *T_OEV)(DWORD, BOOL, LPCSTR);
@@ -6212,7 +6212,7 @@ static void test_sbtoken(void)
     if (len >= sizeof(TOKEN_DEFAULT_DACL) && (dd = (TOKEN_DEFAULT_DACL *)malloc(len))) {
         SB("GetTokenInformation(TokenDefaultDacl)", GetTokenInformation(rt, TokenDefaultDacl, dd, len, &len));
         CHECK(ok, "GetTokenInformation(TokenDefaultDacl) %lu", e);
-        CHECK(ok && dd->DefaultDacl && dd->DefaultDacl->AceCount >= 2 && dd->DefaultDacl->AclSize <= len - 4, "a token has a default DACL (%d entries)", ok && dd->DefaultDacl ? dd->DefaultDacl->AceCount : -1);   /* build NEXT: Office 2010 reads it unchecked */
+        CHECK(ok && dd->DefaultDacl && dd->DefaultDacl->AceCount >= 2 && dd->DefaultDacl->AclSize <= len - 4, "a token has a default DACL (%d entries)", ok && dd->DefaultDacl ? dd->DefaultDacl->AceCount : -1);   /* build 217: Office 2010 reads it unchecked */
         n0 = ok && dd->DefaultDacl ? dd->DefaultDacl->AceCount : 0;
         memset(&ea, 0, sizeof(ea));
         ea.grfAccessPermissions = GENERIC_ALL; ea.grfAccessMode = GRANT_ACCESS; ea.grfInheritance = NO_INHERITANCE;
@@ -6229,7 +6229,7 @@ static void test_sbtoken(void)
         }
         free(dd);
     }
-    if (rt2) {                                            /* build NEXT: an explicit NULL default DACL is read back as NULL (real tokens only) */
+    if (rt2) {                                            /* build 217: an explicit NULL default DACL is read back as NULL (real tokens only) */
         TOKEN_DEFAULT_DACL z = { NULL }; BYTE rb[256]; HKEY k; DWORD v = 0, vl = sizeof v; ((TOKEN_DEFAULT_DACL *)rb)->DefaultDacl = (PACL)1;
         if (!RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\KexNG", 0, KEY_READ, &k)) { RegQueryValueExA(k, "SandboxEnforce", NULL, NULL, (BYTE *)&v, &vl); RegCloseKey(k); }
         ok = SetTokenInformation(rt2, TokenDefaultDacl, &z, sizeof z) && GetTokenInformation(rt2, TokenDefaultDacl, rb, sizeof rb, &len);
@@ -6697,7 +6697,7 @@ static void test_queuewait(void)
         for (k = 0; k < 8; k++) DeleteObject(bm[k]);
         ReleaseDC(NULL, s); CHECK(!bad, "new compatible bitmaps are black: %d of 8 are not", bad); }
 }
-/* build NEXT: connect() on a blocking socket (sock_ext.c ends an attempt nobody answers after 21 s): results as before; a socket whose
+/* build 217: connect() on a blocking socket (sock_ext.c ends an attempt nobody answers after 21 s): results as before; a socket whose
  * connect timed out can be connected again; a socket closed by another thread during its connect does not touch the one that gets its
  * number next. The last two need an address that stays silent: 192.0.2.1 (reserved for documentation), else number 200 of the own network; else skipped. */
 #include <winsock2.h>
@@ -6780,7 +6780,7 @@ static void test_blkconnect(void)
     }
 }
 /* build 214: AES keys on PROV_RSA_AES handles (aes_ext.c): FIPS 197 / HMAC-SHA1 values computed with OpenSSL, export size */
-/* build NEXT: the printer calls Office 2010 makes (spool_ext.c); right with and without an installed printer */
+/* build 217: the printer calls Office 2010 makes (spool_ext.c); right with and without an installed printer */
 typedef BOOL (WINAPI *T_PEW)(DWORD, LPWSTR, DWORD, LPBYTE, DWORD, LPDWORD, LPDWORD);
 static DWORD WINAPI prn_thread(void *p)
 {
@@ -6833,7 +6833,7 @@ static void test_printing(void)
         DEVMODEW *a = (DEVMODEW *)b, *o = (DEVMODEW *)d; FillMemory(b + l, 64, 0xCC);
         l = dp(NULL, h, def, a, NULL, DM_OUT_BUFFER); CHECK(l == IDOK && a->dmSize >= 188 && iv(a, a->dmSize + a->dmDriverExtra), "DocumentPropertiesW out: %ld size %u", l, a->dmSize);
         n = dp(NULL, h, def, NULL, NULL, 0); for (i = 0; i < 64 && b[n + i] == 0xCC; i++) ; CHECK(i == 64, "DocumentPropertiesW stays in the size it named");
-        for (i = 0; i < 31 && def[i] && a->dmDeviceName[i] == def[i]; i++) ; CHECK(!a->dmDeviceName[i] && (!def[i] || i == 31), "dmDeviceName is the printer's name (%lu)", i);   /* build NEXT */
+        for (i = 0; i < 31 && def[i] && a->dmDeviceName[i] == def[i]; i++) ; CHECK(!a->dmDeviceName[i] && (!def[i] || i == 31), "dmDeviceName is the printer's name (%lu)", i);   /* build 217 */
         if (a->dmFields & DM_ORIENTATION) {
             a->dmOrientation = DMORIENT_LANDSCAPE; a->dmFields = DM_ORIENTATION; l = dp(NULL, h, def, o, a, DM_IN_BUFFER | DM_OUT_BUFFER);
             CHECK(l == IDOK && o->dmOrientation == DMORIENT_LANDSCAPE, "DocumentPropertiesW landscape: %ld, %d", l, o->dmOrientation);
@@ -6842,7 +6842,7 @@ static void test_printing(void)
     cl(h);
     MultiByteToWideChar(CP_ACP, 0, "KexNG no such printer", -1, w, 300); h = NULL; n = GetTickCount(); r = op(w, &h, NULL); k = GetLastError();
     CHECK(!r && k == ERROR_INVALID_PRINTER_NAME && GetTickCount() - n < 1000, "OpenPrinterW(unknown): %d err %lu after %lu ms", r, k, GetTickCount() - n);
-    {   /* build NEXT: PrintDlgEx gives its answer back */
+    {   /* build 217: PrintDlgEx gives its answer back */
         typedef HRESULT (WINAPI *T_PX)(PRINTDLGEXW *); T_PX px = (T_PX)GetProcAddress(kx, "PrintDlgExW"); PRINTDLGEXW x; HRESULT hr; DEVNAMES *dn; DEVMODEW *m;
         ZeroMemory(&x, sizeof x); x.lStructSize = sizeof x; x.hwndOwner = GetDesktopWindow(); x.Flags = PD_RETURNDEFAULT | PD_NOPAGENUMS | PD_RETURNDC; x.nStartPage = START_PAGE_GENERAL;
         hr = px ? px(&x) : E_NOTIMPL; dn = x.hDevNames ? GlobalLock(x.hDevNames) : NULL; m = x.hDevMode ? GlobalLock(x.hDevMode) : NULL;
@@ -6852,7 +6852,7 @@ static void test_printing(void)
         if (x.hDC) DeleteDC(x.hDC); if (dn) { GlobalUnlock(x.hDevNames); GlobalFree(x.hDevNames); } if (m) { GlobalUnlock(x.hDevMode); GlobalFree(x.hDevMode); }
         x.lStructSize = 4; hr = px ? px(&x) : S_OK; CHECK(hr == E_INVALIDARG, "PrintDlgExW(wrong size) %08lx", (unsigned long)hr);
     }
-    {   /* build NEXT: NT's keys through the other functions, too */
+    {   /* build 217: NT's keys through the other functions, too */
         typedef LONG (WINAPI *T_RC)(HKEY, LPCWSTR, DWORD, LPWSTR, DWORD, REGSAM, LPSECURITY_ATTRIBUTES, PHKEY, LPDWORD); T_RC rc = (T_RC)GetProcAddress(kx, "RegCreateKeyExW"); HKEY up; static const char base[] = "Software\\Microsoft\\Windows NT\\CurrentVersion";
         char p2[80]; lstrcpyA(p2, base); lstrcatA(p2, "\\Devices"); RegDeleteKeyA(HKEY_CURRENT_USER, p2);
         MultiByteToWideChar(CP_ACP, 0, base, -1, w, 300); l = ro(HKEY_CURRENT_USER, w, 0, KEY_READ, &up); CHECK(!l, "the key above: %ld", l);
@@ -6871,7 +6871,7 @@ static void test_printing(void)
     if (k != WAIT_TIMEOUT) VirtualFree(b, 0, MEM_RELEASE);
 }
 
-/* build NEXT: scroll bar controls of a program's own class, window origins beyond 16 bits, compound files by the Windows 2000 functions,
+/* build 217: scroll bar controls of a program's own class, window origins beyond 16 bits, compound files by the Windows 2000 functions,
  * GDI32's questions about metafiles (Publisher 2010, Office 2007) */
 static struct { int min, max, pos; UINT page, set; } g_sbt;
 static LRESULT CALLBACK sbt_proc(HWND h, UINT m, WPARAM w, LPARAM l)
@@ -6925,7 +6925,7 @@ static void test_publisher(void)
     hr = op(L"C:\\KexNG no such file", 0x20, 4, 0, NULL, NULL, &istg, &o); CHECK(hr == (HRESULT)0x80030002L && !o, "StgOpenStorageEx(missing) %08lx", (unsigned long)hr);
 }
 
-/* build NEXT: what Office 2010's PDF export asks of GDI (gdiguard_ext.c, fontinfo_ext.c) */
+/* build 217: what Office 2010's PDF export asks of GDI (gdiguard_ext.c, fontinfo_ext.c) */
 static struct { int n, first, text, glyph, dx; POINT at; BOOL (WINAPI *lp)(HDC, POINT *, int); } g_pdf;
 static int CALLBACK pdf_cb(HDC d, HANDLETABLE *t, const ENHMETARECORD *r, int n, LPARAM l)
 {
@@ -6987,7 +6987,7 @@ static void test_emfxform(void)
     }
     DeleteDC(p);
 }
-/* build NEXT: a DC's own viewport origin and its transform are two things; a transform ends with its DC, also when Windows 98 gives the next DC the
+/* build 217: a DC's own viewport origin and its transform are two things; a transform ends with its DC, also when Windows 98 gives the next DC the
  * same handle; any number of DCs may have one. Numbers from Wine (probes/wxorg.c). */
 static BOOL (WINAPI *g_ws)(HDC, const XFORM *), (WINAPI *g_wg)(HDC, XFORM *), (WINAPI *g_wm)(HDC, const XFORM *, DWORD), (WINAPI *g_wd)(HDC), (WINAPI *g_vg)(HDC, POINT *), (WINAPI *g_vs)(HDC, int, int, POINT *), (WINAPI *g_vo)(HDC, int, int, POINT *);
 static LONG g_wbad; static DWORD g_wend;
@@ -7062,7 +7062,7 @@ static void test_wxorigin(void)
     g_wbad = 0; g_wend = GetTickCount() + 4000; for (i = 0; i < 8; i++) h[i] = CreateThread(NULL, 0, wo_thread, (LPVOID)(INT_PTR)(i + 1), 0, &t); for (i = 0; i < 8; i++) { WaitForSingleObject(h[i], 30000); CloseHandle(h[i]); } CHECK(!g_wbad, "8 threads, 4 seconds: %ld wrong", g_wbad);
     g_wbad = 0; g_wend = GetTickCount() + 4000; for (i = 0; i < 8; i++) h[i] = CreateThread(NULL, 0, wo_thread2, (LPVOID)(INT_PTR)(i + 1), 0, &t); for (i = 0; i < 8; i++) { WaitForSingleObject(h[i], 30000); CloseHandle(h[i]); } CHECK(!g_wbad, "8 threads, 4 matrices, 4 seconds: %ld wrong", (long)g_wbad);
 }
-/* build NEXT: full name and style of raster fonts in a font enumeration (probes/enumraster.c) */
+/* build 217: full name and style of raster fonts in a font enumeration (probes/enumraster.c) */
 static int g_ern, g_erb;
 static int CALLBACK er_w(const LOGFONTW *l, const TEXTMETRICW *t, DWORD ty, LPARAM p)
 {
@@ -7090,7 +7090,7 @@ static void test_enumraster(void)
     }
     ReleaseDC(NULL, d);
 }
-/* build NEXT: DrawText with a rectangle beyond 16 bits (.NET's TextRenderer passes 0x7FFFFFFF for "no limit"): USER cut it, and nothing was drawn */
+/* build 217: DrawText with a rectangle beyond 16 bits (.NET's TextRenderer passes 0x7FFFFFFF for "no limit"): USER cut it, and nothing was drawn */
 static void test_drawtextbig(void)
 {
     static const struct { const char *n; RECT r; UINT f; int drawn; RECT after; } T[] = {
@@ -7128,7 +7128,7 @@ static void test_drawtextbig(void)
             CHECK(q.left == x && q.top == y && q.right == x + z.right && q.bottom == y + z.bottom, "size at %d,%d%s: %ld,%ld,%ld,%ld (%ld x %ld)", x, y, w & 2 ? ", word break" : "", q.left, q.top, q.right, q.bottom, z.right, z.bottom); } }
     DeleteDC(d); DeleteObject(h);
 }
-/* build NEXT: characters that a raster font shows as its bar are missing (fontinfo_ext.c) */
+/* build 217: characters that a raster font shows as its bar are missing (fontinfo_ext.c) */
 static void test_rasterglyph(void)
 {
     static const WCHAR S[] = { 0x201C, 0x2019, 0x2013, 0x2026, 0x2022, 0x2122, 'A', 0xE9 };   /* MS Sans Serif has an apostrophe */ static const char *const F[] = { "MS Sans Serif", "Arial" }; HMODULE kx = GetModuleHandleA("KEXNT.DLL"), u = LoadLibraryA("USP10.DLL");
@@ -7149,7 +7149,7 @@ static int CALLBACK text_rec(HDC d, HANDLETABLE *t, const ENHMETARECORD *r, int 
     if ((r->iType == EMR_EXTTEXTOUTW || r->iType == EMR_EXTTEXTOUTA) && g_txn++ < 3) ((POINT *)l)[g_txn - 1] = *(const POINT *)&((const EMREXTTEXTOUTW *)r)->emrtext.ptlReference;
     return 1;
 }
-/* build NEXT: a picture above 15 MB for a printer, in one call (big_print; probes/prnblt.c, prnband.c) */
+/* build 217: a picture above 15 MB for a printer, in one call (big_print; probes/prnblt.c, prnband.c) */
 static void test_bigprint(void)
 {
     typedef int (WINAPI *T_SD)(HDC, int, int, int, int, int, int, int, int, const void *, const BITMAPINFO *, UINT, DWORD); typedef BOOL (WINAPI *T_SB)(HDC, int, int, int, int, HDC, int, int, int, int, DWORD);
@@ -7189,7 +7189,7 @@ static void test_bigprint(void)
     DeleteFileA(f); SelectObject(m, old); DeleteObject(b); DeleteDC(m);
 }
 
-/* build NEXT: repairs to printing and PDF export (big_print, wx_text, bo_*, EnumEnhMetaFile, g_bdk, fontsub, GDI+'s matrices) */
+/* build 217: repairs to printing and PDF export (big_print, wx_text, bo_*, EnumEnhMetaFile, g_bdk, fontsub, GDI+'s matrices) */
 typedef struct { int n; WORD s[4]; long x, y; } PRREC;
 static int CALLBACK prrep_rec(HDC d, HANDLETABLE *t, const ENHMETARECORD *r, int n, LPARAM l)
 {
@@ -7327,7 +7327,7 @@ static void test_prnrepair(void)
       hr = px(&x); CHECK(hr == S_OK && x.dwResultAction == PD_RESULT_PRINT && (x.Flags & PD_CURRENTPAGE), "PrintDlgEx, current page: %08lx action %lu flags %lx", (unsigned long)hr, x.dwResultAction, x.Flags); WaitForSingleObject(th, 20000); CloseHandle(th); if (x.hDevMode) GlobalFree(x.hDevMode); if (x.hDevNames) GlobalFree(x.hDevNames); }
     DestroyWindow(w1); ReleaseDC(NULL, s);
 }
-/* build NEXT: the store of large DIB sections inside a print job (gdiguard_ext.c g_bdk), widths of glyph text in a screen metafile */
+/* build 217: the store of large DIB sections inside a print job (gdiguard_ext.c g_bdk), widths of glyph text in a screen metafile */
 static int CALLBACK bdjob_rec(HDC d, HANDLETABLE *t, const ENHMETARECORD *r, int n, LPARAM l)
 {
     (void)d; (void)t; (void)n;
@@ -7405,7 +7405,7 @@ static void test_bdjob(void)
     if (t == 2) { b = cd(NULL, &bi, 0, (void **)&bits, NULL, 0); if (b) dob(b); ed(p); CHECK(!b || !GetObjectType(b), "a bitmap deleted in a print job is gone"); }
     DeleteDC(p); DeleteDC(m); DeleteFileA(f); ReleaseDC(NULL, s);
 }
-/* build NEXT: integer atoms through the W functions (Access 2010 opens a database with one); text messages leave the last error alone */
+/* build 217: integer atoms through the W functions (Access 2010 opens a database with one); text messages leave the last error alone */
 static void test_intatom(void)
 {
     HMODULE k = GetModuleHandleA("KEXNT.DLL"); static const char *const n[4] = { "AddAtomW", "FindAtomW", "GlobalAddAtomW", "GlobalFindAtomW" }; int i; HWND w; WCHAR t[8];
@@ -7420,7 +7420,7 @@ static void test_intatom(void)
     SetLastError(4711); i = (int)cw(f, w, WM_GETTEXTLENGTH, 0, 0); e = GetLastError(); CHECK(i == 3 && e == 4711, "CallWindowProcW(WM_GETTEXTLENGTH) = %d, last error %lu", i, e);
     SetLastError(4711); i = (int)cw(f, w, WM_GETTEXT, 8, (LPARAM)t); e = GetLastError(); CHECK(e == 4711, "CallWindowProcW(WM_GETTEXT) = %d, last error %lu", i, e); DestroyWindow(w);
 }
-/* build NEXT: comments of more than 64 KB in an enhanced metafile (Office's PDF pictures), and a large picture in one */
+/* build 217: comments of more than 64 KB in an enhanced metafile (Office's PDF pictures), and a large picture in one */
 typedef struct { int recs, n; DWORD len[8], bad, dib; } CMTREC;
 static int CALLBACK bigcmt_rec(HDC d, HANDLETABLE *t, const ENHMETARECORD *r, int n, LPARAM l)
 {
@@ -7455,7 +7455,7 @@ static void test_bigcmt(void)
     d = ce(NULL, NULL, NULL, NULL); StretchDIBits(d, 0, 0, 50, 40, 0, 0, 500, 400, q, &bi, DIB_RGB_COLORS, SRCCOPY); e = cl(d); memset(&m, 0, sizeof m); ee(NULL, e, bigcmt_rec, &m, NULL); CHECK(m.dib > 600000, "a picture of 600000 bytes in a metafile: record of %lu", m.dib); DeleteEnhMetaFile(e);
     free(q); free(b);
 }
-/* build NEXT: glyph numbers past the font in a metafile (GDI.EXE faults by itself), and a metafile as a picture with attributes in GDI+'s own one */
+/* build 217: glyph numbers past the font in a metafile (GDI.EXE faults by itself), and a metafile as a picture with attributes in GDI+'s own one */
 static int CALLBACK glyphmf_rec(HDC d, HANDLETABLE *t, const ENHMETARECORD *r, int n, LPARAM l)
 {
     (void)d; (void)t; (void)n;
@@ -7543,7 +7543,7 @@ static void test_pdfpages(void)
     } else LOG("  no printer: metafiles for a printer not tested\n");
     DeleteDC(m); DeleteObject(f1); DeleteObject(f2);
 }
-/* build NEXT: an NT 5 type with an array of pointers to arrays (ndr5_ext.c), as Office 2010's chart data source interfaces have:
+/* build 217: an NT 5 type with an array of pointers to arrays (ndr5_ext.c), as Office 2010's chart data source interfaces have:
  * struct { ULONG rows, cols; [size_is(rows, cols)] double **v; } written and read back through NdrMesTypeEncode2/Decode2 */
 typedef struct PFRAME { struct PFRAME *prev; void *handler; jmp_buf jb; DWORD code; } PFRAME;
 static EXCEPTION_DISPOSITION __cdecl pa_seh(EXCEPTION_RECORD *er, void *frame, CONTEXT *c, void *dc)
@@ -7561,7 +7561,7 @@ static DWORD pa_call(void (WINAPI *f)(HANDLE, const DWORD *, const void *, const
     __asm__ volatile("movl %0, %%fs:0" :: "r"(fr.prev) : "memory");
     return fr.code;
 }
-/* build NEXT: VirtualProtectEx of another process with a bad pointer for the old protection: the exception must not leave KERNEL32's lock
+/* build 217: VirtualProtectEx of another process with a bad pointer for the old protection: the exception must not leave KERNEL32's lock
  * held (all of Windows waited for this thread then); FormatMessage of a module with too small a buffer says so, also with FROM_SYSTEM */
 static volatile DWORD g_bp_code;
 static void WINAPI bp_call(HANDLE h, const DWORD *vpe, const void *stub, const BYTE *ty, void *obj)
@@ -7628,7 +7628,7 @@ static void test_ndrptrs(void)
         for (i = 0; i < 4; i++) { if (i == 2) { if (u.v[i]) bad++; continue; } if (!u.v[i] || u.v[i] == row[i]) { bad++; continue; } for (j = 0; j < 3; j++) if (u.v[i][j] != val[i][j]) bad++; }
         CHECK(!bad, "decoded rows: %lu wrong", bad);
     }
-    {   /* build NEXT: into an array that is already there and holds NULL pointers */
+    {   /* build 217: into an array that is already there and holds NULL pointers */
         double *nr[4] = { NULL, NULL, NULL, NULL }; bad = 0; st = md(buf, used, &h); if (st) return;
         ZeroMemory(&u, sizeof u); u.rows = 4; u.cols = 3; u.v = nr; k = pa_call(de, h, pick, stub, ty + 42, &u); mf(h);
         for (i = 0; !k && i < 4; i++) { if (i == 2) { if (u.v[i]) bad++; continue; } if (!u.v[i]) { bad++; continue; } for (j = 0; j < 3; j++) if (u.v[i][j] != val[i][j]) bad++; }
@@ -7677,7 +7677,7 @@ static void test_aes(void)
     r = acq(&q, NULL, NULL, 1, 0xF0000000UL); if (r) { SetLastError(0); r = gen(q, 0x6610, 1, &g); CHECK(!r && GetLastError() == 0x80090008UL, "a type 1 provider still has no AES (%08lx)", GetLastError()); rel(q, 0); }
 }
 
-/* build NEXT: what Outlook 2010 and OneNote 2010 met (probes cowait, latefree, rsvview, rgnshift, sspiw, ndrasync) */
+/* build 217: what Outlook 2010 and OneNote 2010 met (probes cowait, latefree, rsvview, rgnshift, sspiw, ndrasync) */
 static int g_olt; static LRESULT CALLBACK ol_wp(HWND h, UINT m, WPARAM w, LPARAM l)
 {
     if (m == WM_TIMER) g_olt++;
@@ -7936,8 +7936,8 @@ static void test_office2010net(void)
         isi = (T_ISI)GetProcAddress(kx, "InitSecurityInterfaceA"); info = NULL; { DWORD *ta = isi ? (DWORD *)isi() : NULL; CHECK(ta && ta[0] == 1, "InitSecurityInterfaceA: table version 1, the only one Windows 98's RPCRT4 takes (%lu)", ta ? ta[0] : 0); } e = qsp ? qsp(L"NTLM", &info) : -1; CHECK(!e && info && ((WCHAR **)info)[3][0] == L'N' && ((WCHAR **)info)[3][3] == L'M', "NTLM known by its Unicode name (%08lx)", e); }
 }
 
-/* build NEXT: Windows 98's OLE32 answers both functions with STG_E_UNIMPLEMENTEDFUNCTION (stgex_ext.c; Office's check of 97-2003 files) */
-/* Build NEXT: gdiplus.dll's readers for damaged pictures and four-ink JPEGs, and GDI32's kerning (PowerPoint and Publisher 2010).
+/* build 217: Windows 98's OLE32 answers both functions with STG_E_UNIMPLEMENTEDFUNCTION (stgex_ext.c; Office's check of 97-2003 files) */
+/* Build 217: gdiplus.dll's readers for damaged pictures and four-ink JPEGs, and GDI32's kerning (PowerPoint and Publisher 2010).
  * Only with KernelEx-NG's own gdiplus.dll: Microsoft's hangs at the WMF. */
 static void test_gdipic(void)
 {
@@ -8076,7 +8076,7 @@ static void test_stgex(void)
 #undef VT
 }
 
-/* build NEXT: userenv.dll's CreateEnvironmentBlock only returned FALSE (Office 2010's Protected View starts its process with such a block) */
+/* build 217: userenv.dll's CreateEnvironmentBlock only returned FALSE (Office 2010's Protected View starts its process with such a block) */
 static void test_envblock(void)
 {
     typedef BOOL (WINAPI *T_C)(LPVOID *, HANDLE, BOOL); typedef BOOL (WINAPI *T_D)(LPVOID);
@@ -8095,7 +8095,7 @@ static void test_envblock(void)
     CHECK(rm(e), "and freed"); SetEnvironmentVariableA("KXENVTEST", NULL); FreeLibrary(u);
 }
 
-/* build NEXT: a style set on another process' window (xwnd_ext.c). The owner is a second kextest: "kx" passes unknown messages on to kexnt's
+/* build 217: a style set on another process' window (xwnd_ext.c). The owner is a second kextest: "kx" passes unknown messages on to kexnt's
  * DefWindowProc, "drop" does not, "native" is a copy of KEXTEST.EXE that the gate takes for a Windows 98 program. */
 #define XU_COUNT (WM_USER + 5)   /* style messages seen */
 #define XU_BUSY  (WM_USER + 6)   /* wParam ms without serving messages */
@@ -8176,7 +8176,7 @@ static BOOL xwnd_native(const char *me, char *out)
     h = CreateFileA(out, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL); found = found && h != INVALID_HANDLE_VALUE && WriteFile(h, b, n, &k, NULL) && k == n;
     if (h != INVALID_HANDLE_VALUE) CloseHandle(h); free(b); return found;
 }
-/* build NEXT: SHELL32 ordinal 165 takes a Unicode path on NT */
+/* build 217: SHELL32 ordinal 165 takes a Unicode path on NT */
 static void test_shcrdir(void)
 {
     typedef int (WINAPI *T_CD)(HWND, const void *); T_CD f = (T_CD)GetProcAddress(kx, "SHCreateDirectory"); char t[MAX_PATH], a[MAX_PATH]; WCHAR w[MAX_PATH]; int r, r2; DWORD at;
@@ -8283,7 +8283,7 @@ static void test_xwnd(void)
     if (mine) DestroyWindow(mine); xwnd_end(w3, &p3); xwnd_end(w, &p2); kx_xparent = 0;
 }
 
-/* build NEXT: KEXOLEDB.DLL (oledb/kexoledb.c), the proxies of the OLE DB 2.5 row interfaces Windows 98's MDAC lacks: a made-up row
+/* build 217: KEXOLEDB.DLL (oledb/kexoledb.c), the proxies of the OLE DB 2.5 row interfaces Windows 98's MDAC lacks: a made-up row
  * object lives in a second apartment, this thread reads and changes its columns through the marshalled interface */
 #include <oledb.h>
 #include <oledberr.h>
@@ -8342,7 +8342,7 @@ static DWORD WINAPI ow_server(LPVOID p)
     if (SUCCEEDED(hr)) CoUninitialize();
     return 0;
 }
-/* build NEXT: a word sink and text sources for the word breaker test */
+/* build 217: a word sink and text sources for the word breaker test */
 typedef struct WBTS { HRESULT (WINAPI *fill)(struct WBTS *); const WCHAR *b; ULONG end, cur; } WBTS;      /* TEXT_SOURCE */
 typedef struct { void *unk[3]; HRESULT (WINAPI *Init)(void *, BOOL, ULONG, BOOL *); HRESULT (WINAPI *BreakText)(void *, WBTS *, void *, void *); } WBRKVT;
 static const GUID g_iid_wbrk = {0xD53552C8,0x77E3,0x101A,{0xB5,0x52,0x08,0x00,0x2B,0x33,0xB0,0xE6}};

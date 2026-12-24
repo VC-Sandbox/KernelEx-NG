@@ -159,7 +159,7 @@ static int hang_stack_max(void)
  * KEXDUMP while Mypal 78 was ending crashed a content process here (page fault reading the first word past its freed
  * stack, EDI = 075c0000). Its stack and the wait handle list are now read only through peek(), which answers FALSE for an
  * unreadable address instead of faulting.
- * build NEXT: by a copy of our own under an exception frame, no longer ReadProcessMemory. Windows 98 has that carried out by some thread of the
+ * build 217: by a copy of our own under an exception frame, no longer ReadProcessMemory. Windows 98 has that carried out by some thread of the
  * process it reads, whatever that thread is doing. It took the main thread of Chromium while it was loading a page of chrome.dll inside the
  * FAT driver; the word asked for lay in another page of chrome.dll that was not loaded yet either: the thread waited for itself, everybody who
  * wanted the disk waited behind it, and Windows stood still (memory snapshot 2026-12-24). Here only the watcher waits. */

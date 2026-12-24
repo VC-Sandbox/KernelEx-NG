@@ -397,7 +397,7 @@ static HMODULE load_ex_a_from(LPCSTR name, HANDLE file, DWORD flags, void *ra)
         if ((h = kex_climg_load(name, flags))) return h;      /* .NET assembly, DONT_RESOLVE_DLL_REFERENCES: no entry point */
         if (GetLastError() == ERROR_NOT_ENOUGH_MEMORY) return NULL;   /* build 215: ours, but no memory */
         SetLastError(e0); }
-    {   HMODULE kex_dataload(const char *, DWORD); if ((h = kex_dataload(name, flags))) return h; }   /* build NEXT: dataload_ext.c */
+    {   HMODULE kex_dataload(const char *, DWORD); if ((h = kex_dataload(name, flags))) return h; }   /* build 217: dataload_ext.c */
     note_runtime_load(name, flags);
     kex_tls_before_load();
     if (!(flags & 0x62)) kex_bigsec_prepare(name);

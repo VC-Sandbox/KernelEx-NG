@@ -194,7 +194,7 @@ static LPCWSTR a2w(LPCSTR s, WCHAR *buf, int n)
 static BYTE *entry_data(const RES *r, IMAGE_RESOURCE_DATA_ENTRY *d) { return at(r, d->OffsetToData, d->Size); }
 
 /* ---------------- exports ---------------- */
-HMODULE kex_ntdll_real(HMODULE h);                       /* ntfacade_ext.c: Windows faults with the stand-in's handle (build NEXT) */
+HMODULE kex_ntdll_real(HMODULE h);                       /* ntfacade_ext.c: Windows faults with the stand-in's handle (build 217) */
 typedef HRSRC (WINAPI *T_FRXW)(HMODULE, LPCWSTR, LPCWSTR, WORD);
 typedef HRSRC (WINAPI *T_FRXA)(HMODULE, LPCSTR, LPCSTR, WORD);
 typedef HRSRC (WINAPI *T_FRW)(HMODULE, LPCWSTR, LPCWSTR);
@@ -342,7 +342,7 @@ BOOL KEXAPI kex_EnumResourceNamesA(HMODULE h, LPCSTR type, ENA cb, LONG_PTR lp)
     return prev(h, type, cb, lp);
 }
 
-/* build NEXT: LoadImage(IMAGE_BITMAP) and LoadBitmap from a data-file module. Windows 98 answers NULL for every such call.
+/* build 217: LoadImage(IMAGE_BITMAP) and LoadBitmap from a data-file module. Windows 98 answers NULL for every such call.
  * Measured with Outlook 2010's people pane (SOCIALCONNECTOR.DLL, picture 0xA2 of a resource module it loads as data):
  * NULL, then its button height was computed from a size that was never set and the button covered the message text.
  * The picture is built from the DIB in the file: a DIB section with LR_CREATEDIBSECTION, else a screen bitmap (two
@@ -442,7 +442,7 @@ int kex_res_load_image(const DWORD *args, BOOL wide, DWORD *out)
     if (!res_open(h, &r)) { SetLastError(ERROR_RESOURCE_DATA_NOT_FOUND); return 1; }
     name = wide ? (LPCWSTR)(ULONG_PTR)args[1] : a2w((LPCSTR)(ULONG_PTR)args[1], nb, 128);
     if (!name) { SetLastError(ERROR_RESOURCE_NAME_NOT_FOUND); return 1; }
-    if (type == IMAGE_BITMAP) {   /* build NEXT */
+    if (type == IMAGE_BITMAP) {   /* build 217 */
         if (!(g = find_w(&r, (LPCWSTR)RT_BITMAP, name, 0)) || !(gb = entry_data(&r, g))) return 1;
         *out = (DWORD)(ULONG_PTR)res_dib(gb, g->Size, cx, cy, fl);
         return 1;

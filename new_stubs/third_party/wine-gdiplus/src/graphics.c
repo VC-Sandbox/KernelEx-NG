@@ -251,7 +251,7 @@ static HBRUSH create_gdi_brush(const GpBrush *brush, INT origin_x, INT origin_y)
     return gdibrush;
 }
 
-/* KernelEx-NG (build NEXT): which pixels a pen covers. Wine rounds every coordinate, whatever the pixel offset mode.
+/* KernelEx-NG (build 217): which pixels a pen covers. Wine rounds every coordinate, whatever the pixel offset mode.
  * Measured on Microsoft's GDI+ (probes/gdipline.c, probes/gdippen.c): the pixels whose centre lies in the pen's area.
  * Centres are at whole numbers, with PixelOffsetModeHalf / HighQuality at .5; a centre on the left/top edge is in the
  * area, one on the right/bottom edge is not. So a one pixel line at 5.6 is pixel 6, with the half offset pixel 5, and at
@@ -325,7 +325,7 @@ static INT prepare_dc(GpGraphics *graphics, GpPen *pen)
 
     width = device_pen_width(graphics, pen);
     if (is_pixel_target(graphics) && is_thin_pen(graphics, pen, &thin) == Ok && thin)
-        width = 1.0;    /* KernelEx-NG (build NEXT) */
+        width = 1.0;    /* KernelEx-NG (build 217) */
 
     if(pen->dash == DashStyleCustom){
         numdashes = min(pen->numdashes, MAX_DASHLEN);
@@ -377,7 +377,7 @@ static void round_points(POINT *pti, GpPointF *ptf, INT count)
     }
 }
 
-/* KernelEx-NG (build NEXT): Windows 98 maps the pixels of every DIB section with one row of selectors, 64 KB each, all in one table
+/* KernelEx-NG (build 217): Windows 98 maps the pixels of every DIB section with one row of selectors, 64 KB each, all in one table
  * of 8192 for the whole system. A slide at printer resolution needs 410 in a row, and its blending made three or four such bitmaps:
  * after two or three prints none could be made any more, and pictures were missing. So nothing larger than 1 MB is asked for. */
 static INT blend_rows(INT width)
@@ -386,7 +386,7 @@ static INT blend_rows(INT width)
     return max(rows, 1);
 }
 
-/* KernelEx-NG (build NEXT): Windows 98 has no AlphaBlend in a metafile, nor has a WMF file. The picture is mixed with white (a
+/* KernelEx-NG (build 217): Windows 98 has no AlphaBlend in a metafile, nor has a WMF file. The picture is mixed with white (a
  * slide's or a page's color), and a mask keeps what lies behind its transparent parts. */
 static void metafile_alpha_blend(HDC dst, INT dst_x, INT dst_y, INT dst_width, INT dst_height,
                                  HDC src, INT src_x, INT src_y, INT src_width, INT src_height,
@@ -567,7 +567,7 @@ GpStatus get_clip_hrgn(GpGraphics *graphics, HRGN *hrgn)
     return stat;
 }
 
-/* KernelEx-NG (build NEXT): pen points for GDI, see pixel_offset(). A GDI pen of odd width is centred on its pixel, one of
+/* KernelEx-NG (build 217): pen points for GDI, see pixel_offset(). A GDI pen of odd width is centred on its pixel, one of
  * even width between two. */
 static void round_pen_points(GpGraphics *graphics, GpPen *pen, POINT *pti, const GpPointF *ptf, INT count)
 {
@@ -589,7 +589,7 @@ static void round_pen_points(GpGraphics *graphics, GpPen *pen, POINT *pti, const
     }
 }
 
-/* KernelEx-NG (build NEXT): TRUE when lines may be turned into pixels here: bitmaps and display DCs. Printers and
+/* KernelEx-NG (build 217): TRUE when lines may be turned into pixels here: bitmaps and display DCs. Printers and
  * metafiles keep getting GDI pens. */
 static BOOL is_pixel_target(const GpGraphics *graphics)
 {
@@ -611,7 +611,7 @@ static double widest_scale(const GpMatrix *m, double *det)
     return sqrt((sum + sqrt(fmax(sum * sum - 4.0 * *det * *det, 0.0))) / 2.0);
 }
 
-/* KernelEx-NG (build NEXT): TRUE when the pen is drawn as a one pixel line. Measured on Microsoft's GDI+: up to 1.5 pixels,
+/* KernelEx-NG (build 217): TRUE when the pen is drawn as a one pixel line. Measured on Microsoft's GDI+: up to 1.5 pixels,
  * and when a scaled pen is not wider than one pixel in one direction. */
 static GpStatus is_thin_pen(GpGraphics *graphics, const GpPen *pen, BOOL *thin)
 {
@@ -636,7 +636,7 @@ static GpStatus is_thin_pen(GpGraphics *graphics, const GpPen *pen, BOOL *thin)
     return Ok;
 }
 
-/* KernelEx-NG (build NEXT): the end pixel of an open one pixel line at p, coming from or going to "other". Along the line
+/* KernelEx-NG (build 217): the end pixel of an open one pixel line at p, coming from or going to "other". Along the line
  * Microsoft's GDI+ sets the pixels whose centre lies between the two ends, both included; across it the rule is
  * round_line(). "past" is the next pixel after the end: GDI leaves out the last pixel of a line. */
 static void round_line_end(const GpGraphics *graphics, const GpPointF *p, const GpPointF *other, POINT *pt, POINT *past)
@@ -749,7 +749,7 @@ static GpStatus alpha_blend_hdc_pixels(GpGraphics *graphics, INT dst_x, INT dst_
 
     if (src_width <= 0 || src_height <= 0) return Ok;
 
-    /* KernelEx-NG (build NEXT): a metafile takes the pixels as they are, all others in strips, see blend_rows() */
+    /* KernelEx-NG (build 217): a metafile takes the pixels as they are, all others in strips, see blend_rows() */
     GdipGetCompositingMode(graphics, &comp_mode);
     if (comp_mode == CompositingModeSourceOver && GetObjectType(graphics->hdc) == OBJ_ENHMETADC)
     {
@@ -1925,7 +1925,7 @@ static GpStatus brush_fill_pixels(GpGraphics *graphics, GpBrush *brush,
     }
 }
 
-/* KernelEx-NG (build NEXT): a cap lies on the same pixel grid as its line, see pixel_offset(). */
+/* KernelEx-NG (build 217): a cap lies on the same pixel grid as its line, see pixel_offset(). */
 static void round_cap_points(const GpGraphics *graphics, POINT *pti, GpPointF *ptf, INT count)
 {
     REAL off = pixel_offset(graphics);
@@ -2362,7 +2362,7 @@ static GpStatus draw_poly(GpGraphics *graphics, GpPen *pen, GDIPCONST GpPointF *
         tp[i] = convert_path_point_type(types[i]);
     }
 
-    /* KernelEx-NG (build NEXT): not with antialiasing, where Microsoft's GDI+ shades the pixels at both ends */
+    /* KernelEx-NG (build 217): not with antialiasing, where Microsoft's GDI+ shades the pixels at both ends */
     if (pen && !is_antialiased(graphics) && is_pixel_target(graphics) && is_thin_pen(graphics, pen, &thin) == Ok && thin)
         count = round_open_ends(graphics, pen->dash == DashStyleSolid, pti, tp, ptcopy, types, count);
 
@@ -2846,7 +2846,7 @@ GpStatus WINGDIPAPI GdipCreateStreamOnFile(GDIPCONST WCHAR * filename,
         return InvalidParameter;
 
     if(access & GENERIC_WRITE)
-        ret = kx_file_stream(filename, TRUE, stream);   /* KernelEx-NG (build NEXT): kx/kxstream.c */
+        ret = kx_file_stream(filename, TRUE, stream);   /* KernelEx-NG (build 217): kx/kxstream.c */
     else if(access & GENERIC_READ)
         ret = kx_file_stream(filename, FALSE, stream);
     else
@@ -2875,7 +2875,7 @@ GpStatus WINGDIPAPI GdipDeleteGraphics(GpGraphics *graphics)
     {
         DeleteDC(graphics->temp_hdc);
         graphics->temp_hdc = NULL;
-        if (graphics->temp_hbitmap) DeleteObject(graphics->temp_hbitmap);     /* KernelEx-NG (build NEXT): GdipReleaseDC leaves it */
+        if (graphics->temp_hbitmap) DeleteObject(graphics->temp_hbitmap);     /* KernelEx-NG (build 217): GdipReleaseDC leaves it */
         graphics->temp_hbitmap = NULL;
     }
 
@@ -3038,7 +3038,7 @@ GpStatus WINGDIPAPI GdipDrawClosedCurve(GpGraphics *graphics, GpPen *pen,
 {
     TRACE("(%p, %p, %p, %d)\n", graphics, pen, points, count);
 
-    return GdipDrawClosedCurve2(graphics, pen, points, count, 0.5);   /* KernelEx-NG (build NEXT): it was 1.0 */
+    return GdipDrawClosedCurve2(graphics, pen, points, count, 0.5);   /* KernelEx-NG (build 217): it was 1.0 */
 }
 
 GpStatus WINGDIPAPI GdipDrawClosedCurveI(GpGraphics *graphics, GpPen *pen,
@@ -3046,7 +3046,7 @@ GpStatus WINGDIPAPI GdipDrawClosedCurveI(GpGraphics *graphics, GpPen *pen,
 {
     TRACE("(%p, %p, %p, %d)\n", graphics, pen, points, count);
 
-    return GdipDrawClosedCurve2I(graphics, pen, points, count, 0.5);   /* KernelEx-NG (build NEXT): it was 1.0 */
+    return GdipDrawClosedCurve2I(graphics, pen, points, count, 0.5);   /* KernelEx-NG (build 217): it was 1.0 */
 }
 
 GpStatus WINGDIPAPI GdipDrawClosedCurve2(GpGraphics *graphics, GpPen *pen,
@@ -3108,7 +3108,7 @@ GpStatus WINGDIPAPI GdipDrawCurve(GpGraphics *graphics, GpPen *pen,
 {
     TRACE("(%p, %p, %p, %d)\n", graphics, pen, points, count);
 
-    return GdipDrawCurve2(graphics,pen,points,count,0.5);   /* KernelEx-NG (build NEXT): it was 1.0 */
+    return GdipDrawCurve2(graphics,pen,points,count,0.5);   /* KernelEx-NG (build 217): it was 1.0 */
 }
 
 GpStatus WINGDIPAPI GdipDrawCurveI(GpGraphics *graphics, GpPen *pen,
@@ -3203,7 +3203,7 @@ GpStatus WINGDIPAPI GdipDrawCurve3(GpGraphics *graphics, GpPen *pen,
 
     TRACE("(%p, %p, %p, %d, %d, %d, %.2f)\n", graphics, pen, points, count, offset, numberOfSegments, tension);
 
-    /* KernelEx-NG (build NEXT): with the points before and after the part, which shape its ends */
+    /* KernelEx-NG (build 217): with the points before and after the part, which shape its ends */
     if(!graphics || !pen || !points)
         return InvalidParameter;
 
@@ -3304,7 +3304,7 @@ GpStatus WINGDIPAPI GdipDrawImage(GpGraphics *graphics, GpImage *image, REAL x, 
     GdipGetImageWidth(image, &width);
     GdipGetImageHeight(image, &height);
 
-    if (image->type == ImageTypeMetafile)   /* KernelEx-NG (build NEXT): a metafile need not begin at 0,0 */
+    if (image->type == ImageTypeMetafile)   /* KernelEx-NG (build 217): a metafile need not begin at 0,0 */
     {
         GpRectF bounds;
         GpUnit unit;
@@ -3380,7 +3380,7 @@ GpStatus WINGDIPAPI GdipDrawImagePoints(GpGraphics *graphics, GpImage *image,
     GdipGetImageWidth(image, &width);
     GdipGetImageHeight(image, &height);
 
-    if (image->type == ImageTypeMetafile)   /* KernelEx-NG (build NEXT) */
+    if (image->type == ImageTypeMetafile)   /* KernelEx-NG (build 217) */
     {
         GpRectF bounds;
         GpUnit unit;
@@ -3680,7 +3680,7 @@ GpStatus WINGDIPAPI GdipDrawImagePointsRect(GpGraphics *graphics, GpImage *image
             HRGN hrgn;
             INT save_state;
 
-            /* KernelEx-NG (build NEXT): the whole of a large bitmap in plain memory (GdipCreateBitmapFromScan0) for a printer: from there,
+            /* KernelEx-NG (build 217): the whole of a large bitmap in plain memory (GdipCreateBitmapFromScan0) for a printer: from there,
              * not through another DIB section of its size. kexnt sends it in strips. */
             if (!bitmap->hbitmap && (bitmap->format == PixelFormat24bppRGB || bitmap->format == PixelFormat32bppRGB) && bitmap->stride > 0 &&
                 !srcx && !srcy && srcwidth == bitmap->width && srcheight == bitmap->height &&
@@ -4021,7 +4021,7 @@ static GpStatus GDI32_GdipDrawPath(GpGraphics *graphics, GpPen *pen, GpPath *pat
 
     gdi_transform_acquire(graphics);
 
-    /* KernelEx-NG (build NEXT): on a one pixel line Microsoft's GDI+ shows no round, square or triangle cap; the other caps
+    /* KernelEx-NG (build 217): on a one pixel line Microsoft's GDI+ shows no round, square or triangle cap; the other caps
      * and wider pens are drawn by draw_wide_path() */
     retval = draw_poly(graphics, pen, path->pathdata.Points,
                        path->pathdata.Types, path->pathdata.Count, !is_pixel_target(graphics));
@@ -4052,7 +4052,7 @@ static int __cdecl compare_pen_edges(const void *a, const void *b)
  * limits the size of one region, so large outlines come in several calls. */
 #define MAX_PEN_RECTS 1000
 
-/* KernelEx-NG (build NEXT): the same as fill_pen_rects() for one colour in a DC. On Windows 98 a region costs 15 microseconds per
+/* KernelEx-NG (build 217): the same as fill_pen_rects() for one colour in a DC. On Windows 98 a region costs 15 microseconds per
  * rectangle, and so does PatBlt; a line inside a PolyPolyline costs 0.7. */
 static GpStatus fill_pen_rects_gdi(GpGraphics *graphics, COLORREF color, const RECT *rects, DWORD count)
 {
@@ -4354,9 +4354,9 @@ done:
     return stat;
 }
 
-#define PEN_FLATNESS 0.25    /* KernelEx-NG (build NEXT): Wine used 1.0, and curves were visibly angular */
+#define PEN_FLATNESS 0.25    /* KernelEx-NG (build 217): Wine used 1.0, and curves were visibly angular */
 
-/* KernelEx-NG (build NEXT): what Microsoft's GDI+ does with coordinates that are not numbers (nothing is drawn) or too large
+/* KernelEx-NG (build 217): what Microsoft's GDI+ does with coordinates that are not numbers (nothing is drawn) or too large
  * for its pixel arithmetic (ValueOverflow; measured: 2 * 10^7 is drawn, 10^9 is not). */
 #define MAX_PIXEL_COORD 1.3e8
 
@@ -4375,7 +4375,7 @@ static GpStatus check_pixel_points(const GpPath *path, BOOL *draw)
     return Ok;
 }
 
-/* KernelEx-NG (build NEXT): the next pixel of a line after "pos" on its way to "last". Of the pixels outside [0,size) all but
+/* KernelEx-NG (build 217): the next pixel of a line after "pos" on its way to "last". Of the pixels outside [0,size) all but
  * the last one before a visible pixel, or the last one of the line, are passed over; the dash pattern moves on. */
 static INT next_thin_pixel(INT pos, INT last, INT step, INT size, INT *dash_pos, INT dash_pattern_size)
 {
@@ -4427,7 +4427,7 @@ static GpStatus SOFTWARE_GdipDrawThinPath(GpGraphics *graphics, GpPen *pen, GpPa
 
     if (stat == Ok)
     {
-        BOOL draw;      /* KernelEx-NG (build NEXT) */
+        BOOL draw;      /* KernelEx-NG (build 217) */
 
         stat = check_pixel_points(flat_path, &draw);
         if (stat != Ok || !draw)
@@ -4440,7 +4440,7 @@ static GpStatus SOFTWARE_GdipDrawThinPath(GpGraphics *graphics, GpPen *pen, GpPa
     /* estimate the output size in pixels, can be larger than necessary */
     if (stat == Ok)
     {
-        REAL off = pixel_offset(graphics);     /* KernelEx-NG (build NEXT) */
+        REAL off = pixel_offset(graphics);     /* KernelEx-NG (build 217) */
 
         for (i=0; off != 0.0 && i<flat_path->pathdata.Count; i++)
         {
@@ -4524,7 +4524,7 @@ static GpStatus SOFTWARE_GdipDrawThinPath(GpGraphics *graphics, GpPen *pen, GpPa
 
                 dash_pattern_size = 0;
 
-                /* KernelEx-NG (build NEXT): dashes longer than any screen need no memory, and a pattern of 4 million points
+                /* KernelEx-NG (build 217): dashes longer than any screen need no memory, and a pattern of 4 million points
                  * (two million dashes of a point each, an even number) is more than a line can show */
                 for (i=0; i < dashes; i++)
                 {
@@ -4735,7 +4735,7 @@ static BOOL has_anchor(const GpPen *pen)
     return ((pen->startcap | pen->endcap) & LineCapAnchorMask) != 0;
 }
 
-/* KernelEx-NG (build NEXT): draws the pen's area pixel by pixel. */
+/* KernelEx-NG (build 217): draws the pen's area pixel by pixel. */
 static GpStatus draw_wide_path(GpGraphics *graphics, GpPen *pen, GpPath *path)
 {
     GpStatus stat;
@@ -4954,7 +4954,7 @@ GpStatus WINGDIPAPI GdipDrawPath(GpGraphics *graphics, GpPen *pen, GpPath *path)
         retval = SOFTWARE_GdipDrawPath(graphics, pen, path);
     else
     {
-        /* KernelEx-NG (build NEXT): Windows 98 gives wide pens round ends and joins outside a path, whatever the pen says */
+        /* KernelEx-NG (build 217): Windows 98 gives wide pens round ends and joins outside a path, whatever the pen says */
         BOOL thin = TRUE;
 
         retval = NotImplemented;
@@ -7639,7 +7639,7 @@ GpStatus WINGDIPAPI GdipGetDC(GpGraphics *graphics, HDC *hdc)
         GpBitmap *bmp = graphics->image && graphics->image->type == ImageTypeBitmap ? (GpBitmap*)graphics->image : NULL;
 
         graphics->temp_copy = FALSE;
-        /* KernelEx-NG (build NEXT): a bitmap GDI can draw to, but which is in plain memory (a large one or the caller's own): a DC with
+        /* KernelEx-NG (build 217): a bitmap GDI can draw to, but which is in plain memory (a large one or the caller's own): a DC with
          * its real pixels, taken back in GdipReleaseDC. With the constant color a program that copies from the DC got that instead of the picture. */
         if (bmp && bmp->bits && bmp->format & PixelFormatGDI && !(bmp->format & (PixelFormatAlpha|PixelFormatIndexed)))
         {
@@ -7704,7 +7704,7 @@ GpStatus WINGDIPAPI GdipGetDC(GpGraphics *graphics, HDC *hdc)
             ((DWORD*)graphics->temp_bits)[i] = DC_BACKGROUND_KEY;
 
         SelectObject(temp_hdc, hbitmap);
-        if (graphics->temp_hbitmap) DeleteObject(graphics->temp_hbitmap);     /* KernelEx-NG (build NEXT): of the last time */
+        if (graphics->temp_hbitmap) DeleteObject(graphics->temp_hbitmap);     /* KernelEx-NG (build 217): of the last time */
 
         graphics->temp_hbitmap = hbitmap;
         *hdc = graphics->temp_hdc = temp_hdc;
@@ -7765,7 +7765,7 @@ GpStatus WINGDIPAPI GdipReleaseDC(GpGraphics *graphics, HDC hdc)
             graphics->temp_hbitmap_width * 4, PixelFormat32bppARGB);
 
     done:
-        /* Clean up. KernelEx-NG (build NEXT): the DC first. Windows 98 says yes to deleting a bitmap that is selected in one, but keeps it:
+        /* Clean up. KernelEx-NG (build 217): the DC first. Windows 98 says yes to deleting a bitmap that is selected in one, but keeps it:
          * memory and descriptors were gone for good, after 16 rounds with 3000 x 2000 points no large bitmap could be made any more. */
         /* Not here, though: PowerPoint 2010 asks the DC for its size after this. It lives as long as the graphics, or until the next GdipGetDC. */
     }

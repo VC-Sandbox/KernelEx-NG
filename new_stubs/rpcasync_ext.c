@@ -1,5 +1,5 @@
 /*
- * rpcasync_ext.c - KernelEx-NG build NEXT: asynchronous RPC, client side (Windows 2000's RpcAsync... and NdrAsyncClientCall).
+ * rpcasync_ext.c - KernelEx-NG build 217: asynchronous RPC, client side (Windows 2000's RpcAsync... and NdrAsyncClientCall).
  *
  * Windows 98's RPCRT4 has only synchronous calls; up to build 215 kexnt answered every asynchronous one with
  * RPC_S_SERVER_UNAVAILABLE. Outlook 2010 connects to an Exchange server with asynchronous calls only (EMSMDB32.DLL, seen with
@@ -412,7 +412,7 @@ static __inline void cleanup_push(CLEANUP *g)
 }
 static __inline void cleanup_pop(CLEANUP *g) { __asm__ volatile("movl %0, %%fs:0" : : "r"(g->next) : "memory"); }
 
-/* build NEXT: Windows 98's RPCRT4 raises some errors instead of returning them, where NT's functions of the same name return a status: error 6
+/* build 217: Windows 98's RPCRT4 raises some errors instead of returning them, where NT's functions of the same name return a status: error 6
  * for a local end point whose server was ended while another client was still connected to it. In a worker nobody could catch that, and the
  * whole program ended. rpc_guarded calls f(m) and returns such a status (a code below 0x10000); real faults go on as before. */
 long __cdecl rpc_guarded(void *f, void *m);

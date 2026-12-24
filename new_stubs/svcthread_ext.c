@@ -1,5 +1,5 @@
 /*
- * svcthread_ext.c - KernelEx-NG build NEXT: kexnt's own threads must not keep a program alive.
+ * svcthread_ext.c - KernelEx-NG build 217: kexnt's own threads must not keep a program alive.
  *
  * A process ends when its last thread ends (Windows 98 and NT), with that thread's exit code. Threads kexnt starts for its own work
  * (the LAA sweeper, the hang and crash watchers, the asynchronous RPC and pipe workers ...) stand for things that are no threads of the process on NT,

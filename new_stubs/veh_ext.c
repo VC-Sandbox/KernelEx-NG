@@ -533,7 +533,7 @@ static void av_address(PCONTEXT c, PEXCEPTION_RECORD rec)
     rec->ExceptionInformation[1] = ea;
 }
 
-/* build NEXT: the other threads run on while Windows 98 ends a process (NT ends them first), and one whose exception handler faults itself,
+/* build 217: the other threads run on while Windows 98 ends a process (NT ends them first), and one whose exception handler faults itself,
  * always at the same place, uses up its stack. Windows 98 cannot end a thread in that state: the process stays, and the
  * restart of Windows hangs at a black screen (memory snapshot 2026-12-24: Microsoft Edge, 1 of some 110 runs; the thread was in the DllMain
  * of a DLL whose C runtime called through a stale pointer; probes/exitloop.c). Windows does not end a thread that holds the loader lock before it

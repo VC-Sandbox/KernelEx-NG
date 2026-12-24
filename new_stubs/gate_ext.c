@@ -163,7 +163,7 @@ static BOOL inherited_nt_profile(void)
     return FALSE;
 }
 
-/* build NEXT: a Control Panel item made for newer Windows. Such items run inside Windows 98's RUNDLL32.EXE (shell32.dll,Control_RunDLL
+/* build 217: a Control Panel item made for newer Windows. Such items run inside Windows 98's RUNDLL32.EXE (shell32.dll,Control_RunDLL
  * <file.cpl>), a Windows 9x process, so everything the item loads went without kexnt: the Mail item of Office 2010
  * (MLCFG32.CPL -> OLMAPI32.DLL) said "Your system needs more memory or system resources". RUNDLL32 counts as a modern program when
  * the .cpl on its command line is built for Windows NT 5 or later and lies outside the Windows folders. */
@@ -413,7 +413,7 @@ void *__cdecl kexgate_resolve(int i)
         if (t && InterlockedCompareExchange((volatile LONG *)&g_prev, (LONG)(ULONG_PTR)t, 0) != 0) HeapFree(GetProcessHeap(), 0, t);
     }
     if (g_prev && (p = g_prev[i]) != NULL) return (void *)p;
-    if (kexgate_tab[i].name[0] == '#') {   /* build NEXT: an ordinal that is another function on Windows 98 (WINSPOOL 201-204) */
+    if (kexgate_tab[i].name[0] == '#') {   /* build 217: an ordinal that is another function on Windows 98 (WINSPOOL 201-204) */
         const char *d; WORD o = 0;
         for (d = kexgate_tab[i].name + 1; *d; d++) o = (WORD)(o * 10 + (*d - '0'));
         p = kex_sysproc(kexgate_tab[i].dll, (LPCSTR)(ULONG_PTR)o);

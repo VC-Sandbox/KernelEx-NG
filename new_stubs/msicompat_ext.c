@@ -471,7 +471,7 @@ static void nt_component_conditions(const char *path)
  * modules with another text ("VersionNT>=500 AND IsTabletPC=0") and is not changed: its OneNote runs without them. The components
  * are transitive (attribute 64): a repair evaluates the condition again.
  *
- * Build NEXT, also for Office 2010 packages without OneNote: component OPH_PRIV with exactly the condition OPH_COND. It registers the
+ * Build 217, also for Office 2010 packages without OneNote: component OPH_PRIV with exactly the condition OPH_COND. It registers the
  * COM proxies of the preview handler interfaces (IPreviewHandler and four more, in Office's own OPHPROXY.DLL), which Windows
  * Vista brings itself. Protected View shows the document through IPreviewHandler of a second, sandboxed process; without the
  * registration the interface cannot be passed between processes (80040155) and no file from the Internet or from a mail opens. */

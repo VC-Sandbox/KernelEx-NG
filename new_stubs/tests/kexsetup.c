@@ -133,7 +133,7 @@ static BOOL is_83(const char *path)
     n = dot ? (int)(dot - b) : (int)strlen(b);
     e = dot ? (int)strlen(dot + 1) : 0;
     if (n < 1 || n > 8 || e > 3 || (dot && strchr(dot + 1, '.'))) return FALSE;
-    /* build NEXT: small letters are no long name (only the way the name is shown). Our stubs are in small letters: one in use
+    /* build 217: small letters are no long name (only the way the name is shown). Our stubs are in small letters: one in use
      * (DNSAPI.DLL, held by Office's licensing service) waited for the logon, after the KernelEx core had read its export table -
      * programs then called the old addresses in the new file until the next restart (OSPPSVC crashed in DNSAPI.DLL). */
     for (; *b; b++) if (*b == ' ') return FALSE;
@@ -195,7 +195,7 @@ static void audio_register(BOOL add, const char *dll)
     }
 }
 
-/* build NEXT: what KEXSETUP made itself in keys that may belong to somebody else: a DWORD of bits per key under our own CLSID.
+/* build 217: what KEXSETUP made itself in keys that may belong to somebody else: a DWORD of bits per key under our own CLSID.
  * Written once, when something is added; a second installation finds its own entries there and keeps the record. */
 #define MADE_KEY 1      /* the key was not there */
 #define MADE_VALUE 2    /* the value beside ours (name of an interface, Locale) was not there */
@@ -225,7 +225,7 @@ static BOOL key_drop_empty(HKEY root, const char *key)
     return !n && !v && RegDeleteKeyA(root, key) == ERROR_SUCCESS;
 }
 
-/* build NEXT: KEXWBRK.DLL (wordbrk/kexwbrk.c), the language-neutral word breaker, under the key of the Indexing Service of
+/* build 217: KEXWBRK.DLL (wordbrk/kexwbrk.c), the language-neutral word breaker, under the key of the Indexing Service of
  * Windows 2000 / XP. An entry for locale 0 that somebody else made is left alone; /u removes only what was added. */
 #define WBRK_CLSID "{694F9B41-DDBD-47CD-91C9-2E1F0B5A8736}"
 #define WBRK_KEY "SYSTEM\\CurrentControlSet\\Control\\ContentIndex"
@@ -271,7 +271,7 @@ static void wbrk_register(BOOL add, const char *dll)
     LOG("  registry: neutral word breaker -> %s\n", has && !ours ? cur : "KEXWBRK.DLL");
 }
 
-/* build NEXT: KEXOLEDB.DLL (oledb/kexoledb.c), the proxies for the OLE DB 2.5 interfaces. An interface somebody else handles
+/* build 217: KEXOLEDB.DLL (oledb/kexoledb.c), the proxies for the OLE DB 2.5 interfaces. An interface somebody else handles
  * already (a newer MDAC) is left alone; /u removes only what was added. */
 #define OLEDBPS_CLSID "{933F0829-CD6F-41E9-9690-4B37BE6627FF}"
 static void oledbps_register(BOOL add, const char *dll)
@@ -499,7 +499,7 @@ static void edit_core_ini(BOOL add)
             if (add && !stricmp(line, mk)) { fprintf(out, "%s\n", mn); changed++; continue; }
             if (!add && !stricmp(line, mn)) { fprintf(out, "%s\n", mk); changed++; continue; }
         }
-        {   /* build NEXT: and GetWorldTransform (KernelEx's reports the viewport origin as a transform) */
+        {   /* build 217: and GetWorldTransform (KernelEx's reports the viewport origin as a transform) */
             static const char gk[] = "GDI32.GetWorldTransform=kexbases.0", gn[] = "GDI32.GetWorldTransform=KEXNT.0";
             if (add && !stricmp(line, gk)) { fprintf(out, "%s\n", gn); changed++; continue; }
             if (!add && !stricmp(line, gn)) { fprintf(out, "%s\n", gk); changed++; continue; }
@@ -710,7 +710,7 @@ static const char *g_gecko_exes[] = { "*\\MYPAL.EXE", "*\\PALEMOON.EXE", "*\\BAS
                                       "*\\OFFICE14\\WINWORD.EXE", "*\\OFFICE14\\EXCEL.EXE", "*\\OFFICE14\\POWERPNT.EXE",
                                       "*\\OFFICE14\\MSACCESS.EXE", "*\\OFFICE14\\MSPUB.EXE", "*\\OFFICE14\\ONENOTE.EXE",
                                       "*\\OFFICE14\\OUTLOOK.EXE", "*\\OFFICE14\\INFOPATH.EXE", "*\\OFFICE14\\GROOVE.EXE",
-                                      /* build NEXT: and every other program of Office 2010 (Clip Organizer, its database server, the
+                                      /* build 217: and every other program of Office 2010 (Clip Organizer, its database server, the
                                        * Upload Center, Picture Manager, Help, ...). They load the same MSO.DLL and Office's own
                                        * RICHED20.DLL; told "Windows 98" the latter takes ANSI text for Unicode - the file name field
                                        * of Clip Organizer's "Add clips" window showed two foreign characters and no file could be
@@ -737,7 +737,7 @@ static const char *g_gecko_exes[] = { "*\\MYPAL.EXE", "*\\PALEMOON.EXE", "*\\BAS
  *   "You must install the 32-bit Windows Imaging Component" with WIC installed. Removed only when it is in ExeRules
  *   (written by this setup; the KernelEx tab writes exact paths, never this wildcard). */
 static const char *const g_retired[][2] = { { "*\\SETUPENGINE.DLL", "WINXPSP3" }, { "*\\SETUPENGINE.DLL", "WINXP" },
-    { "*\\OFFICE14\\*.EXE", "WINXPSP3" } };   /* build NEXT: test builds only; now ?:\*\OFFICE14\*.EXE */
+    { "*\\OFFICE14\\*.EXE", "WINXPSP3" } };   /* build 217: test builds only; now ?:\*\OFFICE14\*.EXE */
 /* build 126: Visual C++ 2015-2022 (14.44: bundle condition "VersionNT >= v6.1") needs Windows 7; it then also
  * needs the Universal CRT (SYSTEM\ucrtbase.dll, else it runs wusa.exe for KB2999226, which Windows 98 cannot). */
 /* build 131: Visual C++ v14 14.50+ ("2017-present", 14.52.37029) has the bundle condition "VersionNT >= v6.3"
@@ -1057,7 +1057,7 @@ static void msxml3_note(void)
         "        ends after its splash screen). Install Internet Explorer 6 SP1 or MSXML 3.0 SP7 before .NET 4.0.\n");
 }
 
-/* build NEXT: Office 2010 is already installed: the COM proxies of the preview handler interfaces. Office's package registers them for
+/* build 217: Office 2010 is already installed: the COM proxies of the preview handler interfaces. Office's package registers them for
  * systems before Windows Vista only ("VersionNT < 600"), and Windows Installer on Windows 98 has no VersionNT, so Office's own
  * OPHPROXY.DLL is there but no interface points to it, and Protected View cannot open a file. (New installations: msicompat_ext.c
  * lets that component in.) The same values as in Office's package, only where OPHPROXY.DLL is registered and an interface has
@@ -1968,11 +1968,11 @@ int main(int argc, char **argv)
         join(path, g_sysdir, "KEXAUDIO.DLL");
         if (GetFileAttributesA(src) == 0xFFFFFFFF) LOG("  kexaudio.dll not next to kexsetup.exe - skipped\n");
         else { install_file(src, path); audio_register(TRUE, path); }
-        srcfile(src, "kexoledb.dll");               /* build NEXT: OLE DB 2.5 between processes (Office's Clip Organizer) */
+        srcfile(src, "kexoledb.dll");               /* build 217: OLE DB 2.5 between processes (Office's Clip Organizer) */
         join(path, g_sysdir, "KEXOLEDB.DLL");
         if (GetFileAttributesA(src) == 0xFFFFFFFF) LOG("  kexoledb.dll not next to kexsetup.exe - skipped\n");
         else { install_file(src, path); oledbps_register(TRUE, path); }
-        srcfile(src, "kexwbrk.dll");                /* build NEXT: the search box of Outlook 2010 */
+        srcfile(src, "kexwbrk.dll");                /* build 217: the search box of Outlook 2010 */
         join(path, g_sysdir, "KEXWBRK.DLL");
         if (GetFileAttributesA(src) == 0xFFFFFFFF) LOG("  kexwbrk.dll not next to kexsetup.exe - skipped\n");
         else { install_file(src, path); wbrk_register(TRUE, path); }

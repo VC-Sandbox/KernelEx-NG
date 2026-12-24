@@ -26,7 +26,7 @@
  *   - every change of the table and the matching VirtualAlloc/VirtualFree happen under the mutex.
  * Sweeps: once when a program first reserves 1 MB+ (start of every Chrome process), every 3 s from a small thread
  * in each eligible program, and right after kexnt's TerminateProcess of another process has ended it.
- * Build NEXT: two ways in which blocks outlived their program for ever or for long (probe laapid.c):
+ * Build 217: two ways in which blocks outlived their program for ever or for long (probe laapid.c):
  *   - the table was gone with the last large-address-aware program, and with it all knowledge of the blocks that program still had: 8 MB of the
  *     shared arena lost per run of kextest's "laachild exit" on its own, until Windows is restarted. A handle to the table now
  *     belongs to Windows' own KERNEL32.DLL process once a block has been lent, and every program kexnt works for looks through

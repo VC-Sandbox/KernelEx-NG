@@ -137,7 +137,7 @@ extern volatile LONG kex_st_paint;
 static LONG g_guard_logs;
 void kex_crashnote(const char *what, DWORD a, DWORD b, DWORD c, DWORD d);   /* crashlog_ext.c */
 static DWORD guarded_at(const char *dll, const char *name, FARPROC *cache, int nargs, const DWORD *args, DWORD caller);
-#define EM_RAW 1                                                  /* as caller: em_a's text, its transform is already in it (build NEXT) */
+#define EM_RAW 1                                                  /* as caller: em_a's text, its transform is already in it (build 217) */
 static DWORD guarded_in(const char *dll, const char *name, FARPROC *cache, int nargs, const DWORD *args)
 {
     return guarded_at(dll, name, cache, nargs, args, 0);
@@ -654,7 +654,7 @@ static void gct_note(const char *name, const DWORD *a, int nargs, DWORD r, DWORD
 static int r16_out(int v) { return v > 32767 || v < -32767; }
 static int r16(int v) { return v > 32767 ? 32767 : v < -32767 ? -32767 : v; }
 
-/* build NEXT: a window origin beyond 16 bits. Windows 98 keeps the low 16 bits and draws rightly all the same, because it takes the
+/* build 217: a window origin beyond 16 bits. Windows 98 keeps the low 16 bits and draws rightly all the same, because it takes the
  * program's coordinates modulo 65536 too (probes/bigorg.c); only what it answers is short of the high part: GetWindowOrgEx, GetClipBox,
  * DPtoLP. Publisher 2010 prints pictures after SetWindowOrgEx(69900, 69150); its GDI+ asked for the origin, got (4364, 3614), found
  * the picture outside the clip box and drew nothing. kexnt remembers the origins it was given and completes the answers. The low words
@@ -835,7 +835,7 @@ static double x87_sqrt(double v) { double r; __asm__("fsqrt" : "=t"(r) : "0"(v))
  * + SetWorldTransform, ExtTextOutW at logical coordinates, RestoreDC) is drawn at the matrix-mapped device position
  * with an escapement copy of the selected font, sized by the matrix's scales. Forgotten at RestoreDC / DeleteDC / the
  * next unrotated SetWorldTransform on that DC. */
-/* build NEXT: every transform a program sets is recorded, also one the DC's mapping holds exactly (plain: text needs no help). in: the
+/* build 217: every transform a program sets is recorded, also one the DC's mapping holds exactly (plain: text needs no help). in: the
  * transform sits in the DC's mapping, with its offset (vx, vy) added to the viewport origin; the rest of that origin is the program's own.
  * hw, cls, lx, ly, ext: the DC's window (and its class, for a CS_CLASSDC one) and mapping as the program last set it - by them wx_live sees
  * that a handle now belongs to another DC. */
@@ -1034,7 +1034,7 @@ static int wx_text(const WXREC *w, const DWORD *a, DWORD *r)   /* ExtTextOutW(dc
     if (n == 0 || n > 4096) return 0;
     {   typedef UINT (WINAPI *T_GTA)(HDC); static T_GTA gta; int vx, vy, wx, wy;         /* build 215 */
         if (!gta) gta = (T_GTA)(void *)kex_sysproc("GDI32.DLL", "GetTextAlign");
-        if (gta && ((al = gta(dc)) & TA_UPDATECP)) {                      /* drawn at the current position (build NEXT) */
+        if (gta && ((al = gta(dc)) & TA_UPDATECP)) {                      /* drawn at the current position (build 217) */
             /* Uniscribe draws the pieces of a line with several fonts so. The DC does not have the transform: left to Windows, PowerPoint's
              * Greek and Cyrillic words and Excel's chart titles were printed off the page and the euro sign on another line. */
             typedef BOOL (WINAPI *T_GCP)(HDC, POINT *); T_GCP gcp = (T_GCP)(void *)kex_sysproc("GDI32.DLL", "GetCurrentPositionEx");
@@ -1083,7 +1083,7 @@ static int wx_text(const WXREC *w, const DWORD *a, DWORD *r)   /* ExtTextOutW(dc
     sdc(dc); smm(dc, MM_TEXT); vorg(dc, 0, 0, NULL); worg(dc, 0, 0, NULL);                         /* device coordinates for this call */
     of = (HFONT)so(dc, f);
     if (upd) { typedef UINT (WINAPI *T_STA)(HDC, UINT); T_STA sta = (T_STA)(void *)kex_sysproc("GDI32.DLL", "SetTextAlign"); if (sta) sta(dc, al & ~TA_UPDATECP); }   /* until RestoreDC below */
-    if (kex_any_emf(dc)) {                                       /* build NEXT: a metafile for a printer: Windows 98 dies on ExtTextOutW there */
+    if (kex_any_emf(dc)) {                                       /* build 217: a metafile for a printer: Windows 98 dies on ExtTextOutW there */
         DWORD b[8]; b[0] = a[0]; b[1] = (DWORD)wx_round(X); b[2] = (DWORD)wx_round(Y); b[3] = opt & ~0x2000u; b[4] = (DWORD)(ULONG_PTR)prc; b[5] = a[5]; b[6] = n; b[7] = (DWORD)(ULONG_PTR)ndx;
         *r = em_text(b);
     } else
@@ -1124,7 +1124,7 @@ static void wx_metrics(const WXREC *w, GLYPHMETRICS *gm)
     gm->gmBlackBoxX = (UINT)wx_round(maxx - minx); gm->gmBlackBoxY = (UINT)wx_round(maxy - miny);
     gm->gmCellIncX = (short)wx_round(ax); gm->gmCellIncY = (short)-wx_round(ay);
 }
-/* build NEXT: GetGlyphOutlineW for a character when the function underneath failed. KernelEx finds the glyph with USP10's ScriptGetCMap,
+/* build 217: GetGlyphOutlineW for a character when the function underneath failed. KernelEx finds the glyph with USP10's ScriptGetCMap,
  * and a program that brings its own USP10 gets that one: Office 2010's asks GDI32 for GdiRealizationInfo (Windows XP), which Windows 98
  * does not have, and refuses every DC without it. PowerPoint 2010 draws text from 24 points on by its outlines when it saves a slide as
  * a picture, so the export failed ("An error occurred while PowerPoint was saving the file") and left an empty file. The glyph is
@@ -1193,7 +1193,7 @@ static DWORD outline_by_glyph(const DWORD *args)
     HeapFree(GetProcessHeap(), 0, t);
     return r;
 }
-/* build NEXT: GetKerningPairs for a font with 32768 or more pairs. Windows 98 reads the number of pairs as a signed word, runs on
+/* build 217: GetKerningPairs for a font with 32768 or more pairs. Windows 98 reads the number of pairs as a signed word, runs on
  * behind the end of the font file and faults; GDI then marks the font bad, for all programs until the next start: characters 0 wide,
  * or a fault inside a text function while Windows' 16-bit lock is held, and with that a frozen Windows. Cambria Italic, Cambria Bold
  * Italic and Constantia of Office 2010 are such fonts (36452, 35714, 36740 pairs). Those are answered here from the font's 'kern'
@@ -1277,7 +1277,7 @@ full:
     *result = found;
     return 1;
 }
-/* build NEXT: GetCharacterPlacement with GCP_USEKERNING reads the same pairs in the same way and loses the font, too. For such a font
+/* build 217: GetCharacterPlacement with GCP_USEKERNING reads the same pairs in the same way and loses the font, too. For such a font
  * Windows is asked without kerning, and the amounts are added here: each character's width takes in the pair with the next one.
  * GCP_MAXEXTENT cuts the text by the widths without kerning, as Windows does. A justified line stays without kerning; its width is
  * right. probes/kernpair.c */
@@ -1333,7 +1333,7 @@ static int wx_is_identity(const XFORM *x)
     return WX_NEAR(x->eM11, 1) && WX_NEAR(x->eM22, 1) && WX_NEAR(x->eM12, 0) && WX_NEAR(x->eM21, 0) && WX_NEAR(x->eDx, 0) && WX_NEAR(x->eDy, 0);
     #undef WX_NEAR
 }
-/* build NEXT: the transform and the viewport origin are two things. KernelEx's emulation keeps the transform's offset in the viewport
+/* build 217: the transform and the viewport origin are two things. KernelEx's emulation keeps the transform's offset in the viewport
  * origin, answered GetWorldTransform with whatever origin the program itself had set, and "identity" set that origin to 0. Office 2010's
  * drawing code (MSO.DLL) reads both and adds them: contact cards, drawn into a bitmap of the changed part only (origin -8, -10),
  * came out shifted by the origin a second time, with black strips where nothing was drawn. As on NT now: no transform = identity,
@@ -1405,7 +1405,7 @@ static DWORD swt_nt(const DWORD *args)                        /* the emulation i
     return FALSE;
 }
 
-/* build NEXT: StartPage. A printer whose pages Windows 98 records itself (HP LaserJet) starts each page with an untouched DC; on NT the
+/* build 217: StartPage. A printer whose pages Windows 98 records itself (HP LaserJet) starts each page with an untouched DC; on NT the
  * transform and the program's origin stay. */
 static void wx_page(DWORD dc)
 {
@@ -1417,7 +1417,7 @@ static void wx_page(DWORD dc)
     }
     SetLastError(le);
 }
-/* build NEXT: USER takes the 32-bit rectangle of DrawText modulo 65536. That is right for coordinates near a scrolled origin (y = 39910 with the
+/* build 217: USER takes the 32-bit rectangle of DrawText modulo 65536. That is right for coordinates near a scrolled origin (y = 39910 with the
  * origin at 39900), but a rectangle wider than 16 bits is cut to nonsense: .NET's TextRenderer.DrawText at a point passes 0x7FFFFFFF for "no
  * limit", and nothing was drawn. Such a rectangle is cut to what lies around the DC's origin; all others are passed on as they are. */
 static void dt_axis(LONG a, LONG b, LONG o, int al, int narrow, LONG *x, LONG *y)     /* o: the origin; al: text at 0 the start, 1 the middle, 2 the end */
@@ -1521,7 +1521,7 @@ static DWORD mwt_call(const DWORD *args)
 }
 
 
-/* build NEXT: glyph numbers a font does not have, recorded into a metafile. Windows 98 looks up their widths past the end of its table and GDI.EXE faults, with
+/* build 217: glyph numbers a font does not have, recorded into a metafile. Windows 98 looks up their widths past the end of its table and GDI.EXE faults, with
  * every font (probes/rasgl.c); into a bitmap or window it draws nothing. NT records the missing glyph. A program gets there with a substitute's numbers and the
  * wrong font selected: Word 2010 ended when Chinese text was fetched from the clipboard as a picture. */
 static WORD *glyph_limit(const DWORD *a, WORD *tmp, UINT max)       /* ExtTextOutW's arguments; NULL: they are all right */
@@ -1655,7 +1655,7 @@ static DWORD guarded_at1(const char *dll, const char *name, FARPROC *cache, int 
      * regions from page-sized rects it does not cut to the surface -> on long pages elements vanished, were cut off at
      * straight edges or landed at wrapped positions. The coordinates are clamped to +-32767 in a copy: the same result as
      * NT on every surface Windows 98 can have (all smaller than 32767 pixels). */
-    if (g_bo_any && args && nargs >= 1 && name[0] != 'G' && (rect16_kind(name, nargs) == 2 || rect16_kind(name, nargs) == 4)) {   /* build NEXT */
+    if (g_bo_any && args && nargs >= 1 && name[0] != 'G' && (rect16_kind(name, nargs) == 2 || rect16_kind(name, nargs) == 4)) {   /* build 217 */
         DWORD a2[8], le = GetLastError(); RECT rc; POINT o, hi; int k4 = rect16_kind(name, nargs) == 4, i; const int *v = k4 ? (const int *)(ULONG_PTR)args[1] : (const int *)&args[1];
         if (nargs <= 8 && bo_high(args[0], &o, &hi) && v && !(k4 && IsBadReadPtr(v, sizeof rc)) && (r16_out(v[0]) || r16_out(v[1]) || r16_out(v[2]) || r16_out(v[3]))) {
             memcpy(a2, args, nargs * sizeof(DWORD));
@@ -1760,7 +1760,7 @@ static DWORD guarded_at1(const char *dll, const char *name, FARPROC *cache, int 
             SetLastError(le);
         }
     }
-    if (args && nargs == 3 && name[0] == 'G' && name[3] == 'K' &&   /* build NEXT */
+    if (args && nargs == 3 && name[0] == 'G' && name[3] == 'K' &&   /* build 217 */
         (!lstrcmpA(name, "GetKerningPairsW") || !lstrcmpA(name, "GetKerningPairsA") || !lstrcmpA(name, "GetKerningPairs")) &&
         (!args[2] || !IsBadWritePtr((void *)(ULONG_PTR)args[2], args[1] < 65536 ? args[1] * sizeof(KERNINGPAIR) : 1))) {
         if (kern_big(args, name[15] == 'W', &r)) return r;
@@ -1769,7 +1769,7 @@ static DWORD guarded_at1(const char *dll, const char *name, FARPROC *cache, int 
             return guarded_at(dll, name, cache, nargs, a2, caller);
         }
     }
-    if (args && nargs == 6 && (args[5] & KEX_KERN) && name[0] == 'G' && name[3] == 'C' &&   /* build NEXT */
+    if (args && nargs == 6 && (args[5] & KEX_KERN) && name[0] == 'G' && name[3] == 'C' &&   /* build 217 */
         (!lstrcmpA(name, "GetCharacterPlacementW") || !lstrcmpA(name, "GetCharacterPlacementA")) &&
         place_big((void *)fn, args, name[21] == 'W', &r)) return r;
     if (kex_prof_enabled()) {
@@ -1793,9 +1793,9 @@ static DWORD guarded_at1(const char *dll, const char *name, FARPROC *cache, int 
         if (name[0] == 'S' && nargs == 1 && !lstrcmpA(name, "SaveDC")) wx_saved(args[0], (int)r);
         else if (name[0] == 'R' && nargs == 2 && !lstrcmpA(name, "RestoreDC")) wx_restored(args[0], (int)args[1]);
     }
-    if (g_bo_any && args && r && (name[0] == 'R' || name[0] == 'E')) { DWORD le = GetLastError(); bo_after(name, nargs, args); SetLastError(le); }   /* build NEXT */
+    if (g_bo_any && args && r && (name[0] == 'R' || name[0] == 'E')) { DWORD le = GetLastError(); bo_after(name, nargs, args); SetLastError(le); }   /* build 217 */
     if (args && (name[0] == 'R' || name[0] == 'G' || name[0] == 'B')) rel_after(name, nargs, args, r);   /* build 165 */
-    if (args && nargs == 7 && r == GDI_ERROR && name[0] == 'G' && !(args[2] & GGO_GLYPH_INDEX) && !lstrcmpA(name, "GetGlyphOutlineW")) {   /* build NEXT */
+    if (args && nargs == 7 && r == GDI_ERROR && name[0] == 'G' && !(args[2] & GGO_GLYPH_INDEX) && !lstrcmpA(name, "GetGlyphOutlineW")) {   /* build 217 */
         DWORD le = GetLastError(); r = outline_by_glyph(args); SetLastError(le);
     }
     if (g_wx_any && args && nargs == 7 && r != GDI_ERROR && (args[2] & 0x7F) == GGO_METRICS && args[3] && name[0] == 'G' &&
@@ -1841,7 +1841,7 @@ static FARPROC c_sel, c_dib, c_flush, c_cdc;
 HGDIOBJ KEXAPI kex_SelectObject(HDC dc, HGDIOBJ o)
 {
   DWORD a[2]; a[0] = (DWORD)(ULONG_PTR)dc; a[1] = (DWORD)(ULONG_PTR)o; return (HGDIOBJ)(ULONG_PTR)guarded("SelectObject", &c_sel, 2, a); }
-/* build NEXT: rows of descriptors. Windows 98 maps the pixels of each DIB section with a row of 64 KB selectors, in one table (the LDT) of 8192 for
+/* build 217: rows of descriptors. Windows 98 maps the pixels of each DIB section with a row of 64 KB selectors, in one table (the LDT) of 8192 for
  * the whole system. A slide at the resolution of a laser printer takes 412 in a row, a page bitmap of Word 2010 2021. Deleted, they go to
  * the 16-bit kernel's own free list, which hands out those freed last first: the next small object breaks the row, the next large bitmap finds
  * none and Windows makes the table longer, for good. At 8192 large bitmaps fail (PowerPoint 2010 left the pictures out of its notes pages), and
@@ -1899,7 +1899,7 @@ HBITMAP KEXAPI kex_CreateDIBSection(HDC dc, const BITMAPINFO *bi, UINT use, VOID
    a[0] = (DWORD)(ULONG_PTR)dc; a[1] = (DWORD)(ULONG_PTR)bi; a[2] = use; a[3] = (DWORD)(ULONG_PTR)bits; a[4] = (DWORD)(ULONG_PTR)sec; a[5] = off;
   { DWORD big = bd_size(bi, use, sec); HBITMAP r;
     r = (HBITMAP)(ULONG_PTR)guarded("CreateDIBSection", &c_dib, 6, a);
-    if (r && big) bd_note(r, bi, *bits);               /* build NEXT: see bd_delete, bd_copy */
+    if (r && big) bd_note(r, bi, *bits);               /* build 217: see bd_delete, bd_copy */
     void kex_shm_note_dib(HBITMAP b, const BITMAPINFO *bi, void *bits, HANDLE sec);   /* shm_ext.c (build 37) */
     /* build 132: NT hands out a new DIB section's pixels zero-filled; Windows 98 does not for small ones (probe
      * probes/dibz.c: 16x16 and 24x24 32-bit DIBs came back full of old data, 64x64+ zeroed). Gecko/cairo
@@ -1921,7 +1921,7 @@ static void md_note(DWORD mem, DWORD prn);
 HDC KEXAPI kex_CreateCompatibleDC(HDC dc)
 {
     DWORD a[1], r; a[0] = (DWORD)(ULONG_PTR)dc; r = guarded("CreateCompatibleDC", &c_cdc, 1, a);
-    if (r && dc) { DWORD le = GetLastError(); md_note(r, a[0]); SetLastError(le); }   /* build NEXT: a printer's memory DC as reference of a metafile */
+    if (r && dc) { DWORD le = GetLastError(); md_note(r, a[0]); SetLastError(le); }   /* build 217: a printer's memory DC as reference of a metafile */
     return (HDC)(ULONG_PTR)r;
 }
 
@@ -2222,7 +2222,7 @@ static int size_start(HWND w, WPARAM ht, LPARAM lp)
     if ((st & WS_THICKFRAME) && !(st & WS_MAXIMIZE)) sm(w, WM_SYSCOMMAND, SC_SIZE + (ht - HTLEFT + 1), lp);
     return 1;
 }
-/* build NEXT: a window's region (SetWindowRgn) stays where it is relative to the window on NT, whatever WM_NCCALCSIZE does.
+/* build 217: a window's region (SetWindowRgn) stays where it is relative to the window on NT, whatever WM_NCCALCSIZE does.
  * Windows 98 moves it with the client origin (probes/rgnshift.c: client area without its caption, region 4,4-200,150 ->
  * 4,-19-200,127). Office 2010 draws its own caption: a mail window of Outlook that opens maximized lost its lowest 23 lines,
  * the desktop showed there and took the clicks. The box of each region a program sets is kept, and after the calls that
@@ -2267,7 +2267,7 @@ static void rgn_keep(void)
         }
     SetLastError(le);
 }
-int kex_xwnd_defproc(HWND w, UINT m, WPARAM wp, LPARAM lp); void kex_xwnd_serve(void);   /* build NEXT: a window style set by another process (xwnd_ext.c) */
+int kex_xwnd_defproc(HWND w, UINT m, WPARAM wp, LPARAM lp); void kex_xwnd_serve(void);   /* build 217: a window style set by another process (xwnd_ext.c) */
 /* build 216: a new title and a change of activation also paint Windows 98's caption (probes/ownbar.c: 666 and 881 of its pixels) - over
  * the tabs of Microsoft Edge after a page changed the title. NT with desktop composition paints neither on such a window. */
 LRESULT KEXAPI kex_DefWindowProcW(HWND w, UINT m, WPARAM wp, LPARAM lp)
@@ -2357,7 +2357,7 @@ static int g_ix_anim = -1, g_ix_cwa = -2, g_ix_cww, g_ix_setp, g_ix_fwa, g_ix_fw
 static int g_ix_ef[6] = { -1, -1, -1, -1, -1, -1 };   /* build 162: EnumFontFamiliesA/W, ExA/ExW, EnumFontsA/W */
 static int g_ix_swha = -1, g_ix_swhw = -1, g_ix_uwh = -1;   /* build 191: low-level hooks (below) */
 #define RICH_MAX 1200
-static BYTE g_rich[RICH_MAX];        /* build NEXT: 1 + kind of kex_rich_text_call, 16: the Unicode function */
+static BYTE g_rich[RICH_MAX];        /* build 217: 1 + kind of kex_rich_text_call, 16: the Unicode function */
 int kex_rich_text_call(int kind, const DWORD *a, BOOL wide, void *caller, DWORD *out);     /* richtext_ext.c */
 static int g_ix_sma = -1, g_ix_sdma = -1, g_ix_sdmw = -1;    /* build 195: WM_MEASUREITEM item data (above) */
 static volatile LONG g_ll_used[16];
@@ -2424,7 +2424,7 @@ static int cur_alpha(const KII *o, KII *n)
     HeapFree(GetProcessHeap(), 0, px);
     return ok;
 }
-static int g_ix_swl[2] = { -1, -1 };       /* build NEXT: SetWindowLongA/W (xwnd_ext.c) */
+static int g_ix_swl[2] = { -1, -1 };       /* build 217: SetWindowLongA/W (xwnd_ext.c) */
 static void ix_init(void)
 {
     int i;
@@ -2697,7 +2697,7 @@ static int CALLBACK ef_filter(const void *lf, const void *tm, DWORD type, LPARAM
         else lstrcpynA(face, (const char *)lf + 28, 32);
         if (face[0] == 'u' && face[1] == 'f' && kex_webfont_hidden(face)) return 1;   /* skip, keep enumerating */
     }
-    /* build NEXT: for a raster font or a printer's own font Windows 98 hands over the LOGFONT and nothing behind it (probes/enumraster.c), and KernelEx copied whatever
+    /* build 217: for a raster font or a printer's own font Windows 98 hands over the LOGFONT and nothing behind it (probes/enumraster.c), and KernelEx copied whatever
      * followed as the full name and the style. Mypal takes a font's name from there and asked for "\x0Cj": its menus came up in Tahoma or Times New
      * Roman, whatever that name happened to be. On NT the full name of a raster font is its face name. */
     if (lf && !(type & TRUETYPE_FONTTYPE)) {
@@ -2752,7 +2752,7 @@ static int font_fallback_off(void)
     }
     return (int)off;
 }
-/* build NEXT: a scroll bar control of a program's own window class. For SB_CTL Windows NT sends the control the SBM_ messages, whoever
+/* build 217: a scroll bar control of a program's own window class. For SB_CTL Windows NT sends the control the SBM_ messages, whoever
  * wrote it (documented under SBM_SETSCROLLINFO); Windows 98 does that for its own SCROLLBAR class only and answers for every other window
  * itself: range 0..0, position 0 (probes/sbctl.c). Publisher 2010 draws its scroll bars with such a class (NUIScrollbar): the page lay
  * out of sight, a hundred inches away, and nothing could scroll to it. Windows of other processes are left to Windows 98. */
@@ -2762,7 +2762,7 @@ static BOOL own_scrollbar(HWND h)
     if (!gcn) { pidf = (T_PID)(void *)kex_sysproc("USER32.DLL", "GetWindowThreadProcessId"); gcn = (T_GCN)(void *)kex_sysproc("USER32.DLL", "GetClassNameA"); }
     return h && gcn && pidf && pidf(h, &pid) && pid == GetCurrentProcessId() && gcn(h, c, sizeof c) && lstrcmpiA(c, "ScrollBar");
 }
-/* build NEXT: wide text recorded into an enhanced metafile. Windows 98's GDI.EXE dies (a fault in 16-bit code, which takes the program
+/* build 217: wide text recorded into an enhanced metafile. Windows 98's GDI.EXE dies (a fault in 16-bit code, which takes the program
  * and often the session along) when ExtTextOutW or TextOutW is recorded into a metafile whose reference is a printer or a memory DC;
  * with the screen as reference, with ExtTextOutA and with glyph indices all is well, and the record is EMR_EXTTEXTOUTW every time
  * (probes/emftext.c). Publisher 2010 writes its PDF pages that way. Such metafiles are remembered, and their wide text is handed on as
@@ -2890,7 +2890,7 @@ static void md_note(DWORD mem, DWORD prn)
     if (i == 8) i = (int)(InterlockedIncrement(&g_md_next) & 7);
     g_md[i].mem = 0; g_md[i].prn = prn; g_md[i].mem = mem;
 }
-/* build NEXT: comments of more than 64 KB in an enhanced metafile. Windows 98 keeps only the size modulo 65536 of them and answers TRUE
+/* build 217: comments of more than 64 KB in an enhanced metafile. Windows 98 keeps only the size modulo 65536 of them and answers TRUE
  * (probes/gdicmt.c). Office 2010 hands every picture of a page to its PDF writer as one such comment: photographs were missing in the PDF, without
  * a message, while small ones were there. The formats of the metafile have no such limit, and Windows 98 reads and plays large records
  * well. So a mark is written in the comment's place, and CloseEnhMetaFile puts the data there. */
@@ -3010,7 +3010,7 @@ static DWORD em_call(int idx, const char *n, const DWORD *args)
     }
     return r;
 }
-/* build NEXT: EnumEnhMetaFile. Two things a callback sees on Windows NT and not on Windows 98 (probes/emfenum.c, emfmap.c):
+/* build 217: EnumEnhMetaFile. Two things a callback sees on Windows NT and not on Windows 98 (probes/emfenum.c, emfmap.c):
  * - from the first record on LPtoDP answers with the scale from the metafile's frame to the rectangle; Windows 98 puts it into the DC only
  *   when a DRAWING record is played. Office 2010's PDF writer plays the mapping records, writes the text itself and asks LPtoDP: Word's
  *   text came out at a fifth of its size. The pen position, played as a record before the program's callback after each change of the
@@ -3060,7 +3060,7 @@ static DWORD emenum_call(int idx, const char *n, const DWORD *args)
     }
     return r;
 }
-/* build NEXT: LPtoDP and DPtoLP beyond 16 bits. Windows 98 uses the low 16 bits of each coordinate; Word 2010 opens the clip region of a
+/* build 217: LPtoDP and DPtoLP beyond 16 bits. Windows 98 uses the low 16 bits of each coordinate; Word 2010 opens the clip region of a
  * PDF page with LPtoDP(+-4194304), got 0, 0, 0, 0 and the page showed nothing. Computed here from the DC's extents. */
 static int map1(int v, int from, int num, int den, int to) { __int64 x; if (!den) return v; x = ((__int64)v - from) * num; x = x < 0 ? (x * 2 - (den < 0 ? -den : den)) / (2 * (__int64)den) : (x * 2 + (den < 0 ? -den : den)) / (2 * (__int64)den); x += to; return x > 0x7FFFFFFF ? 0x7FFFFFFF : x < -0x7FFFFFFF ? -0x7FFFFFFF : (int)x; }
 static int map_wide(const DWORD *a)
@@ -3083,7 +3083,7 @@ static DWORD map_call(int idx, const char *n, const DWORD *args)
     }
     return TRUE;
 }
-/* build NEXT: GetOutlineTextMetrics into a buffer without room for the four names: Windows NT answers NULL for a name that does not
+/* build 217: GetOutlineTextMetrics into a buffer without room for the four names: Windows NT answers NULL for a name that does not
  * fit, Windows 98 the offset past the buffer's end where it would stand. Office 2010's PDF writer (EXP_PDF.DLL) passes the bare
  * structure and uses every name that is not NULL: each PDF export with a TrueType font crashed or failed. */
 static DWORD otm_call(int idx, const char *n, const DWORD *args)
@@ -3128,7 +3128,7 @@ static DWORD scroll_ctl(int idx, const DWORD *a)
     return TRUE;
 }
 DWORD kexg_dispatch(int idx, const DWORD *args);
-/* build NEXT: a large picture for a printer. Above about 15 MB in one StretchBlt or StretchDIBits (probes/prnblt.c) Windows 98's LaserJet
+/* build 217: a large picture for a printer. Above about 15 MB in one StretchBlt or StretchDIBits (probes/prnblt.c) Windows 98's LaserJet
  * driver gives the page up (EndPage -1), and its PostScript driver answers success and writes the picture's frame without data - the printer
  * then takes the rest of the job for it. PowerPoint 2010 prints a notes page's slide so (3006 x 2256, 24 bits). NT has no such limit: given
  * in strips of about 2 MB, every second one first: the PostScript driver joins strips that touch and loses the earlier ones, and answers 0
@@ -3200,7 +3200,7 @@ static int big_print(int idx, const DWORD *args, DWORD *ret)
     *ret = ok ? (blt ? 1 : (DWORD)sh) : 0;
     return 1;
 }
-/* build NEXT: GetDIBits of a large DIB section (see BD_MIN). Windows 98 maps the whole bitmap once more for it, with a second row of
+/* build 217: GetDIBits of a large DIB section (see BD_MIN). Windows 98 maps the whole bitmap once more for it, with a second row of
  * selectors, however few lines are wanted, and answers 0 where none is long enough any more: PowerPoint 2010 fetches every slide
  * so, and the pictures were missing on the page. In the format it is stored in the pixels are copied, without GDI. Of any other
  * bitmap 4 MB and more are fetched in strips of 1 MB, for the caller's buffer is mapped, too. Lines count from the bottom; into
@@ -3276,15 +3276,15 @@ DWORD kexg_dispatch(int idx, const DWORD *args)
     }
     if (g_ix_cwa == -2) ix_init();
     if (idx == g_ix_demf && args && g_cm_tmp) return cm_delete(idx, args);
-    if (idx == g_ix_gcmt && args && g_em_any) { DWORD br; if (cm_comment(args, &br)) return br; }   /* build NEXT */
+    if (idx == g_ix_gcmt && args && g_em_any) { DWORD br; if (cm_comment(args, &br)) return br; }   /* build 217 */
     if (idx == g_ix_setdib && args && g_bd_live) { DWORD br; if (big_setdib(args, &br)) return br; }
-    if (idx == g_ix_gdib && args) { DWORD br; if (big_getdib(idx, args, &br)) return br; }   /* build NEXT */
-    if (g_bd_live && args && idx == g_ix_delo && args[0]) {                                /* build NEXT: see bd_delete */
+    if (idx == g_ix_gdib && args) { DWORD br; if (big_getdib(idx, args, &br)) return br; }   /* build 217 */
+    if (g_bd_live && args && idx == g_ix_delo && args[0]) {                                /* build 217: see bd_delete */
         int i; for (i = 0; i < 32; i++) if ((DWORD)(ULONG_PTR)g_bdl[i].b == args[0]) {
             BDENT e = g_bdl[i]; g_bdl[i].b = NULL; if (bd_same(&e)) { if (bd_delete(e.b)) return TRUE; g_bdl[i] = e; return FALSE; }
         }
     }
-    if (idx == g_ix_swl[0] || idx == g_ix_swl[1]) {      /* build NEXT: a window of another process */
+    if (idx == g_ix_swl[0] || idx == g_ix_swl[1]) {      /* build 217: a window of another process */
         int kex_xwnd_setlong(const DWORD *args, DWORD *ret);
         if (kex_xwnd_setlong(args, &r)) return r;
     }
@@ -3309,7 +3309,7 @@ DWORD kexg_dispatch(int idx, const DWORD *args)
         DWORD out;
         if (kex_res_load_image(args, idx == g_ix_liw, &out)) return out;
     }
-    if ((idx == g_ix_lbw || idx == g_ix_lba) && (args[0] & 3)) {   /* build NEXT: pictures of data-file modules (res_ext.c) */
+    if ((idx == g_ix_lbw || idx == g_ix_lba) && (args[0] & 3)) {   /* build 217: pictures of data-file modules (res_ext.c) */
         int kex_res_load_image(const DWORD *args, BOOL wide, DWORD *out);
         DWORD a[6], out;
         a[0] = args[0]; a[1] = args[1]; a[2] = IMAGE_BITMAP; a[3] = a[4] = a[5] = 0;
@@ -3327,7 +3327,7 @@ DWORD kexg_dispatch(int idx, const DWORD *args)
             return 0;
         }
     }
-    if (idx < RICH_MAX && g_rich[idx] && args) {   /* build NEXT: text of a Unicode rich edit control (richtext_ext.c) */
+    if (idx < RICH_MAX && g_rich[idx] && args) {   /* build 217: text of a Unicode rich edit control (richtext_ext.c) */
         DWORD out;
         if (g_rich[idx] == 8) { if (kex_rich_text_next(args, FALSE, (void *)(ULONG_PTR)caller, &out)) return out; }
         else if (kex_rich_text_call((g_rich[idx] & 15) - 1, args, g_rich[idx] >> 4, (void *)(ULONG_PTR)caller, &out)) return out;
@@ -3389,16 +3389,16 @@ DWORD kexg_dispatch(int idx, const DWORD *args)
         if (args[2] == WM_SETCURSOR && size_cursor((HWND)(ULONG_PTR)args[0], args[3], (LPARAM)args[4])) return TRUE;
         if (args[2] == WM_NCLBUTTONDOWN && size_start((HWND)(ULONG_PTR)args[0], args[3], (LPARAM)args[4])) return 0;
     }
-    if (args && (idx == g_ix_otm[0] || idx == g_ix_otm[1]) && args[2]) return otm_call(idx, n, args);     /* build NEXT */
-    if (args && idx == g_ix_eem && args[0] && args[1] && args[2] && args[4] && !IsBadReadPtr((const void *)(ULONG_PTR)args[4], sizeof(RECT))) return emenum_call(idx, n, args);   /* build NEXT */
-    if (args && idx >= 0 && (idx == g_ix_sblt || idx == g_ix_sdib)) { DWORD br; if (big_print(idx, args, &br)) return br; }   /* build NEXT */
-    if (args && (idx == g_ix_l2d || idx == g_ix_bo[4]) && map_wide(args)) return map_call(idx, n, args);  /* build NEXT */
+    if (args && (idx == g_ix_otm[0] || idx == g_ix_otm[1]) && args[2]) return otm_call(idx, n, args);     /* build 217 */
+    if (args && idx == g_ix_eem && args[0] && args[1] && args[2] && args[4] && !IsBadReadPtr((const void *)(ULONG_PTR)args[4], sizeof(RECT))) return emenum_call(idx, n, args);   /* build 217 */
+    if (args && idx >= 0 && (idx == g_ix_sblt || idx == g_ix_sdib)) { DWORD br; if (big_print(idx, args, &br)) return br; }   /* build 217 */
+    if (args && (idx == g_ix_l2d || idx == g_ix_bo[4]) && map_wide(args)) return map_call(idx, n, args);  /* build 217 */
     if (args && (idx == g_ix_em[0] || idx == g_ix_em[1] ||
-        (g_em_any && (idx == g_ix_em[2] || idx == g_ix_em[3] || idx == g_ix_em[4] || idx == g_ix_em[5]) && em_find(args[0]) >= 0))) return em_call(idx, n, args);   /* build NEXT */
+        (g_em_any && (idx == g_ix_em[2] || idx == g_ix_em[3] || idx == g_ix_em[4] || idx == g_ix_em[5]) && em_find(args[0]) >= 0))) return em_call(idx, n, args);   /* build 217 */
     if (args && ((idx == g_ix_bo[0] && (g_bo_any || (int)args[1] != (short)args[1] || (int)args[2] != (short)args[2])) ||
-        (g_bo_any && (idx == g_ix_bo[1] || idx == g_ix_bo[2] || idx == g_ix_bo[3] || idx == g_ix_bo[4] || idx == g_ix_bo[5])))) return bigorg_call(idx, n, args);   /* build NEXT */
+        (g_bo_any && (idx == g_ix_bo[1] || idx == g_ix_bo[2] || idx == g_ix_bo[3] || idx == g_ix_bo[4] || idx == g_ix_bo[5])))) return bigorg_call(idx, n, args);   /* build 217 */
     if (args && args[1] == SB_CTL && (idx == g_ix_sb[0] || idx == g_ix_sb[1] || idx == g_ix_sb[2] || idx == g_ix_sb[3] || idx == g_ix_sb[4] || idx == g_ix_sb[5])
-        && own_scrollbar((HWND)(ULONG_PTR)args[0])) return scroll_ctl(idx, args);                /* build NEXT */
+        && own_scrollbar((HWND)(ULONG_PTR)args[0])) return scroll_ctl(idx, args);                /* build 217 */
     if ((idx == g_ix_gsm || idx == g_ix_emi) && args) return sysmenu_call(n, &kexg_cache[idx], kexg_nargs[idx], args);   /* build 215 */
     if (idx == g_ix_gqs && args) {                               /* build 63: 98 wake bits only; build 214: qs_stale */
         fixed[0] = args[0] & 0xFFu;
@@ -3458,7 +3458,7 @@ DWORD kexg_dispatch(int idx, const DWORD *args)
         fixed[0] = args[0]; fixed[1] = 0; args = fixed;
         { typedef BOOL (WINAPI *T_SW)(HWND, int); T_SW sw = (T_SW)(void *)kex_sysproc("USER32.DLL", "ShowWindow");
           if (sw) sw((HWND)(ULONG_PTR)fixed[0], SW_HIDE); }
-        /* build NEXT: a window that is top level already stays as it is. Windows 98's SetParent(w, NULL) ACTIVATES such a window
+        /* build 217: a window that is top level already stays as it is. Windows 98's SetParent(w, NULL) ACTIVATES such a window
          * although it is hidden (probes/setparent.c); a message-only window never is active on NT. Excel 2010 opening a file in
          * Protected View does this with its preview window: the unexpected WM_ACTIVATE(WA_INACTIVE) hit Excel's half-made Protected
          * View window (EXCEL.EXE+12392a reading 0). */
@@ -3496,7 +3496,7 @@ DWORD kexg_dispatch(int idx, const DWORD *args)
         return r;
     }
     r = guarded_at(kexg_dlls[kexg_dll[idx]], n, &kexg_cache[idx], kexg_nargs[idx], args, caller);
-    /* build NEXT: AnimateWindow that cannot fade. Measured: Groove 2010's notification (X pressed) AnimateWindow(w, 400,
+    /* build 217: AnimateWindow that cannot fade. Measured: Groove 2010's notification (X pressed) AnimateWindow(w, 400,
      * AW_BLEND|AW_HIDE) = 0 on Windows 98, the window stayed on top of everything and could not be closed. The program wants the
      * window gone (or shown); that is done without the animation. */
     if (idx == g_ix_anim && !r && args) {
@@ -3509,7 +3509,7 @@ DWORD kexg_dispatch(int idx, const DWORD *args)
         } else SetLastError(le);
     }
     if (g_rgw_n && (idx == g_ix_wpos[0] || idx == g_ix_wpos[1] || idx == g_ix_wpos[2] || idx == g_ix_wpos[3] || idx == g_ix_wpos[4] ||
-                    ((idx == g_ix_dfa || idx == g_ix_dfw) && args[2] == WM_SYSCOMMAND))) rgn_keep();   /* build NEXT */
+                    ((idx == g_ix_dfa || idx == g_ix_dfw) && args[2] == WM_SYSCOMMAND))) rgn_keep();   /* build 217 */
     /* build 115: what Chrome's window code does with a click (Discord: the button press reaches Chrome's frame but
      * never the page). Mouse capture taken / given up, and what GetMessageExtraInfo answered: Chromium drops a
      * mouse message whose extra info carries the touch/pen signature (0xFF515700 in the top 24 bits). */
@@ -3728,7 +3728,7 @@ int KEXAPI kex_SetWindowRgn(HWND w, HRGN r, BOOL redraw)
     InterlockedIncrement(&kex_st_swr_prog);
     if (!r) { HRGN kex_glass_region(HWND h); HRGN g = kex_glass_region(w); if (g) r = g; }
     a[0] = (DWORD)(ULONG_PTR)w; a[1] = (DWORD)(ULONG_PTR)r; a[2] = (DWORD)redraw;
-    {   T_RBOX box = r ? (T_RBOX)(void *)kex_sysproc("GDI32.DLL", "GetRgnBox") : NULL; RECT b; int ok;   /* build NEXT: rgn_keep */
+    {   T_RBOX box = r ? (T_RBOX)(void *)kex_sysproc("GDI32.DLL", "GetRgnBox") : NULL; RECT b; int ok;   /* build 217: rgn_keep */
         if (r && (!box || box(r, &b) <= NULLREGION)) r = NULL;
         ok = (int)guarded_in("USER32.DLL", "SetWindowRgn", &c_swrgn, 3, a);
         if (ok) rgn_note(w, r ? &b : NULL);
@@ -3832,12 +3832,12 @@ DWORD KEXAPI kex_GetGlyphIndicesW(HDC dc, LPCWSTR s, int n, LPWORD gi, DWORD fl)
     if (!prev) prev = (T_GGIW)(void *)kex_prev_impl("GDI32.DLL", "GetGlyphIndicesW");
     if (!prev || (void *)prev == (void *)kex_GetGlyphIndicesW) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return GDI_ERROR; }
     r = prev(dc, s, n, gi, fl);
-    if (r != GDI_ERROR && (fl & 1) && s && gi && n > 0) kex_raster_missing(dc, s, n, gi, 1);      /* build NEXT, fontinfo_ext.c */
+    if (r != GDI_ERROR && (fl & 1) && s && gi && n > 0) kex_raster_missing(dc, s, n, gi, 1);      /* build 217, fontinfo_ext.c */
     if (g_txt_on < 0) txt_init();
     if (g_txt_on == 1 && s && n > 0) { DWORD le = GetLastError(); txt_note("text: GetGlyphIndicesW (count, result, flags, first index)", s, n, FALSE, r, fl, gi ? gi[0] : 0); SetLastError(le); }
     return r;
 }
-/* build NEXT: GetCharABCWidthsI asked by a USP10.DLL that KernelEx is switched on for (Office 2007's and 2010's own): KernelEx's version asks
+/* build 217: GetCharABCWidthsI asked by a USP10.DLL that KernelEx is switched on for (Office 2007's and 2010's own): KernelEx's version asks
  * USP10 in turn, without end. Such a caller gets the widths from the font's outlines, which is what Uniscribe does by itself on a
  * Windows without the function. */
 BOOL KEXAPI kex_GetCharABCWidthsI(HDC dc, UINT first, UINT cnt, LPWORD gi, LPABC w)
