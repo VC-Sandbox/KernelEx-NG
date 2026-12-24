@@ -5,9 +5,9 @@
  * kexnt's checks (token AccessCheck, layer 1) run in KERNEL32-level code inside the process; code that calls Windows
  * 98's own KERNEL32 or int 21h directly passes them by. This VxD makes the same file verdict in ring 0, for the
  * REGISTERED processes only: IFSMgr's file-system API hook sees every path operation of every Win32 or DOS caller.
- * Nothing is hooked while no process is registered: the hook is installed with the first registration and removed
- * when the last registered process ends (DESTROY_PROCESS), so a Windows 98 session without a sandboxed program never
- * runs this code.
+ * Nothing is hooked before the first process is registered, so a Windows 98 session without a sandboxed program never
+ * runs this code. From then on the hooks stay (version 2) and pass everything on while no process is registered; only the
+ * int 31h vector is given back when the last registered process ends.
  *
  *   IOCTL 1  VERSION   out: {version}
  *   IOCTL 2  REGISTER  in: {flags, nread, nwrite, the caller's Win32 process id, its end routine (ring 3), strings...}: registers the CALLING process; refused (183) when it
@@ -30,7 +30,7 @@
 #include "winhack.h"
 #include "vmm.h"
 
-#define KXSBX_VERSION 1
+#define KXSBX_VERSION 2
 #define NREG 64
 #define NLOG 2048
 #define PFX_BYTES 4096
@@ -77,7 +77,7 @@ typedef struct { DWORD seq, proc, extra; BYTE fn, verdict; WORD opt; BYTE flags,
 
 static REG g_reg[NREG];
 static DWORD g_nreg;
-static IFSHOOK *g_prev;
+static IFSHOOK * volatile g_prev;
 static LOGE g_log[NLOG];
 typedef struct { DWORD seq, kind, cur, a, b; } EVT;   /* kind 1 CREATE_PROCESS, 2 DESTROY_PROCESS, 3 REGISTER (a = result), 4 inherited (a = new), 5 cur_proc in an IOCTL */
 #define NEVT 256
@@ -92,7 +92,6 @@ typedef struct { DWORD refs, nread, nwrite, words; WORD pfx[PFX_BYTES / 2]; } PS
 static PSET g_set[NSET];
 
 DWORD __declspec(naked) __cdecl k_InstallHook(IFSHOOK fn) { VxDJmp(IFSMgr, InstallFileSystemApiHook) }
-DWORD __declspec(naked) __cdecl k_RemoveHook(IFSHOOK fn) { VxDJmp(IFSMgr, RemoveFileSystemApiHook) }
 DWORD __declspec(naked) __cdecl cur_proc(void)
 {
 	_asm push ebx
@@ -130,6 +129,25 @@ static void evt(DWORD kind, DWORD cur, DWORD a, DWORD b)
 	e->seq = g_eseq++; e->kind = kind; e->cur = cur; e->a = a; e->b = b;
 	restore_irq(f);
 }
+/* ---- version 2: one thread at a time installs hooks.
+ * IFSMgr_InstallFileSystemApiHook blocks. While the first process to register waited in it, a second one found "no hook yet" and installed the
+ * same function again: its previous hook was then itself, the next file operation called it without end, the ring-0 stack overflowed and
+ * the machine restarted (triple fault; memory after the stop: *g_prev == ifs_hook, stacks full of its return address, two hook_on
+ * events in a row; probes/sbxtoggle.c does it in seconds). Chromium registers several processes at once all the time. */
+static volatile DWORD g_busy;
+static DWORD g_stay;                                   /* hooks are installed: the driver must not be unloaded */
+static void nap(DWORD ms)
+{
+	_asm {
+		pushad
+		mov eax, ms
+		VMMCall(Time_Slice_Sleep)
+		popad
+	}
+}
+static int hk_try(void) { DWORD f = flags_irq(), got = !g_busy; if (got) g_busy = 1; restore_irq(f); return (int)got; }
+static void hk_lock(void) { while (!hk_try()) nap(1); }
+static void hk_unlock(void) { g_busy = 0; }
 static int memcmp_k(const BYTE *a, const char *b, int n) { int i; for (i = 0; i < n; i++) if (a[i] != (BYTE)b[i]) return 1; return 0; }
 static REG *reg_find(DWORD p)
 {
@@ -264,7 +282,11 @@ static int __cdecl ifs_hook(void *fsd, int fn, int drive, int restype, int cp, B
 		DWORD p = cur_proc(); REG *r = reg_find(p);
 		if (r && judge(r, fn, drive, pir, p) == 2) { *(WORD *)(pir + 0x1A) = 5; return 5; }   /* ERROR_ACCESS_DENIED */
 	}
-	return (*g_prev)(fsd, fn, drive, restype, cp, pir);
+	{   /* called between IFSMgr linking the hook in and telling us what comes next: wait for that */
+		IFSHOOK *prev; DWORD n = 0;
+		while (!(prev = g_prev)) { if (++n > 3000) { if (pir) *(WORD *)(pir + 0x1A) = 5; return 5; } nap(1); }
+		return (*prev)(fsd, fn, drive, restype, cp, pir);
+	}
 }
 
 
@@ -841,8 +863,9 @@ static void v86_off(void)
 	g_v86_on = 0;
 }
 
-static void hook_on(void)
+static void hook_on(void)                              /* hk_lock held */
 {
+	g_stay = 1;
 	if ((g_mask & 1) && !g_prev) g_prev = (IFSHOOK *)k_InstallHook(ifs_hook);
 	if (g_mask & 2) i31_on();
 	if (g_mask & 4) dsc_on();
@@ -850,12 +873,18 @@ static void hook_on(void)
 	if (g_mask & 16) v86_on();
 	evt(19, 0, g_mask, 0);
 }
-/* The Hook_Device_Service hooks (registry, Directed_Sys_Control) stay once installed: Windows 98's Unhook_Device_Service
+/* The file-system hook stays: a file operation of another program may be between its check and the call of the next hook while the last
+ * registered process ends. The Hook_Device_Service hooks (registry, Directed_Sys_Control) stay once installed: Windows 98's Unhook_Device_Service
  * refused them (measured: carry for all eleven), and hooking again over a hook still in place makes it call itself.
  * The V86 interrupt hooks stay as well. With nothing registered they compare one counter and pass the call on. */
-static void hook_off(void) { if (g_nreg) return; if (g_prev) { k_RemoveHook(ifs_hook); g_prev = 0; } evt(20, 0, 0, 0); i31_off(); }
+static void hook_off(void)
+{
+	if (!hk_try()) return;                         /* somebody is registering: it stays */
+	if (!g_nreg) { evt(20, 0, 0, 0); i31_off(); }
+	hk_unlock();
+}
 
-static DWORD do_register(DWORD *in, DWORD cb)
+static DWORD reg_locked(DWORD *in, DWORD cb)   /* hk_lock held: also for the choice of a free path set (reading the paths can block) */
 {
 	DWORD p = cur_proc(), i, f, need; REG *r = 0; const WORD *s, *end;
 	if (cb < 20 || !p || !in[3]) return 87;
@@ -895,6 +924,7 @@ static DWORD do_register(DWORD *in, DWORD cb)
 	log_add(p, in[0], 0x80, 0, 0, 0, 0, (const WORD *)L"REGISTER", 8);
 	return 0;
 }
+static DWORD do_register(DWORD *in, DWORD cb) { DWORD e; hk_lock(); e = reg_locked(in, cb); hk_unlock(); return e; }
 
 static void sidt_get(BYTE *b)
 {
@@ -1060,11 +1090,8 @@ void __declspec(naked) KXSBX_control(void)
 		clc
 		ret
 	dexit:
-		cmp dword ptr g_nreg, 0
+		cmp dword ptr g_stay, 0
 		jnz busy
-		pushad
-		call hook_off
-		popad
 		clc
 		ret
 	busy:
