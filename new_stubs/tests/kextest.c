@@ -7413,7 +7413,7 @@ static void test_intatom(void)
         CHECK(a && r == 0x422, "%s(MAKEINTATOM(0x422)) = %x", n[i], r); CHECK(r2 && (!(i & 1) || r2 == last), "%s(text) = %x", n[i], r2); last = r2; if (i == 3) GlobalDeleteAtom(r2);
     }
     if (!cw) return;
-    w = CreateWindowExA(0, "EDIT", "abc", WS_POPUP, 0, 0, 50, 20, NULL, NULL, NULL, NULL); f = (WNDPROC)(ULONG_PTR)GetWindowLongA(w, GWL_WNDPROC);
+    w = CreateWindowExA(0, "EDIT", "abc", WS_POPUP, 0, 0, 50, 20, NULL, NULL, NULL, NULL); f = (WNDPROC)(ULONG_PTR)GetWindowLongW(w, GWL_WNDPROC);
     SetLastError(4711); i = (int)cw(f, w, WM_GETTEXTLENGTH, 0, 0); e = GetLastError(); CHECK(i == 3 && e == 4711, "CallWindowProcW(WM_GETTEXTLENGTH) = %d, last error %lu", i, e);
     SetLastError(4711); i = (int)cw(f, w, WM_GETTEXT, 8, (LPARAM)t); e = GetLastError(); CHECK(e == 4711, "CallWindowProcW(WM_GETTEXT) = %d, last error %lu", i, e); DestroyWindow(w);
 }
