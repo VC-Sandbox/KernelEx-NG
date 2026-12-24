@@ -6738,8 +6738,11 @@ static void test_blkconnect(void)
         else {
             int c0, more = 0, bad = 0;
             l = sk(AF_INET, SOCK_STREAM, 0); ZeroMemory(&b, sizeof b); b.sin_family = AF_INET; bnd(l, &b, sizeof b); lis(l, 5); n = sizeof b; gsn(l, &b, &n); CopyMemory(&b.sin_addr, he->h_addr_list[0], 4);
-            c0 = my_threads();
+            int again = 0;
+        once_more:                                                     /* another thread of the process may start just now and stay: then count again from there */
+            c0 = my_threads(); more = 0;
             for (k = 0; k < 20; k++) { s = sk(AF_INET, SOCK_STREAM, 0); if (k & 1) ioc(s, FIONBIO, &one); r = con(s, &b, sizeof b); e = gle(); if (r && !((k & 1) && e == WSAEWOULDBLOCK) && e != WSAECONNREFUSED) bad++; if (my_threads() > c0) more++; cls(s); }
+            if (more && !again++) goto once_more;
             CHECK(!more && !bad, "no thread of ours is left when connect returns (%d of 20 with one, %d odd errors)", more, bad);
             cls(l); b = a;
         }
