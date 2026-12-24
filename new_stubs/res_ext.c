@@ -191,6 +191,7 @@ static LPCWSTR a2w(LPCSTR s, WCHAR *buf, int n)
 static BYTE *entry_data(const RES *r, IMAGE_RESOURCE_DATA_ENTRY *d) { return at(r, d->OffsetToData, d->Size); }
 
 /* ---------------- exports ---------------- */
+HMODULE kex_ntdll_real(HMODULE h);                       /* ntfacade_ext.c: Windows faults with the stand-in's handle (build NEXT) */
 typedef HRSRC (WINAPI *T_FRXW)(HMODULE, LPCWSTR, LPCWSTR, WORD);
 typedef HRSRC (WINAPI *T_FRXA)(HMODULE, LPCSTR, LPCSTR, WORD);
 typedef HRSRC (WINAPI *T_FRW)(HMODULE, LPCWSTR, LPCWSTR);
@@ -199,6 +200,7 @@ typedef HRSRC (WINAPI *T_FRA)(HMODULE, LPCSTR, LPCSTR);
 HRSRC KEXAPI kex_FindResourceExW(HMODULE h, LPCWSTR type, LPCWSTR name, WORD lang)
 {
     static T_FRXW prev; RES r;
+    h = kex_ntdll_real(h);
     if (is_datafile(h) && res_open(h, &r)) return (HRSRC)find_w(&r, type, name, lang);
     if (!prev) prev = (T_FRXW)(void *)kex_prev_impl("KERNEL32.DLL", "FindResourceExW");
     if (!prev) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return NULL; }
@@ -207,6 +209,7 @@ HRSRC KEXAPI kex_FindResourceExW(HMODULE h, LPCWSTR type, LPCWSTR name, WORD lan
 HRSRC KEXAPI kex_FindResourceW(HMODULE h, LPCWSTR name, LPCWSTR type)
 {
     static T_FRW prev; RES r;
+    h = kex_ntdll_real(h);
     if (is_datafile(h) && res_open(h, &r)) return (HRSRC)find_w(&r, type, name, 0);
     if (!prev) prev = (T_FRW)(void *)kex_prev_impl("KERNEL32.DLL", "FindResourceW");
     if (!prev) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return NULL; }
@@ -215,6 +218,7 @@ HRSRC KEXAPI kex_FindResourceW(HMODULE h, LPCWSTR name, LPCWSTR type)
 HRSRC KEXAPI kex_FindResourceExA(HMODULE h, LPCSTR type, LPCSTR name, WORD lang)
 {
     static T_FRXA prev; RES r;
+    h = kex_ntdll_real(h);
     if (is_datafile(h) && res_open(h, &r)) { WCHAR tb[128], nb[128]; return (HRSRC)find_w(&r, a2w(type, tb, 128), a2w(name, nb, 128), lang); }
     if (!prev) prev = (T_FRXA)(void *)kex_prev_impl("KERNEL32.DLL", "FindResourceExA");
     if (!prev) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return NULL; }
@@ -223,6 +227,7 @@ HRSRC KEXAPI kex_FindResourceExA(HMODULE h, LPCSTR type, LPCSTR name, WORD lang)
 HRSRC KEXAPI kex_FindResourceA(HMODULE h, LPCSTR name, LPCSTR type)
 {
     static T_FRA prev; RES r;
+    h = kex_ntdll_real(h);
     if (is_datafile(h) && res_open(h, &r)) { WCHAR tb[128], nb[128]; return (HRSRC)find_w(&r, a2w(type, tb, 128), a2w(name, nb, 128), 0); }
     if (!prev) prev = (T_FRA)(void *)kex_prev_impl("KERNEL32.DLL", "FindResourceA");
     if (!prev) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return NULL; }
@@ -311,6 +316,7 @@ typedef BOOL (WINAPI *T_ERNA)(HMODULE, LPCSTR, ENA, LONG_PTR);
 BOOL KEXAPI kex_EnumResourceNamesW(HMODULE h, LPCWSTR type, ENW cb, LONG_PTR lp)
 {
     static T_ERNW prev; RES r;
+    h = kex_ntdll_real(h);
     if (is_datafile(h)) {
         if (!res_open(h, &r)) { SetLastError(ERROR_RESOURCE_DATA_NOT_FOUND); return FALSE; }
         return enum_names(h, &r, type, (void *)cb, lp, TRUE);
@@ -322,6 +328,7 @@ BOOL KEXAPI kex_EnumResourceNamesW(HMODULE h, LPCWSTR type, ENW cb, LONG_PTR lp)
 BOOL KEXAPI kex_EnumResourceNamesA(HMODULE h, LPCSTR type, ENA cb, LONG_PTR lp)
 {
     static T_ERNA prev; RES r;
+    h = kex_ntdll_real(h);
     if (is_datafile(h)) {
         WCHAR tb[128];
         if (!res_open(h, &r)) { SetLastError(ERROR_RESOURCE_DATA_NOT_FOUND); return FALSE; }

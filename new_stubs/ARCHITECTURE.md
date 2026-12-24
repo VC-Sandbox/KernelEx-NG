@@ -627,6 +627,9 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
   Windows stood still. kexnt asks first, under the same lock (the one VirtualQueryEx itself takes), and keeps it until the call is over:
   ERROR_ACCESS_DENIED as on NT. VirtualAllocEx refuses an ended process too. probes/deadproc.c tried 24 such functions, no other faults;
   kextest [a process that has ended].
+- fmtmsg_ext.c, res_ext.c: FormatMessageA/W, FindResource(Ex)A/W and EnumResourceNamesA/W translate the handle of the NTDLL stand-in
+  (ntfacade_ext.c); Windows faults with a module handle it does not know. Chromium's crash handler came there once the query above no longer
+  faulted. FROM_HMODULE with FROM_SYSTEM goes on to the system's texts as on NT.
 - "This program is not responding" with an empty title at a restart is SharePoint Workspace 2010 (GROOVE.EXE) with one of its dialogs open:
   it answers WM_QUERYENDSESSION with a message box of its own ("Please close all SharePoint Workspace windows before exiting") and does not
   return until that is closed. The program's own doing; Cancel, then close its dialog. MSOSYNC.EXE's hidden COM window does not answer either

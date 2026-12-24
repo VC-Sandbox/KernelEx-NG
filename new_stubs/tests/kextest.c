@@ -5678,6 +5678,13 @@ static void test_ended_process(void)
     SetLastError(0); k = vpe(pi.hProcess, (LPVOID)0x400000, 0x1000, PAGE_READWRITE, &old); e = GetLastError(); CHECK(!k && e == ERROR_ACCESS_DENIED, "VirtualProtectEx of an ended process (%lu, error %lu)", k, e);
     SetLastError(0); k = (DWORD)(ULONG_PTR)vae(pi.hProcess, NULL, 0x10000, MEM_COMMIT, PAGE_READWRITE); e = GetLastError(); CHECK(!k && e == ERROR_ACCESS_DENIED, "VirtualAllocEx for an ended process (%lx, error %lu)", k, e);
     st = nqv(pi.hProcess, (LPCVOID)0x400000, 0, &m, sizeof(m), &rl); CHECK(st == (LONG)0xC000010AL, "NtQueryVirtualMemory of an ended process (%lx)", st);
+    {   /* the text of that status, asked from the ntdll handle a modern program has (Chromium's crash handler): no fault */
+        typedef DWORD (WINAPI *T_FM)(DWORD, LPCVOID, DWORD, DWORD, void *, DWORD, va_list *); typedef HMODULE (WINAPI *T_GMH)(LPCSTR);
+        T_FM fa = (T_FM)(void *)GetProcAddress(kx, "FormatMessageA"), fw = (T_FM)(void *)GetProcAddress(kx, "FormatMessageW"); T_GMH gm = (T_GMH)(void *)GetProcAddress(kx, "GetModuleHandleA"); char t[512]; HMODULE nd = gm ? gm("ntdll.dll") : NULL;
+        CHECK(fa && fw && nd, "FormatMessage, ntdll's handle"); if (fa && fw && nd) {
+            t[0] = 0; k = fa(FORMAT_MESSAGE_FROM_HMODULE | FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, nd, 5, 0, t, sizeof(t), NULL); CHECK(k > 5 && k < 200, "FormatMessageA with ntdll's handle %p (%lu)", nd, k);
+            k = fw(FORMAT_MESSAGE_FROM_HMODULE | FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, nd, 5, 0, t, sizeof(t) / 2, NULL); CHECK(k > 5 && k < 200, "FormatMessageW with ntdll's handle (%lu)", k);
+            k = fa(FORMAT_MESSAGE_FROM_HMODULE | FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, nd, 0xC000010AUL, 0, t, sizeof(t), NULL); LOG("    text of status c000010a: %lu characters\n", k); { typedef HRSRC (WINAPI *T_FR)(HMODULE, LPCSTR, LPCSTR); T_FR fr = (T_FR)(void *)GetProcAddress(kx, "FindResourceA"); CHECK(fr && !fr(nd, "none", (LPCSTR)6), "FindResourceA with ntdll's handle"); } } }
     CHECK(!rpm(pi.hProcess, (LPCVOID)0x400000, &m, 16, &got), "ReadProcessMemory of an ended process fails"); CloseHandle(pi.hProcess);
     CHECK(vqe(GetCurrentProcess(), exe, &m, sizeof(m)) == sizeof(m) && m.State == MEM_COMMIT, "VirtualQueryEx of this process");
 }
