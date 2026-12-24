@@ -97,6 +97,8 @@ Build history (most recent first)
     - Fixed: Access 2010 stayed in memory when it was closed after it had been started with a database; Windows then did not
       restart. An error inside a DLL while a program ends no longer reaches the program's own error handler, as on
       Windows NT; this can help other programs that did not end.
+    - Fixed: Outlook 2010 could not open its mail file ("The file ... .pst cannot be opened") when it was started again after
+      it had fetched mail, until Windows was restarted. A fault of Windows 98 with files mapped in several pieces.
     - Fixed: compiling .NET programs (ngen, a part of the .NET setups) took about twice as long since build 216.
   Build 217 (2026-12-24): Microsoft Office 2010, all programs. Install this build over the old one; Office stays installed.
     Close Google Chrome, Edge and other modern browsers first and restart Windows right after the installation.

@@ -8375,6 +8375,35 @@ static HRESULT WINAPI wb_full(WBTS *s)      /* a buffer of 8 characters: nothing
     lstrcpyW(g_wbbuf, L"ij k"); s->cur = 0; s->end = 4; return S_OK;
 }
 static HRESULT WINAPI wb_empty(WBTS *s) { return S_OK; }
+/* build NEXT: a file mapped in pieces, each piece a mapping object of its own from the same file handle (the journal of Outlook's mail file) */
+static void test_growmap(void)
+{
+    char d[MAX_PATH], n[MAX_PATH], b[4] = { 0 }; HANDLE f, m[3] = { 0 }; BYTE *v[3] = { 0 }; DWORD g; int i, ok = 0; BOOL r;
+    typedef HANDLE (WINAPI *T_CF)(LPCSTR, DWORD, DWORD, LPSECURITY_ATTRIBUTES, DWORD, DWORD, HANDLE); typedef HANDLE (WINAPI *T_CM)(HANDLE, LPSECURITY_ATTRIBUTES, DWORD, DWORD, DWORD, LPCSTR);
+    typedef BOOL (WINAPI *T_CH)(HANDLE); typedef void *(WINAPI *T_MV)(HANDLE, DWORD, DWORD, DWORD, SIZE_T); typedef BOOL (WINAPI *T_UV)(LPCVOID);
+    HMODULE kx = GetModuleHandleA("kexnt.dll"); T_CF cf = (T_CF)(void *)GetProcAddress(kx, "CreateFileA"); T_CM cm = (T_CM)(void *)GetProcAddress(kx, "CreateFileMappingA");
+    T_CH ch = (T_CH)(void *)GetProcAddress(kx, "CloseHandle"); T_MV mv = (T_MV)(void *)GetProcAddress(kx, "MapViewOfFile"); T_UV uv = (T_UV)(void *)GetProcAddress(kx, "UnmapViewOfFile");
+    LOG("[file mapped in pieces]\n");
+    if (!cf || !cm || !ch) { CHECK(0, "exports missing"); return; }
+    if (!mv) mv = (T_MV)(void *)MapViewOfFile;
+    if (!uv) uv = (T_UV)(void *)UnmapViewOfFile;
+    GetTempPathA(sizeof(d), d); GetTempFileNameA(d, "gm", 0, n);
+    f = cf(n, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, CREATE_ALWAYS, 0, NULL);
+    CHECK(f != INVALID_HANDLE_VALUE, "create"); if (f == INVALID_HANDLE_VALUE) return;
+    for (i = 0; i < 3; i++) {
+        SetFilePointer(f, (i + 1) << 16, NULL, FILE_BEGIN); SetEndOfFile(f);
+        m[i] = cm(f, NULL, PAGE_READWRITE, 0, (DWORD)(i + 1) << 16, NULL);
+        if (m[i] && (v[i] = (BYTE *)mv(m[i], FILE_MAP_WRITE, 0, (DWORD)i << 16, 0x10000)) != NULL) { v[i][9] = (BYTE)(60 + i); ok++; }
+        if (m[i]) ch(m[i]);
+    }
+    CHECK(ok == 3, "views of three pieces: %d", ok);
+    for (i = 0; i < 3; i++) if (v[i]) { FlushViewOfFile(v[i], 0); uv(v[i]); }
+    CHECK(GetFileType(f) == FILE_TYPE_DISK, "the file handle is lost after the views are gone");
+    for (i = ok = 0; i < 3; i++) { SetFilePointer(f, ((LONG)i << 16) + 9, NULL, FILE_BEGIN); if (ReadFile(f, b, 1, &g, NULL) && g == 1 && b[0] == 60 + i) ok++; }
+    CHECK(ok == 3, "contents written through the views: %d of 3", ok);
+    ch(f); r = DeleteFileA(n); CHECK(r, "the file cannot be deleted");
+}
+
 static void test_office2010misc(void)
 {
     /* a DC's origin is no transform (Outlook's contact cards) */
@@ -8807,6 +8836,7 @@ int main(int argc, char **argv)
     test_alias_end();
     test_ended_process(); test_bad_oldprot(); test_osd_table();
     test_installer();
+    test_growmap();
     LOG("\n%d passed, %d failed\n", g_pass, g_fail);
     return finish(g_fail);
 }

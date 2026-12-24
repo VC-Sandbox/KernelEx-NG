@@ -11,7 +11,7 @@
 #include "kexnt_common.h"
 
 #define FP_N 4096                                  /* open slots; Chromium has a few hundred files open */
-typedef struct { HANDLE h; char *path; BOOL del; } FP;
+typedef struct { HANDLE h; char *path; BOOL del, mapped; } FP;
 static FP g_fp[FP_N];
 static volatile LONG g_fplk;
 
@@ -29,7 +29,7 @@ void kex_fpath_note(HANDLE h, LPCSTR name)
     for (i = 0, s = slot0(h); i < FP_N; i++, s = (s + 1) % FP_N)
         if (!g_fp[s].h || g_fp[s].h == h) {          /* a stale entry for a reused handle value is replaced */
             char *old = g_fp[s].h == h ? g_fp[s].path : NULL;
-            g_fp[s].h = h; g_fp[s].path = p; g_fp[s].del = FALSE; p = old;
+            g_fp[s].h = h; g_fp[s].path = p; g_fp[s].del = g_fp[s].mapped = FALSE; p = old;
             break;
         }
     InterlockedExchange(&g_fplk, 0);
@@ -60,6 +60,16 @@ BOOL kex_fpath_set_delete(HANDLE h, BOOL del)
     if ((s = find(h)) >= 0) { g_fp[s].del = del; ok = TRUE; }
     InterlockedExchange(&g_fplk, 0);
     return ok;
+}
+
+/* build NEXT: shm_ext.c asks at each writable mapping of a file: was this handle mapped before? (marked from now on) */
+BOOL kex_fpath_mapped(HANDLE h)
+{
+    int s; BOOL was = FALSE;
+    kex_spin_acquire(&g_fplk);
+    if ((s = find(h)) >= 0) { was = g_fp[s].mapped; g_fp[s].mapped = TRUE; }
+    InterlockedExchange(&g_fplk, 0);
+    return was;
 }
 
 /* kex_CloseHandle, after Windows closed h: forget it, delete the file if it was marked (open-addressing removal) */

@@ -187,6 +187,23 @@ static HANDLE foreign_copy(HANDLE file, LPSECURITY_ATTRIBUTES ps, DWORD size_lo)
     return m;
 }
 
+/* build NEXT: a file handle of its own for each further writable mapping of a file. Windows 98: two mapping objects made from one file handle, both with a
+ * view; when the second one is given back, the program's handle is destroyed with it (GetFileType 0, error 6) while the file stays open inside Windows:
+ * nobody can delete it or open it exclusively any more until Windows is restarted (probes/growmap.c, the same with KERNEL32's own functions).
+ * Outlook 2010 grows the journal of its mail file that way, 64 KB at a time: after mail had been fetched and Outlook closed, "The file ... .pst cannot be
+ * opened" (80040111) at every later start. NULL: map the program's handle as before. */
+static HANDLE second_handle(HANDLE file, DWORD protect)
+{
+    BOOL kex_fpath_mapped(HANDLE h); BOOL kex_fpath_get(HANDLE h, char *buf, DWORD cb); char p[MAX_PATH]; HANDLE f; BY_HANDLE_FILE_INFORMATION a, b;
+    if (!file || file == INVALID_HANDLE_VALUE || (protect & SEC_IMAGE) || ((protect & 0xFF) != PAGE_READWRITE && (protect & 0xFF) != PAGE_EXECUTE_READWRITE)) return NULL;
+    if (!kex_fpath_mapped(file) || !kex_fpath_get(file, p, sizeof(p))) return NULL;
+    f = CreateFileA(p, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    if (f == INVALID_HANDLE_VALUE) return NULL;                      /* opened without sharing */
+    if (GetFileInformationByHandle(file, &a) && GetFileInformationByHandle(f, &b) && a.dwVolumeSerialNumber == b.dwVolumeSerialNumber &&
+        a.nFileIndexLow == b.nFileIndexLow && a.nFileIndexHigh == b.nFileIndexHigh) return f;
+    CloseHandle(f);                                                  /* renamed meanwhile: that name is another file now */
+    return NULL;
+}
 static HANDLE create_mapping_a(HANDLE file, LPSECURITY_ATTRIBUTES sa, DWORD protect, DWORD size_hi, DWORD size_lo, LPCSTR name);
 HANDLE kex_tok_after_create(HANDLE h, int kind, LPSECURITY_ATTRIBUTES sa, BOOL named, DWORD access);   /* token_ext.c (M5 S1) */
 HANDLE KEXAPI kex_CreateFileMappingA_0(HANDLE file, LPSECURITY_ATTRIBUTES sa, DWORD protect,
@@ -222,7 +239,12 @@ static HANDLE create_mapping_a(HANDLE file, LPSECURITY_ATTRIBUTES sa, DWORD prot
     SetLastError(ERROR_SUCCESS);
     h = NULL;
     if (!name && foreign_copy_wanted(file, protect, size_hi, size_lo) && (h = foreign_copy(file, ps, size_lo))) { copied = 1; use = NULL; }
-    if (!h) h = CreateFileMappingA(file, ps, fix_protect(protect), size_hi, size_lo, use);
+    if (!h) {
+        HANDLE own = use ? NULL : second_handle(file, protect); DWORD le;
+        SetLastError(ERROR_SUCCESS);
+        h = CreateFileMappingA(own ? own : file, ps, fix_protect(protect), size_hi, size_lo, use);
+        if (own) { le = GetLastError(); CloseHandle(own); SetLastError(le); }
+    }
     if (use == shared) {
         DWORD le = GetLastError();
         static LONG n; if (InterlockedIncrement(&n) <= 8) {
