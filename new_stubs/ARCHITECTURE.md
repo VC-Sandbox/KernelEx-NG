@@ -1028,6 +1028,8 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
   Probes ndrasync.c / .idl, sspiw.c.
   Windows 98's RPCRT4 raises some errors where NT returns them (6 for a local end point whose server was killed while clients were connected and
   whose name is still taken, server start 1740): the workers catch codes below 0x10000 (rpc_guarded) and deliver them as the call's status.
+  Known limits: a call whose user differs from the one before needs a login and a connection of its own, about 0.4 s when the user changes each time.
+  After hundreds of logins cancelled in quick succession calls can end with 1722.
   When Windows cannot make threads any more, calls end with 1721. A program that serves RPC itself can then crash inside RPCRT4 when it ends (list of
   its DllMain, 7fb9a83b); a plain Windows 98 program without kexnt does the same. Limit and cause: probes/sysroom.c.
 - svcthread_ext.c: kexnt's own threads (LAA sweeper, hang/crash watchers, RPC, pipe, socket and job workers) no longer keep a program alive.
@@ -1038,8 +1040,14 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
 - winhttp.c: when WinHttpSendRequest is called again on a handle that has had a response (after 401, say), a request header line that is there
   already is not added a second time. Response headers are not touched.
 - richtext_ext.c: RichEdit20W (and classes made from it, Office's RichEdit20WPT) on Windows 98 wants UTF-16 whatever function is used; WM_SETTEXT, WM_GETTEXT, WM_GETTEXTLENGTH and EM_REPLACESEL (and
-  the functions built on them) from modules made for NT 5+ go through EM_SETTEXTEX / EM_GETTEXTEX, but only while the control's own window procedure is in place (subclassed: the message goes its normal way) and not for RTF. Outlook's "Microsoft Exchange" page showed
-  garbage instead of server and mailbox name. Probe richtext.c.
+  the functions built on them) from modules made for NT 5+ go through EM_SETTEXTEX / EM_GETTEXTEX, not for RTF.
+  The conversion happens where the message reaches the control: directly, or in CallWindowProcA/W when a procedure of the program hands it on (what
+  SetWindowLongW and GetClassInfoW return for the control is a KernelEx thunk that converts to ANSI, wrong for this control). So such procedures see
+  every message. Limits: comctl32's SetWindowSubclass chain calls the control through its own imports; it counts as the control and its procedures
+  do not see these messages. A procedure that calls the old one directly, without CallWindowProc, gets what it always got. Characters ANSI cannot
+  hold are lost behind an ANSI procedure (as on NT) and when another thread sets the text of a control with a Unicode procedure in front.
+  Outlook's "Microsoft Exchange" page showed
+  garbage instead of server and mailbox name. Probes richtext.c, richsub.c.
 - gate_ext.c newer_cpl(): RUNDLL32 follows the NT rules when it opens a .cpl made for NT (Outlook's Mail applet MLCFG32.CPL).
 - Looked at, not fixable here: the lists of the people pane need Windows Search 4 (Search.CollatorDSO.1); Outlook Anywhere needs a newer RPCRT4 (Outlook hides it),
   so Exchange 2013 and later cannot work; OneNote's "Ink to Text" has no handwriting recognizer: Office brings none (InkRecognizers.Count = 0,

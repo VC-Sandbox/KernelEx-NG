@@ -7622,6 +7622,16 @@ static DWORD WINAPI ol_mta64(void *p)
 /* "kextest richtext DLL" in a copy of this program made for Windows NT 5: the installed kexnt and the text of a RichEdit20W; exit code: a bit per wrong answer, 77: no kexnt */
 static WNDPROC g_rt_old; static int g_rt_n[3];
 static LRESULT CALLBACK rt_sub(HWND w, UINT m, WPARAM wp, LPARAM lp) { if (m == WM_SETTEXT) g_rt_n[0]++; if (m == EM_REPLACESEL) g_rt_n[1]++; if (m == WM_GETTEXT) { g_rt_n[2]++; lstrcpynA((char *)lp, "hook", (int)wp); return 4; } return CallWindowProcA(g_rt_old, w, m, wp, lp); }
+static LRESULT (WINAPI *g_rt_cww)(WNDPROC, HWND, UINT, WPARAM, LPARAM); static WCHAR g_rt_got[16];
+static LRESULT CALLBACK rt_passw(HWND w, UINT m, WPARAM wp, LPARAM lp) { if ((m == WM_SETTEXT || m == EM_REPLACESEL) && lp) { g_rt_n[0]++; memcpy(g_rt_got, (void *)lp, 8); } if (m == WM_GETTEXT) g_rt_n[2]++; return g_rt_cww(g_rt_old, w, m, wp, lp); }
+static LRESULT CALLBACK rt_passa(HWND w, UINT m, WPARAM wp, LPARAM lp) { if ((m == WM_SETTEXT || m == EM_REPLACESEL) && lp) g_rt_n[0]++; if (m == WM_GETTEXT) g_rt_n[2]++; return CallWindowProcA(g_rt_old, w, m, wp, lp); }
+/* what the control holds and what GetWindowTextW gives (not lstrcmpW: KernelEx's compares by way of ANSI) */
+static int rich_is(HWND w, int (WINAPI *gtw)(HWND, LPWSTR, int), const WCHAR *t)
+{
+    struct { DWORD cb, fl; UINT cp; void *a, *b; } g = { 60, 0, 1200, NULL, NULL }; WCHAR b[64]; int n = 0, i, k; while (t[n]) n++;
+    for (k = 0; k < 2; k++) { memset(b, 0, sizeof b); if (k) { if (gtw(w, b, 30) != n) return 0; } else SendMessageA(w, WM_USER + 94 /* EM_GETTEXTEX */, (WPARAM)&g, (LPARAM)b); for (i = 0; i <= n; i++) if (b[i] != t[i]) return 0; }
+    return 1;
+}
 static int rich_len(HWND w) { DWORD g[2] = { 0, 1200 }; return (int)SendMessageA(w, WM_USER + 95 /* EM_GETTEXTLENGTHEX */, (WPARAM)g, 0); }
 static int rich_child(char *dll)
 {
@@ -7635,6 +7645,12 @@ static int rich_child(char *dll)
         SetWindowTextA(w, "{\\rtf1\\ansi {\\b bold} text}"); i = rich_len(w); SetWindowTextA(w, "x"); RT(i < 27 || strstr(dll, "OFFICE14")); } else k = 7;
     for (i = 0; i < 5; i++) { static WCHAR ab[] = L"abcdef"; WCHAR *p = ab; for (sw(w, WM_SETTEXT, 0, 0); *p; p++) SendMessageA(w, WM_CHAR, *p, 0); if (rich_len(w) != 6) { RT(0); break; }
         if (i == 0) SetWindowTextA(w, ""); if (i == 1) stw(w, L""); if (i == 2) sw(w, WM_SETTEXT, 0, 0); if (i > 2) SendMessageA(w, EM_SETSEL, 1, 3); if (i == 3) SendMessageA(w, EM_REPLACESEL, TRUE, (LPARAM)""); if (i == 4) sw(w, EM_REPLACESEL, TRUE, (LPARAM)L""); RT(rich_len(w) == (i > 2 ? 4 : 0)); }
+    if (got) {  /* bits 15-18: characters whose low byte is 0; 19-21, 22: the program's procedures in front hand the text on */
+        static const WCHAR *T[4] = { L"\x4e00\x4e8c", L"\x3000in", L"\x0100" L"da", L"\x017b" L"\\rtf" }; LONG (WINAPI *slw)(HWND, int, LONG) = (void *)GetProcAddress(u, "SetWindowLongW"); g_rt_cww = (void *)GetProcAddress(u, "CallWindowProcW");
+        for (i = 0; i < 4; i++) { k = 15 + i; SetWindowTextA(w, "x"); stw(w, T[i]); RT(rich_is(w, gtw, T[i])); }
+        g_rt_old = (WNDPROC)(ULONG_PTR)slw(w, GWL_WNDPROC, (LONG)(ULONG_PTR)rt_passw); k = 19; memset(g_rt_n, 0, sizeof g_rt_n); SetWindowTextA(w, "server"); RT(rich_is(w, gtw, L"server")); stw(w, T[0]); RT(rich_is(w, gtw, T[0]) && g_rt_got[0] == 0x4e00);
+        SendMessageA(w, EM_SETSEL, 0, -1); sw(w, EM_REPLACESEL, 0, (LPARAM)L"mail"); RT(rich_is(w, gtw, L"mail") && g_rt_n[0] == 3 && g_rt_n[2] >= 3); slw(w, GWL_WNDPROC, (LONG)(ULONG_PTR)g_rt_old);
+        g_rt_old = (WNDPROC)(ULONG_PTR)SetWindowLongA(w, GWL_WNDPROC, (LONG)(ULONG_PTR)rt_passa); k = 22; memset(g_rt_n, 0, sizeof g_rt_n); stw(w, L"server"); i = rich_is(w, gtw, L"server"); SetWindowTextA(w, "mailbox"); i &= rich_is(w, gtw, L"mailbox"); memset(b, 0, 64); i &= GetWindowTextA(w, b, 64) == 7 && !strcmp(b, "mailbox"); RT(i && g_rt_n[0] == 2 && g_rt_n[2] >= 3); SetWindowLongA(w, GWL_WNDPROC, (LONG)(ULONG_PTR)g_rt_old); memset(g_rt_n, 0, sizeof g_rt_n); }
     k = 12; g_rt_old = (WNDPROC)(ULONG_PTR)SetWindowLongA(w, GWL_WNDPROC, (LONG)(ULONG_PTR)rt_sub); SetWindowTextA(w, "one"); stw(w, L"two"); SendMessageA(w, EM_REPLACESEL, 0, (LPARAM)"x"); sw(w, EM_REPLACESEL, 0, (LPARAM)L"y"); memset(b, 0, 64); GetWindowTextA(w, b, 64); RT(!strcmp(b, "hook")); memset(wb, 0, 64); gtw(w, wb, 32); RT(!lstrcmpW(wb, L"hook")); RT(g_rt_n[0] == 2 && g_rt_n[1] == 2 && g_rt_n[2] == 2);
     return bad;
 }
