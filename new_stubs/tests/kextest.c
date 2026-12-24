@@ -7455,6 +7455,60 @@ static void test_bigcmt(void)
     d = ce(NULL, NULL, NULL, NULL); StretchDIBits(d, 0, 0, 50, 40, 0, 0, 500, 400, q, &bi, DIB_RGB_COLORS, SRCCOPY); e = cl(d); memset(&m, 0, sizeof m); ee(NULL, e, bigcmt_rec, &m, NULL); CHECK(m.dib > 600000, "a picture of 600000 bytes in a metafile: record of %lu", m.dib); DeleteEnhMetaFile(e);
     free(q); free(b);
 }
+/* build NEXT: glyph numbers past the font in a metafile (GDI.EXE faults by itself), and a metafile as a picture with attributes in GDI+'s own one */
+static int CALLBACK glyphmf_rec(HDC d, HANDLETABLE *t, const ENHMETARECORD *r, int n, LPARAM l)
+{
+    (void)d; (void)t; (void)n;
+    if (r->iType == EMR_EXTTEXTOUTW) { const EMREXTTEXTOUTW *e = (const void *)r; const WORD *g = (const WORD *)((const char *)r + e->emrtext.offString); if (e->emrtext.nChars == 2) *(DWORD *)l = g[0] | (DWORD)g[1] << 16; }
+    if (r->iType == EMR_GDICOMMENT && l) { const EMRGDICOMMENT *c = (const void *)r; if (c->cbData > 16 && !memcmp(c->Data, "EMF+", 4)) { DWORD k = 4; while (k + 12 <= c->cbData) { const WORD *w = (const WORD *)(c->Data + k); DWORD z = *(const DWORD *)(w + 2); if (w[0] == 0x4008 && (w[1] >> 8 & 0x7F) == 5 && *(const DWORD *)(c->Data + k + 16) == 2) ((DWORD *)l)[1]++; if (w[0] == 0x401B) { ((DWORD *)l)[2]++; memcpy((DWORD *)l + 3, c->Data + k + 20, 16); } if (z < 12) break; k += z; } } }
+    return 1;
+}
+static void test_glyphmf(void)
+{
+    HMODULE k = GetModuleHandleA("KEXNT.DLL"), u; static const char *const face[] = { "System", "MS Sans Serif", "Arial", "Arial" }; static const WORD hi[] = { 0x1000, 0x316E, 0xFFFF }; int i, j; char dev[200] = "", *c; HDC d, ref; HENHMETAFILE e; DWORD g[8]; INT dx[2] = { 14, 14 };
+#define KF(ret, v, name, args) ret (WINAPI *v) args = (void *)GetProcAddress(k, name)
+    KF(HDC, ce, "CreateEnhMetaFileA", (HDC, LPCSTR, const RECT *, LPCSTR)); KF(HENHMETAFILE, cl, "CloseEnhMetaFile", (HDC)); KF(BOOL, tx, "ExtTextOutW", (HDC, int, int, UINT, const RECT *, LPCWSTR, UINT, const INT *));
+#undef KF
+    LOG("[metafiles: glyphs past the font, metafiles as pictures]\n"); CHECK(ce && cl && tx, "functions exported by kexnt"); if (!(ce && cl && tx)) return;
+    GetProfileStringA("windows", "device", "", dev, sizeof dev); if ((c = strchr(dev, ',')) != NULL) *c = 0;
+    for (i = 0; i < 4; i++) for (j = 0; j < 6; j++) {   /* 3: for the printer */
+        WORD w[2] = { 36, hi[j % 3] }; HFONT f; if (i == 3 && !dev[0]) break; ref = i == 3 ? CreateDCA(NULL, dev, NULL, NULL) : NULL; d = ce(ref, NULL, NULL, NULL); f = CreateFontA(i == 1 ? 0 : -20, 0, 0, 0, 400, 0, 0, 0, 0, 0, 0, 0, 0, face[i]); SelectObject(d, i ? (HGDIOBJ)f : GetStockObject(SYSTEM_FONT));
+        tx(d, 0, 0, ETO_GLYPH_INDEX, NULL, (LPCWSTR)w, 2, j < 3 ? dx : NULL); e = cl(d); memset(g, 0, sizeof g); EnumEnhMetaFile(NULL, e, glyphmf_rec, g, NULL); DeleteEnhMetaFile(e); DeleteObject(f); if (ref) DeleteDC(ref);
+        CHECK((g[0] & 0xFFFF) == 36 && (g[0] >> 16) != hi[j % 3] && (g[0] >> 16) < 256, "%s%s: glyph %04x recorded as %04lx %04lx", face[i], i == 3 ? " (printer)" : "", hi[j % 3], g[0] & 0xFFFF, g[0] >> 16);
+    }
+    u = LoadLibraryA("gdiplus.dll"); if (!u) return;
+    {
+        struct { UINT32 v; void *cb; BOOL a, b; } gs = { 1, NULL, 0, 0 }; ULONG_PTR tk; void *mf = NULL, *pic = NULL, *gr = NULL, *at = NULL; HDC s = GetDC(NULL), wd; HMETAFILE wm; HENHMETAFILE out = NULL; int r[6], n; struct { float x, y, w, h; } b; int un; BYTE hdr[22]; WORD *hw = (WORD *)hdr;
+#define GF(name, args) int (WINAPI *name) args = (void *)GetProcAddress(u, #name)
+        GF(GdiplusStartup, (ULONG_PTR *, void *, void *)); GF(GdipCreateMetafileFromEmf, (HENHMETAFILE, BOOL, void **)); GF(GdipCreateMetafileFromWmf, (HMETAFILE, BOOL, const void *, void **)); GF(GdipRecordMetafile, (HDC, int, const void *, int, LPCWSTR, void **)); GF(GdipGetImageGraphicsContext, (void *, void **)); GF(GdipCreateImageAttributes, (void **)); GF(GdipSetImageAttributesWrapMode, (void *, int, DWORD, BOOL));
+        GF(GdipDrawImageRectRect, (void *, void *, float, float, float, float, float, float, float, float, int, void *, void *, void *)); GF(GdipDeleteGraphics, (void *)); GF(GdipDisposeImage, (void *)); GF(GdipGetHemfFromMetafile, (void *, HENHMETAFILE *)); GF(GdipGetImageBounds, (void *, void *, int *)); GF(GdipDisposeImageAttributes, (void *)); void (WINAPI *GdiplusShutdown)(ULONG_PTR) = (void *)GetProcAddress(u, "GdiplusShutdown");
+#undef GF
+        if (!GdiplusStartup || !GdipRecordMetafile || !GdipDrawImageRectRect || !GdiplusShutdown || GdiplusStartup(&tk, &gs, NULL)) { ReleaseDC(NULL, s); return; }
+        for (i = 0; i < 2; i++) {        /* an EMF, a placeable WMF of 400 x 300 at 96 to the inch */
+            if (!i) { RECT fr = { 0, 0, 10583, 7937 }; d = CreateEnhMetaFileA(NULL, NULL, &fr, NULL); Rectangle(d, 10, 10, 200, 100); r[0] = GdipCreateMetafileFromEmf(CloseEnhMetaFile(d), TRUE, &pic); }
+            else { memset(hdr, 0, sizeof hdr); hw[0] = 0xCDD7; hw[1] = 0x9AC6; hw[5] = 400; hw[6] = 300; hw[7] = 96; for (n = 0; n < 10; n++) hw[10] ^= hw[n]; wd = CreateMetaFileA(NULL); SetMapMode(wd, MM_ANISOTROPIC); SetWindowExtEx(wd, 400, 300, NULL); Rectangle(wd, 10, 10, 200, 100); wm = CloseMetaFile(wd); r[0] = GdipCreateMetafileFromWmf(wm, TRUE, hdr, &pic); }
+            r[1] = GdipGetImageBounds(pic, &b, &un); r[2] = GdipRecordMetafile(s, 4, NULL, 2, NULL, &mf); GdipGetImageGraphicsContext(mf, &gr); GdipCreateImageAttributes(&at); GdipSetImageAttributesWrapMode(at, 3, 0, FALSE);
+            r[3] = GdipDrawImageRectRect(gr, pic, 0, 0, 360, 270, b.x, b.y, b.w, b.h, 2, at, NULL, NULL); GdipDeleteGraphics(gr); out = NULL; r[4] = GdipGetHemfFromMetafile(mf, &out); memset(g, 0, sizeof g); if (out) { ENHMETAHEADER eh; float *q = (float *)(g + 3); int full; float out_w = 10583 / 2540.0f * GetDeviceCaps(s, HORZRES) * 25.4f / GetDeviceCaps(s, HORZSIZE); EnumEnhMetaFile(NULL, out, glyphmf_rec, g, NULL); DeleteEnhMetaFile(out);
+                memset(&eh, 0, sizeof eh); full = q[2] > 0 && out_w > 0 && q[2] > out_w * 0.98f && q[2] < out_w * 1.02f && q[0] > -2 && q[0] < 2;
+                CHECK(!r[0] && !r[1] && !r[2] && !r[3] && !r[4] && g[1] == 1 && g[2] == 1 && full, "%s with attributes: %d %d %d %d %d, %lu metafiles, %lu drawn, part %ld x %ld of the picture's %ld x %ld", i ? "WMF" : "EMF", r[0], r[1], r[2], r[3], r[4], g[1], g[2], (long)q[2], (long)q[3], (long)b.w, (long)b.h); }
+            else CHECK(0, "no metafile: %d %d %d %d %d", r[0], r[1], r[2], r[3], r[4]);
+            GdipDisposeImageAttributes(at); GdipDisposeImage(pic); GdipDisposeImage(mf);
+        }
+        {   /* a metafile with a record of a length that is none (what ended Office's PDF export): refused, and what is drawn afterwards arrives */
+            RECT fr = { 0, 0, 10583, 7937 }; BYTE *bits; UINT z; HENHMETAFILE e2; int q[4];
+            d = CreateEnhMetaFileA(NULL, NULL, &fr, NULL); Rectangle(d, 10, 10, 200, 100); Rectangle(d, 20, 20, 90, 90); e = CloseEnhMetaFile(d); z = GetEnhMetaFileBits(e, 0, NULL); bits = malloc(z + 4); GetEnhMetaFileBits(e, z, bits); DeleteEnhMetaFile(e);
+            { ENHMETARECORD *rec = (void *)(bits + ((ENHMETAHEADER *)bits)->nSize); rec->nSize = 0x7FFFFFF0; }
+            e2 = SetEnhMetaFileBits(z, bits); free(bits); pic = NULL; mf = gr = at = NULL; q[0] = e2 ? GdipCreateMetafileFromEmf(e2, TRUE, &pic) : -1;
+            if (q[0] || !pic) LOG("  damaged metafile not even loaded (%d): nothing to test\n", q[0]);
+            else {
+                GdipRecordMetafile(s, 4, NULL, 2, NULL, &mf); GdipGetImageGraphicsContext(mf, &gr); GdipCreateImageAttributes(&at); GdipSetImageAttributesWrapMode(at, 3, 0, FALSE);
+                q[1] = GdipDrawImageRectRect(gr, pic, 0, 0, 360, 270, 0, 0, 400, 300, 2, at, NULL, NULL); GdipDeleteGraphics(gr); out = NULL; q[2] = GdipGetHemfFromMetafile(mf, &out); memset(g, 0, sizeof g); if (out) { EnumEnhMetaFile(NULL, out, glyphmf_rec, g, NULL); DeleteEnhMetaFile(out); }
+                CHECK(q[1] && !q[2] && out && !g[1] && !g[2], "damaged metafile: drawn %d, recorded %d, %lu metafiles, %lu drawn", q[1], q[2], g[1], g[2]); GdipDisposeImageAttributes(at); GdipDisposeImage(pic); GdipDisposeImage(mf);
+            }
+        }
+        GdiplusShutdown(tk); ReleaseDC(NULL, s);
+    }
+}
 static void test_pdfpages(void)
 {
     typedef BOOL (WINAPI *T_RI)(HDC, DWORD *); typedef DWORD (WINAPI *T_UR)(HDC, LPGLYPHSET); typedef UINT (WINAPI *T_OT)(HDC, UINT, LPOUTLINETEXTMETRICA); typedef BOOL (WINAPI *T_LP)(HDC, POINT *, int);
@@ -8503,7 +8557,7 @@ static const struct { const char *n; void (*f)(void); } g_only[] = {
     { "svcshape", test_svcshape },
     { "ntobj", test_ntobj },
     { "mitig", test_mitig },
-    { "pids", test_pids }, { "aes", test_aes }, { "oddio", test_oddio }, { "emfxform", test_emfxform }, { "wxorigin", test_wxorigin }, { "drawtextbig", test_drawtextbig }, { "enumraster", test_enumraster }, { "rasterglyph", test_rasterglyph }, { "printing", test_printing }, { "ndrptrs", test_ndrptrs }, { "publisher", test_publisher }, { "pdfpages", test_pdfpages }, { "bigprint", test_bigprint }, { "prnrepair", test_prnrepair }, { "bdjob", test_bdjob }, { "bigcmt", test_bigcmt }, { "intatom", test_intatom }, { "queuewait", test_queuewait }, { "blkconnect", test_blkconnect }, { "imgmany", test_imgmany }, { "manyobj", test_manyobj }, { "variant64", test_variant64 },
+    { "pids", test_pids }, { "aes", test_aes }, { "oddio", test_oddio }, { "emfxform", test_emfxform }, { "wxorigin", test_wxorigin }, { "drawtextbig", test_drawtextbig }, { "enumraster", test_enumraster }, { "rasterglyph", test_rasterglyph }, { "printing", test_printing }, { "ndrptrs", test_ndrptrs }, { "publisher", test_publisher }, { "pdfpages", test_pdfpages }, { "bigprint", test_bigprint }, { "prnrepair", test_prnrepair }, { "bdjob", test_bdjob }, { "bigcmt", test_bigcmt }, { "glyphmf", test_glyphmf }, { "intatom", test_intatom }, { "queuewait", test_queuewait }, { "blkconnect", test_blkconnect }, { "imgmany", test_imgmany }, { "manyobj", test_manyobj }, { "variant64", test_variant64 },
     { "shm", test_shm },
     { "stubs", test_stubs },
     { "spawn", test_spawn },
@@ -8701,7 +8755,7 @@ int main(int argc, char **argv)
     test_ntreg();
     test_svcshape();
     test_ntobj();
-    test_pids(); test_aes(); test_oddio(); test_printing(); test_ndrptrs(); test_publisher(); test_pdfpages(); test_bigprint(); test_prnrepair(); test_bdjob(); test_bigcmt(); test_intatom(); test_emfxform(); test_wxorigin(); test_drawtextbig(); test_enumraster(); test_rasterglyph(); test_queuewait(); test_blkconnect();
+    test_pids(); test_aes(); test_oddio(); test_printing(); test_ndrptrs(); test_publisher(); test_pdfpages(); test_bigprint(); test_prnrepair(); test_bdjob(); test_bigcmt(); test_glyphmf(); test_intatom(); test_emfxform(); test_wxorigin(); test_drawtextbig(); test_enumraster(); test_rasterglyph(); test_queuewait(); test_blkconnect();
     test_office2010net(); test_office2010misc(); test_stgex(); test_gdipic(); test_envblock(); test_xwnd(); test_shcrdir(); test_imgmany(); test_manyobj(); test_variant64();
     test_shm();
     test_stubs();

@@ -52,6 +52,8 @@ KernelEx-NG changes and additions
                         option, and the JPEG quality is passed on. GdipLoadImageFromStream: when Wine's WIC decoder fails, kx_decode_fallback (two marked lines)
                         GdipCreateBitmapFromScan0: plain memory from 8 MB on and where no DIB section can be made (Windows 98's
                         descriptor table); GdipCreateBitmapFromGdiDib: large ones without a DIB section between
+  src/metafile.c        A metafile as a picture with ImageAttributes goes into an EMF+ metafile (AddImageObject, checked by
+                        emf_is_whole); GdipCreateMetafileFromWmf: frame and window of a placeable WMF from its header
   src/matrix.c          GdipInvertMatrix, GdipIsMatrixInvertible: every determinant but 0, as Microsoft's (probes/gdipinv.c)
   src/graphics.c        AlphaBlend and pictures into metafiles in strips of 1 MB (blend_rows). A large bitmap in plain memory
                         goes to a printer with StretchDIBits.

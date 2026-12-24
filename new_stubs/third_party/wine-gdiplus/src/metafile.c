@@ -4994,6 +4994,25 @@ GpStatus WINGDIPAPI GdipCreateMetafileFromEmf(HENHMETAFILE hemf, BOOL delete,
     return Ok;
 }
 
+/* KernelEx-NG (build NEXT): the window of a placeable WMF is its bounding box until a record says otherwise, as in Microsoft's GDI+ */
+static BYTE *wmf_add_window(const BYTE *bits, UINT size, const WmfPlaceableFileHeader *placeable, UINT *new_size)
+{
+    const WORD rec[14] = { 4, 0, 0x0103, MM_ANISOTROPIC, 5, 0, 0x020b, placeable->BoundingBox.Top, placeable->BoundingBox.Left,
+        5, 0, 0x020c, placeable->BoundingBox.Bottom - placeable->BoundingBox.Top, placeable->BoundingBox.Right - placeable->BoundingBox.Left };
+    BYTE *ret;
+    DWORD words;
+
+    if (size < sizeof(METAHEADER) || !(ret = malloc(size + sizeof(rec)))) return NULL;
+    memcpy(ret, bits, sizeof(METAHEADER));
+    memcpy(ret + sizeof(METAHEADER), rec, sizeof(rec));
+    memcpy(ret + sizeof(METAHEADER) + sizeof(rec), bits + sizeof(METAHEADER), size - sizeof(METAHEADER));
+    words = (size + sizeof(rec)) / 2;
+    memcpy(ret + FIELD_OFFSET(METAHEADER, mtSize), &words, sizeof(words));
+    if (((METAHEADER *)ret)->mtMaxRecord < 5) ((METAHEADER *)ret)->mtMaxRecord = 5;
+    *new_size = size + sizeof(rec);
+    return ret;
+}
+
 GpStatus WINGDIPAPI GdipCreateMetafileFromWmf(HMETAFILE hwmf, BOOL delete,
     GDIPCONST WmfPlaceableFileHeader * placeable, GpMetafile **metafile)
 {
@@ -5021,7 +5040,23 @@ GpStatus WINGDIPAPI GdipCreateMetafileFromWmf(HMETAFILE hwmf, BOOL delete,
     if (!(copy = checked))
         return OutOfMemory;
 
-    hemf = SetWinMetaFileBits(read, copy, NULL, NULL);
+    /* KernelEx-NG (build NEXT): with the size of the picture. Without it Windows 98 takes the box of what is drawn for the frame, and
+     * a drawing with a margin was stretched over it (probes/wmfframe.c) */
+    if (placeable && placeable->Inch > 0 && placeable->BoundingBox.Right > placeable->BoundingBox.Left &&
+        placeable->BoundingBox.Bottom > placeable->BoundingBox.Top && (checked = wmf_add_window(copy, read, placeable, &read)))
+    {
+        METAFILEPICT pict;
+
+        free(copy);
+        copy = checked;
+        pict.mm = MM_ANISOTROPIC;
+        pict.xExt = MulDiv(placeable->BoundingBox.Right - placeable->BoundingBox.Left, 2540, placeable->Inch);
+        pict.yExt = MulDiv(placeable->BoundingBox.Bottom - placeable->BoundingBox.Top, 2540, placeable->Inch);
+        pict.hMF = NULL;
+        hemf = SetWinMetaFileBits(read, copy, NULL, &pict);
+    }
+    else
+        hemf = SetWinMetaFileBits(read, copy, NULL, NULL);
     free(copy);
 
     /* FIXME: We should store and use hwmf instead of converting to hemf */
@@ -5033,8 +5068,9 @@ GpStatus WINGDIPAPI GdipCreateMetafileFromWmf(HMETAFILE hwmf, BOOL delete,
         {
             (*metafile)->image.xres = (REAL)placeable->Inch;
             (*metafile)->image.yres = (REAL)placeable->Inch;
-            (*metafile)->bounds.X = ((REAL)placeable->BoundingBox.Left) / ((REAL)placeable->Inch);
-            (*metafile)->bounds.Y = ((REAL)placeable->BoundingBox.Top) / ((REAL)placeable->Inch);
+            /* KernelEx-NG (build NEXT): in units like the size, as Microsoft's; they were divided by the inch */
+            (*metafile)->bounds.X = (REAL)placeable->BoundingBox.Left;
+            (*metafile)->bounds.Y = (REAL)placeable->BoundingBox.Top;
             (*metafile)->bounds.Width = (REAL)(placeable->BoundingBox.Right -
                                                placeable->BoundingBox.Left);
             (*metafile)->bounds.Height = (REAL)(placeable->BoundingBox.Bottom -
@@ -5609,6 +5645,24 @@ static GpStatus METAFILE_FillEmfPlusBitmap(EmfPlusBitmap *record, IStream *strea
     return Ok;
 }
 
+/* KernelEx-NG (build NEXT): the lengths of the records lead from the header to EMR_EOF. A damaged metafile inside another one ended the whole PDF
+ * export of Office 2010; refused, it costs that picture only. */
+static BOOL emf_is_whole(const BYTE *bits, UINT size)
+{
+    UINT at = 0;
+
+    while (size - at >= sizeof(EMR))
+    {
+        EMR emr;
+
+        memcpy(&emr, bits + at, sizeof(emr));
+        if (emr.nSize < sizeof(EMR) || (emr.nSize & 3) || emr.nSize > size - at || (!at && emr.iType != EMR_HEADER)) return FALSE;
+        if (emr.iType == EMR_EOF) return TRUE;
+        at += emr.nSize;
+    }
+    return FALSE;
+}
+
 static GpStatus METAFILE_AddImageObject(GpMetafile *metafile, GpImage *image, DWORD *id)
 {
     EmfPlusObject *object_record;
@@ -5669,11 +5723,14 @@ static GpStatus METAFILE_AddImageObject(GpMetafile *metafile, GpImage *image, DW
         object_record->ObjectData.image.Version = VERSION_MAGIC2;
         object_record->ObjectData.image.Type = ImageDataTypeMetafile;
         metafile_record = &object_record->ObjectData.image.ImageData.metafile;
+        /* KernelEx-NG (build NEXT): a WMF has been converted, the data is an EMF */
         metafile_record->Type = ((GpMetafile*)image)->metafile_type;
+        if (metafile_record->Type == MetafileTypeWmf || metafile_record->Type == MetafileTypeWmfPlaceable) metafile_record->Type = MetafileTypeEmf;
         metafile_record->MetafileDataSize = size;
-        if (GetEnhMetaFileBits(hemf, size, metafile_record->MetafileData) != size)
+        if (GetEnhMetaFileBits(hemf, size, metafile_record->MetafileData) != size || !emf_is_whole(metafile_record->MetafileData, size))
         {
             METAFILE_RemoveLastRecord(metafile, &object_record->Header);
+            *id = -1;
             return GenericError;
         }
         return Ok;
@@ -5883,6 +5940,19 @@ GpStatus METAFILE_DrawImagePointsRect(GpMetafile *metafile, GpImage *image,
         stat = METAFILE_AddImageObject(metafile, (GpImage*)bitmap, &image_id);
         GdipDisposeImage((GpImage*)bitmap);
     }
+    else if (metafile->metafile_type != MetafileTypeEmf)
+    {
+        /* KernelEx-NG (build NEXT): a metafile as the picture. The record keeps the wrap mode and the clamp colour of the attributes; colour
+         * changes would need every record of the picture rewritten, it goes in with its own colours. This was refused: Office 2010
+         * writes a blue rectangle into the PDF then. */
+        INT i;
+
+        for (i = 0; i < ColorAdjustTypeCount; i++)
+            if (imageAttributes->colormatrices[i].enabled || imageAttributes->colorkeys[i].enabled ||
+                imageAttributes->colorremaptables[i].enabled || imageAttributes->gamma_enabled[i])
+                FIXME("colour changes of type %d not kept for a metafile\n", i);
+        stat = METAFILE_AddImageObject(metafile, image, &image_id);
+    }
     else
     {
         FIXME("imageAttributes not supported (image type %d)\n", image->type);
@@ -5904,6 +5974,23 @@ GpStatus METAFILE_DrawImagePointsRect(GpMetafile *metafile, GpImage *image,
     draw_image_record->SrcRect.Y = units_to_pixels(srcy, srcUnit, metafile->image.yres, metafile->printer_display);
     draw_image_record->SrcRect.Width = units_to_pixels(srcwidth, srcUnit, metafile->image.xres, metafile->printer_display);
     draw_image_record->SrcRect.Height = units_to_pixels(srcheight, srcUnit, metafile->image.yres, metafile->printer_display);
+    if (image->type == ImageTypeMetafile && (((GpMetafile*)image)->metafile_type == MetafileTypeWmf || ((GpMetafile*)image)->metafile_type == MetafileTypeWmfPlaceable))
+    {
+        /* KernelEx-NG (build NEXT): a WMF goes in as the EMF it was converted to, which counts in pixels of the screen:
+         * the part of the picture in its measure */
+        const GpRectF *b = &((GpMetafile*)image)->bounds;
+        MetafileHeader header;
+
+        if (b->Width > 0.0 && b->Height > 0.0 && GdipGetMetafileHeaderFromEmf(((GpMetafile*)image)->hemf, &header) == Ok && header.Width > 0 && header.Height > 0)
+        {
+            REAL sx = header.Width / b->Width, sy = header.Height / b->Height;
+
+            draw_image_record->SrcRect.X = header.X + (draw_image_record->SrcRect.X - b->X) * sx;
+            draw_image_record->SrcRect.Y = header.Y + (draw_image_record->SrcRect.Y - b->Y) * sy;
+            draw_image_record->SrcRect.Width *= sx;
+            draw_image_record->SrcRect.Height *= sy;
+        }
+    }
     draw_image_record->count = 3;
     memcpy(draw_image_record->PointData.pointsF, points, 3 * sizeof(*points));
     METAFILE_WriteRecords(metafile);
