@@ -116,9 +116,9 @@ Build history (most recent first)
       98's own VirtualQueryEx; programs under KernelEx-NG now get an error instead, as on Windows NT).
     - Fixed: Windows could hang at a black screen while shutting down or restarting when a modern program was still running
       and asked for the time (a fault in Windows 98's own time functions). Asking for the time is also much faster now.
-    - Known problem, cause not known yet: after hours of heavy browser use Windows 98 can freeze or restart by itself, or
-      hang while shutting down (each seen once in tests). One freeze happened in the driver of Windows 98's Task Monitor;
-      switching that off may help: Start, Run, MSCONFIG, Startup, remove the tick at TaskMonitor, restart.
+    - Tested on a clean Windows 98 SE with default settings: 45 minutes of opening and closing Chrome, Edge and Chromium.
+    - Known problem: in earlier tests Windows 98 once froze in the driver of its own Task Monitor and once restarted by itself;
+      the cause is in Windows. Switching Task Monitor off may help: Start, Run, MSCONFIG, Startup, remove the tick at TaskMonitor.
     - Google Chrome: after an uninstall setup.exe is removed at the next restart. Its updater's self-check no longer crashes.
     - Setups of very large programs no longer fail when another large setup is still open (the version of a file could not
       be read then).

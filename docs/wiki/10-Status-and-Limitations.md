@@ -46,10 +46,10 @@ State at build 131–132. For the per-build details, see `new_stubs/ARCHITECTURE
   programs that require 2.0 (Mypal 78's Direct3D 9 compositor) fall back to the CPU. A Direct3D 9 layer DLL (the separate
   GfxEx project, in development) can be plugged in with `HKLM\Software\KernelEx\KexNG` `D3D9Layer` = its full path
   (build 211); Windows 98 programs are not affected.
-- **Rare freezes under heavy browser use; cause not known yet.** In long tests Windows 98 froze once, restarted by itself
-  once and hung once while restarting. In the freeze and the hang, a Windows driver used a file record that had already been
-  freed. The freeze was in FIOLOG.VXD, the driver of Windows 98's Task Monitor; switching that off may help: `MSCONFIG`,
-  Startup, untick TaskMonitor, restart.
+- **Rare freezes under heavy browser use.** Build 216 fixed the ones whose cause was found (locks lost with an ended process, clock calls
+  at shutdown, a disk storm at browser start); 45 minutes of opening and closing three browsers ran clean. Not explained: Windows 98
+  restarted by itself once, and froze once in FIOLOG.VXD, the driver of its Task Monitor, which used a file record that had already been
+  freed. Switching that off may help: `MSCONFIG`, Startup, untick TaskMonitor, restart.
 - **DirectX 10+ / Direct3D 11 hardware rendering.** The stub DLLs report "no device", so programs fall back to
   software.
 - **OpenGL 2.0 and later on old cards.** Windows 98's OpenGL drivers stop at GL 1.x (a Radeon 9000: GL 1.3, no shaders
