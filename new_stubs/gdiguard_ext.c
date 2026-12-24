@@ -2277,7 +2277,14 @@ BOOL KEXAPI kex_SetWindowTextW(HWND w, LPCWSTR s)
     SetLastError(le);
     return r;
 }
-UG(LRESULT, CallWindowProcW, 5, (WNDPROC f, HWND w, UINT m, WPARAM wp, LPARAM lp), D(f), D(w), m, wp, lp)
+static FARPROC c_CallWindowProcW;
+int kex_rich_text_next(const DWORD *a, BOOL wide, void *caller, DWORD *out);     /* richtext_ext.c */
+LRESULT KEXAPI kex_CallWindowProcW(WNDPROC f, HWND w, UINT m, WPARAM wp, LPARAM lp)
+{
+    DWORD a[5] = { D(f), D(w), m, wp, lp }, out;
+    if ((m >= WM_SETTEXT && m <= WM_GETTEXTLENGTH) || m == 0xC2 /* EM_REPLACESEL */) if (kex_rich_text_next(a, TRUE, __builtin_return_address(0), &out)) return (LRESULT)out;
+    return (LRESULT)guarded_in("USER32.DLL", "CallWindowProcW", &c_CallWindowProcW, 5, a);
+}
 static FARPROC c_PostMessageW;
 BOOL KEXAPI kex_PostMessageW(HWND w, UINT m, WPARAM wp, LPARAM lp)
 {
@@ -2389,6 +2396,7 @@ static void ix_init(void)
     g_ix_eds[0] = g_ix_eds[1] = g_ix_eds[2] = g_ix_eds[3] = -1;
     for (i = 0; i < kexg_count; i++) {
         const char *n = kexg_names[i];
+        if (i < RICH_MAX && !lstrcmpA(n, "CallWindowProcA")) g_rich[i] = 8;
         if (i < RICH_MAX && (n[0] == 'S' || n[0] == 'G')) {
             static const char *const rt[7] = { "SendMessage", "SendDlgItemMessage", "SetWindowText", "GetWindowText", "GetWindowTextLength", "SetDlgItemText", "GetDlgItemText" }; int k, l = lstrlenA(n) - 1;
             for (k = 0; k < 7; k++) if (l == lstrlenA(rt[k]) && !memcmp(n, rt[k], l) && (n[l] == 'A' || n[l] == 'W')) g_rich[i] = (BYTE)(k + 1 + (n[l] == 'W' ? 16 : 0));
@@ -3171,7 +3179,8 @@ DWORD kexg_dispatch(int idx, const DWORD *args)
     }
     if (idx < RICH_MAX && g_rich[idx] && args) {   /* build NEXT: text of a Unicode rich edit control (richtext_ext.c) */
         DWORD out;
-        if (kex_rich_text_call((g_rich[idx] & 15) - 1, args, g_rich[idx] >> 4, (void *)(ULONG_PTR)caller, &out)) return out;
+        if (g_rich[idx] == 8) { if (kex_rich_text_next(args, FALSE, (void *)(ULONG_PTR)caller, &out)) return out; }
+        else if (kex_rich_text_call((g_rich[idx] & 15) - 1, args, g_rich[idx] >> 4, (void *)(ULONG_PTR)caller, &out)) return out;
     }
     if ((idx == g_ix_sma || idx == g_ix_sdma || idx == g_ix_sdmw) && args) {   /* build 195: WM_MEASUREITEM item data */
         typedef HWND (WINAPI *T_GDI)(HWND, int); static T_GDI gdi;
