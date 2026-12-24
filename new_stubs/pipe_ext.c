@@ -565,6 +565,7 @@ static BOOL op_step(OP *o)
     return TRUE;
 }
 
+BOOL kex_proc_ending(void);                       /* ntproc_ext.c */
 static DWORD WINAPI worker(LPVOID unused)
 {
     HANDLE w[2];
@@ -583,7 +584,7 @@ static DWORD WINAPI worker(LPVOID unused)
         }
         if (progressed) changed();
         w[0] = g_work; w[1] = g_chg;
-        WaitForMultipleObjects(2, w, FALSE, any ? 20 : INFINITE);
+        if (WaitForMultipleObjects(2, w, FALSE, any ? 20 : 3000) == WAIT_TIMEOUT && kex_proc_ending()) TerminateThread(GetCurrentThread(), 0);   /* missed by TerminateProcess */
     }
     return 0;
 }

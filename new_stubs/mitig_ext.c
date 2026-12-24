@@ -206,7 +206,7 @@ static int image_exec(const BYTE *a, SIZE_T n)
 #define XMAX 512
 static struct { DWORD a, e; } g_x[XMAX];
 static volatile LONG g_xlock, g_xfull, g_xn;   /* g_xn: entries in use */
-static void xl(void) { while (InterlockedExchange(&g_xlock, 1)) Sleep(0); }
+static void xl(void) { kex_spin_acquire(&g_xlock); }
 static void xu(void) { InterlockedExchange(&g_xlock, 0); }
 void kex_mitig_exec_note(LPVOID p, SIZE_T n, DWORD prot)
 {

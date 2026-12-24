@@ -799,7 +799,7 @@ static BOOL note_in(void)
     static volatile LONG stuck; int i;
     for (i = 0; i < (stuck ? 2 : 300); i++) {
         kex_mc_enter();
-        if (!InterlockedExchange((LONG *)&g_lock, 1)) { stuck = 0; return TRUE; }
+        if (kex_spin_try(&g_lock, 0)) { stuck = 0; return TRUE; }
         kex_mc_leave();
         Sleep(i < 4 ? 0 : 1);
     }

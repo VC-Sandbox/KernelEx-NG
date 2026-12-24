@@ -291,6 +291,11 @@ debugging only plus the page probe (KEXCLICK/KEXGAP/KEXLATE/KEXLONG/KEXEVT) on t
   dead. Rule: a process-local lock that is taken inside a machine-wide one must itself be held under kex_mc_enter, and its waiters must not stand
   in the queue protected (the crash reporter suspends threads while it holds the log lock). Notes: note_in / note_out, given up after 0.3 s;
   CS_IN / CS_OUT for g_ops_cs and g_lock_cs. probes/pipekill.c: old build lost the lock in round 2, new one 85 rounds.
+  Second step, same day: the next stress run lost KXNP_LOCK again, now through iocp_ext.c's lock (worker -> complete -> iocp push). Instead of
+  guarding 148 places, a spin lock now holds its owner's thread database address, and a waiter takes it over after 0.3 s when that thread is
+  gone or marked as being ended (+44h 10000800h; `kex_spin_slow`, ntproc_ext.c). Processes left behind after each round of the stress run:
+  before 12, 15, ... 99, now 0 or 1. The one: a helper thread created while TerminateProcess ran is missed by Windows 98; kexnt's pipe worker
+  looks at the process database's mark (+20h 10000000h, `kex_proc_ending`) and leaves.
 - imgsec_ext.c, large images on demand (2026-12-23): Chromium, Chrome and Edge map their main DLL (270 MB) as SEC_IMAGE at the start of every
   process, call PrefetchVirtualMemory and unmap it. The view was filled at once: 4.5 s, 270 MB of memory and of disk reads per process.
   Images of 32 MB and more are now only reserved; a vectored handler reads a 64 KB block when it is touched (`KexNG\ImgSecLazy`=0: as before).

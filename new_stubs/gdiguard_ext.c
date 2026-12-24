@@ -523,7 +523,7 @@ static void gct_line(const char *what, DWORD a, DWORD b, DWORD c, DWORD d)   /* 
     gct_hex(t, &l, GetTickCount()); t[l++] = ' '; gct_hex(t, &l, GetCurrentThreadId()); t[l++] = ' ';
     gct_put(t, &l, what); t[l++] = ' '; gct_hex(t, &l, a); t[l++] = ' '; gct_hex(t, &l, b); t[l++] = ' '; gct_hex(t, &l, c); t[l++] = ' '; gct_hex(t, &l, d);
     t[l++] = '\r'; t[l++] = '\n';
-    while (InterlockedExchange(&g_gct_lk, 1)) Sleep(0);
+    kex_spin_acquire(&g_gct_lk);
     WriteFile(g_gct_f, t, (DWORD)l, &w, NULL);
     InterlockedExchange(&g_gct_lk, 0);
 }

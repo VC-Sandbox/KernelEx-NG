@@ -98,6 +98,39 @@ static BOOL mc_ready(void)
 void kex_mc_enter(void) { DWORD a[8] = { 4, 0, 0, 0, 1, 0, 0, 0 }; if (mc_ready()) g_mc_in(a); }
 void kex_mc_leave(void) { DWORD a[8] = { 4, 1, 0, 0, 0, 0, 0, 0 }; if (mc_ready()) g_mc_out(a); }
 
+/* TRUE: TerminateProcess has been called for this process. A thread created at that moment is missed by Windows 98: it goes on alone
+ * and the process never disappears (memory snapshot 2026-12-24: an Edge tab process with one thread, kexnt's pipe worker, waiting
+ * for work; process database +20h 10800200h, 200h in all living processes). kexnt's own helper threads look here. */
+BOOL kex_proc_ending(void)
+{
+    DWORD p; __asm__ volatile("movl %%fs:0x30, %0" : "=r"(p));
+    return GetVersion() >= 0x80000000UL && p >= 0x80000000UL && p < 0xC0000000UL && (*(DWORD *)(p + 0x20) & 0x10000000UL) != 0;
+}
+/* the holder of a spin lock (kexnt_common.h) will not give it back: its thread is gone, or is being ended. Windows 98 marks a thread
+ * that TerminateProcess / TerminateThread ends in its database (+44h: 10000800h; memory snapshot 2026-12-24: 2 of 477 threads,
+ * exactly those of processes that had been ended). */
+static BOOL holder_dead(DWORD t)
+{
+    if (t < 0x80000000UL || t >= 0xC0000000UL) return FALSE;                 /* not a thread database: a lock taken in another way */
+    if (IsBadReadPtr((void *)t, 0x48) || *(BYTE *)t != 7) return TRUE;        /* its memory is something else now */
+    return (*(DWORD *)(t + 0x44) & 0x10000800UL) == 0x10000800UL;
+}
+BOOL kex_spin_slow(volatile LONG *l, DWORD ms)
+{
+    LONG me = kex_spin_me(), h, last = 0; DWORD t0 = GetTickCount(), since = t0, now; int n;
+    for (n = 0; ; n++) {
+        if (!(h = InterlockedCompareExchange((LONG *)l, me, 0))) return TRUE;
+        now = GetTickCount();
+        if (h != last) { last = h; since = now; }
+        else if (h != me && now - since > 300 && holder_dead((DWORD)h)) {      /* 0.3 s: a protected holder finishes long before */
+            if (InterlockedCompareExchange((LONG *)l, me, h) == h) return TRUE;
+            last = 0;
+        }
+        if (ms != INFINITE && now - t0 >= ms) return FALSE;
+        Sleep(n < 100 ? 0 : 1);
+    }
+}
+
 /* take one of kexnt's machine-wide mutexes without ever standing in its queue; the thread cannot be suspended or ended until
  * kex_xunlock */
 DWORD kex_xlock(HANDLE m, DWORD ms)

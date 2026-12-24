@@ -45,7 +45,7 @@ void kex_fpos_unlock(HANDLE h);
 typedef struct SDH { struct SDH *next; HANDLE h; BYTE del; char path[]; } SDH;
 static SDH *g_sd[NSDH];
 static volatile LONG g_sdlock;
-static void lk(void) { while (InterlockedExchange((LONG *)&g_sdlock, 1)) Sleep(0); }
+static void lk(void) { kex_spin_acquire(&g_sdlock); }
 static void ulk(void) { InterlockedExchange((LONG *)&g_sdlock, 0); }
 
 static BOOL full(const char *in, char *out)

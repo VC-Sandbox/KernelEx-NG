@@ -30,7 +30,7 @@ typedef struct IMGVIEW { struct IMGVIEW *next; void *view; DWORD size, hdr; HAND
 static IMGSEC *g_img;
 static IMGVIEW *g_imgv;
 static volatile LONG g_lock;
-static void lk(void) { while (InterlockedExchange((LONG *)&g_lock, 1)) Sleep(0); }
+static void lk(void) { kex_spin_acquire(&g_lock); }
 static void ulk(void) { InterlockedExchange((LONG *)&g_lock, 0); }
 
 /* headers of a PE file through a handle; TRUE and SizeOfImage if it is an image the loader would accept */
