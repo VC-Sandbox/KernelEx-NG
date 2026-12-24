@@ -285,6 +285,9 @@ debugging only plus the page probe (KEXCLICK/KEXGAP/KEXLATE/KEXLONG/KEXEVT) on t
   NtAllocateVirtualMemory, Nt(Un)MapViewOfSection, NtQueryInformationFile, Rtl* memory/PC helpers. ntcrt_ext.c: the
   116 C library names NT's NTDLL exports (lazy jumps into MSVCRT). psapi/: KernelEx's PSAPI rebuilt with
   GetModuleInformation/GetMappedFileName*/EnumProcessModulesEx/GetPerformanceInfo (KEXSETUP replaces PSAPI.DLL).
+- peb_ext.c, large modules (16 MB of code and more; 2026-12-23): the places that read the PEB are looked up once in the FILE (1 MB blocks)
+  and kept in `KexNG\PebSites` (value name: link time, checksum, image size, code size; at most 12 files); every place is checked again before
+  it is used. Searching the loaded image read all of chrome.dll (270 MB) page by page: Chrome's first start after a restart 23 s, now 15 s.
 - peb_ext.c: split TEB->PEB reads (mov r,fs:[18h] ... mov r,[r+30h]); kexnt.c full_init patches the mapped NT 6+
   modules before their DllMain; veh_ext.c DLL-entry hook patches non-SYSTEM DLLs before their DllMain;
   is_sysdir_dll resolves "\..\" (KnownDLLs paths). kex_vxd_log uses kex_spin_acquire (Windows froze).
