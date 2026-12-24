@@ -150,6 +150,7 @@ extern void kex_peb_r0(void), kex_peb_r1(void), kex_peb_r2(void), kex_peb_r3(voi
 static void (*const g_helper[8])(void) = { kex_peb_r0, kex_peb_r1, kex_peb_r2, kex_peb_r3,
                                             NULL, kex_peb_r5, kex_peb_r6, kex_peb_r7 };
 
+void kex_crashnote(const char *what, DWORD a, DWORD b, DWORD c, DWORD d);   /* crashlog_ext.c */
 /* ---- patcher + PEB loader lists ---- */
 typedef struct {
     BYTE *base;
@@ -319,81 +320,177 @@ static void write_code(BYTE *p, const BYTE *code, int n)
     VirtualProtect(p, n, old, &o2);
 }
 
-static void patch_module(BYTE *base)
+/* one place in the code: patches it when it reads the PEB; returns the last byte used (p itself: nothing here) */
+static BYTE *patch_site(BYTE *p, BYTE *end)
+{
+    int reg, len;
+    if (p[0] != 0x64) return p;
+    /* two-step form (clang/Chromium):  mov r, fs:[18h] ; mov r, [r+30h]   (TEB->ProcessEnvironmentBlock)
+     * Only when both use the same register, so no other register loses its TEB value. */
+    {
+        int src = -1, l1 = 0;
+        if (p[1] == 0xA1 && *(DWORD *)(p + 2) == 0x18) { src = 0; l1 = 6; }
+        else if (p[1] == 0x8B && (p[2] & 0xC7) == 0x05 && *(DWORD *)(p + 3) == 0x18) { src = (p[2] >> 3) & 7; l1 = 7; }
+        if (src >= 0 && src != 4 && !g_patch_big && p + l1 + 3 <= end + 6 &&
+            !(p[l1] == 0x8B && (p[l1 + 1] >> 6) == 1 && (p[l1 + 1] & 7) == src && p[l1 + 2] == 0x30)) {
+            BYTE *t = find_split(p + l1, end + 6, src);       /* build 131: split form */
+            if (t && g_helper[src]) {
+                /* nothing in between uses r: load the PEB into r where the TEB was loaded, and the
+                 * "mov r, [r+30h]" becomes NOPs (an INT3 there was tried first: on Windows 98 the
+                 * breakpoint never reached the vectored handler and the program ran on with the PDB) */
+                BYTE code[8], nops[3] = { 0x90, 0x90, 0x90 }; int k;
+                code[0] = 0xE8; *(DWORD *)(code + 1) = (DWORD)((BYTE *)g_helper[src] - (p + 5));
+                for (k = 5; k < l1; k++) code[k] = 0x90;
+                write_code(p, code, l1); write_code(t, nops, 3);
+                kex_trace("peb patch: split TEB->PEB read moved to the TEB load", (DWORD)(ULONG_PTR)p, (DWORD)(ULONG_PTR)t, src, 0);
+                { BYTE chk[8]; memcpy(chk, p, 8); kex_trace("peb patch: split bytes now", *(DWORD *)chk, *(DWORD *)(chk + 4), *(DWORD *)t, 0); }
+                g_stat_sites++; return p + l1 - 1;
+            }
+        }
+        if (src >= 0 && p + l1 + 3 <= end + 6) {
+            BYTE *q = p + l1;
+            if (q[0] == 0x8B && (q[1] >> 6) == 1 && (q[1] & 7) == src && src != 4 && q[2] == 0x30) {
+                int dst = (q[1] >> 3) & 7, k;
+                BYTE code[16];
+                if (dst != src || !g_helper[dst]) { g_stat_unhandled++; return p; }
+                if (g_patch_big) { lazy_site(p, l1 + 3, dst); g_stat_sites++; return p + l1 + 2; }
+                code[0] = 0xE8;
+                *(DWORD *)(code + 1) = (DWORD)((BYTE *)g_helper[dst] - (p + 5));
+                for (k = 5; k < l1 + 3; k++) code[k] = 0x90;
+                write_code(p, code, l1 + 3);
+                g_stat_sites++;
+                return p + l1 + 2;
+            }
+        }
+    }
+    if (p[1] == 0xA1 && *(DWORD *)(p + 2) == 0x30) { reg = 0; len = 6; }
+    else if (p[1] == 0x8B && (p[2] & 0xC7) == 0x05 && p + 7 <= end + 6 && *(DWORD *)(p + 3) == 0x30)
+        { reg = (p[2] >> 3) & 7; len = 7; }
+    else {
+        if ((p[1] == 0xFF && p[2] == 0x35 && *(DWORD *)(p + 3) == 0x30) ||
+            (p[1] == 0x39 && (p[2] & 0xC7) == 0x05 && *(DWORD *)(p + 3) == 0x30))
+            g_stat_unhandled++;
+        return p;
+    }
+    if (!g_helper[reg]) { g_stat_unhandled++; return p; }
+    if (g_patch_big) { lazy_site(p, len, reg); g_stat_sites++; return p + len - 1; }
+    {
+        BYTE code[8];
+        code[0] = 0xE8;
+        *(DWORD *)(code + 1) = (DWORD)((BYTE *)g_helper[reg] - (p + 5));
+        code[5] = 0x90; code[6] = 0x90;
+        write_code(p, code, len);
+    }
+    g_stat_sites++;
+    return p + len - 1;
+}
+
+/* build 216: large modules (chrome.dll: 270 MB). Looking through the loaded image reads all of it page by page: after a restart
+ * of Windows the first start of Chrome stood still for up to a minute (hang dump: main thread in scan_modules), and every
+ * child process touched all pages again. The places are the same for every process and every start, so they are looked up once
+ * in the file, in 1 MB blocks, and kept in HKLM\\Software\\KernelEx\\KexNG\\PebSites under the file's own identification
+ * (link time, checksum, sizes). Each place is still checked before it is used. Anything unusual: the full search as before. */
+#define SITES_MIN  0x1000000UL            /* 16 MB of code */
+#define SITES_MAX  4000
+static BOOL cand(const BYTE *p)
+{
+    DWORD d;
+    if (p[0] != 0x64) return FALSE;
+    if (p[1] == 0xA1) d = *(const DWORD *)(p + 2);
+    else if ((p[1] == 0x8B || p[1] == 0x39) && (p[2] & 0xC7) == 0x05) d = *(const DWORD *)(p + 3);
+    else if (p[1] == 0xFF && p[2] == 0x35) d = *(const DWORD *)(p + 3);
+    else return FALSE;
+    return d == 0x18 || d == 0x30;
+}
+static int sites_from_file(const char *file, IMAGE_NT_HEADERS *nt, DWORD *list)
+{
+    IMAGE_SECTION_HEADER *s = IMAGE_FIRST_SECTION(nt); int i, n = 0; HANDLE h; BYTE *b; DWORD got;
+    enum { BLK = 0x100000, OV = 16 };
+    BYTE hdr[4096]; IMAGE_NT_HEADERS *fn;
+    h = CreateFileA(file, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, NULL);
+    if (h == INVALID_HANDLE_VALUE) return -1;
+    if (!(b = (BYTE *)VirtualAlloc(NULL, BLK + OV, MEM_COMMIT, PAGE_READWRITE))) { CloseHandle(h); return -1; }
+    /* is it the file this module was loaded from? */
+    if (!ReadFile(h, hdr, sizeof(hdr), &got, NULL) || got != sizeof(hdr) || *(DWORD *)(hdr + 60) > sizeof(hdr) - sizeof(*fn)) goto bad;
+    fn = (IMAGE_NT_HEADERS *)(hdr + *(DWORD *)(hdr + 60));
+    if (fn->Signature != IMAGE_NT_SIGNATURE || fn->FileHeader.TimeDateStamp != nt->FileHeader.TimeDateStamp ||
+        fn->OptionalHeader.CheckSum != nt->OptionalHeader.CheckSum || fn->OptionalHeader.SizeOfImage != nt->OptionalHeader.SizeOfImage) goto bad;
+    for (i = 0; i < nt->FileHeader.NumberOfSections; i++, s++) {
+        DWORD vs = s->Misc.VirtualSize ? s->Misc.VirtualSize : s->SizeOfRawData, size = vs < s->SizeOfRawData ? vs : s->SizeOfRawData, at = 0, keep = 0;
+        if (!(s->Characteristics & (IMAGE_SCN_CNT_CODE | IMAGE_SCN_MEM_EXECUTE)) || size < 7) continue;
+        if (SetFilePointer(h, (LONG)s->PointerToRawData, NULL, FILE_BEGIN) != s->PointerToRawData) goto bad;
+        while (at < size) {                                         /* b[0 .. keep): the end of the block before */
+            DWORD want = size - at < BLK ? size - at : BLK, k, m;
+            if (!ReadFile(h, b + keep, want, &got, NULL) || got != want) goto bad;
+            m = keep + want;
+            for (k = 0; k + 7 <= m; k++) if (cand(b + k)) {
+                if (n == SITES_MAX) goto bad;
+                list[n++] = s->VirtualAddress + at - keep + k;
+            }
+            at += want; keep = m < 6 ? m : 6;
+            { DWORD q; for (q = 0; q < keep; q++) b[q] = b[m - keep + q]; }
+        }
+    }
+    VirtualFree(b, 0, MEM_RELEASE); CloseHandle(h);
+    return n;
+bad:
+    VirtualFree(b, 0, MEM_RELEASE); CloseHandle(h);
+    return -1;
+}
+/* the places in this module, or -1 = search the image itself. *how: 1 remembered, 2 read from the file */
+static int sites_of(const char *file, IMAGE_NT_HEADERS *nt, DWORD *list, int *how)
+{
+    static const char hx[] = "0123456789ABCDEF"; HKEY k; char id[4 * 8 + 1]; DWORD v[4], t, cb = SITES_MAX * 4; int i, n = -1;
+    v[0] = nt->FileHeader.TimeDateStamp; v[1] = nt->OptionalHeader.CheckSum; v[2] = nt->OptionalHeader.SizeOfImage; v[3] = nt->OptionalHeader.SizeOfCode;
+    for (i = 0; i < 32; i++) id[i] = hx[(v[i / 8] >> (28 - 4 * (i % 8))) & 15];
+    id[32] = 0; *how = 0;
+    if (v[1] && RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\KexNG\\PebSites", 0, KEY_QUERY_VALUE, &k) == ERROR_SUCCESS) {
+        if (RegQueryValueExA(k, id, NULL, &t, (BYTE *)list, &cb) == ERROR_SUCCESS && t == REG_BINARY && cb >= 4 && !(cb & 3) && list[0] == cb / 4 - 1) {
+            n = (int)(cb / 4) - 1; for (i = 0; i < n; i++) list[i] = list[i + 1];
+            *how = 1;
+        }
+        RegCloseKey(k);
+    }
+    if (n < 0 && (n = sites_from_file(file, nt, list + 1)) >= 0) {
+        *how = 2;
+        if (v[1] && (n + 1) * 4 <= 16000 && RegCreateKeyA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\KexNG\\PebSites", &k) == ERROR_SUCCESS) {
+            char nm[64]; DWORD c = 0, l;
+            while (l = sizeof(nm), RegEnumValueA(k, c, nm, &l, NULL, NULL, NULL, NULL) == ERROR_SUCCESS) c++;
+            while (c > 11) { l = sizeof(nm); if (RegEnumValueA(k, 0, nm, &l, NULL, NULL, NULL, NULL) != ERROR_SUCCESS || RegDeleteValueA(k, nm) != ERROR_SUCCESS) break; c--; }   /* old versions */
+            list[0] = (DWORD)n; RegSetValueExA(k, id, 0, REG_BINARY, (BYTE *)list, (DWORD)(n + 1) * 4); RegCloseKey(k);
+        }
+        for (i = 0; i < n; i++) list[i] = list[i + 1];
+    }
+    return n;
+}
+
+static void patch_module(BYTE *base, const char *file)
 {
     IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)(base + ((IMAGE_DOS_HEADER *)base)->e_lfanew);
     IMAGE_SECTION_HEADER *s = IMAGE_FIRST_SECTION(nt);
-    int i;
+    int i, n = -1, how = 0, k; DWORD *list = NULL, t0 = GetTickCount();
     g_patch_big = nt->OptionalHeader.SizeOfImage > 0x0FFFF000UL;
+    if (nt->OptionalHeader.SizeOfCode >= SITES_MIN && (list = (DWORD *)HeapAlloc(GetProcessHeap(), 0, (SITES_MAX + 1) * 4)) != NULL)
+        n = sites_of(file, nt, list, &how);
     for (i = 0; i < nt->FileHeader.NumberOfSections; i++, s++) {
         BYTE *p, *end;
         DWORD size = s->Misc.VirtualSize ? s->Misc.VirtualSize : s->SizeOfRawData;
         if (!(s->Characteristics & (IMAGE_SCN_CNT_CODE | IMAGE_SCN_MEM_EXECUTE)) || size < 7) continue;
         p = base + s->VirtualAddress;
         end = p + size - 6;
-        for (; p < end; p++) {
-            int reg, len;
-            if (p[0] != 0x64) continue;
-            /* two-step form (clang/Chromium):  mov r, fs:[18h] ; mov r, [r+30h]   (TEB->ProcessEnvironmentBlock)
-             * Only when both use the same register, so no other register loses its TEB value. */
-            {
-                int src = -1, l1 = 0;
-                if (p[1] == 0xA1 && *(DWORD *)(p + 2) == 0x18) { src = 0; l1 = 6; }
-                else if (p[1] == 0x8B && (p[2] & 0xC7) == 0x05 && *(DWORD *)(p + 3) == 0x18) { src = (p[2] >> 3) & 7; l1 = 7; }
-                if (src >= 0 && src != 4 && !g_patch_big && p + l1 + 3 <= end + 6 &&
-                    !(p[l1] == 0x8B && (p[l1 + 1] >> 6) == 1 && (p[l1 + 1] & 7) == src && p[l1 + 2] == 0x30)) {
-                    BYTE *t = find_split(p + l1, end + 6, src);       /* build 131: split form */
-                    if (t && g_helper[src]) {
-                        /* nothing in between uses r: load the PEB into r where the TEB was loaded, and the
-                         * "mov r, [r+30h]" becomes NOPs (an INT3 there was tried first: on Windows 98 the
-                         * breakpoint never reached the vectored handler and the program ran on with the PDB) */
-                        BYTE code[8], nops[3] = { 0x90, 0x90, 0x90 }; int k;
-                        code[0] = 0xE8; *(DWORD *)(code + 1) = (DWORD)((BYTE *)g_helper[src] - (p + 5));
-                        for (k = 5; k < l1; k++) code[k] = 0x90;
-                        write_code(p, code, l1); write_code(t, nops, 3);
-                        kex_trace("peb patch: split TEB->PEB read moved to the TEB load", (DWORD)(ULONG_PTR)p, (DWORD)(ULONG_PTR)t, src, 0);
-                        { BYTE chk[8]; memcpy(chk, p, 8); kex_trace("peb patch: split bytes now", *(DWORD *)chk, *(DWORD *)(chk + 4), *(DWORD *)t, 0); }
-                        g_stat_sites++; p += l1 - 1; continue;
-                    }
-                }
-                if (src >= 0 && p + l1 + 3 <= end + 6) {
-                    BYTE *q = p + l1;
-                    if (q[0] == 0x8B && (q[1] >> 6) == 1 && (q[1] & 7) == src && src != 4 && q[2] == 0x30) {
-                        int dst = (q[1] >> 3) & 7, k;
-                        BYTE code[16];
-                        if (dst != src || !g_helper[dst]) { g_stat_unhandled++; continue; }
-                        if (g_patch_big) { lazy_site(p, l1 + 3, dst); g_stat_sites++; p += l1 + 2; continue; }
-                        code[0] = 0xE8;
-                        *(DWORD *)(code + 1) = (DWORD)((BYTE *)g_helper[dst] - (p + 5));
-                        for (k = 5; k < l1 + 3; k++) code[k] = 0x90;
-                        write_code(p, code, l1 + 3);
-                        g_stat_sites++;
-                        p += l1 + 2;
-                        continue;
-                    }
-                }
+        if (n >= 0) {
+            for (k = 0; k < n; k++) {
+                BYTE *q = base + list[k];
+                if (q < p || q >= end) continue;                    /* another section, or part of the place before */
+                p = patch_site(q, end) + 1;
             }
-            if (p[1] == 0xA1 && *(DWORD *)(p + 2) == 0x30) { reg = 0; len = 6; }
-            else if (p[1] == 0x8B && (p[2] & 0xC7) == 0x05 && p + 7 <= end + 6 && *(DWORD *)(p + 3) == 0x30)
-                { reg = (p[2] >> 3) & 7; len = 7; }
-            else {
-                if ((p[1] == 0xFF && p[2] == 0x35 && *(DWORD *)(p + 3) == 0x30) ||
-                    (p[1] == 0x39 && (p[2] & 0xC7) == 0x05 && *(DWORD *)(p + 3) == 0x30))
-                    g_stat_unhandled++;
-                continue;
-            }
-            if (!g_helper[reg]) { g_stat_unhandled++; continue; }
-            if (g_patch_big) { lazy_site(p, len, reg); g_stat_sites++; p += len - 1; continue; }
-            {
-                BYTE code[8];
-                code[0] = 0xE8;
-                *(DWORD *)(code + 1) = (DWORD)((BYTE *)g_helper[reg] - (p + 5));
-                code[5] = 0x90; code[6] = 0x90;
-                write_code(p, code, len);
-            }
-            g_stat_sites++;
-            p += len - 1;
+            continue;
         }
+        for (; p < end; p++) p = patch_site(p, end);
+    }
+    if (nt->OptionalHeader.SizeOfCode >= SITES_MIN) {
+        if (how != 1 || GetTickCount() - t0 > 500) kex_crashnote("--- PEB reads in a large module (places, 0 searched in memory / 1 remembered / 2 read from the file, ms, code size)", (DWORD)n, (DWORD)how, GetTickCount() - t0, nt->OptionalHeader.SizeOfCode);
+        if (list) HeapFree(GetProcessHeap(), 0, list);
     }
 
     FlushInstructionCache(GetCurrentProcess(), NULL, 0);
@@ -472,7 +569,7 @@ static void scan_modules(void)
             DWORD before = g_stat_sites;
             kex_crashlog_arm();
             kex_trace("peb patch: scanning", (DWORD)(ULONG_PTR)base, me.modBaseSize, 0, 0);
-            patch_module(base); g_stat_modules++;
+            patch_module(base, me.szExePath); g_stat_modules++;
             kex_trace("peb patch", (DWORD)(ULONG_PTR)base, g_stat_sites - before, g_stat_unhandled, 0);
         }
         r->ldr = make_ldr_entry(base, me.modBaseSize, me.szExePath, me.szModule, base == (BYTE *)exe);

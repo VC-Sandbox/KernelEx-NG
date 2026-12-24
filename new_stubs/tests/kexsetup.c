@@ -604,6 +604,10 @@ static const char *const g_retired[][2] = { { "*\\SETUPENGINE.DLL", "WINXPSP3" }
 static const char *default_profile(const char *exe)
 {
     if (!strcmp(exe, "*\\KERNELEX\\KEXMSI.EXE")) return "WIN10_21H2";   /* build 174 */
+    /* build 216: the setup program of an installed Edge, which also removes it. It takes the browser for a part of Windows and
+     * refuses ("Browser/WebView is sticky, uninstall not allowed", exit 93) from Windows 10 1709 on; for older versions its rule is
+     * "Version below RS3 is uninstallable" - and here Edge is a program the user installed. */
+    if (!strcmp(exe, "*\\MICROSOFT\\EDGE\\APPLICATION\\*\\INSTALLER\\SETUP.EXE")) return "WIN10_1607";
     if (!strcmp(exe, "*\\VC_REDIST.X86.EXE") || !strncmp(exe, "*\\FIREFOX?", 10) || !strncmp(exe, "*\\K-LITE", 9) || !strncmp(exe, "*\\CHROME", 8) ||
         !strncmp(exe, "*\\GOOGLE\\CHROME\\", 16) || !strncmp(exe, "*\\GOOGLE\\GOOGLEUPDATER\\", 22) ||
         !strncmp(exe, "*\\MICROSOFT\\EDGE", 16) || !strncmp(exe, "*\\MICROSOFTEDGE", 15)) return "WIN10_21H2";   /* build 216: Edge */

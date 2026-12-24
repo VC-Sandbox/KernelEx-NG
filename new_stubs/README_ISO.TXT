@@ -94,6 +94,8 @@ Build history (most recent first)
   Build 216 (@DATE@): Microsoft Edge 159 (Microsoft's 32-bit MSI for businesses) installs, starts and browses. Google Chrome
     and Edge need the sandbox support; it is now on for these two by itself, SBXON.REG is no longer needed (see above).
     - Edge cannot be uninstalled: its own setup refuses ("Browser/WebView is sticky, uninstall not allowed").
+    - Fixed: with the sandbox support on, Chromium-based browsers showed an empty first page until F5 was pressed, and their
+      network process could not start in its sandbox. It does now, and may write only in the browser's own data folders.
     - Programs made for Windows XP that read Windows NT's process block directly no longer crash (Edge's and Google's
       updaters). KernelEx-NG did this for programs made for Windows Vista and later already.
     - Signatures with SHA-384 and SHA-512 certificates are checked (Microsoft and others use them now).
