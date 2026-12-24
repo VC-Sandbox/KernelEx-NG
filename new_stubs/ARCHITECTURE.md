@@ -948,6 +948,8 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
   Probes ndrasync.c / .idl, sspiw.c.
   Windows 98's RPCRT4 raises some errors where NT returns them (6 for a local end point whose server was killed while clients were connected and
   whose name is still taken, server start 1740): the workers catch codes below 0x10000 (rpc_guarded) and deliver them as the call's status.
+  When Windows cannot make threads any more, calls end with 1721. A program that serves RPC itself can then crash inside RPCRT4 when it ends (list of
+  its DllMain, 7fb9a83b); a plain Windows 98 program without kexnt does the same. Limit and cause: probes/thrmax.c.
 - svcthread_ext.c: kexnt's own threads (LAA sweeper, hang/crash watchers, RPC, pipe, socket and job workers) no longer keep a program alive.
   kex_service_thread() registers them; when the program's last thread has left (DLL_THREAD_DETACH, or TerminateThread, which is routed for this),
   and no asynchronous RPC call is unfinished (kex_svc_hold) and no callback runs (kex_svc_busy), the process ends with that thread's
