@@ -595,6 +595,13 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
     entry compared with GetObject first, for Windows deletes bitmaps itself, too; probes/gdibmask.c), other bitmaps come in strips
     (big_getdib, probes/gdib.c).
   Ten Words, each printing a picture: table 4608, all pictures there. A program that ends without deleting its bitmaps still breaks its rows.
+- Comments past 64 KB: Office hands each picture of a page to its PDF writer as one GdiComment with the uncompressed or lightly packed pixels.
+  Windows 98 keeps only the size modulo 65536 of it and answers TRUE (probes/gdicmt.c), so every photograph was missing in PDFs, without a
+  message, whatever its file format; flat drawings were small enough. cm_comment writes a mark, cm_close puts the data in its place in the
+  finished metafile: SetEnhMetaFileBits up to 16 MB, a temporary file KXM*.TMP above (probes/emfbig16.c), deleted with the metafile.
+- SetDIBits and GetDIBits of a large DIB section copy the pixels themselves (bd_copy; 16 bits, 24 and 32 also into each other). OLEAUT32's
+  JPEG decoder writes a photograph row by row, and Windows 98 maps the whole bitmap for each: a 12 megapixel one took 3600 descriptors per
+  Word, and after some exports it could not be loaded any more (probes/setdib.c: how rows are counted).
 - gdiplus.dll blends in strips; on a printer every second strip goes first: Windows 98's PostScript driver joins strips that touch and loses the
   earlier ones (as in big_print).
 - Endless recursion em_a -> guarded_in -> wx_text -> em_text for text outside the code page or glyph numbers under a transform (stack fault in
@@ -729,7 +736,7 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
      kextest "emfxform" works out the places from the metafile's records (24 ways to set a transform, SaveDC/RestoreDC).
 - Limits: Publisher's PDFs lack pictures, shapes, table lines and WordArt (their places stand in comment records in full 32 bits,
   while Windows 98 keeps 16 in the others, probes/emfbig.c; taking the comments' places modulo 65536 did not bring them back, the
-  cause is open). Word, Excel and PowerPoint: complete.
+  cause is open). Word, Excel and PowerPoint: photographs were missing until "comments past 64 KB" (build NEXT, repairs above).
 
 ## Build NEXT - Office 2010: Clip Organizer, Outlook's search box, MSOSYNC
 

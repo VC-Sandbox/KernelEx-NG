@@ -7360,6 +7360,18 @@ static void test_bdjob(void)
             SetWindowOrgEx(m, 0, 0, NULL); SetViewportOrgEx(m, 0, 0, NULL); at[i] = -1; for (j = 0; j < 160000 && at[i] < 0; j++) if (!GetPixel(m, j % 400, j / 400)) at[i] = j; }
         CHECK(at[0] >= 0 && at[0] == at[1], "EnumEnhMetaFile past 16 bits: first ink %d,%d with a viewport origin, %d,%d with a window origin", at[0] % 400, at[0] / 400, at[1] % 400, at[1] / 400); SelectObject(m, o); DeleteObject(bm); DeleteDC(m); DeleteEnhMetaFile(e);
     }
+    {   /* SetDIBits and GetDIBits of parts of a large section, as Windows does it for a small one */
+        int H, z, neg, hn, diff = 0, bad = 0; BYTE *in = malloc(8192 * 8), *o1 = malloc(8192 * 8), *o2 = malloc(8192 * 8); void *v; HDC md = CreateCompatibleDC(NULL); for (i = 0; i < 8192 * 8; i++) in[i] = (BYTE)(i * 31 + i / 8192);
+        for (z = 0; z < 4; z++) for (neg = 0; neg < 2; neg++) for (hn = 0; hn < 2; hn++) for (j = 0; j < 3; j++) {   /* z: section and buffer of 32 or 24 bits */
+            HBITMAP hb[2]; int ret[2][2], q2; H = 1400;
+            for (q2 = 0; q2 < 2; q2++) { ZeroMemory(&q, sizeof q); q.bmiHeader.biSize = 40; q.bmiHeader.biPlanes = 1; q.bmiHeader.biBitCount = z & 1 ? 24 : 32; q.bmiHeader.biWidth = 2048; q.bmiHeader.biHeight = neg ? -H : H;
+                hb[q2] = (q2 ? CreateDIBSection : cd)(NULL, &q, 0, &v, NULL, 0); q.bmiHeader.biHeight = hn ? -H : H; q.bmiHeader.biBitCount = z & 2 ? 24 : 32; i = j == 0 ? 5 : j == 1 ? H - 2 : 0;
+                { int (WINAPI *sdb)(HDC, HBITMAP, UINT, UINT, const void *, const BITMAPINFO *, UINT) = (void *)GetProcAddress(k, "SetDIBits"); ret[q2][0] = (q2 ? SetDIBits : sdb)(md, hb[q2], i, 6, in, &q, 0); }
+                memset(q2 ? o2 : o1, 9, 8192 * 8); ret[q2][1] = (q2 ? GetDIBits : gb)(md, hb[q2], i > 1 ? i - 2 : 0, 8, q2 ? o2 : o1, &q, 0); (q2 ? DeleteObject : dob)(hb[q2]); }
+            if (memcmp(ret[0], ret[1], sizeof ret[0])) bad++; if (memcmp(o1, o2, 8192 * 8)) { if (!diff++) { for (i = 0; i < 8192 * 8 && o1[i] == o2[i]; i++) ; LOG("    section %d, buffer %d bits: byte %d is %02x, Windows' %02x\n", z & 1 ? 24 : 32, z & 2 ? 24 : 32, i, o1[i], o2[i]); } }
+        }
+        CHECK(!bad && !diff, "parts of a large section: %d answers, %d contents other than Windows'", bad, diff); free(in); free(o1); free(o2); DeleteDC(md);
+    }
     {   /* a deleted large bitmap leaves its row of descriptors whole: small objects made after it do not break it, the table hardly grows */
         static HBITMAP sm[400]; int k = 0, made = 0, first, last; void *v; ZeroMemory(&q, sizeof q); q.bmiHeader.biSize = 40; q.bmiHeader.biPlanes = 1; q.bmiHeader.biBitCount = 32;
         for (i = first = 0; i < 20; i++) {
@@ -7389,6 +7401,41 @@ static void test_bdjob(void)
     }
     if (t == 2) { b = cd(NULL, &bi, 0, (void **)&bits, NULL, 0); if (b) dob(b); ed(p); CHECK(!b || !GetObjectType(b), "a bitmap deleted in a print job is gone"); }
     DeleteDC(p); DeleteDC(m); DeleteFileA(f); ReleaseDC(NULL, s);
+}
+/* build NEXT: comments of more than 64 KB in an enhanced metafile (Office's PDF pictures), and a large picture in one */
+typedef struct { int recs, n; DWORD len[8], bad, dib; } CMTREC;
+static int CALLBACK bigcmt_rec(HDC d, HANDLETABLE *t, const ENHMETARECORD *r, int n, LPARAM l)
+{
+    CMTREC *c = (CMTREC *)l; DWORD i; (void)d; (void)t; (void)n; c->recs++;
+    if (r->iType == EMR_GDICOMMENT && c->n < 8) { const EMRGDICOMMENT *g = (const EMRGDICOMMENT *)r; for (i = 0; i < g->cbData; i += 997) if (g->Data[i] != (BYTE)(i * 7 + g->cbData)) c->bad++; c->len[c->n++] = g->cbData; }
+    if (r->iType == EMR_STRETCHDIBITS) c->dib = r->nSize;
+    return 1;
+}
+static void test_bigcmt(void)
+{
+    HMODULE k = GetModuleHandleA("KEXNT.DLL"); static const DWORD len[4] = { 100, 65530, 116700, 1000001 }; int i, j; char f[MAX_PATH], dev[200] = "", *c; BYTE *b = malloc(1000010), *q; HDC d, ref; HENHMETAFILE e; CMTREC m; ENHMETAHEADER h; BITMAPINFO bi; DWORD z, g;
+#define KF(ret, v, name, args) ret (WINAPI *v) args = (void *)GetProcAddress(k, name)
+    KF(HDC, ce, "CreateEnhMetaFileA", (HDC, LPCSTR, const RECT *, LPCSTR)); KF(HENHMETAFILE, cl, "CloseEnhMetaFile", (HDC)); KF(BOOL, gc, "GdiComment", (HDC, UINT, const BYTE *)); KF(BOOL, ee, "EnumEnhMetaFile", (HDC, HENHMETAFILE, ENHMFENUMPROC, LPVOID, const RECT *));
+#undef KF
+    LOG("[large comments in metafiles]\n"); CHECK(ce && cl && gc && ee && b, "functions exported by kexnt"); if (!(ce && cl && gc && ee && b)) return;
+    GetTempPathA(sizeof(f) - 12, f); strcat(f, "KXCMT.EMF"); GetProfileStringA("windows", "device", "", dev, sizeof dev); if ((c = strchr(dev, ',')) != NULL) *c = 0;
+    for (i = 0; i < 3; i++) {            /* in memory, in a file, for the printer */
+        ref = i == 2 && dev[0] ? CreateDCA(NULL, dev, NULL, NULL) : NULL; if (i == 2 && !ref) { LOG("  no default printer: rest skipped\n"); break; }
+        d = ce(ref, i == 1 ? f : NULL, NULL, NULL); for (j = 0; j < 4; j++) { for (z = 0; z < len[j]; z++) b[z] = (BYTE)(z * 7 + len[j]); CHECK(gc(d, len[j], b), "GdiComment(%lu)", len[j]); Rectangle(d, j, j, j + 5, j + 5); }
+        e = cl(d); memset(&m, 0, sizeof m); ee(NULL, e, bigcmt_rec, &m, NULL); memset(&h, 0, sizeof h); GetEnhMetaFileHeader(e, sizeof h, &h); g = GetEnhMetaFileBits(e, 0, NULL);
+        CHECK(m.n == 4 && !m.bad && !memcmp(m.len, len, sizeof len) && m.recs == (int)h.nRecords && h.nBytes == g, "%s: %d comments of %lu %lu %lu %lu, %lu wrong; %d records (header %lu), %lu bytes (header %lu)", i == 1 ? "file" : i ? "printer" : "memory", m.n, m.len[0], m.len[1], m.len[2], m.len[3], m.bad, m.recs, h.nRecords, g, h.nBytes);
+        DeleteEnhMetaFile(e); if (i == 1) { e = GetEnhMetaFileA(f); memset(&m, 0, sizeof m); if (e) EnumEnhMetaFile(NULL, e, bigcmt_rec, &m, NULL); CHECK(e && m.n == 4 && !m.bad && m.len[3] == len[3], "read again from the file: %d comments, %lu wrong", m.n, m.bad); DeleteEnhMetaFile(e); DeleteFileA(f); }
+        if (ref) DeleteDC(ref);
+    }
+    {   /* 26 MB, a photograph of 12 megapixels: past the 16 MB Windows 98 takes in memory */
+        BOOL (WINAPI *de)(HENHMETAFILE) = (void *)GetProcAddress(k, "DeleteEnhMetaFile"); BOOL r; WIN32_FIND_DATAA fd; char t[MAX_PATH]; HANDLE fh; int left = 0; q = malloc(26000010); for (z = 0; q && z < 26000000; z++) q[z] = (BYTE)(z * 7 + 26000000);
+        d = ce(NULL, NULL, NULL, NULL); r = q && de ? gc(d, 26000000, q) : 0; Rectangle(d, 1, 1, 5, 5); e = cl(d); memset(&m, 0, sizeof m); ee(NULL, e, bigcmt_rec, &m, NULL); g = GetEnhMetaFileBits(e, 0, NULL);
+        CHECK(r && m.n == 1 && m.len[0] == 26000000 && !m.bad && g > 26000000, "comment of 26 MB: %d, %d found, %lu bytes, %lu wrong, metafile %lu", r, m.n, m.len[0], m.bad, g); r = de(e); free(q);
+        GetTempPathA(sizeof t - 12, t); strcat(t, "KXM*.TMP"); fh = FindFirstFileA(t, &fd); if (fh != INVALID_HANDLE_VALUE) { left = 1; FindClose(fh); } CHECK(r && !left, "deleted: %d, temporary file left: %d", r, left);
+    }
+    ZeroMemory(&bi, sizeof bi); bi.bmiHeader.biSize = 40; bi.bmiHeader.biWidth = 500; bi.bmiHeader.biHeight = 400; bi.bmiHeader.biPlanes = 1; bi.bmiHeader.biBitCount = 24; q = calloc(1, 600000);
+    d = ce(NULL, NULL, NULL, NULL); StretchDIBits(d, 0, 0, 50, 40, 0, 0, 500, 400, q, &bi, DIB_RGB_COLORS, SRCCOPY); e = cl(d); memset(&m, 0, sizeof m); ee(NULL, e, bigcmt_rec, &m, NULL); CHECK(m.dib > 600000, "a picture of 600000 bytes in a metafile: record of %lu", m.dib); DeleteEnhMetaFile(e);
+    free(q); free(b);
 }
 static void test_pdfpages(void)
 {
@@ -8429,7 +8476,7 @@ static const struct { const char *n; void (*f)(void); } g_only[] = {
     { "svcshape", test_svcshape },
     { "ntobj", test_ntobj },
     { "mitig", test_mitig },
-    { "pids", test_pids }, { "aes", test_aes }, { "oddio", test_oddio }, { "emfxform", test_emfxform }, { "wxorigin", test_wxorigin }, { "drawtextbig", test_drawtextbig }, { "enumraster", test_enumraster }, { "rasterglyph", test_rasterglyph }, { "printing", test_printing }, { "ndrptrs", test_ndrptrs }, { "publisher", test_publisher }, { "pdfpages", test_pdfpages }, { "bigprint", test_bigprint }, { "prnrepair", test_prnrepair }, { "bdjob", test_bdjob }, { "queuewait", test_queuewait }, { "blkconnect", test_blkconnect }, { "imgmany", test_imgmany }, { "manyobj", test_manyobj }, { "variant64", test_variant64 },
+    { "pids", test_pids }, { "aes", test_aes }, { "oddio", test_oddio }, { "emfxform", test_emfxform }, { "wxorigin", test_wxorigin }, { "drawtextbig", test_drawtextbig }, { "enumraster", test_enumraster }, { "rasterglyph", test_rasterglyph }, { "printing", test_printing }, { "ndrptrs", test_ndrptrs }, { "publisher", test_publisher }, { "pdfpages", test_pdfpages }, { "bigprint", test_bigprint }, { "prnrepair", test_prnrepair }, { "bdjob", test_bdjob }, { "bigcmt", test_bigcmt }, { "queuewait", test_queuewait }, { "blkconnect", test_blkconnect }, { "imgmany", test_imgmany }, { "manyobj", test_manyobj }, { "variant64", test_variant64 },
     { "shm", test_shm },
     { "stubs", test_stubs },
     { "spawn", test_spawn },
@@ -8627,7 +8674,7 @@ int main(int argc, char **argv)
     test_ntreg();
     test_svcshape();
     test_ntobj();
-    test_pids(); test_aes(); test_oddio(); test_printing(); test_ndrptrs(); test_publisher(); test_pdfpages(); test_bigprint(); test_prnrepair(); test_bdjob(); test_emfxform(); test_wxorigin(); test_drawtextbig(); test_enumraster(); test_rasterglyph(); test_queuewait(); test_blkconnect();
+    test_pids(); test_aes(); test_oddio(); test_printing(); test_ndrptrs(); test_publisher(); test_pdfpages(); test_bigprint(); test_prnrepair(); test_bdjob(); test_bigcmt(); test_emfxform(); test_wxorigin(); test_drawtextbig(); test_enumraster(); test_rasterglyph(); test_queuewait(); test_blkconnect();
     test_office2010net(); test_office2010misc(); test_stgex(); test_gdipic(); test_envblock(); test_xwnd(); test_shcrdir(); test_imgmany(); test_manyobj(); test_variant64();
     test_shm();
     test_stubs();
