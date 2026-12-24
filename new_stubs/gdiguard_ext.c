@@ -1821,7 +1821,7 @@ HGDIOBJ KEXAPI kex_SelectObject(HDC dc, HGDIOBJ o)
 #define BD_PAD 60
 typedef struct { HBITMAP b; void *bits; LONG w, h; DWORD fmt, mask[3]; } BDENT;
 static BDENT g_bdl[32];                                             /* the program's large sections, for bd_delete and bd_copy */
-static volatile LONG g_bd_prn, g_bd_live; static LONG g_bd_lock;
+static volatile LONG g_bd_live; static LONG g_bd_lock;
 static ULONGLONG bd_bytes(LONG w, LONG h, DWORD bpp) { return ((((ULONGLONG)w * bpp + 31) >> 5) * 4) * (DWORD)(h < 0 ? -h : h); }
 static DWORD bd_size(const BITMAPINFO *bi, UINT use, HANDLE sec)
 {
@@ -2315,7 +2315,7 @@ extern FARPROC kexg_cache[];
 extern const int kexg_count;
 static int g_ix_setcap = -1, g_ix_relcap = -1, g_ix_gmei = -1;
 static int g_ix_sdib = -1;                                    /* StretchDIBits (big_print) */
-static int g_ix_bblt = -1, g_ix_sblt = -1, g_ix_delo = -1, g_ix_gdib = -1, g_ix_sdoc[2] = { -1, -1 };
+static int g_ix_bblt = -1, g_ix_sblt = -1, g_ix_delo = -1, g_ix_gdib = -1, g_ix_gcmt = -1, g_ix_setdib = -1, g_ix_demf = -1;
 static int g_ix_enw = -1, g_ix_gqs = -1, g_ix_gsm = -1, g_ix_sb[6] = { -1, -1, -1, -1, -1, -1 }, g_ix_bo[6] = { -1, -1, -1, -1, -1, -1 }, g_ix_otm[2] = { -1, -1 }, g_ix_eem = -1, g_ix_l2d = -1, g_ix_em[6] = { -1, -1, -1, -1, -1, -1 }, g_ix_emi = -1, g_ix_dfa = -1, g_ix_dfw = -1, g_ix_liw = -1, g_ix_lia = -1, g_ix_lbw = -1, g_ix_lba = -1, g_ix_wpos[5], g_ix_gwdc = -1, g_ix_gdc = -1, g_ix_gdcx = -1;
 static int g_ix_anim = -1, g_ix_cwa = -2, g_ix_cww, g_ix_setp, g_ix_fwa, g_ix_fww, g_ix_rcw, g_ix_rcxw, g_ix_rca, g_ix_rcxa, g_ix_eds[4];
 static int g_ix_ef[6] = { -1, -1, -1, -1, -1, -1 };   /* build 162: EnumFontFamiliesA/W, ExA/ExW, EnumFontsA/W */
@@ -2443,8 +2443,9 @@ static void ix_init(void)
         else if (!lstrcmpA(n, "StretchBlt")) g_ix_sblt = i;
         else if (!lstrcmpA(n, "DeleteObject")) g_ix_delo = i;
         else if (!lstrcmpA(n, "GetDIBits")) g_ix_gdib = i;
-        else if (!lstrcmpA(n, "StartDocA")) g_ix_sdoc[0] = i;
-        else if (!lstrcmpA(n, "StartDocW")) g_ix_sdoc[1] = i;
+        else if (!lstrcmpA(n, "SetDIBits")) g_ix_setdib = i;
+        else if (!lstrcmpA(n, "GdiComment")) g_ix_gcmt = i;
+        else if (!lstrcmpA(n, "DeleteEnhMetaFile")) g_ix_demf = i;
         else if (!lstrcmpA(n, "StretchDIBits")) g_ix_sdib = i;
         else if (!lstrcmpA(n, "GetWindowDC")) g_ix_gwdc = i;
         else if (!lstrcmpA(n, "GetDC")) g_ix_gdc = i;
@@ -2853,6 +2854,96 @@ static void md_note(DWORD mem, DWORD prn)
     if (i == 8) i = (int)(InterlockedIncrement(&g_md_next) & 7);
     g_md[i].mem = 0; g_md[i].prn = prn; g_md[i].mem = mem;
 }
+/* build NEXT: comments of more than 64 KB in an enhanced metafile. Windows 98 keeps only the size modulo 65536 of them and answers TRUE
+ * (probes/gdicmt.c). Office 2010 hands every picture of a page to its PDF writer as one such comment: photographs were missing in the PDF, without
+ * a message, while small ones were there. The formats of the metafile have no such limit, and Windows 98 reads and plays large records
+ * well. So a mark is written in the comment's place, and CloseEnhMetaFile puts the data there. */
+#define CM_MAX 65000
+typedef struct CMT { struct CMT *next; DWORD dc, n, id; char *file; BYTE data[4]; } CMT;       /* file: not a comment, the full name of the metafile */
+static CMT *g_cm; static volatile LONG g_cm_lock, g_cm_id, g_cm_tmp;
+static const DWORD g_cm_mark[4] = { 0x474E584B, 0x9C5A31E7, 0x40D2B86F, 0x7E15A3C4 };   /* "KXNG" ... */
+static void cm_lock(void) { while (InterlockedExchange(&g_cm_lock, 1)) Sleep(1); }
+static CMT *cm_take(DWORD dc)                                       /* everything of a DC, the last one first */
+{
+    CMT **p, *c, *l = NULL, **e = &l; cm_lock();
+    for (p = &g_cm; (c = *p) != NULL; ) if (c->dc == dc) { *p = c->next; c->next = NULL; *e = c; e = &c->next; } else p = &c->next;
+    InterlockedExchange(&g_cm_lock, 0); return l;
+}
+static void cm_drop(CMT *c) { while (c) { CMT *n = c->next; HeapFree(GetProcessHeap(), 0, c); c = n; } }
+static CMT *cm_add(DWORD dc, DWORD n, const void *data)
+{
+    CMT *c = (CMT *)HeapAlloc(GetProcessHeap(), 0, sizeof(CMT) + n + 4); if (!c) return NULL;
+    c->dc = dc; c->n = n; c->id = (DWORD)InterlockedIncrement(&g_cm_id); c->file = NULL; *(DWORD *)(c->data + (n & ~3u)) = 0; memcpy(c->data, data, n);
+    cm_lock(); c->next = g_cm; g_cm = c; InterlockedExchange(&g_cm_lock, 0); return c;
+}
+static int cm_comment(const DWORD *args, DWORD *ret)               /* GdiComment(dc, n, data) */
+{
+    typedef BOOL (WINAPI *T_GC)(HDC, UINT, const BYTE *); static T_GC gc; DWORD m[5]; CMT *c;
+    if (args[1] <= CM_MAX || args[1] > 0x40000000 || !kex_any_emf((HDC)(ULONG_PTR)args[0]) || IsBadReadPtr((const void *)(ULONG_PTR)args[2], args[1])) return 0;
+    if (!gc) gc = (T_GC)(void *)kex_sysproc("GDI32.DLL", "GdiComment");
+    if (!gc || !(c = cm_add(args[0], args[1], (const void *)(ULONG_PTR)args[2]))) { kex_crashnote("metafile: no memory for a large comment, it is lost (bytes)", args[1], 0, 0, 0); return 0; }
+    memcpy(m, g_cm_mark, 16); m[4] = c->id;
+    *ret = gc((HDC)(ULONG_PTR)args[0], sizeof m, (const BYTE *)m); return 1;
+}
+static void cm_file(DWORD dc, const void *name, int wide)          /* the metafile goes into a file: its full name for later */
+{
+    char a[MAX_PATH], f[MAX_PATH], *x; CMT *c; DWORD n;
+    if (wide) { if (!WideCharToMultiByte(CP_ACP, 0, (const WCHAR *)name, -1, a, sizeof a, NULL, NULL)) return; } else lstrcpynA(a, (const char *)name, sizeof a);
+    n = GetFullPathNameA(a, sizeof f, f, &x); if (!n || n >= sizeof f || !(c = cm_add(dc, n + 1, f))) return;
+    c->file = (char *)c->data;
+}
+/* A metafile of 16 MB and more cannot be made in memory (SetEnhMetaFileBits: ERROR_INVALID_PARAMETER), but opened from a file: a temporary
+ * one, deleted with the metafile. Those of a program that ended without that are deleted when the next one is made. */
+static HENHMETAFILE cm_open(const char *file, const BYTE *q, DWORD n)
+{
+    typedef HENHMETAFILE (WINAPI *T_GE)(LPCSTR); T_GE ge = (T_GE)(void *)kex_sysproc("GDI32.DLL", "GetEnhMetaFileA"); char dir[MAX_PATH], t[MAX_PATH + 16]; HANDLE h; DWORD w = 0; HENHMETAFILE e = NULL; CMT *c; BOOL ok;
+    if (!ge) return NULL;
+    if (!file) {
+        WIN32_FIND_DATAA fd; w = GetTempPathA(sizeof dir - 16, dir); if (!w || w >= sizeof dir - 16) return NULL;
+        lstrcpyA(t, dir); lstrcatA(t, "KXM*.TMP"); h = FindFirstFileA(t, &fd);
+        if (h != INVALID_HANDLE_VALUE) { do { lstrcpyA(t, dir); lstrcatA(t, fd.cFileName); DeleteFileA(t); } while (FindNextFileA(h, &fd)); FindClose(h); }   /* one in use stays: it is open */
+        if (!GetTempFileNameA(dir, "KXM", 0, t)) return NULL;
+    }
+    h = CreateFileA(file ? file : t, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL); if (h == INVALID_HANDLE_VALUE) return NULL;
+    ok = WriteFile(h, q, n, &w, NULL) && w == n; CloseHandle(h);
+    if (ok) e = ge(file ? file : t);
+    if (!file) { if (e && (c = cm_add((DWORD)(ULONG_PTR)e, lstrlenA(t) + 1, t)) != NULL) { c->file = (char *)c->data; g_cm_tmp = 1; } else if (!e) DeleteFileA(t); }
+    return e;
+}
+static DWORD cm_delete(int idx, const DWORD *args)                 /* DeleteEnhMetaFile */
+{
+    DWORD r = guarded_in(kexg_dlls[kexg_dll[idx]], kexg_names[idx], &kexg_cache[idx], kexg_nargs[idx], args), le; CMT *l;
+    if (r && (l = cm_take(args[0])) != NULL) { le = GetLastError(); if (l->file) DeleteFileA(l->file); cm_drop(l); SetLastError(le); }
+    return r;
+}
+static DWORD cm_close(DWORD emf, CMT *l)                            /* the finished metafile: marks -> comments */
+{
+    typedef UINT (WINAPI *T_GB)(HENHMETAFILE, UINT, BYTE *); typedef HENHMETAFILE (WINAPI *T_SB)(UINT, const BYTE *); typedef BOOL (WINAPI *T_DE)(HENHMETAFILE);
+    T_GB gb = (T_GB)(void *)kex_sysproc("GDI32.DLL", "GetEnhMetaFileBits"); T_SB sb = (T_SB)(void *)kex_sysproc("GDI32.DLL", "SetEnhMetaFileBits"); T_DE de = (T_DE)(void *)kex_sysproc("GDI32.DLL", "DeleteEnhMetaFile");
+    HANDLE hp = GetProcessHeap(); ULONGLONG total; DWORD n, k, sz, o = 0, le = GetLastError(); BYTE *b = NULL, *q = NULL; CMT *c, *file = NULL; HENHMETAFILE r = NULL; int any = 0; n = 0; total = 0;
+    for (c = l; c; c = c->next) if (c->file) file = c; else any = 1;
+    if (!any || !gb || !sb || !de || !(n = gb((HENHMETAFILE)(ULONG_PTR)emf, 0, NULL))) goto out;
+    for (total = n, c = l; c; c = c->next) total += (ULONGLONG)c->n + 16;
+    if (total > 0x7FFFFFFF || !(b = (BYTE *)HeapAlloc(hp, 0, n)) || gb((HENHMETAFILE)(ULONG_PTR)emf, n, b) != n || !(q = (BYTE *)HeapAlloc(hp, 0, (SIZE_T)total))) goto out;
+    for (k = 0; k + 8 <= n; k += sz) {
+        const DWORD *e = (const DWORD *)(b + k); sz = e[1]; if (sz < 8 || (sz & 3) || sz > n - k) goto out;
+        c = NULL; if (e[0] == EMR_GDICOMMENT && sz >= 32 && e[2] == 20 && !memcmp(e + 3, g_cm_mark, 16)) for (c = l; c && (c->file || c->id != e[7]); c = c->next) ;
+        if (c) { DWORD *d = (DWORD *)(q + o), pad = (c->n + 3) & ~3u; d[0] = EMR_GDICOMMENT; d[1] = 12 + pad; d[2] = c->n; memcpy(d + 3, c->data, pad); o += 12 + pad; }
+        else { memcpy(q + o, b + k, sz); o += sz; }
+    }
+    if (k != n || o < sizeof(ENHMETAHEADER) - 24) goto out;
+    ((ENHMETAHEADER *)q)->nBytes = o;                              /* as many records as before */
+    if (file) { de((HENHMETAFILE)(ULONG_PTR)emf); emf = 0; r = cm_open(file->file, q, o); }     /* it has the file open */
+    else if (!(r = sb(o, q))) r = cm_open(NULL, q, o);
+    if (!r) goto out;
+    if (emf) de((HENHMETAFILE)(ULONG_PTR)emf);
+    emf = (DWORD)(ULONG_PTR)r; any = 0;
+out:
+    if (any) kex_crashnote("metafile: large comments could not be put back, they are lost (bytes of the metafile, of the whole, error)", n, (DWORD)total, GetLastError(), 0);
+    if (b) HeapFree(hp, 0, b);
+    if (q) HeapFree(hp, 0, q);
+    SetLastError(le); return emf;
+}
 static DWORD em_call(int idx, const char *n, const DWORD *args)
 {
     DWORD r, le, b[8]; int i, prn;
@@ -2873,8 +2964,10 @@ static DWORD em_call(int idx, const char *n, const DWORD *args)
         prn = b[0] && is_printer(b[0]);
     }
     r = guarded_in(kexg_dlls[kexg_dll[idx]], n, &kexg_cache[idx], kexg_nargs[idx], b);
+    if (idx == g_ix_em[2] && g_cm) { CMT *l = cm_take(args[0]); if (l && r) r = cm_close(r, l); cm_drop(l); }
     if (r && idx != g_ix_em[2]) {
-        le = GetLastError();
+        le = GetLastError(); if (g_cm) cm_drop(cm_take(r));          /* one of that number never closed */
+        if (args[1]) cm_file(r, (const void *)(ULONG_PTR)args[1], idx == g_ix_em[1]);
         for (i = 0; i < 16; i++) if (!InterlockedCompareExchange((LONG *)&g_em_dc[i], (LONG)r, 0)) break;
         if (i == 16) g_em_dc[i = InterlockedIncrement(&g_em_next) & 15] = r;
         g_em_prn[i] = (char)prn; g_em_any = 1; SetLastError(le);
@@ -3077,24 +3170,33 @@ static int big_print(int idx, const DWORD *args, DWORD *ret)
  * bitmap 4 MB and more are fetched in strips of 1 MB, for the caller's buffer is mapped, too. Lines count from the bottom; into
  * a top-down buffer the strips go from its end (probes/gdib.c). */
 static void bd_norm(DWORD m[3], DWORD bpp) { if (!m[0]) { m[0] = bpp == 16 ? 0x7C00 : 0xFF0000; m[1] = bpp == 16 ? 0x3E0 : 0xFF00; m[2] = bpp == 16 ? 0x1F : 0xFF; } }
-static int bd_copy(HBITMAP b, DWORD start, DWORD n, BYTE *out, BITMAPINFOHEADER *h, DWORD st)
+static int bd_copy(HBITMAP b, DWORD start, DWORD n, BYTE *out, BITMAPINFOHEADER *h, DWORD st, int put)
 {
-    int i; DWORD m[3], q[3], k, H, src; LONG sh; const BYTE *bits;
+    int i; DWORD m[3], q[3], k, H, src, bpp, bst, x; LONG sh; BYTE *bits;
     for (i = 0; i < 32 && g_bdl[i].b != b; i++) ;
     if (i == 32) return 0;
     { BDENT e = g_bdl[i]; if (e.b != b) return 0; if (!bd_same(&e)) { g_bdl[i].b = NULL; return 0; } }
-    if (g_bdl[i].w != h->biWidth || g_bdl[i].fmt != h->biBitCount) return 0;
+    if (g_bdl[i].w != h->biWidth) return 0;
+    if ((bpp = g_bdl[i].fmt) != h->biBitCount) {                   /* 24 and 32 bits: Office takes a photograph's 24-bit section as 32 */
+        if (bpp + h->biBitCount != 56 || h->biCompression != BI_RGB || g_bdl[i].mask[0]) return 0;
+        bst = (((DWORD)h->biWidth * bpp + 31) >> 5) * 4;
+    } else bst = st;
     m[0] = 0; bd_norm(m, h->biBitCount); memcpy(q, g_bdl[i].mask, sizeof q); bd_norm(q, h->biBitCount);
-    sh = g_bdl[i].h; bits = (const BYTE *)g_bdl[i].bits; H = sh < 0 ? -sh : sh;
+    sh = g_bdl[i].h; bits = (BYTE *)g_bdl[i].bits; H = sh < 0 ? -sh : sh;
     if ((h->biCompression == BI_RGB && memcmp(m, q, sizeof m)) || g_bdl[i].b != b || start >= H || (h->biHeight != (LONG)H && h->biHeight != -(LONG)H)) return 0;
     if (n > H - start) n = H - start;
-    if (IsBadWritePtr(out, n * st)) return 0;
+    if (put ? IsBadReadPtr(out, n * st) : IsBadWritePtr(out, n * st)) return 0;
     kex_GdiFlush();
     for (k = 0; k < n; k++) {
         src = sh < 0 ? H - 1 - (start + k) : start + k;
-        memcpy(out + (h->biHeight < 0 ? n - 1 - k : k) * st, bits + src * st, st);
+        {
+            BYTE *a = bits + src * bst, *b2 = out + (h->biHeight < 0 ? n - 1 - k : k) * st, *to = put ? a : b2; const BYTE *fr = put ? b2 : a;
+            if (bst == st && bpp == h->biBitCount) memcpy(to, fr, st);
+            else if ((put ? bpp : h->biBitCount) == 32) for (x = h->biWidth; x; x--, to += 4, fr += 3) { to[0] = fr[0]; to[1] = fr[1]; to[2] = fr[2]; to[3] = 0; }
+            else for (x = h->biWidth; x; x--, to += 3, fr += 4) { to[0] = fr[0]; to[1] = fr[1]; to[2] = fr[2]; }
+        }
     }
-    if (h->biCompression == BI_BITFIELDS) memcpy(h + 1, q, sizeof q);   /* the bitmap's masks are an answer, not a wish */
+    if (!put && h->biCompression == BI_BITFIELDS) memcpy(h + 1, q, sizeof q);   /* the bitmap's masks are an answer, not a wish */
     return (int)n;
 }
 static int big_getdib(int idx, const DWORD *args, DWORD *ret)
@@ -3102,8 +3204,8 @@ static int big_getdib(int idx, const DWORD *args, DWORD *ret)
     BITMAPINFOHEADER *h = (BITMAPINFOHEADER *)(ULONG_PTR)args[5]; DWORD st, start = args[2], n = args[3], i, m, step, b[8]; ULONGLONG z;
     if (!args[4] || !n || n > 0x100000 || !h || IsBadReadPtr(h, sizeof *h) || h->biSize < sizeof *h || h->biWidth <= 0 || (h->biCompression != BI_RGB && h->biCompression != BI_BITFIELDS)) return 0;
     z = (((ULONGLONG)h->biWidth * h->biBitCount + 31) >> 5) * 4;
-    if (g_bd_live && g_bd_prn && args[6] == DIB_RGB_COLORS && h->biBitCount >= 16 && (h->biCompression == BI_RGB || !IsBadWritePtr(h + 1, 12)) &&
-        (i = bd_copy((HBITMAP)(ULONG_PTR)args[1], start, n, (BYTE *)(ULONG_PTR)args[4], h, (DWORD)z)) != 0) { *ret = i; return 1; }
+    if (g_bd_live && args[6] == DIB_RGB_COLORS && h->biBitCount >= 16 && (h->biCompression == BI_RGB || !IsBadWritePtr(h + 1, 12)) &&
+        (i = bd_copy((HBITMAP)(ULONG_PTR)args[1], start, n, (BYTE *)(ULONG_PTR)args[4], h, (DWORD)z, 0)) != 0) { *ret = i; return 1; }
     if (z * n < 0x400000 || z * n > 0x7FFFFFFF) return 0;
     st = (DWORD)z; step = 0x100000 / st; if (!step) step = 1;
     b[0] = args[-1]; memcpy(b + 1, args, 7 * sizeof(DWORD)); *ret = 0;
@@ -3114,6 +3216,16 @@ static int big_getdib(int idx, const DWORD *args, DWORD *ret)
         *ret += k; if (k != m) break;
     }
     return 1;
+}
+/* SetDIBits into a large DIB section, the same way: OLEAUT32's JPEG decoder writes a photograph row by row, and Windows 98 maps the whole bitmap for
+ * each. The rows count as for GetDIBits, as long as the header has the height of the whole bitmap (probes/setdib.c). */
+static int big_setdib(const DWORD *args, DWORD *ret)
+{
+    BITMAPINFOHEADER *h = (BITMAPINFOHEADER *)(ULONG_PTR)args[5]; ULONGLONG z; int i;
+    if (!args[4] || !args[3] || args[6] != DIB_RGB_COLORS || !h || IsBadReadPtr(h, sizeof *h) || h->biSize < sizeof *h || h->biCompression != BI_RGB || h->biBitCount < 16 || h->biWidth <= 0) return 0;
+    z = (((ULONGLONG)h->biWidth * h->biBitCount + 31) >> 5) * 4; if (z * args[3] > 0x7FFFFFFF) return 0;
+    if (!(i = bd_copy((HBITMAP)(ULONG_PTR)args[1], args[2], args[3], (BYTE *)(ULONG_PTR)args[4], h, (DWORD)z, 1))) return 0;
+    *ret = i; return 1;
 }
 DWORD kexg_dispatch(int idx, const DWORD *args)
 {
@@ -3127,8 +3239,10 @@ DWORD kexg_dispatch(int idx, const DWORD *args)
         if (kex_job_ui() && kex_ui_dispatch(idx, (DWORD *)args, &ur, ui_call)) return ur;
     }
     if (g_ix_cwa == -2) ix_init();
+    if (idx == g_ix_demf && args && g_cm_tmp) return cm_delete(idx, args);
+    if (idx == g_ix_gcmt && args && g_em_any) { DWORD br; if (cm_comment(args, &br)) return br; }   /* build NEXT */
+    if (idx == g_ix_setdib && args && g_bd_live) { DWORD br; if (big_setdib(args, &br)) return br; }
     if (idx == g_ix_gdib && args) { DWORD br; if (big_getdib(idx, args, &br)) return br; }   /* build NEXT */
-    if (idx == g_ix_sdoc[0] || idx == g_ix_sdoc[1]) g_bd_prn = 1;                          /* build NEXT: see bd_copy */
     if (g_bd_live && args && idx == g_ix_delo && args[0]) {                                /* build NEXT: see bd_delete */
         int i; for (i = 0; i < 32; i++) if ((DWORD)(ULONG_PTR)g_bdl[i].b == args[0]) {
             BDENT e = g_bdl[i]; g_bdl[i].b = NULL; if (bd_same(&e)) { if (bd_delete(e.b)) return TRUE; g_bdl[i] = e; return FALSE; }
