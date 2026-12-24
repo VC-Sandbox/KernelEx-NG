@@ -617,14 +617,25 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
 - laa_ext.c: blocks above 2 GB of an ended program could stay for ever. The table of lent blocks lived only as long as a program that
   used it, and "has the owner ended" was asked by process id, which Windows 98 gives to the next program at once. Measured: 8 MB per run
   when the only large-address-aware program ends; 8 MB as long as a program with the same id runs (probes/laapid.c). Now KERNEL32.DLL's
-  process holds the table, each lender holds an event KXLAA_OWNER_<id>, and every kexnt program sweeps once when it starts. What the last
-  one leaves is given back when the next kexnt program starts.
+  process holds the table and a handle to the process object of every lender (second table KXLAA_OWNERS): while that handle exists Windows
+  does not give the id away, and "ended" is read from the object itself. No handle inside the lender matters, so a program that closes a
+  handle twice loses nothing; a sweep never touches the blocks of its own process. Every kexnt program sweeps once when it starts (2 s limit
+  for the lock); what the last one leaves is given back then. KXLAA_TABLE has the layout and version of build 215 and must keep them: an
+  older kexnt.dll runs beside a new one between an update and the restart. The block count is counted again at every sweep.
 - KEXALIAS.VXD 7: a program that ended without unmapping its second views (killed, crashed, or simply not unmapping) left them for
   ever, 60 KB more than their size each. Measured: SharePoint Workspace 2010 lost about 4 MB of shared arena per end by force
   (KexNG\FileTrace shows the same addresses). Windows closes the device handle of every process that ends and sends DIOC_CLOSEHANDLE;
   the VxD now keeps the owner of each alias and removes them then. The section may be gone by that time, so its pages are unlocked
-  only while they are still the ones the alias shows. CloseHandle on kexnt's own device handle is refused. probes/aliasend.c;
+  only while they are still the ones the alias shows. CloseHandle, NtClose and DUPLICATE_CLOSE_SOURCE on kexnt's own device handle are refused. probes/aliasend.c;
   kextest [second views of an ended program].
+- mem_ext.c: VirtualQueryEx, VirtualProtectEx (and NtQueryVirtualMemory) with a process that has ended. Windows 98 reads through its first
+  thread without asking whether there is one, and faults in the caller holding KERNEL32's lock; Chromium's crash handler did it and all of
+  Windows stood still. kexnt asks first, under the same lock (the one VirtualQueryEx itself takes), and keeps it until the call is over:
+  ERROR_ACCESS_DENIED as on NT. VirtualAllocEx refuses an ended process too. probes/deadproc.c tried 24 such functions, no other faults;
+  kextest [a process that has ended].
+- fmtmsg_ext.c, res_ext.c: FormatMessageA/W, FindResource(Ex)A/W and EnumResourceNamesA/W translate the handle of the NTDLL stand-in
+  (ntfacade_ext.c); Windows faults with a module handle it does not know. Chromium's crash handler came there once the query above no longer
+  faulted. FROM_HMODULE with FROM_SYSTEM goes on to the system's texts as on NT.
 - "This program is not responding" with an empty title at a restart is SharePoint Workspace 2010 (GROOVE.EXE) with one of its dialogs open:
   it answers WM_QUERYENDSESSION with a message box of its own ("Please close all SharePoint Workspace windows before exiting") and does not
   return until that is closed. The program's own doing; Cancel, then close its dialog. MSOSYNC.EXE's hidden COM window does not answer either

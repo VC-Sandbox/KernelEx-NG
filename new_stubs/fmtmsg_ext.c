@@ -222,12 +222,27 @@ static WCHAR *wsa_copy(const WCHAR *t)
     return r;
 }
 
+/* build NEXT: the module handle may be kexnt's stand-in for NTDLL (ntfacade_ext.c). Windows does not know it and faults (KERNEL32+e1e1):
+ * Chromium's crash handler asks for the text of an NTSTATUS that way. Its messages are those of the real NTDLL. */
+HMODULE kex_ntdll_real(HMODULE h);
+DWORD KEXAPI kex_FormatMessageA(DWORD flags, LPCVOID src, DWORD msgid, DWORD lang, LPSTR buf, DWORD size, va_list *args)
+{
+    typedef DWORD (WINAPI *T_FMA)(DWORD, LPCVOID, DWORD, DWORD, LPSTR, DWORD, va_list *); static T_FMA prev;
+    if (!prev) prev = (T_FMA)(void *)kex_prev_impl("KERNEL32.DLL", "FormatMessageA");
+    if (!prev) prev = (T_FMA)(void *)FormatMessageA;
+    if (flags & FORMAT_MESSAGE_FROM_HMODULE) src = kex_ntdll_real((HMODULE)src);
+    {   DWORD r = prev(flags, src, msgid, lang, buf, size, args);
+        /* nothing in the module: NT goes on to the system's texts, Windows 98 stops there */
+        if (!r && (flags & FORMAT_MESSAGE_FROM_HMODULE) && (flags & FORMAT_MESSAGE_FROM_SYSTEM)) r = prev(flags & ~FORMAT_MESSAGE_FROM_HMODULE, NULL, msgid, lang, buf, size, args);
+        return r; }
+}
 DWORD KEXAPI kex_FormatMessageW(DWORD flags, LPCVOID src, DWORD msgid, DWORD lang, LPWSTR buf, DWORD size, va_list *args)
 {
     static T_FMW prev;
     WCHAR *tmpl = NULL, *fetched = NULL; FBUF o = { 0 }; const DWORD *slots = NULL; DWORD le = GetLastError(), n;
     if (!prev) prev = (T_FMW)(void *)kex_prev_impl("KERNEL32.DLL", "FormatMessageW");
     if (!prev) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return 0; }
+    if (flags & FORMAT_MESSAGE_FROM_HMODULE) src = kex_ntdll_real((HMODULE)src);
     if (flags & FORMAT_MESSAGE_IGNORE_INSERTS) {
         /* build 173: the previous implementation counts the terminating NUL in its result when it allocates the buffer
          * (probe fmsgterm.c: system message 2 -> 45 for 44 characters; with the caller's buffer 44). NT returns the
@@ -235,6 +250,7 @@ DWORD KEXAPI kex_FormatMessageW(DWORD flags, LPCVOID src, DWORD msgid, DWORD lan
          * among the returned count into a space - that took the NUL too, and the next wcslen read past the heap
          * block: "JUSCHED caused an invalid page fault" at every Windows start. */
         DWORD r = prev(flags, src, msgid, lang, buf, size, args);
+        if (!r && (flags & FORMAT_MESSAGE_FROM_HMODULE) && (flags & FORMAT_MESSAGE_FROM_SYSTEM)) return kex_FormatMessageW(flags & ~FORMAT_MESSAGE_FROM_HMODULE, NULL, msgid, lang, buf, size, args);
         if (!r && wsa_text(flags, msgid)) {                    /* build 176 */
             WCHAR *t = wsa_copy(wsa_text(flags, msgid)); DWORD n2;
             if (!t) { SetLastError(ERROR_NOT_ENOUGH_MEMORY); return 0; }
@@ -260,7 +276,9 @@ DWORD KEXAPI kex_FormatMessageW(DWORD flags, LPCVOID src, DWORD msgid, DWORD lan
         if (!tmpl || IsBadStringPtrW(tmpl, 0x7FFF)) { SetLastError(ERROR_INVALID_PARAMETER); return 0; }
     } else {
         DWORD f2 = (flags & ~(FORMAT_MESSAGE_ARGUMENT_ARRAY | 0xFF)) | FORMAT_MESSAGE_IGNORE_INSERTS | FORMAT_MESSAGE_ALLOCATE_BUFFER;
-        if (!prev(f2, src, msgid, lang, (LPWSTR)&fetched, 0, NULL) || !fetched) {
+        DWORD got = prev(f2, src, msgid, lang, (LPWSTR)&fetched, 0, NULL);
+        if (!got && (f2 & FORMAT_MESSAGE_FROM_HMODULE) && (f2 & FORMAT_MESSAGE_FROM_SYSTEM)) got = prev(f2 & ~FORMAT_MESSAGE_FROM_HMODULE, NULL, msgid, lang, (LPWSTR)&fetched, 0, NULL);
+        if (!got || !fetched) {
             const WCHAR *w = wsa_text(flags, msgid);           /* build 176 */
             if (!w || !(fetched = wsa_copy(w))) return 0;
         }

@@ -621,11 +621,67 @@ SIZE_T KEXAPI kex_VirtualQuery(LPCVOID a, PMEMORY_BASIC_INFORMATION m, SIZE_T n)
     return r;
 }
 
+/* ---- build NEXT: functions that look into another process, when that process has ended.
+ * Windows 98's VirtualQueryEx and VirtualProtectEx take KERNEL32's lock, fetch the first thread of the process and read through it without
+ * asking whether there is one. A process that has ended has none: page fault in the caller at KERNEL32+152e5 with the lock held, and
+ * Windows stood still when the caller's crash handler then waited for the Win16 lock (Chromium's crash handler looking at a child that had
+ * just ended; probes/deadproc.c tries all such functions, only these two fault). The question is asked under the same lock, which is
+ * kept until the call is over: the process cannot lose its last thread in between. NT fails with ERROR_ACCESS_DENIED. */
+typedef void (WINAPI *SYSLEVEL)(void *);
+static SYSLEVEL g_k32_enter, g_k32_leave; static BYTE *g_k32_lock;
+BYTE *kex_k32_object(HANDLE h, int type); int kex_process_alive(HANDLE ph);           /* chrome_ext.c */
+void *kex_k32_ordinal(WORD ord);                                                       /* veh_ext.c */
+static BOOL k32_lock_found(void)
+{
+    static volatile LONG st;                             /* 0 not yet, 1 there, 2 not there */
+    if (!st) {
+        const BYTE *q = (const BYTE *)kex_sysproc("KERNEL32.DLL", "VirtualQueryEx"); BYTE *l = NULL; SYSLEVEL a, b; LONG ok = 2;
+        /* push ebp / mov eax,[lock] / mov ebp,esp: the lock VirtualQueryEx itself takes */
+        if (kex_is_win9x() && q && !IsBadReadPtr(q, 16) && q[0] == 0x55 && q[1] == 0xA1 && q[6] == 0x8B && q[7] == 0xEC && !IsBadReadPtr(*(void *const *)(q + 2), 4)) l = **(BYTE **const *)(q + 2);
+        a = (SYSLEVEL)kex_k32_ordinal(97); b = (SYSLEVEL)kex_k32_ordinal(98);           /* _EnterSysLevel, _LeaveSysLevel */
+        if (l && a && b && !IsBadReadPtr(l, 24) && l[0] == 4) { g_k32_lock = l; g_k32_enter = a; g_k32_leave = b; ok = 1; }
+        InterlockedExchange((LONG *)&st, ok);
+    }
+    return st == 1;
+}
+/* 1 = may be called (KERNEL32's lock is held if *locked: give it back with target_leave), 0 = the process has ended */
+static int target_enter(HANDLE h, BOOL *locked)
+{
+    BYTE *p, *th; DWORD *list; int ok = 1;
+    *locked = FALSE;
+    if (h == GetCurrentProcess()) return 1;
+    if (!k32_lock_found()) return kex_process_alive(h) != 0;
+    g_k32_enter(g_k32_lock); *locked = TRUE;
+    if ((p = kex_k32_object(h, 6)) != NULL && !IsBadReadPtr(p, 0x54)) {                   /* not a process handle: Windows' answer */
+        list = *(DWORD **)(p + 0x50);                                                     /* its threads: first node, thread record at +8 */
+        th = list && !IsBadReadPtr(list, 12) && list[0] && !IsBadReadPtr((void *)(ULONG_PTR)list[0], 12) ? *(BYTE **)(ULONG_PTR)(list[0] + 8) : NULL;
+        ok = th && !IsBadReadPtr(th, 0x58) && *(DWORD *)(th + 0x54);                      /* its ring-0 thread */
+    }
+    if (!ok) { g_k32_leave(g_k32_lock); *locked = FALSE; }
+    return ok;
+}
+static void target_leave(BOOL locked) { if (locked) { DWORD e = GetLastError(); g_k32_leave(g_k32_lock); SetLastError(e); } }
+static SIZE_T query_ex(HANDLE h, LPCVOID a, PMEMORY_BASIC_INFORMATION m, SIZE_T n)
+{
+    BOOL l; SIZE_T r;
+    if (!target_enter(h, &l)) { SetLastError(ERROR_ACCESS_DENIED); return 0; }
+    r = VirtualQueryEx(h, a, m, n); target_leave(l);
+    return r;
+}
+static BOOL protect_ex(HANDLE h, LPVOID a, SIZE_T n, DWORD prot, PDWORD old)
+{
+    BOOL l, r;
+    if (!target_enter(h, &l)) { SetLastError(ERROR_ACCESS_DENIED); return FALSE; }
+    r = VirtualProtectEx(h, a, n, prot, old); target_leave(l);
+    return r;
+}
+static BOOL has_ended(HANDLE h) { BOOL l; if (!target_enter(h, &l)) { SetLastError(ERROR_ACCESS_DENIED); return TRUE; } target_leave(l); return FALSE; }
+
 SIZE_T KEXAPI kex_VirtualQueryEx(HANDLE h, LPCVOID a, PMEMORY_BASIC_INFORMATION m, SIZE_T n)
 {
     kex_trace("VirtualQueryEx", (DWORD)(ULONG_PTR)h, (DWORD)(ULONG_PTR)a, (DWORD)n, 0);
     if (kex_peb_active() && (ULONG_PTR)a >= SYS_ARENA) { SetLastError(ERROR_INVALID_PARAMETER); return 0; }
-    { SIZE_T r = VirtualQueryEx(h, a, m, n);
+    { SIZE_T r = query_ex(h, a, m, n);
       if (m && h == GetCurrentProcess()) fix_type(a, m, r);
       return r; }
 }
@@ -701,6 +757,7 @@ LPVOID KEXAPI kex_VirtualAllocEx(HANDLE hp, LPVOID a, SIZE_T n, DWORD type, DWOR
     DWORD pid = kex_process_id(hp); LPVOID r;
     if (!pid) { SetLastError(ERROR_INVALID_HANDLE); return NULL; }
     if (pid == GetCurrentProcessId()) return kex_VirtualAlloc(a, n, type, prot);
+    if (has_ended(hp)) return NULL;                               /* build NEXT: a block for a process that is gone */
     if (a) {                                                     /* inside a block this process gave the target */
         if (xb_find((DWORD)(ULONG_PTR)a, (DWORD)n, pid) < 0) { SetLastError(ERROR_INVALID_ADDRESS); return NULL; }
         return VirtualAlloc(a, n, type & (MEM_COMMIT | MEM_RESERVE), fix_protect(prot));
@@ -733,8 +790,9 @@ BOOL KEXAPI kex_VirtualProtectEx(HANDLE hp, LPVOID a, SIZE_T n, DWORD prot, PDWO
     if (!old) old = &tmp;
     if (pid == GetCurrentProcessId()) return kex_VirtualProtect(a, n, prot, old);
     if (xb_find((DWORD)(ULONG_PTR)a, (DWORD)n, pid) >= 0) return VirtualProtect(a, n, fix_protect(prot), old);
-    if (VirtualProtectEx(hp, a, n, fix_protect(prot), old)) return TRUE;
-    if (!VirtualQueryEx(hp, a, &m, sizeof(m)) || m.State != MEM_COMMIT) { SetLastError(ERROR_INVALID_ADDRESS); return FALSE; }
+    if (protect_ex(hp, a, n, fix_protect(prot), old)) return TRUE;
+    if (has_ended(hp)) return FALSE;
+    if (!query_ex(hp, a, &m, sizeof(m)) || m.State != MEM_COMMIT) { SetLastError(ERROR_INVALID_ADDRESS); return FALSE; }
     *old = m.Protect;                                               /* unchanged: see above */
     return TRUE;
 }
