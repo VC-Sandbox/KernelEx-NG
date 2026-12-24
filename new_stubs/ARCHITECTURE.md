@@ -603,6 +603,8 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
   Windows 98 keeps only the size modulo 65536 of it and answers TRUE (probes/gdicmt.c), so every photograph was missing in PDFs, without a
   message, whatever its file format; flat drawings were small enough. cm_comment writes a mark, cm_close puts the data in its place in the
   finished metafile: SetEnhMetaFileBits up to 16 MB, a temporary file KXM*.TMP above (probes/emfbig16.c), deleted with the metafile.
+  Limits: Publisher's PDFs still have no pictures (see there). With the HP DeskJet 500 as default printer Greek and
+  Cyrillic text of a PowerPoint PDF is visible but cannot be searched; with a LaserJet or PostScript printer it can.
 - SetDIBits and GetDIBits of a large DIB section copy the pixels themselves (bd_copy; 16 bits, 24 and 32 also into each other). OLEAUT32's
   JPEG decoder writes a photograph row by row, and Windows 98 maps the whole bitmap for each: a 12 megapixel one took 3600 descriptors per
   Word, and after some exports it could not be loaded any more (probes/setdib.c: how rows are counted).
