@@ -10,6 +10,7 @@
  * Registry functions go through the ANSI calls: Windows 98's own W registry functions are stubs.
  */
 #include "kexnt_common.h"
+WCHAR *kex_wcpyn(WCHAR *d, const WCHAR *s, int n);          /* sysdll_ext.c; lstrcpynW is a stub on Windows 98 */
 
 typedef struct { USHORT Length, MaximumLength; PWSTR Buffer; } K_USTR;
 
@@ -145,6 +146,7 @@ NTSTATUS kex_status_from_win32(DWORD e);                                        
 DWORD KEXAPI kex_QueryDosDeviceA(LPCSTR name, LPSTR buf, DWORD cap);                              /* installer_ext.c */
 HANDLE KEXAPI kex_CreateFileW(LPCWSTR name, DWORD access, DWORD share, LPSECURITY_ATTRIBUTES sa, DWORD disp, DWORD flags, HANDLE tmpl);
 BOOL kex_fpath_get(HANDLE h, char *buf, DWORD cb);                                                 /* fpath_ext.c */
+BOOL kex_dir_path_of(HANDLE h, char *out);                                                         /* dirhandle_ext.c: folder handles */
 
 static int wpre(const WCHAR *s, const WCHAR *p, int n)        /* case-insensitive ASCII prefix compare */
 {
@@ -159,7 +161,7 @@ static BOOL nt_to_win32(const K_OA *oa, WCHAR *out, int cap)
     s = oa->ObjectName->Buffer; n = oa->ObjectName->Length / 2;
     if (oa->RootDirectory) {                                  /* relative to an open directory */
         char d[MAX_PATH];
-        if (!kex_fpath_get(oa->RootDirectory, d, MAX_PATH)) return FALSE;
+        if (!kex_dir_path_of(oa->RootDirectory, d) && !kex_fpath_get(oa->RootDirectory, d, MAX_PATH)) return FALSE;
         k = MultiByteToWideChar(CP_ACP, 0, d, -1, out, cap) - 1;
         if (k < 0) return FALSE;
         if (k && out[k - 1] != L'\\') out[k++] = L'\\';
@@ -185,14 +187,28 @@ static BOOL nt_to_win32(const K_OA *oa, WCHAR *out, int cap)
     return TRUE;
 }
 
+/* What NT does with FILE_DIRECTORY_FILE (0x1) / FILE_NON_DIRECTORY_FILE (0x40) against what is at the path (attributes
+ * at, 0xFFFFFFFF = nothing): with neither, a folder opens like a file. Win32 needs FILE_FLAG_BACKUP_SEMANTICS for that.
+ * Microsoft Edge Update's staged package guard opens every folder of a path so, relative to the one before it. */
+static NTSTATUS dir_opts(DWORD at, ULONG opts, DWORD *fl)
+{
+    if (at == 0xFFFFFFFF) return 0;
+    if (at & FILE_ATTRIBUTE_DIRECTORY) {
+        if (opts & 0x40) return (NTSTATUS)0xC00000BAL;                                       /* FILE_IS_A_DIRECTORY */
+        *fl |= FILE_FLAG_BACKUP_SEMANTICS;
+    } else if (opts & 0x1) return (NTSTATUS)0xC0000103L;                                     /* NOT_A_DIRECTORY */
+    return 0;
+}
 LPVOID kex_ntroute_hold(void); void kex_ntroute_release(LPVOID);   /* ntroute_ext.c (M5 S2) */
 static NTSTATUS impl_NtOpenFile(PHANDLE h, ACCESS_MASK acc, K_OA *oa, K_IOSB *io, ULONG share, ULONG opts)
 {
-    WCHAR p[MAX_PATH + 8]; HANDLE r; DWORD fl = 0, a = acc;
+    WCHAR p[MAX_PATH + 8]; char pa[MAX_PATH]; HANDLE r; DWORD fl = 0, a = acc; NTSTATUS ds;
     if (!h || !oa) return (NTSTATUS)0xC000000DL;
     *h = NULL;
     if (!nt_to_win32(oa, p, MAX_PATH + 8)) return (NTSTATUS)0xC0000033L;                   /* OBJECT_NAME_INVALID */
     if (opts & 0x1) fl |= FILE_FLAG_BACKUP_SEMANTICS;                                        /* FILE_DIRECTORY_FILE */
+    if (p[0] && p[1] == L':' && WideCharToMultiByte(CP_ACP, 0, p, -1, pa, sizeof(pa), NULL, NULL) > 0 &&
+        (ds = dir_opts(GetFileAttributesA(pa), opts, &fl)) != 0) { if (io) { io->u.Status = ds; io->Information = 0; } return ds; }
     if (!(opts & 0x30)) fl |= FILE_FLAG_OVERLAPPED;                                          /* not SYNCHRONOUS_IO_* */
     if (opts & 0x1000) fl |= FILE_FLAG_DELETE_ON_CLOSE;
     if (a & 0x10000000) a = GENERIC_ALL;                                                     /* generic rights pass */
@@ -269,7 +285,8 @@ static NTSTATUS impl_NtCreateFile(PHANDLE h, ACCESS_MASK acc, K_OA *oa, K_IOSB *
         if (before == 0xFFFFFFFF && (disp == 2 || disp == 3) && !CreateDirectoryA(pa, NULL)) return st_last();
         if (before != 0xFFFFFFFF && disp == 2) return kex_status_from_win32(ERROR_ALREADY_EXISTS);
         fl |= FILE_FLAG_BACKUP_SEMANTICS;
-    } else if ((opts & 0x40) && before != 0xFFFFFFFF && (before & FILE_ATTRIBUTE_DIRECTORY)) return ST_FILE_IS_A_DIRECTORY;
+    }
+    {   NTSTATUS ds = dir_opts(before, opts, &fl); if (ds) { if (io) { io->u.Status = ds; io->Information = 0; } return ds; } }
     if (!(opts & 0x30)) fl |= FILE_FLAG_OVERLAPPED;                                       /* not SYNCHRONOUS_IO_* */
     if (opts & 0x2) fl |= FILE_FLAG_WRITE_THROUGH;
     if (opts & 0x4) fl |= FILE_FLAG_SEQUENTIAL_SCAN;
@@ -899,7 +916,7 @@ PVOID KEXAPI kex_ILCreateFromPathW(LPCWSTR path)
     T_GDF gdf = (T_GDF)(void *)kex_sysproc("SHELL32.DLL", "SHGetDesktopFolder"); void *df = NULL; PVOID pidl = NULL; ULONG eaten = 0;
     WCHAR buf[MAX_PATH];
     if (!path || !gdf || gdf(&df) != S_OK || !df) return NULL;
-    lstrcpynW(buf, path, MAX_PATH);
+    kex_wcpyn(buf, path, MAX_PATH);
     ((T_PDN)(*(void ***)df)[3])(df, NULL, NULL, buf, &eaten, &pidl, NULL);
     ((T_REL)(*(void ***)df)[2])(df);
     return pidl;

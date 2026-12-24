@@ -13,6 +13,9 @@
  * denied -> writes only to KernelEx's own log files (KEX*.LOG beside KEXCRASH_<program>.LOG); HKEY_DYN_DATA (Windows 98's
  * performance counters, kexnt's NT system information) stays readable. Children of a registered process are registered
  * with the same rules by the VxD.
+ * An AppContainer may also write where a program gave its package or a capability access (SetNamedSecurityInfo): such
+ * folders are passed at the registration, later ones by the process that sets them; the VxD takes them only from a
+ * process that is not registered itself.
  * Switches: KexNG\NoSbxVxd=1 (no registration), KexNG\SbxVxdAudit=1 (the VxD logs its verdicts, refuses nothing).
  */
 #include "kexnt_common.h"
@@ -103,6 +106,11 @@ void kex_sbx_lock(void)
             for (i = 0; h[i]; i++) if (h[i] == '\\') sl = i;
             if (sl >= 0) { lstrcpyA(h + sl + 1, "KEX*.LOG"); o = put(o, end, h, NULL); nw++; }
         }
+    }
+    {   /* build 216: folders this process's AppContainer was given write access to (token_ext.c); later ones come from the
+         * process that sets them (IOCTL 9) */
+        int kex_fgrant_own(int i, char *out); int i = 0; char g[MAX_PATH + 2];
+        while (o && nr + nw < 60 && (i = kex_fgrant_own(i, g)) >= 0) { o = put(o, end, g, NULL); nw++; }
     }
     if (!o) { kex_crashnote("--- sandbox: KXSBX registration: paths too long", 0, 0, 0, 0); return; }
     blob[0] = flags; blob[1] = (DWORD)nr; blob[2] = (DWORD)nw; blob[3] = GetCurrentProcessId();   /* Windows 98's own id */

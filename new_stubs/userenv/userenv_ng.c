@@ -112,7 +112,7 @@ static int env_name_cmp(const char *a, const char *b)
         if (!x) return 0;
     }
 }
-BOOL WINAPI CreateEnvironmentBlock(LPVOID *out, HANDLE token, BOOL inherit)
+BOOL WINAPI CreateEnvironmentBlock_NG(LPVOID *out, HANDLE token, BOOL inherit)
 {
     static const char *const nt[] = { "ALLUSERSPROFILE", "APPDATA", "CommonProgramFiles", "LOCALAPPDATA", "PROCESSOR_ARCHITECTURE",
                                       "ProgramFiles", "SystemDrive", "SystemRoot" };
@@ -157,7 +157,7 @@ BOOL WINAPI CreateEnvironmentBlock(LPVOID *out, HANDLE token, BOOL inherit)
     SetLastError(ok ? ERROR_SUCCESS : le);
     return ok;
 }
-BOOL WINAPI DestroyEnvironmentBlock(LPVOID env)
+BOOL WINAPI DestroyEnvironmentBlock_NG(LPVOID env)
 {
     if (!env) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
     return HeapFree(GetProcessHeap(), 0, env);

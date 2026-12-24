@@ -522,6 +522,15 @@ ULONG KEXAPI kex_RtlNtStatusToDosError(NTSTATUS s)
     case 0xC00000BB: case 0xC0000002: return ERROR_NOT_SUPPORTED;
     case 0xC0000003: return ERROR_INVALID_PARAMETER;
     case 0xC0000004: return ERROR_BAD_LENGTH;
+    /* the other statuses kexnt itself returns, as NT's table has them (unknown ones: 317, as NT) */
+    case 0xC0000001: return ERROR_GEN_FAILURE;
+    case 0xC000000B: return ERROR_INVALID_PARAMETER;
+    case 0xC0000024: return ERROR_INVALID_HANDLE;
+    case 0xC0000033: return ERROR_INVALID_NAME;
+    case 0xC00000BA: return ERROR_ACCESS_DENIED;
+    case 0xC0000103: return ERROR_DIRECTORY;
+    case 0xC0000428: return 577;    /* ERROR_INVALID_IMAGE_HASH */
+    case 0xC0000604: return 1655;   /* ERROR_DYNAMIC_CODE_BLOCKED */
     case 0x103: return ERROR_IO_PENDING;
     default: return ERROR_MR_MID_NOT_FOUND;
     }
@@ -644,9 +653,9 @@ static FPEBTAB *fpeb_table(void)
         HANDLE x = CreateMutexA(NULL, FALSE, "KXNT_FOREIGN_PEB_LOCK");
         FPEBTAB *t = m ? (FPEBTAB *)MapViewOfFile(m, FILE_MAP_ALL_ACCESS, 0, 0, 0) : NULL;
         if (t && x) {
-            WaitForSingleObject(x, INFINITE);
+            kex_xlock(x, INFINITE);
             if (t->magic != 0x4250464BUL || t->version != 1) { memset(t, 0, sizeof(*t)); t->magic = 0x4250464BUL; t->version = 1; }
-            ReleaseMutex(x);
+            kex_xunlock(x);
             g_fpeb_mx = x; g_fpeb = t;                   /* the mapping stays for the life of the process */
         }
     }
@@ -657,7 +666,7 @@ static PVOID fpeb_put(DWORD pid, DWORD base)
 {
     FPEBTAB *t = fpeb_table(); FPEB *e = NULL; BYTE *own; int i;
     if (!t || !pid || !base) return NULL;
-    WaitForSingleObject(g_fpeb_mx, INFINITE);
+    kex_xlock(g_fpeb_mx, INFINITE);
     for (i = 0; i < FPEB_N && !e; i++) if (t->e[i].pid == pid) e = &t->e[i];
     for (i = 0; i < FPEB_N && !e; i++) if (!t->e[i].pid) e = &t->e[i];
     if (!e) { e = &t->e[0]; for (i = 1; i < FPEB_N; i++) if (t->e[i].tick < e->tick) e = &t->e[i]; }   /* oldest */
@@ -666,7 +675,7 @@ static PVOID fpeb_put(DWORD pid, DWORD base)
     if (own) { memcpy(e->peb + 0x64, own + 0x64, 8); memcpy(e->peb + 0xA4, own + 0xA4, 0x10); }   /* CPUs, flags, OS version */
     *(DWORD *)(e->peb + 0x08) = base;                    /* ImageBaseAddress */
     e->pid = pid; e->base = base; e->tick = GetTickCount();
-    ReleaseMutex(g_fpeb_mx);
+    kex_xunlock(g_fpeb_mx);
     return e->peb;
 }
 /* M5 (mem_ext.c kex_WriteProcessMemory): a write into the PEB record this table gave for process pid. Chromium's broker
@@ -677,22 +686,22 @@ BOOL kex_fpeb_write(DWORD pid, LPVOID a, LPCVOID buf, SIZE_T n)
 {
     FPEBTAB *t = fpeb_table(); int i; BOOL ok = FALSE;
     if (!t || !pid || !n || !buf) return FALSE;
-    WaitForSingleObject(g_fpeb_mx, INFINITE);
+    kex_xlock(g_fpeb_mx, INFINITE);
     for (i = 0; i < FPEB_N; i++)
         if (t->e[i].pid == pid && (BYTE *)a >= t->e[i].peb && (BYTE *)a + n <= t->e[i].peb + FPEB_SZ &&
             (BYTE *)a >= t->e[i].peb + 0x10) {                    /* the header fields kexnt fills are not the caller's */
             memcpy(a, buf, n); ok = TRUE; break;
         }
-    ReleaseMutex(g_fpeb_mx);
+    kex_xunlock(g_fpeb_mx);
     return ok;
 }
 static PVOID fpeb_get(DWORD pid)
 {
     FPEBTAB *t = fpeb_table(); int i; PVOID r = NULL;
     if (!t) return NULL;
-    WaitForSingleObject(g_fpeb_mx, INFINITE);
+    kex_xlock(g_fpeb_mx, INFINITE);
     for (i = 0; i < FPEB_N; i++) if (t->e[i].pid == pid) { r = t->e[i].peb; break; }
-    ReleaseMutex(g_fpeb_mx);
+    kex_xunlock(g_fpeb_mx);
     if (!r) {   /* not started through kexnt: its EXE from Toolhelp (first module whose path is the process's EXE) */
         HANDLE s = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0); PROCESSENTRY32 pe; char exe[MAX_PATH] = "";
         if (s != INVALID_HANDLE_VALUE) {

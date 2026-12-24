@@ -217,7 +217,11 @@ static void note_child_w(LPCWSTR app, LPCWSTR cmd, LPPROCESS_INFORMATION pi)
 #define PTA_JOB_LIST     0x0002000D
 #define PTA_CHILD_POLICY 0x0002000E
 #define K_ERROR_CHILD_PROCESS_BLOCKED 367
-typedef struct { const HANDLE *jobs; int njobs; int has_cp; DWORD cp; } SPAWNATTR;
+#define PTA_SEC_CAPS     0x00020009          /* build 216: AppContainer (SECURITY_CAPABILITIES), and its "less privileged" opt-out */
+#define PTA_AAP_POLICY   0x0002000F
+typedef struct { PSID sid; SID_AND_ATTRIBUTES *caps; DWORD ncaps, res; } SECCAPS;
+typedef struct { const HANDLE *jobs; int njobs; int has_cp; DWORD cp; const SECCAPS *sc; int lpac; } SPAWNATTR;
+BOOL kex_tok_child_lowbox(DWORD child_pid, const void *sid, DWORD n, const SID_AND_ATTRIBUTES *caps, int lpac);   /* token_ext.c */
 int kex_tok_on(void); BOOL kex_tok_child_policy(DWORD child_pid, DWORD flags); int kex_tok_child_blocked(void);   /* token_ext.c */
 BOOL KEXAPI kex_AssignProcessToJobObject(HANDLE job, HANDLE proc);                                             /* job_ext.c */
 static int spawn_attrs(const void *si, DWORD flags, SIZE_T base, SPAWNATTR *a)   /* 1 = something to do after creation */
@@ -228,7 +232,9 @@ static int spawn_attrs(const void *si, DWORD flags, SIZE_T base, SPAWNATTR *a)  
     al = *(LPPROC_THREAD_ATTRIBUTE_LIST *)((const BYTE *)si + base);
     if ((a->jobs = (const HANDLE *)kex_ProcThreadAttributeFind(al, PTA_JOB_LIST, &sz))) a->njobs = (int)(sz / sizeof(HANDLE));
     if ((v = (const DWORD *)kex_ProcThreadAttributeFind(al, PTA_CHILD_POLICY, &sz)) && sz >= 4) { a->has_cp = 1; a->cp = *v; }
-    return a->njobs > 0 || a->has_cp;
+    if ((a->sc = (const SECCAPS *)kex_ProcThreadAttributeFind(al, PTA_SEC_CAPS, &sz)) && (sz < 12 || !a->sc->sid)) a->sc = NULL;
+    if ((v = (const DWORD *)kex_ProcThreadAttributeFind(al, PTA_AAP_POLICY, &sz)) && sz >= 4) a->lpac = *v & 1;
+    return a->njobs > 0 || a->has_cp || a->sc != NULL;
 }
 static DWORD spawn_apply(const SPAWNATTR *a, PROCESS_INFORMATION *pi)   /* child still suspended; 0 = ok, else the error */
 {
@@ -238,6 +244,11 @@ static DWORD spawn_apply(const SPAWNATTR *a, PROCESS_INFORMATION *pi)   /* child
      * one already returns the NT-style id (pid_ext.c) */
     {   DWORD kex_pid_real(DWORD id);
         if (!e && a->has_cp && !kex_tok_child_policy(kex_pid_real(pi->dwProcessId), a->cp)) e = ERROR_NOT_ENOUGH_MEMORY; }
+    if (!e && a->sc) {
+        DWORD kex_pid_real(DWORD id); static LONG n;
+        if (!kex_tok_child_lowbox(kex_pid_real(pi->dwProcessId), a->sc->sid, a->sc->ncaps, a->sc->caps, a->lpac)) e = ERROR_INVALID_PARAMETER;
+        if (InterlockedIncrement(&n) <= 10) kex_crashnote("--- CreateProcess in an AppContainer (capabilities, less privileged, error, child)", a->sc->ncaps, (DWORD)a->lpac, e, pi->dwProcessId);
+    }
     {   static LONG n;
         if (InterlockedIncrement(&n) <= 20) kex_crashnote("--- CreateProcess attributes applied (jobs joined, child process policy, error, child)", (DWORD)a->njobs, a->has_cp ? a->cp : 0xFFFFFFFF, e, pi->dwProcessId); }
     if (e) { TerminateProcess(pi->hProcess, e); CloseHandle(pi->hThread); CloseHandle(pi->hProcess); memset(pi, 0, sizeof(*pi)); }
@@ -407,6 +418,7 @@ BOOL KEXAPI kex_CreateProcessA(LPCSTR app, LPSTR cmd, LPSECURITY_ATTRIBUTES pa, 
         else {
             if (kex_uo_spawn_pending()) tk |= 2;          /* M5 S5a: a desktop to record before the child runs */
             if (sa_x) tk |= 4;                            /* M5: jobs / child process policy before the child runs */
+            { void kex_msitmp_before(const char *path); char x[MAX_PATH]; exe_of(app, cmd, x, sizeof(x)); kex_msitmp_before(x); }   /* build 216 (gate_ext.c) */
             r = cp(app, cmd, pa, ta, inherit, (stdp || tk) ? flags | CREATE_SUSPENDED : flags, env, dir, &s, pi);
             e = GetLastError();
             if (tk & 1) kex_tok_spawn_end(r, r ? pi->dwProcessId : 0);

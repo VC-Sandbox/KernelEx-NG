@@ -76,10 +76,13 @@ Logs
   KEXCRASH_<program>.LOG (crashes, hangs, notes) and KEXTRACE_<program>.LOG (only with TOOLS\TRACEON.REG) are written next
   to the program. TRACEOFF.REG, PROFOFF.REG and BOOSTOFF.REG switch the diagnostic options off for everyday use.
 
-Experimental Chromium sandbox (off by default)
-  C:\KEXTEST\TOOLS\SANDBOX: SBXON.REG / SBXOFF.REG turn it on and off (then remove / put back --no-sandbox in the
-  browser's shortcut); AUDITON.REG, VXDOFF.REG, ACGOFF.REG, SIGOFF.REG and their ...ON/...OFF partners switch its parts;
-  DEFAULTS.REG puts everything back. README.TXT in that folder explains each switch and SBXVXD.EXE (driver log).
+Chromium sandbox support (on for Google Chrome and Microsoft Edge, off for everything else)
+  Chrome and Edge do not work without it, so it is on for these two by itself; there is nothing to set.
+  C:\KEXTEST\TOOLS\SANDBOX: SBXON.REG turns it on for every modern program (then remove --no-sandbox from the shortcut
+  of a Chromium), SBXOFF.REG turns it off for every program (Chrome and Edge then need --no-sandbox in their shortcuts);
+  AUDITON.REG, VXDOFF.REG, ACGOFF.REG, SIGOFF.REG and their ...ON/...OFF partners switch its parts; DEFAULTS.REG puts
+  everything back. If you used SBXOFF.REG or DEFAULTS.REG of an earlier build, use the new DEFAULTS.REG once.
+  README.TXT in that folder explains each switch and SBXVXD.EXE (driver log).
 
 Explorer crash diagnosis (EXPLDBG) - independent of KernelEx-NG
   Attaches a debugger to the running Explorer and writes C:\EXPLDBG.LOG with the full state of every crash.
@@ -89,6 +92,40 @@ Explorer crash diagnosis (EXPLDBG) - independent of KernelEx-NG
   c) The log is appended after each crash. Run EXPLDBG.BAT again after each Windows start.
 
 Build history (most recent first)
+  Build 216 (@DATE@): Microsoft Edge 159 (Microsoft's 32-bit MSI for businesses) installs, starts and browses. Google Chrome
+    and Edge need the sandbox support; it is now on for these two by itself, SBXON.REG is no longer needed (see above).
+    - Edge can be uninstalled in Add/Remove Programs (its setup refuses that on newer versions of Windows, where Edge is
+      a part of the system).
+    - Fixed: with the sandbox support on, Chromium-based browsers showed an empty first page until F5 was pressed, and their
+      network process could not start in its sandbox. It does now, and may write only in the browser's own data folders.
+    - Programs made for Windows XP that read Windows NT's process block directly no longer crash (Edge's and Google's
+      updaters). KernelEx-NG did this for programs made for Windows Vista and later already.
+    - Signatures with SHA-384 and SHA-512 certificates are checked (Microsoft and others use them now).
+    - Google Chrome, Edge and Chromium start about twice as fast and need far less memory: every one of their processes read
+      the whole 270 MB browser file at its start (in tests 16 instead of 30 s after a restart of Windows, then 5 to 6 s).
+      The many reads at once could also freeze Windows.
+    - Google Chrome can update itself: its update package (443 MB) did not fit into the memory all Windows 98 programs share,
+      and Windows 98 does not let a running program's file be replaced. The new version is used after the next restart
+      of Windows; until then Chrome goes on with the old one.
+    - Google Chrome no longer shows an error at the first start of Windows after it was installed.
+    - Fixed: with the sandbox support on, a browser process that crashed, stopped responding or was ended by the browser
+      could make every modern program started afterwards hang until Windows was restarted.
+    - Fixed: after about 30 starts of browsers with sandbox support, none started any more until Windows was restarted.
+    - Fixed: when a browser ended one of its processes at the wrong moment, no browser could be started any more until
+      Windows was reset (found in a 40-minute test that kept opening and closing Chrome, Edge and Chromium).
+    - Fixed: Windows could hang when a browser process ended while its crash report was being written (a fault in Windows
+      98's own VirtualQueryEx; programs under KernelEx-NG now get an error instead, as on Windows NT).
+    - Fixed: Windows could hang at a black screen while shutting down or restarting when a modern program was still running
+      and asked for the time (a fault in Windows 98's own time functions). Asking for the time is also much faster now.
+    - Tested on a clean Windows 98 SE with default settings: 45 minutes of opening and closing Chrome, Edge and Chromium.
+    - Known problem: in earlier tests Windows 98 once froze in the driver of its own Task Monitor and once restarted by itself;
+      the cause is in Windows. Switching Task Monitor off may help: Start, Run, MSCONFIG, Startup, remove the tick at TaskMonitor.
+    - Google Chrome: after an uninstall setup.exe is removed at the next restart. Its updater's self-check no longer crashes.
+    - Setups of very large programs no longer fail when another large setup is still open (the version of a file could not
+      be read then).
+    - Programs that draw their own title bar no longer show the Windows 98 one over it for a moment.
+    - Programs can start others with long parameter lists (Windows 98 refused them), and many smaller functions of
+      Windows 2000 to 10 that Edge's setup and browser ask for are there.
   Build 215 (2026-12-22): Microsoft Office 2010 on a PC that has the .NET Framework 3.5:
     - Its setup failed with "Error 1304. Error writing to file: Microsoft.BusinessData.dll" (or another file), then errors
       2350 and 1334. KernelEx-NG could keep only 64 .NET files open at once; there is no limit any more.
@@ -198,6 +235,8 @@ Build history (most recent first)
     Windows profile can open web links and documents again (ShellExecute). DRM video (Widevine) does not play.
     Fixed: Windows could freeze completely, or hang at restart, after Google Chrome had been used a few times (a
     Windows 98 memory-manager error when several programs map the same open file; Chrome does that with fonts).
+    Correction (build 216): Chrome starts from its shortcuts only with the sandbox support switched on
+    (TOOLS\SANDBOX\SBXON.REG) or with --no-sandbox added to the shortcut. The build was tested with it on.
   Build 205 (2026-12-14): a program process (seen with Chromium's sandboxed tab and GPU processes) could stay
     behind after it ended, unkillable, until Windows restarted: Windows 98 does not end a thread that is being
     created at the moment its process is ended. KernelEx-NG now finishes creating the thread before the process

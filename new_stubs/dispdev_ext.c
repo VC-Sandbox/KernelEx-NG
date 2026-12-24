@@ -10,6 +10,7 @@
  * Windows 98's (DeviceID already "PCI\VEN_1002&DEV_4C66&SUBSYS_...").
  */
 #include "kexnt_common.h"
+int kex_wcmp(const WCHAR *a, const WCHAR *b, int nocase);   /* sysdll_ext.c; lstrcmpW / lstrcmpiW are stubs on Windows 98 */
 
 FARPROC kex_prev_impl(const char *dll, const char *name);   /* gdiguard_ext.c */
 
@@ -101,7 +102,7 @@ static int inf_driver_version(HKEY h, char *ver, int cap)
 int kex_drvver_value(HKEY h, LPCWSTR name, LPDWORD type, LPBYTE data, LPDWORD cb, LONG *r)
 {
     char v[64]; int n; DWORD need;
-    if (!name || lstrcmpiW(name, L"DriverVersion") || !inf_driver_version(h, v, sizeof(v))) return 0;
+    if (!name || kex_wcmp(name, L"DriverVersion", 1) || !inf_driver_version(h, v, sizeof(v))) return 0;
     n = lstrlenA(v); need = (DWORD)(n + 1) * sizeof(WCHAR);
     if (type) *type = REG_SZ;
     if (data) {

@@ -10,6 +10,7 @@
  * HSTRINGs, random numbers); otherwise it fails with the code NT returns when the feature is absent.
  */
 #include "kexnt_common.h"
+int kex_wcmp(const WCHAR *a, const WCHAR *b, int nocase);   /* sysdll_ext.c; lstrcmpW / lstrcmpiW are stubs on Windows 98 */
 #include <string.h>
 #include <shlobj.h>
 #ifdef __clang__
@@ -1052,7 +1053,7 @@ DWORD KEXAPI kex_NetServerGetInfo(LPWSTR server, DWORD level, LPBYTE *buf)
         if (!GetComputerNameA(an, &an_len) || !*s) return ERROR_NOT_SUPPORTED;
         {   WCHAR wn[MAX_COMPUTERNAME_LENGTH + 1];
             MultiByteToWideChar(CP_ACP, 0, an, -1, wn, MAX_COMPUTERNAME_LENGTH + 1);
-            if (lstrcmpiW(s, wn)) return ERROR_NOT_SUPPORTED; }
+            if (kex_wcmp(s, wn, 1)) return ERROR_NOT_SUPPORTED; }
         an_len = sizeof(an);
     }
     if (level != 100 && level != 101) return ERROR_INVALID_LEVEL;
@@ -1115,7 +1116,6 @@ NTSTATUS KEXAPI kex_LsaLogonUser(HANDLE h, PVOID origin, int type, ULONG pkg, PV
 { return STATUS_NOT_IMPLEMENTED; }
 
 /* =========================================== USERENV / SETUPAPI / CFGMGR32 / WINTRUST ================== */
-HRESULT KEXAPI kex_DeriveAppContainerSidFromAppContainerName(PCWSTR name, PSID *sid) { if (sid) *sid = NULL; return HR_NOTIMPL; }
 HANDLE KEXAPI kex_EnterCriticalPolicySection(BOOL machine) { SetLastError(ERROR_NOT_SUPPORTED); return NULL; }
 BOOL KEXAPI kex_LeaveCriticalPolicySection(HANDLE h) { SetLastError(ERROR_INVALID_HANDLE); return FALSE; }
 BOOL KEXAPI kex_SetupDiGetDevicePropertyW(PVOID set, PVOID data, const void *key, PULONG type, PBYTE buf, DWORD size, PDWORD req, DWORD flags)
@@ -1209,8 +1209,19 @@ VOID KEXAPI kex_RoUninitialize(void)
     COUNINIT f = (COUNINIT)kex_sysproc("OLE32.DLL", "CoUninitialize");
     if (f) f();
 }
-HRESULT KEXAPI kex_RoActivateInstance(KHSTR *cls, void **out) { if (out) *out = NULL; return REGDB_CLASSNOTREG; }
-HRESULT KEXAPI kex_RoGetActivationFactory(KHSTR *cls, REFIID iid, void **out) { if (out) *out = NULL; return REGDB_CLASSNOTREG; }
+BOOL kex_winrt_pkg(PCWSTR cls, const GUID *iid, void **out, int activate, HRESULT *hr);     /* winrtpkg_ext.c (build 216) */
+HRESULT KEXAPI kex_RoActivateInstance(KHSTR *cls, void **out)
+{
+    HRESULT hr;
+    if (out) *out = NULL;
+    return out && cls && kex_winrt_pkg(cls->buf, NULL, out, 1, &hr) ? hr : REGDB_CLASSNOTREG;
+}
+HRESULT KEXAPI kex_RoGetActivationFactory(KHSTR *cls, REFIID iid, void **out)
+{
+    HRESULT hr;
+    if (out) *out = NULL;
+    return out && cls && kex_winrt_pkg(cls->buf, (const GUID *)iid, out, 0, &hr) ? hr : REGDB_CLASSNOTREG;
+}
 HRESULT KEXAPI kex_RoOriginateLanguageException(HRESULT e, KHSTR *msg, void *unk) { return FALSE; }
 BOOL KEXAPI kex_RoOriginateErrorW(HRESULT e, UINT len, PCWSTR msg) { return FALSE; }
 
@@ -1324,4 +1335,28 @@ VOID KEXAPI kex_DnsFree(PVOID data, int type)
     f = h ? (T_DRLF)(void *)GetProcAddress(h, "DnsRecordListFree") : NULL;
     if (f) f(data, type);
     else LocalFree(data);
+}
+
+/* build 216: Windows 98's lstrcmpW, lstrcmpiW and lstrcpynW are stubs (KERNEL32.DLL 4.10.2222: "xor eax,eax", then the
+ * not-implemented exit), so kexnt compares and copies by itself (measured: RoActivateInstance gave every class the PackageManager object, Edge called it and crashed). Code
+ * unit order; nocase folds ASCII and Latin-1 letters. */
+int kex_wcmp(const WCHAR *a, const WCHAR *b, int nocase)
+{
+    for (;; a++, b++) {
+        unsigned x = *a, y = *b;
+        if (nocase) {
+            if ((x >= 'a' && x <= 'z') || (x >= 0xE0 && x <= 0xFE && x != 0xF7)) x -= 32;
+            if ((y >= 'a' && y <= 'z') || (y >= 0xE0 && y <= 0xFE && y != 0xF7)) y -= 32;
+        }
+        if (x != y) return x < y ? -1 : 1;
+        if (!x) return 0;
+    }
+}
+WCHAR *kex_wcpyn(WCHAR *d, const WCHAR *s, int n)          /* lstrcpynW */
+{
+    int i = 0;
+    if (n <= 0) return d;
+    for (; i < n - 1 && s[i]; i++) d[i] = s[i];
+    d[i] = 0;
+    return d;
 }

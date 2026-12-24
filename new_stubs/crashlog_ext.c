@@ -790,6 +790,24 @@ static void read_trace_setting(void)
     }
     g_trace_on = v ? 1 : 0;
 }
+/* build 216: the lock of the notes. A thread that holds it cannot be ended or suspended (kex_mc_enter, ntproc_ext.c), one that waits for
+ * it can; and a note that cannot be written within 0.3 s is dropped. Measured (stress run, memory snapshot 2026-12-24): a browser
+ * process was being ended while one of its threads read a pipe under kexnt's machine-wide KXNP_LOCK and wrote a note; the thread
+ * that held this lock was dead already, so the pipe lock was never given back and no modern program could start any more. */
+static BOOL note_in(void)
+{
+    static volatile LONG stuck; int i;
+    for (i = 0; i < (stuck ? 2 : 300); i++) {
+        kex_mc_enter();
+        if (kex_spin_try(&g_lock, 0)) { stuck = 0; return TRUE; }
+        kex_mc_leave();
+        Sleep(i < 4 ? 0 : 1);
+    }
+    stuck = 1;
+    return FALSE;
+}
+static void note_out(void) { InterlockedExchange((LONG *)&g_lock, 0); kex_mc_leave(); }
+
 
 /* build 144: with the Trace diagnostics switched on (HKLM\Software\KernelEx\KexNG Trace=1), every program kexnt runs
  * as modern gets KEXCRASH/KEXTRACE logs, not only .NET and NT 6+ programs (the .NET 4.8 setup is neither). */
@@ -799,9 +817,9 @@ int kex_trace_wanted(void) { read_trace_setting(); return g_trace_on; }
 void kex_crashlog_text(const char *s)
 {
     if (!g_armed) return;
-    kex_spin_acquire((volatile LONG *)&g_lock);
+    if (!note_in()) return;
     put(s); put("\r\n"); flush();
-    InterlockedExchange((LONG *)&g_lock, 0);
+    note_out();
 }
 
 /* shm_ext.c: the first time a second view cannot be made (the shared arena is full) - the memory map at that moment */
@@ -809,11 +827,11 @@ void kex_crashlog_memreport(const char *why)
 {
     static LONG once;
     if (!g_armed || !g_path[0] || InterlockedExchange(&once, 1)) return;
-    kex_spin_acquire((volatile LONG *)&g_lock);
+    if (!note_in()) return;
     put("--- memory report: "); put(why); put("  tick "); dec(GetTickCount()); put("\r\n");
     mem_summary();
     flush();
-    InterlockedExchange((LONG *)&g_lock, 0);
+    note_out();
 }
 
 /* build 168: where kexnt's diagnostic logs (KEXCRASH/KEXTRACE/KEXHANG/KEXPROF/KEXTL) of a program go. Next to the program,
@@ -914,7 +932,7 @@ static void log_exit(const char *what, DWORD code, DWORD ebp)
     if (!g_armed || !g_path[0]) return;
     { void kex_hwbp_dump(void); kex_hwbp_dump(); }   /* build 170: hwbp_ext.c task rings (KexNG\\HwBreak, diagnostic) */
     { void kex_pipe_ring_dump(void); kex_pipe_ring_dump(); }   /* build 170: pipe_ext.c result ring */
-    kex_spin_acquire((volatile LONG *)&g_lock);
+    if (!note_in()) return;
     put("=== "); put(what); put(" exit code "); hex(code, 8); put(" ("); dec(code); put(")  thread ");
     hex(GetCurrentThreadId(), 8); put("  tick "); dec(GetTickCount());
     {   /* build 79: wall clock + process id, so an exit can be matched to "the page went blank at 20:12" */
@@ -938,7 +956,7 @@ static void log_exit(const char *what, DWORD code, DWORD ebp)
         put("\r\n\r\n");
     }
     flush();
-    InterlockedExchange((LONG *)&g_lock, 0);
+    note_out();
 }
 
 /* KernelEx 4.5 ExitProcess_fix behaviour kept (kexbases/Kernel32/process.c): an already terminating process
@@ -1024,7 +1042,7 @@ void kex_crashlog_loadfail(LPCSTR name, DWORD flags, DWORD err)
 {
     const char *msg = err == 31 ? kex_k32_load_message() : NULL;
     if (!g_armed || !g_path[0] || InterlockedIncrement((LONG *)&g_loadfails) > 64) return;
-    kex_spin_acquire((volatile LONG *)&g_lock);
+    if (!note_in()) return;
     put("--- LoadLibrary failed: "); putn(name ? name : "(null)", 260); put("  flags "); hex(flags, 8);
     put("  error "); dec(err);
     switch (err) {
@@ -1038,7 +1056,7 @@ void kex_crashlog_loadfail(LPCSTR name, DWORD flags, DWORD err)
     put("\r\n");
     if (msg) { put("    Windows says: "); putn(msg, 400); put("\r\n"); }
     flush();
-    InterlockedExchange((LONG *)&g_lock, 0);
+    note_out();
 }
 
 /* shm_ext.c: a second live MapViewOfFile of the same address in one process (Windows 98 maps a section once per
@@ -1049,7 +1067,7 @@ void kex_crashlog_dupview(void *a, LONG count, DWORD h, DWORD off, DWORD n, DWOR
 {
     int i;
     if (!g_armed || !g_path[0] || InterlockedIncrement((LONG *)&g_dupviews) > 16) return;
-    kex_spin_acquire((volatile LONG *)&g_lock);
+    if (!note_in()) return;
     put("--- MapViewOfFile: same address as a view this process already has: "); hex((DWORD)(ULONG_PTR)a, 8);
     put("  views "); dec((DWORD)count); put("  handle "); hexmin(h); put("  offset "); hexmin(off); put("  size "); hexmin(n);
     put("\r\n    mapped from:");
@@ -1061,7 +1079,7 @@ void kex_crashlog_dupview(void *a, LONG count, DWORD h, DWORD off, DWORD n, DWOR
     }
     put("\r\n");
     flush();
-    InterlockedExchange((LONG *)&g_lock, 0);
+    note_out();
 }
 
 /* build 91: a note plus the EBP chain of its caller (who closes a tab's pipe end, and why) */
@@ -1069,7 +1087,7 @@ void kex_crashlog_callers(const char *what, DWORD ebp, int max)
 {
     int i;
     if (!g_armed || !g_path[0]) return;
-    kex_spin_acquire((volatile LONG *)&g_lock);
+    if (!note_in()) return;
     put("--- "); put(what); put("  thread "); hex(GetCurrentThreadId(), 8);
     put("\r\n    called from:");
     for (i = 0; i < max && ebp >= 0x10000 && !IsBadReadPtr((void *)ebp, 8); i++) {
@@ -1080,7 +1098,7 @@ void kex_crashlog_callers(const char *what, DWORD ebp, int max)
     }
     put("\r\n");
     flush();
-    InterlockedExchange((LONG *)&g_lock, 0);
+    note_out();
 }
 
 /* build 48: Chromium's downloads fail without a word in its log - the first file calls that fail for a reason
@@ -1090,28 +1108,28 @@ void kex_crashnote(const char *what, DWORD a, DWORD b, DWORD c, DWORD d)
 {
     static volatile LONG n;
     if (!g_armed || !g_path[0] || InterlockedIncrement(&n) > 1200) return;
-    kex_spin_acquire((volatile LONG *)&g_lock);
+    if (!note_in()) return;
     put("--- "); put(what); put(" "); hex(a, 8); put(" "); hex(b, 8); put(" "); hex(c, 8); put(" "); hex(d, 8);
     put("  thread "); hex(GetCurrentThreadId(), 8); put("\r\n"); flush();
-    InterlockedExchange((LONG *)&g_lock, 0);
+    note_out();
 }
 /* build 149: a free-text line under the previous note (a module or file name). */
 void kex_crashnote_text(const char *text)
 {
     if (!g_armed || !g_path[0] || !text) return;
-    kex_spin_acquire((volatile LONG *)&g_lock);
+    if (!note_in()) return;
     put("    "); putn(text, 260); put("\r\n"); flush();
-    InterlockedExchange((LONG *)&g_lock, 0);
+    note_out();
 }
 void kex_filefail(const char *api, const char *path, DWORD err, DWORD a, DWORD b)
 {
     static volatile LONG n;
     if (!g_armed || !g_path[0] || InterlockedIncrement(&n) > 80) return;
-    kex_spin_acquire((volatile LONG *)&g_lock);
+    if (!note_in()) return;
     put("--- file call failed: "); put(api); put(" error "); dec(err); put(" ("); hex(a, 8); put(" "); hex(b, 8); put(") ");
     if (path) putn(path, 260);
     put("\r\n"); flush();
-    InterlockedExchange((LONG *)&g_lock, 0);
+    note_out();
 }
 
 /* M5 S3 (sbxvxd_ext.c): this process's log files, 0 KEXCRASH, 1 KEXTRACE (empty before the crash log started) */

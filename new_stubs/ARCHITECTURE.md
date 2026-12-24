@@ -285,6 +285,32 @@ debugging only plus the page probe (KEXCLICK/KEXGAP/KEXLATE/KEXLONG/KEXEVT) on t
   NtAllocateVirtualMemory, Nt(Un)MapViewOfSection, NtQueryInformationFile, Rtl* memory/PC helpers. ntcrt_ext.c: the
   116 C library names NT's NTDLL exports (lazy jumps into MSVCRT). psapi/: KernelEx's PSAPI rebuilt with
   GetModuleInformation/GetMappedFileName*/EnumProcessModulesEx/GetPerformanceInfo (KEXSETUP replaces PSAPI.DLL).
+- Locks inside kexnt's machine-wide locks (2026-12-24): a thread that holds KXNP_LOCK, KXTOKEN_LOCK, ... cannot be ended (kex_mc_enter), but the
+  OTHER threads of its process are. If one of them held a lock the first still needs, the machine-wide lock was lost: 40-minute stress run,
+  every new browser stopped in CreateNamedPipe; owner thread in ring_consume -> kex_crashnote, spinning on the log's lock whose holder was
+  dead. Rule: a process-local lock that is taken inside a machine-wide one must itself be held under kex_mc_enter, and its waiters must not stand
+  in the queue protected (the crash reporter suspends threads while it holds the log lock). Notes: note_in / note_out, given up after 0.3 s;
+  CS_IN / CS_OUT for g_ops_cs and g_lock_cs. probes/pipekill.c: old build lost the lock in round 2, new one 85 rounds.
+  Second step, same day: the next stress run lost KXNP_LOCK again, now through iocp_ext.c's lock (worker -> complete -> iocp push). Instead of
+  guarding 148 places, a spin lock now holds its owner's thread database address, and a waiter takes it over after 0.3 s when that thread is
+  gone or marked as being ended (+44h 10000800h; `kex_spin_slow`, ntproc_ext.c). Processes left behind after each round of the stress run:
+  before 12, 15, ... 99, now 0 or 1. The one: a helper thread created while TerminateProcess ran is missed by Windows 98; kexnt's pipe worker
+  looks at the process database's mark (+20h 10000000h, `kex_proc_ending`) and leaves.
+- Window stations and desktops (token_ext.c TUO) are counted from the handles and processes that exist (`uo_sweep`, before each new one):
+  a process that ended kept its desktop's count, every browser start left one of 32 places taken, and after some 15 rounds of the stress
+  run Chromium's sandbox stopped each start (error 11). probes/deskleak.c: old build fails at round 29, new one passes 250.
+- imgsec_ext.c, large images on demand (2026-12-23): Chromium, Chrome and Edge map their main DLL (270 MB) as SEC_IMAGE at the start of every
+  process, call PrefetchVirtualMemory and unmap it. The view was filled at once: 4.5 s, 270 MB of memory and of disk reads per process.
+  Images of 32 MB and more are now only reserved; a vectored handler reads a 64 KB block when it is touched (`KexNG\ImgSecLazy`=0: as before).
+  Chrome cold 29.7 -> 16.1 s, warm 8.6 -> 5-6 s. It also froze Windows 98 (memory snapshot): eight processes in that ReadFile, the one
+  holding the VMM's critical section ran the others' disk events nested in its own wait. probes/lazyimg.c (bytes against the file, two threads).
+- filever_ext.c, large files (2026-12-23): Windows 98's VERSION.DLL maps the whole file into the shared arena and fails with error 8 when a few
+  hundred MB are in use. GetFileVersionInfoSize(Ex)A/W and GetFileVersionInfo(Ex)A/W then read the version resource with plain file reads and
+  give Windows' functions a small temporary DLL with that resource alone, so the layout of the answer is Windows' own. Found on a clean disk:
+  Edge's setup next to Google Chrome's still open installer stopped with 0xa0430233 (its version check of the 240 MB package). probes/verbig.c.
+- peb_ext.c, large modules (16 MB of code and more; 2026-12-23): the places that read the PEB are looked up once in the FILE (1 MB blocks)
+  and kept in `KexNG\PebSites` (value name: link time, checksum, image size, code size; at most 12 files); every place is checked again before
+  it is used. Searching the loaded image read all of chrome.dll (270 MB) page by page: Chrome's first start after a restart 23 s, now 15 s.
 - peb_ext.c: split TEB->PEB reads (mov r,fs:[18h] ... mov r,[r+30h]); kexnt.c full_init patches the mapped NT 6+
   modules before their DllMain; veh_ext.c DLL-entry hook patches non-SYSTEM DLLs before their DllMain;
   is_sysdir_dll resolves "\..\" (KnownDLLs paths). kex_vxd_log uses kex_spin_acquire (Windows froze).
@@ -658,7 +684,7 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
 - fmtmsg_ext.c, res_ext.c: FormatMessageA/W, FindResource(Ex)A/W and EnumResourceNamesA/W translate the handle of the NTDLL stand-in
   (ntfacade_ext.c); Windows faults with a module handle it does not know. Chromium's crash handler came there once the query above no longer
   faulted. FROM_HMODULE with FROM_SYSTEM goes on to the system's texts as on NT, unless only the caller's buffer was too small.
-- KXSBX.VXD 2: Windows restarted by itself while Chromium was starting. IFSMgr_InstallFileSystemApiHook blocks; when two processes registered at
+- KXSBX.VXD 3 (build 216 had a version 2 without this): Windows restarted by itself while Chromium was starting. IFSMgr_InstallFileSystemApiHook blocks; when two processes registered at
   the same time and none was registered yet, both installed the file-system hook. The hook's "next" was then the hook itself, the next file
   operation overflowed the ring-0 stack, triple fault. One thread at a time installs hooks now, the file-system hook stays installed (as the
   registry hooks did already), the driver refuses to be unloaded once it has hooks, and the path set of a registration is chosen under
@@ -3082,3 +3108,77 @@ Results: WPFSTEP 14/14 (RenderTargetBitmap pixel FFFF0000), WPF 5/5 (PNG), XPS 3
 - probes/hostname.c: time of gethostname / gethostbyname(own name). Written for Minecraft 1.12.2's world start, which
   waited 80-100 s in Java's getLocalHostName while another thread's DNS lookup of a dead server hung; alone both calls
   take under 40 ms, as a 4.0 and as a 6.0 program.
+
+## Build 216 - Microsoft Edge 159; Google Chrome's own update
+
+- Sandbox switch: with KexNG\SandboxEnforce absent (the default) Google Chrome 159 ends ~3 s after its shortcut and Edge 159
+  loses its GPU process ("SetProcessMitigationPolicy failed with Policy: 3", then 8 - Edge CHECKs them). kexnt refuses policies
+  it does not enforce, so both need SBXON.REG or --no-sandbox. Decided: the switch stays off by default and this is documented.
+  Browser tests must name the switch state; earlier results came from a disk that had it on.
+- Edge setup chain: MSI -> MSIxxxx.TMP -> MicrosoftEdgeUpdate.exe /install -> /handoff -> MicrosoftEdge_X86_*.exe -> setup.exe.
+  - gate_ext.c: an EXE custom action (TEMP\MSIxxxx.TMP) runs with the configuration of the process installing the package.
+  - peb_ext.c: the fs:[30h] rewrite covers modules of subsystem 5.x too (KexNG\PebPatchXP=0: Vista+ only; probes/pebxp.c).
+  - "open"/"runas" of an .exe goes through CreateProcess (Windows 98's ShellExecuteEx refuses long parameters;
+    KexNG\NoShellExecCreate=1: old; probes/shexe.c).
+  - NtOpenFile/NtCreateFile names relative to a folder handle (Edge's "staged package guard" -> 317; probes/ntrel.c).
+  - authsha2_ext.c: certificate signatures with SHA-384/512. stdmarshal_ext.c: OLE32 CoGetStdMarshalEx.
+  - nttoken_ext.c: ImpersonateSelf / ImpersonateLoggedOnUser / SetThreadToken mark the thread while the token layer is off, so
+    OpenThreadToken gives the placeholder token instead of ERROR_NO_TOKEN (0x80004005; probes/impself.c).
+  - token_ext.c kex_CheckTokenMembership: with the token layer off it answers from the groups GetTokenInformation reports;
+    KernelEx's stub said TRUE for every SID, so Edge took itself for Local System and quit with code 1002.
+- appcont_ext.c (sandbox on): package SIDs, profiles, lowbox tokens, SECURITY_CAPABILITIES at process start, the AppContainer
+  pass of the access check. Edge's page processes run in one (probes/appcont.c).
+- lstrcmpW, lstrcmpiW, lstrcpynW are stubs in Windows 98's KERNEL32: kexnt has its own. Thread exit order as on NT: FLS
+  callbacks, TLS callbacks, then static TLS is freed.
+- gdiguard_ext.c: DefWindowProc for WM_SETTEXT / WM_NCACTIVATE of a window with its own title bar does not paint Windows 98's
+  caption (probes/ownbar.c).
+- loader_ext.c bigdata_load: Windows 98 maps LOAD_LIBRARY_AS_DATAFILE files into the shared arena (largest free block 180 MB
+  with Chrome running, 686 MB after a restart). Chrome's setup.exe loads its 443 MB update package so -> error 8. After that
+  error the file is read into private memory, handle = address + 1 (res_ext.c reads the resources, kex_FreeLibrary frees it).
+  It costs commit memory of the file's size (probes/bigdata.c: 750 MB passes where Windows refuses).
+- fpath_ext.c, moving the file of a running program (NT renames it, Windows 98 refuses): MoveFileEx copies it; for the moving
+  process the old name P counts as gone (DeleteFile TRUE, attributes "not found"), WININIT.INI deletes P at the restart. Moving
+  Q to P leaves Q in place and adds P=Q; moving back takes the entries out. Another process that moves the in-use P while a
+  replacement waits gets error 5 (else Chrome would swap and restart itself without end). Section [kexng] of WININIT.INI marks
+  our entries: a new file moved / copied to P takes them out. KexNG\NoMoveRebootDelete=1: none of it (probes/mvswap.c, mvself.c).
+  Chrome's update: setup.exe --rename-chrome-exe swaps new_chrome.exe in this way; both version folders stay until the restart.
+- kexsetup.c: Chrome's Active Setup helper chrmstp.exe has the WIN10_21H2 rule; without it crashpad did not make its first pipe
+  inheritable and the crash handler died with an error box at the first logon.
+- Freeze seen once, Microsoft's FIOLOG.VXD (Task Monitor's launch log, WINDOWS\APPLOG): it wrote through a log-file record that
+  had been freed and reused; VFAT waited forever holding its global lock. Who freed it is NOT known.
+- Open, probably the same damage: once, IFSMGR (VxD 04 + 2F75) faulted at a restart on an open-file table entry whose memory was
+  already freed. The slot table (C0039728) had 668 free counted, 667 zero slots = one ring-0 double free. One spontaneous reset
+  under browser load is unexplained. Counts are exact after single runs of Chrome, Edge, Chromium and kextest: a rare race.
+- ntproc_ext.c NtSuspendProcess: holds all of kexnt's machine-wide mutexes and the junction table's spin lock while it suspends.
+  Crashpad's handler had suspended a thread that owned KXTOKEN_LOCK and then needed it: every modern program hung. Windows 98
+  also hands a released mutex to a suspended waiter, so these mutexes are only taken with kex_xlock (try + Sleep, never a queue);
+  use it for any new one, and add its name to the list there (probes/susplock.c: 10 hangs in 10 rounds before, 0 in 1000 now).
+- kex_xlock / kex_xunlock also raise KERNEL32's "must complete" count while a mutex is held (kex_mc_enter/leave: _EnterSysLevel and
+  _LeaveSysLevel, ordinals 97 / 98, on a private record; self-tested once), so Windows postpones suspending or terminating the owner.
+  Before: a terminated thread that owned KXTOKEN_LOCK waited for its loader lock before Windows gave its mutexes up, the loader
+  lock's owner polled for KXTOKEN_LOCK, and every modern program hung (probes/termlock.c). The junction table's spin lock and its
+  loading step are protected the same way. Always pair kex_xlock with kex_xunlock, never with ReleaseMutex.
+- Lock order: the loader lock comes BEFORE kexnt's mutexes, because kexnt's DLL_THREAD_ATTACH / DETACH take KXTOKEN_LOCK under it.
+  So nothing that may want the loader lock (GetModuleHandle, GetProcAddress, LoadLibrary, kex_prev_impl) while one is held.
+  NtSuspendProcess broke this in its first call per process (looking OpenThread up); each_thread_prepare now does it before
+  (probes/suspfirst.c: the faulty build hangs in its first rounds, now 40 of 40 pass).
+- mem_ext.c query_ex / protect_ex: 98 SE's VirtualQueryEx and VirtualProtectEx read the process's first thread (record +50h, list
+  head) without a null check: on an ended process they crash holding KERNEL32's global lock (Crashpad's handler, then the handler's
+  TerminateProcess(self) wants the Win16 lock: deadlock). kexnt takes that lock first (_EnterSysLevel, ordinal 97; re-entrant),
+  looks at the list, refuses with error 5. probes/vqdead.c; a query loop without any pause starves the other process on native
+  Windows 98 as well (probes/vqrace.c).
+- time_ext.c GetLocalTime / GetSystemTime / GetSystemTimeAsFileTime (and the base of the precise time): Windows 98 calls DOS
+  (INT 21h 2Ah, 2Ch) while it owns KERNEL32's global lock. At shutdown CONFIGMG owns the VMM's critical section and waits for that
+  lock: deadlock, black screen. kexnt's clock is base + GetTickCount, compared once a second with DOS's clock through VWIN32's
+  DeviceIoControl (no KERNEL32 lock). 28,000 -> 9.3 million calls a second in a VM. kexnt_common.h redirects kexnt's own calls;
+  a file without that header has to do it itself. A sandboxed process cannot open VWIN32 (KXSBX.VXD): it asks Windows once a minute.
+  probes/timehang.c running while Windows restarts: before 3 of 3 hung, now 3 of 3 restarted.
+- token_ext.c MapGenericMask: Windows 98's does nothing. With the sandbox on, Chromium's access check of its own chrome.exe then failed
+  **Folder grants for AppContainers (2026-12-23).** FAT keeps no descriptors, so files have one fixed descriptor (`sd_fixed(6)`: AppContainers read and execute). What a program adds with `SetNamedSecurityInfo` for a package or capability SID is now recorded (token table, `TGRANT`, for as long as programs using the table run), reported by `GetNamedSecurityInfo` and honoured by the path checks (`kex_tok_check_path`: CreateFile, DeleteFile, MoveFile, CreateDirectory) for exactly the tokens that hold that SID; entries inherited by files and folders cover the subtree. A sandboxed caller cannot set any (ERROR_ACCESS_DENIED). KXSBX.VXD (version 2) gets the same folders: write paths ending in a backslash at the registration, later ones through IOCTL 9 from the process that sets them - refused for a registered caller. A right granted to the container by name is not taken away by the integrity label, as NT programs rely on. Windows 98's `BuildTrusteeWithSidW` is an empty stub: Chromium's entry had no SID and became one for Everyone; the trustee helpers are real now (`sec_ext.c`), and REVOKE/SET/DENY_ACCESS replace old entries. Result: Chromium's network service runs in its sandbox and keeps cookies and cache; the first page loads by itself (0 of 8 before, 6 of 6 now). Probes: `appcont.c`, `mapgen.c`, `sbxvxd.c`.
+  (GENERIC_READ | GENERIC_EXECUTE not mapped -> error 1360), the network service was not started, and the first page stayed blank
+  until F5 ("Network service crashed or was terminated" in Chromium's log). probes/mapgen.c.
+- Open: one hang where KERNEL32's lock had been released once too often (recursion -2, no owner, 113 waiters). Culprit unknown.
+- token_ext.c kex_tok_on: SandboxEnforce not set (the default) = on for Google Chrome and Microsoft Edge (exe name + folder, short
+  names resolved), off for everything else; 0 = off, 1 = on for every modern program. Both browsers fail without it. All users of the
+  switch go through kex_tok_on. DEFAULTS.REG deletes the value.
+- setup.exe --uninstall of Edge ends with 93 ("Browser/WebView is sticky, uninstall not allowed"): Edge's own rule, not ours.

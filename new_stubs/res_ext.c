@@ -131,6 +131,9 @@ static BOOL res_open(HMODULE h, RES *r)
     return TRUE;
 }
 
+/* build 216: the mapping at base is gone (loader_ext.c kex_bigdata_free) */
+void kex_res_forget(LPVOID base) { int i; for (i = 0; i < 32; i++) if (g_known[i].base == (BYTE *)base) g_known[i].span = 0; }
+
 static WCHAR up(WCHAR c) { return (c >= 'a' && c <= 'z') ? (WCHAR)(c - 32) : c; }
 
 /* id: integer resource, "#123", or a name; returns the entry or NULL */

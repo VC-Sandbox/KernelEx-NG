@@ -104,7 +104,7 @@ static void note_move(const char *api, LPCWSTR from, LPCWSTR to, BOOL ok, DWORD 
     kex_crashlog_text(t);
 }
 /* M5 S1: token checks (token_ext.c) */
-BOOL kex_tok_check_fixed(int kind, DWORD desired);
+BOOL kex_tok_check_path_w(LPCWSTR path, DWORD desired);
 /* 2026-12-19: with any junction/link registered (link_ext.c), MoveFile(Ex)W went to kex_MoveFileExA and returned from
  * there, without build 147's FILE_SHARE_DELETE handling (sharedel_ext.c): a move of a file this process still holds
  * open was refused (5/32), or - with MOVEFILE_COPY_ALLOWED, which plain MoveFileW implies - the file was copied and the
@@ -119,24 +119,206 @@ static void sd_after_link_move(const char *fa, const char *ta, DWORD flags, BOOL
         SetLastError(*le);
     }
 }
+/* build 216: a "move" that KernelEx did as copy + delete, where the delete failed. KernelEx 4.5's MoveFileExA
+ * (apilibs/kexbases/Kernel32/file.c) copies when the rename fails and ignores a failed DeleteFile of the source, so the
+ * call returns TRUE with the source still there. Windows NT renames a running program's own .exe; Windows 98 refuses
+ * any access to it. Google Chrome's uninstaller moves its running setup.exe to a temporary file and schedules that for
+ * deletion at the next restart: the temporary copy went away, but setup.exe and its Installer folder stayed for good
+ * (measured: "MoveFileExW ok flags 0003 ...setup.exe -> ...tmp", then DeleteFileW error 5 on setup.exe, WININIT.INI
+ * held only the .tmp). The source is now deleted at the next restart through WININIT.INI, as NT's result after the
+ * reboot. Only when the source still exists, the target was written and deleting the source is refused (5 / 32).
+ *
+ * That alone was dangerous: Chrome's update swaps its running program (setup.exe --rename-chrome-exe: chrome.exe ->
+ * old_chrome.exe, new_chrome.exe -> chrome.exe). It saw chrome.exe still there, gave up and rolled back - and the restart
+ * would have deleted the chrome.exe it went on using (measured 2026-12-23: NUL=...\CHROME.EXE in WININIT.INI). So for the
+ * process that moved it, the old name P counts as gone, as on NT:
+ *   DeleteFile(P) succeeds, GetFileAttributes(P) says "not found";
+ *   moving Q to P: Q stays where it is and WININIT.INI replaces P by it at the restart (P=Q); Q's name counts as gone.
+ *     Q must keep its name: Chrome's clean-up (--delete-old-versions) keeps the version folders of the chrome.exe and
+ *     new_chrome.exe it finds on disk, and until the restart both are needed;
+ *   moving things back (P -> Q, then the copy -> P: a rollback) takes the entries out again.
+ * While a replacement of P is waiting, another process' move of the in-use P fails with "access denied" - else Chrome,
+ * which still finds new_chrome.exe at every start, would swap and start itself again without end.
+ * A file that another program puts under P before the restart must survive it: entries made here are also listed in the
+ * section [kexng] of WININIT.INI (Windows drops the whole file after the restart) and are taken out by such a move / copy.
+ * Entries a program asked for itself are never touched. KexNG\NoMoveRebootDelete=1: none of this. */
+typedef struct MVA { struct MVA *next; int alias; char repl[MAX_PATH], copy[MAX_PATH], path[MAX_PATH]; } MVA;
+static MVA *g_mva;                                 /* alias: this is a Q, waiting to replace some P */
+static volatile LONG g_mvlk;
+#define MVINI "WININIT.INI"
+#define MVSEC 32767
+static MVA *mv_find(const char *f) { MVA *e; for (e = g_mva; e; e = e->next) if (!lstrcmpiA(e->path, f)) break; return e; }
+static BOOL mv_full(const char *in, char *out) { char *x; DWORD n = in ? GetFullPathNameA(in, MAX_PATH, out, &x) : 0; return n && n < MAX_PATH; }
+static BOOL mv_add(const char *f, const char *copy, int alias)
+{
+    MVA *e = mv_find(f);
+    if (!e) {
+        if (!(e = (MVA *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*e)))) return FALSE;
+        lstrcpyA(e->path, f); e->next = g_mva; g_mva = e;
+    }
+    e->alias = alias; e->repl[0] = 0; lstrcpyA(e->copy, copy ? copy : "");
+    return TRUE;
+}
+static void mv_drop(const char *f)
+{
+    MVA **p, *e;
+    for (p = &g_mva; (e = *p) != NULL; p = &e->next) if (!lstrcmpiA(e->path, f)) { *p = e->next; HeapFree(GetProcessHeap(), 0, e); return; }
+}
+static BOOL mv_off(void)
+{
+    static LONG off = -1;
+    if (off < 0) {
+        HKEY hk; DWORD v = 0, n = sizeof(v);
+        if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\KexNG", 0, KEY_QUERY_VALUE, &hk) == ERROR_SUCCESS) {
+            if (RegQueryValueExA(hk, "NoMoveRebootDelete", NULL, NULL, (BYTE *)&v, &n) != ERROR_SUCCESS) v = 0;
+            RegCloseKey(hk);
+        }
+        off = v != 0;
+    }
+    return off;
+}
+static BOOL mv_ini_there(void)
+{
+    char w[MAX_PATH]; UINT n = GetWindowsDirectoryA(w, MAX_PATH - 14);
+    if (!n) return FALSE;
+    lstrcatA(w, "\\" MVINI);
+    return GetFileAttributesA(w) != INVALID_FILE_ATTRIBUTES;
+}
+/* [rename] lines "key=val" (NULL: any): how many there are; del: take them out */
+static int mv_ini(const char *key, const char *val, BOOL del)
+{
+    char *b, *r, *w; int n = 0;
+    if (!mv_ini_there() || !(b = (char *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, MVSEC + 2))) return 0;
+    GetPrivateProfileSectionA("rename", b, MVSEC, MVINI);
+    for (r = w = b; *r; ) {
+        int l = lstrlenA(r) + 1, hit = 0; char *q = r; while (*q && *q != '=') q++; if (!*q) q = NULL;
+        if (q) { *q = 0; hit = (!key || !lstrcmpiA(r, key)) && (!val || !lstrcmpiA(q + 1, val)); *q = '='; }
+        if (hit) n++;
+        if (!hit || !del) { if (w != r) memmove(w, r, l); w += l; }
+        r += l;
+    }
+    if (del && n) { w[0] = 0; w[1] = 0; WritePrivateProfileSectionA("rename", b, MVINI); }
+    HeapFree(GetProcessHeap(), 0, b);
+    return n;
+}
+static void mv_text(const char *what, const char *f)
+{
+    static LONG k; char t[2 * MAX_PATH];
+    if (InterlockedIncrement(&k) > 40) return;
+    lstrcpyA(t, "--- file move: "); lstrcatA(t, what); lstrcatA(t, f); kex_crashlog_text(t);
+}
+static BOOL mv_schedule(const char *src, const char *dst)      /* dst NULL: delete src */
+{
+    typedef BOOL (WINAPI *T)(LPCSTR, LPCSTR, DWORD); static T pa;
+    if (!pa) pa = (T)(void *)kex_prev_impl("KERNEL32.DLL", "MoveFileExA");
+    return pa && pa(src, dst, MOVEFILE_DELAY_UNTIL_REBOOT | (dst ? MOVEFILE_REPLACE_EXISTING : 0));
+}
+static BOOL mv_in_use(const char *f)
+{
+    HANDLE h = CreateFileA(f, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL); DWORD e;
+    if (h != INVALID_HANDLE_VALUE) { CloseHandle(h); return FALSE; }
+    e = GetLastError();
+    return (e == ERROR_ACCESS_DENIED || e == ERROR_SHARING_VIOLATION) && !(GetFileAttributesA(f) & FILE_ATTRIBUTE_READONLY);
+}
+/* does this process see the name as gone? (GetFileAttributes, DeleteFile) */
+BOOL kex_mv_gone(const char *path)
+{
+    char f[MAX_PATH]; MVA *e; BOOL r;
+    if (!g_mva || !mv_full(path, f)) return FALSE;
+    kex_spin_acquire(&g_mvlk);
+    e = mv_find(f); r = e && (e->alias || !e->repl[0]);
+    InterlockedExchange(&g_mvlk, 0);
+    return r;
+}
+BOOL kex_mv_gone_w(LPCWSTR w) { char a[MAX_PATH]; if (!g_mva || !w) return FALSE; w2a(w, a, MAX_PATH); return kex_mv_gone(a); }
+/* before a move: TRUE = answered here (*r, last error set) */
+static BOOL mv_before(const char *from, const char *to, DWORD flags, BOOL *r)
+{
+    char f[MAX_PATH], t[MAX_PATH], sf[MAX_PATH], st[MAX_PATH]; MVA *a, *b; BOOL done = FALSE; DWORD err = 0; const char *say = NULL;
+    if ((flags & MOVEFILE_DELAY_UNTIL_REBOOT) || mv_off() || !mv_full(from, f) || !mv_full(to, t)) return FALSE;
+    if (g_mva) {
+        kex_spin_acquire(&g_mvlk);
+        a = mv_find(f); b = mv_find(t);
+        if (a && !a->alias && a->repl[0] && !lstrcmpiA(a->repl, t)) {                  /* P -> Q: undo the replacement */
+            if (GetShortPathNameA(f, sf, MAX_PATH) && GetShortPathNameA(t, st, MAX_PATH)) mv_ini(sf, st, TRUE);
+            a->repl[0] = 0; mv_drop(t); done = TRUE; say = "moved back, not replaced at the restart any more: ";
+        } else if (a && (a->alias || !a->repl[0])) { done = TRUE; err = ERROR_FILE_NOT_FOUND; }
+        else if (a) { done = TRUE; err = ERROR_ACCESS_DENIED; }
+        else if (b && !b->alias && !b->repl[0]) {
+            done = TRUE;
+            if (!GetShortPathNameA(t, st, MAX_PATH) || !GetShortPathNameA(f, sf, MAX_PATH)) err = ERROR_FILE_NOT_FOUND;
+            else if (!lstrcmpiA(b->copy, f)) {                                         /* the copy -> P: undo the move */
+                mv_ini("NUL", st, TRUE); WritePrivateProfileStringA("kexng", st, NULL, MVINI);
+                DeleteFileA(f); mv_drop(t); say = "moved back, not deleted at the restart any more: ";
+            } else if (GetFileAttributesA(f) & FILE_ATTRIBUTE_DIRECTORY) err = ERROR_ACCESS_DENIED;
+            else if (!mv_schedule(f, t)) { err = GetLastError(); if (!err) err = ERROR_ACCESS_DENIED; }
+            else if (!mv_add(f, NULL, 1)) { mv_ini(st, sf, TRUE); err = ERROR_NOT_ENOUGH_MEMORY; }
+            else { lstrcpyA(b->repl, f); say = "the name is still in use; replaced at the next restart: "; }
+        } else if (b) { done = TRUE; err = (flags & MOVEFILE_REPLACE_EXISTING) || b->alias ? ERROR_ACCESS_DENIED : ERROR_ALREADY_EXISTS; }
+        InterlockedExchange(&g_mvlk, 0);
+        if (done) { if (say) mv_text(say, t); *r = !err; SetLastError(err); return TRUE; }
+    }
+    if (mv_ini_there() && GetShortPathNameA(f, sf, MAX_PATH) && mv_ini(sf, NULL, FALSE) && mv_in_use(f)) {
+        mv_text("in use, and its replacement already waits for the restart - refused: ", f);
+        *r = FALSE; SetLastError(ERROR_ACCESS_DENIED); return TRUE;
+    }
+    return FALSE;
+}
+/* a file was put under this name for good: an entry of ours for the file that was there before must not take it away */
+void kex_mv_target_written(const char *path)
+{
+    char t[MAX_PATH], st[MAX_PATH], v[8]; DWORD e = GetLastError();
+    if (g_mva && mv_full(path, t)) {                  /* and this process sees the name again */
+        MVA *m; kex_spin_acquire(&g_mvlk);
+        if ((m = mv_find(t)) != NULL && !m->alias) mv_drop(t);
+        InterlockedExchange(&g_mvlk, 0);
+    }
+    if (mv_ini_there() && mv_full(path, t) && GetShortPathNameA(t, st, MAX_PATH) &&
+        GetPrivateProfileStringA("kexng", st, "", v, sizeof(v), MVINI) && v[0]) {
+        mv_ini("NUL", st, TRUE); mv_ini(st, NULL, TRUE); WritePrivateProfileStringA("kexng", st, NULL, MVINI);
+        mv_text("a new file has this name now; not deleted / replaced at the restart: ", t);
+    }
+    SetLastError(e);
+}
+static void move_left_source(const char *from, const char *to, DWORD flags, BOOL r)
+{
+    char fa[MAX_PATH], ta[MAX_PATH], sf[MAX_PATH]; DWORD e = GetLastError(), d; BOOL ok;
+    if (!r || (flags & MOVEFILE_DELAY_UNTIL_REBOOT) || mv_off() || !mv_full(from, fa) || !mv_full(to, ta) || !lstrcmpiA(fa, ta)) { SetLastError(e); return; }
+    if ((d = GetFileAttributesA(fa)) == INVALID_FILE_ATTRIBUTES || (d & FILE_ATTRIBUTE_DIRECTORY) ||
+        GetFileAttributesA(ta) == INVALID_FILE_ATTRIBUTES) { SetLastError(e); return; }
+    if (DeleteFileA(fa) || (GetLastError() != ERROR_ACCESS_DENIED && GetLastError() != ERROR_SHARING_VIOLATION)) { SetLastError(e); return; }
+    ok = GetShortPathNameA(fa, sf, MAX_PATH) && (mv_ini("NUL", sf, FALSE) || mv_schedule(fa, NULL));
+    if (ok) {
+        WritePrivateProfileStringA("kexng", sf, "1", MVINI);
+        kex_spin_acquire(&g_mvlk); mv_add(fa, ta, 0); InterlockedExchange(&g_mvlk, 0);
+    }
+    mv_text(ok ? "source in use (copied); deleted at the next restart: " : "source in use (copied); scheduling its deletion FAILED: ", fa);
+    SetLastError(e);
+}
 BOOL KEXAPI kex_MoveFileExW_0(LPCWSTR from, LPCWSTR to, DWORD flags)
 {
     typedef BOOL (WINAPI *T)(LPCWSTR, LPCWSTR, DWORD); static T p; BOOL r; DWORD le;
     if (!p) p = (T)(void *)kex_prev_impl("KERNEL32.DLL", "MoveFileExW");
     if (!p) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
-    if (!kex_tok_check_fixed(6, DELETE | FILE_GENERIC_WRITE)) return FALSE;   /* M5 S1 */
+    if (!kex_tok_check_path_w(from, DELETE) || (to && !kex_tok_check_path_w(to, FILE_GENERIC_WRITE))) return FALSE;   /* M5 S1 */
+    if (from && to) { char fa[MAX_PATH], ta[MAX_PATH]; w2a(from, fa, MAX_PATH); w2a(to, ta, MAX_PATH);   /* build 216 */
+        if (mv_before(fa, ta, flags, &r)) { le = GetLastError(); note_move("MoveFileExW", from, to, r, le, flags); SetLastError(le); return r; } }
     {   /* build 149: junctions / symbolic links (link_ext.c) */
         int kex_link_any(void); BOOL KEXAPI kex_MoveFileExA(LPCSTR, LPCSTR, DWORD); char fa[MAX_PATH], ta[MAX_PATH];
         if (kex_link_any() && from) {
             w2a(from, fa, MAX_PATH); if (to) w2a(to, ta, MAX_PATH);
             r = kex_MoveFileExA(fa, to ? ta : NULL, flags); le = GetLastError();
             if (to) sd_after_link_move(fa, ta, flags, &r, &le);
+            if (to && (flags & MOVEFILE_COPY_ALLOWED)) move_left_source(fa, ta, flags, r);
+            if (r && to && !(flags & MOVEFILE_DELAY_UNTIL_REBOOT)) kex_mv_target_written(ta);
             note_move("MoveFileExW", from, to, r, le, flags);
             SetLastError(le); return r; } }
     r = p(from, to, flags); le = GetLastError();
     if (!r && (le == ERROR_ACCESS_DENIED || le == ERROR_SHARING_VIOLATION)) {   /* build 147: FILE_SHARE_DELETE (sharedel_ext.c) */
         BOOL kex_sd_move(const char *from, const char *to, DWORD flags); char fa[MAX_PATH], ta[MAX_PATH]; w2a(from, fa, MAX_PATH); w2a(to, ta, MAX_PATH);
         if (kex_sd_move(fa, ta, flags)) { r = TRUE; le = 0; } }
+    if (r && from && to && (flags & MOVEFILE_COPY_ALLOWED)) { char fa[MAX_PATH], ta[MAX_PATH]; w2a(from, fa, MAX_PATH); w2a(to, ta, MAX_PATH); move_left_source(fa, ta, flags, r); }
+    if (r && to && !(flags & MOVEFILE_DELAY_UNTIL_REBOOT)) { char ta[MAX_PATH]; w2a(to, ta, MAX_PATH); kex_mv_target_written(ta); }
     note_move("MoveFileExW", from, to, r, le, flags);
     { char a[MAX_PATH]; w2a(to, a, MAX_PATH); kex_dl_note("MoveFileExW (to)", a, r, le, flags); }
     SetLastError(le); return r;
@@ -146,6 +328,8 @@ BOOL KEXAPI kex_MoveFileW_0(LPCWSTR from, LPCWSTR to)
     typedef BOOL (WINAPI *T)(LPCWSTR, LPCWSTR); static T p; BOOL r; DWORD le;
     if (!p) p = (T)(void *)kex_prev_impl("KERNEL32.DLL", "MoveFileW");
     if (!p) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
+    if (from && to) { char fa[MAX_PATH], ta[MAX_PATH]; w2a(from, fa, MAX_PATH); w2a(to, ta, MAX_PATH);   /* build 216 */
+        if (mv_before(fa, ta, 0, &r)) { le = GetLastError(); note_move("MoveFileW", from, to, r, le, 0); SetLastError(le); return r; } }
     {   int kex_link_any(void); BOOL KEXAPI kex_MoveFileExA(LPCSTR, LPCSTR, DWORD); char fa[MAX_PATH], ta[MAX_PATH];   /* build 149 */
         if (kex_link_any() && from && to) {
             w2a(from, fa, MAX_PATH); w2a(to, ta, MAX_PATH);
@@ -157,6 +341,7 @@ BOOL KEXAPI kex_MoveFileW_0(LPCWSTR from, LPCWSTR to)
     if (!r && (le == ERROR_ACCESS_DENIED || le == ERROR_SHARING_VIOLATION)) {   /* build 147: FILE_SHARE_DELETE (sharedel_ext.c) */
         BOOL kex_sd_move(const char *from, const char *to, DWORD flags); char fa[MAX_PATH], ta[MAX_PATH]; w2a(from, fa, MAX_PATH); w2a(to, ta, MAX_PATH);
         if (kex_sd_move(fa, ta, 0)) { r = TRUE; le = 0; } }
+    if (r && to) { char ta[MAX_PATH]; w2a(to, ta, MAX_PATH); kex_mv_target_written(ta); }
     note_move("MoveFileW", from, to, r, le, 0);
     SetLastError(le); return r;
 }
@@ -165,7 +350,8 @@ BOOL KEXAPI kex_DeleteFileW_0(LPCWSTR name)
     typedef BOOL (WINAPI *T)(LPCWSTR); static T p; BOOL r; DWORD le;
     if (!p) p = (T)(void *)kex_prev_impl("KERNEL32.DLL", "DeleteFileW");
     if (!p) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
-    if (!kex_tok_check_fixed(6, DELETE)) return FALSE;   /* M5 S1 */
+    if (!kex_tok_check_path_w(name, DELETE)) return FALSE;   /* M5 S1 */
+    if (kex_mv_gone_w(name)) { SetLastError(0); return TRUE; }   /* build 216: moved away by this process, still in use */
     {   /* build 149: junctions / symbolic links (link_ext.c) */
         int kex_link_any(void); int kex_link_delete(LPCSTR name, char *t, LPCSTR *use); char na[MAX_PATH], t[MAX_PATH]; LPCSTR use; int lr;
         if (kex_link_any() && name) {
@@ -185,7 +371,7 @@ BOOL KEXAPI kex_CreateDirectoryW(LPCWSTR name, LPSECURITY_ATTRIBUTES sa)
     typedef BOOL (WINAPI *T)(LPCWSTR, LPSECURITY_ATTRIBUTES); static T p; BOOL r; DWORD le;
     if (!p) p = (T)(void *)kex_prev_impl("KERNEL32.DLL", "CreateDirectoryW");
     if (!p) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
-    if (!kex_tok_check_fixed(6, FILE_GENERIC_WRITE)) return FALSE;   /* M5 S1 */
+    if (!kex_tok_check_path_w(name, FILE_GENERIC_WRITE)) return FALSE;   /* M5 S1 */
     {   BOOL kex_link_create_dir_w(LPCWSTR name, LPSECURITY_ATTRIBUTES sa, BOOL *done); BOOL done;   /* build 149: link_ext.c */
         r = kex_link_create_dir_w(name, sa, &done); if (done) return r; }
     r = p(name, sa); le = GetLastError();

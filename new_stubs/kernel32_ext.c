@@ -4,6 +4,8 @@
  * fail with a proper error code (never silent garbage).
  */
 #include "kernel32_ext.h"
+VOID WINAPI kex_GetSystemTimeAsFileTime(LPFILETIME f);     /* time_ext.c: no DOS call under KERNEL32's lock */
+#define GetSystemTimeAsFileTime kex_GetSystemTimeAsFileTime
 
 /* ---------------- 64-bit tick count (Win98 GetTickCount wraps after 49.7 days) ------------- */
 static volatile LONGLONG g_tick_state;   /* high 32 = wrap count, low 32 = last raw tick */
@@ -46,6 +48,24 @@ BOOL KEXAPI kex_IsWow64Process2(HANDLE hProcess, USHORT *pProcessMachine, USHORT
     *pProcessMachine = IMAGE_FILE_MACHINE_UNKNOWN;      /* "not a WOW64 process" */
     if (pNativeMachine) *pNativeMachine = IMAGE_FILE_MACHINE_I386;
     return TRUE;
+}
+
+/* build 216: WOW64 file system redirection. 32-bit Windows 10 exports these from KERNEL32 and, with no WOW64 there,
+ * fails them with ERROR_INVALID_FUNCTION (Wow64EnableWow64FsRedirection returns FALSE the same way). Microsoft Edge's
+ * setup (MicrosoftEdgeUpdateSetup, subsystem 5.1) imports the first two statically: Windows 98 refused to start it
+ * (CreateProcess error 31 = missing import; KEXIMP: KERNEL32!Wow64DisableWow64FsRedirection / ...Revert... MISSING),
+ * so the Edge MSI stopped with error 1721. */
+BOOL KEXAPI kex_Wow64DisableWow64FsRedirection(PVOID *old)
+{
+    (void)old; SetLastError(ERROR_INVALID_FUNCTION); return FALSE;
+}
+BOOL KEXAPI kex_Wow64RevertWow64FsRedirection(PVOID old)
+{
+    (void)old; SetLastError(ERROR_INVALID_FUNCTION); return FALSE;
+}
+BOOLEAN KEXAPI kex_Wow64EnableWow64FsRedirection(BOOLEAN enable)
+{
+    (void)enable; SetLastError(ERROR_INVALID_FUNCTION); return FALSE;
 }
 
 /* ---------------- Critical sections ----------------

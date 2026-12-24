@@ -15,7 +15,7 @@
  *     Chrome 159 looks it up with GetProcAddress (base/memory/platform_shared_memory_region_win.cc) and got
  *     a bogus pointer (7) from the 4.5.2 tables, then jumped there.
  * All Zw* aliases come from kexnt_alias.def. Behaviour from the documentation only. */
-#include <windows.h>
+#include "kexnt_common.h"
 
 #define KEXAPI WINAPI
 typedef LONG NTSTATUS;
@@ -85,7 +85,11 @@ NTSTATUS KEXAPI kex_NtOpenThreadTokenEx(HANDLE thread, ACCESS_MASK access, BOOLE
 {
     (void)attrs;
     if (kex_tok_on()) { if (!token || IsBadWritePtr(token, sizeof(*token))) return ST_ACCESS_VIOLATION; return tok_status(kex_tok_open_thread(thread, access, self, token)); }
-    if (token && !IsBadWritePtr(token, sizeof(*token))) *token = NULL;
+    if (token && !IsBadWritePtr(token, sizeof(*token))) {
+        BOOL kex_rpc_imp_active(DWORD tid); DWORD KEXAPI kex_GetThreadId(HANDLE t);
+        if (kex_rpc_imp_active(thread == GetCurrentThread() ? GetCurrentThreadId() : kex_GetThreadId(thread))) { *token = KEX_TOKEN_PLACEHOLDER; return ST_OK; }   /* build 216 */
+        *token = NULL;
+    }
     return ST_NO_TOKEN;
 }
 NTSTATUS KEXAPI kex_NtOpenThreadToken(HANDLE thread, ACCESS_MASK access, BOOLEAN self, PHANDLE token)
@@ -193,13 +197,17 @@ NTSTATUS KEXAPI kex_NtQuerySection(HANDLE section, ULONG cls, PVOID buf, SIZE_T 
 /* build 187: a thread inside RpcImpersonateClient (rpc_ext.c) is impersonating as far as the program can tell, so
  * OpenThreadToken gives it the placeholder token, as NT gives an impersonating thread its token (Office 2007's OSE:
  * RpcImpersonateClient, then OpenThreadToken + DuplicateToken; ERROR_NO_TOKEN -> "create download" 0x800703F0).
- * Reverting (RpcRevertToSelf, RevertToSelf, SetThreadToken(NULL)) ends it. Up to 64 threads at a time. */
+ * Reverting (RpcRevertToSelf, RevertToSelf, SetThreadToken(NULL)) ends it. Up to 64 threads at a time.
+ * Build 216: ImpersonateSelf, ImpersonateLoggedOnUser and SetThreadToken(token) count too. They said "done" while
+ * OpenThreadToken went on saying ERROR_NO_TOKEN; Microsoft Edge Update calls the two in a row to get its own token and
+ * stopped with 0x80004005 "There was a problem installing" (probes/impself.c). A thread's mark goes when it ends. */
+DWORD KEXAPI kex_GetThreadId(HANDLE thread);
 static volatile LONG g_imp_lock;
 static DWORD g_imp_tid[64];
 void kex_rpc_impersonating(DWORD tid, BOOL on)
 {
     int i, free_slot = -1;
-    { int n = 0; while (InterlockedExchange((LONG *)&g_imp_lock, 1)) { if (++n < 200) Sleep(0); else Sleep(1); } }
+    kex_spin_acquire(&g_imp_lock);
     for (i = 0; i < 64; i++) {
         if (g_imp_tid[i] == tid) { if (!on) g_imp_tid[i] = 0; free_slot = -2; break; }
         if (!g_imp_tid[i] && free_slot == -1) free_slot = i;
@@ -211,7 +219,7 @@ static BOOL imp_active(DWORD tid)
 {
     int i; BOOL r = FALSE;
     if (!tid) return FALSE;
-    { int n = 0; while (InterlockedExchange((LONG *)&g_imp_lock, 1)) { if (++n < 200) Sleep(0); else Sleep(1); } }
+    kex_spin_acquire(&g_imp_lock);
     for (i = 0; i < 64; i++) if (g_imp_tid[i] == tid) { r = TRUE; break; }
     InterlockedExchange(&g_imp_lock, 0);
     return r;
@@ -222,13 +230,15 @@ BOOL KEXAPI kex_SetThreadToken(PHANDLE thread, HANDLE token)
 {
     if (!token && (!thread || !*thread || *thread == GetCurrentThread())) kex_rpc_impersonating(GetCurrentThreadId(), FALSE);
     if (kex_tok_on()) return kex_tok_set_thread(thread ? *thread : NULL, token);   /* M5 S1 */
+    if (token) kex_rpc_impersonating(!thread || !*thread || *thread == GetCurrentThread() ? GetCurrentThreadId() : kex_GetThreadId(*thread), TRUE);
+    else if (thread && *thread && *thread != GetCurrentThread()) kex_rpc_impersonating(kex_GetThreadId(*thread), FALSE);
     SetLastError(ERROR_SUCCESS); return TRUE;
 }
-BOOL KEXAPI kex_ImpersonateSelf(DWORD level) { if (kex_tok_on()) return kex_tok_impersonate_self(level); SetLastError(ERROR_SUCCESS); return TRUE; }
+BOOL KEXAPI kex_ImpersonateSelf(DWORD level) { if (kex_tok_on()) return kex_tok_impersonate_self(level); kex_rpc_impersonating(GetCurrentThreadId(), TRUE); SetLastError(ERROR_SUCCESS); return TRUE; }
 BOOL KEXAPI kex_ImpersonateLoggedOnUser(HANDLE token)
 {
     if (kex_tok_on() && kex_tok_is(token)) return kex_tok_impersonate(token);
-    (void)token; SetLastError(ERROR_SUCCESS); return TRUE;
+    (void)token; kex_rpc_impersonating(GetCurrentThreadId(), TRUE); SetLastError(ERROR_SUCCESS); return TRUE;
 }
 BOOL KEXAPI kex_OpenThreadToken(HANDLE thread, DWORD access, BOOL as_self, PHANDLE token)
 {

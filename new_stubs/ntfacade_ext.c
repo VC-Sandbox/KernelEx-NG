@@ -229,18 +229,24 @@ typedef DWORD (WINAPI *T_GMFW)(HMODULE, LPWSTR, DWORD);
 typedef BOOL (WINAPI *T_FL)(HMODULE);
 #define PREV(T, v, name) static T v; if (!v) v = (T)(void *)kex_prev_impl("KERNEL32.DLL", name)
 
+/* build 216: every NT 6.1+ process has KERNELBASE.DLL loaded, and programs take its functions with
+ * GetProcAddress(GetModuleHandle("kernelbase.dll"), ...) without checking the handle (Microsoft Edge's sandbox:
+ * AppContainerRegisterSid). KERNEL32 answers for it here; a real module of that name wins. LoadLibrary is unchanged. */
+static BOOL kbase_a(LPCSTR n) { return !lstrcmpiA(n, "kernelbase.dll") || !lstrcmpiA(n, "kernelbase"); }
+static BOOL kbase_w(LPCWSTR n) { char a[16]; int i; for (i = 0; i < 15 && n[i]; i++) a[i] = n[i] < 128 ? (char)n[i] : '?'; a[i] = 0; return !n[i] && kbase_a(a); }
+#define KBASE(h, is) if (!(h) && n && HIWORD(n) && kex_peb_active() && is(n)) (h) = GetModuleHandleA("KERNEL32.DLL")
 HMODULE KEXAPI kex_GetModuleHandleA(LPCSTR n)
 {
     PREV(T_GMHA, p, "GetModuleHandleA");
     if (n && kex_peb_active() && ntdll_name(n) && FACADE_FOR_CALLER && facade()) return (HMODULE)g_fac;
-    return p ? p(n) : NULL;
+    { HMODULE h = p ? p(n) : NULL; KBASE(h, kbase_a); return h; }
 }
 HMODULE KEXAPI kex_GetModuleHandleW(LPCWSTR n)
 {
     PREV(T_GMHW, p, "GetModuleHandleW");
     if (n && kex_peb_active() && ntdll_name_w(n) && FACADE_FOR_CALLER && facade()) return (HMODULE)g_fac;
     if (!p) { SetLastError(ERROR_PROC_NOT_FOUND); return NULL; }
-    return p(n);
+    { HMODULE h = p(n); KBASE(h, kbase_w); return h; }
 }
 BOOL KEXAPI kex_GetModuleHandleExA(DWORD f, LPCSTR n, HMODULE *out)
 {
@@ -409,6 +415,7 @@ BOOL KEXAPI kex_FreeLibrary(HMODULE h)
     if (g_fac && h == (HMODULE)g_fac) return TRUE;     /* the facade is never "loaded" */
     if (kex_climg_free(h)) return TRUE;                   /* climg_ext.c: an assembly mapped without its entry point */
     {   BOOL kex_dataload_free(HMODULE); if (kex_dataload_free(h)) return TRUE; }   /* dataload_ext.c: a data container in private memory */
+    {   BOOL kex_bigdata_free(HMODULE h); if (kex_bigdata_free(h)) return TRUE; }   /* loader_ext.c: a data file kept in private memory */
     if (!p) return FALSE;
     fwd_pin_target(h);
     {   BOOL r = p(h); DWORD e = GetLastError(); void kex_sd_module_freed(void); void kex_hold_end(void);

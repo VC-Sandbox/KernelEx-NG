@@ -65,6 +65,12 @@ static BOOL wild(const char *p, const char *s)
 static char g_conf[32];   /* build 189: the NT profile that made this a modern process (own or inherited rule) */
 static int profile_rule_c(const char *exe, BOOL *noinh, char *confout);
 static int profile_rule(const char *exe, BOOL *noinh) { return profile_rule_c(exe, noinh, NULL); }
+static int nt_conf(const char *conf)
+{
+    return (lstrcmpA(conf, "DCFG1") && lstrcmpA(conf, "WIN95") && lstrcmpA(conf, "WIN98") &&
+            lstrcmpA(conf, "WINME") && lstrcmpA(conf, "NOHEAP") &&
+            lstrcmpA(conf, "WIN98VER")) ? 2 : 1;           /* build 149: Default mode + version API (Java): a 9x program stays one */
+}
 static int profile_rule_c(const char *exe, BOOL *noinh, char *confout)
 {
     HKEY k; DWORD i, nl, dl, t; char nm[MAX_PATH], ex[MAX_PATH], conf[64]; int r = 0;
@@ -72,15 +78,19 @@ static int profile_rule_c(const char *exe, BOOL *noinh, char *confout)
     if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\AppSettings\\Configs", 0, KEY_QUERY_VALUE, &k) == ERROR_SUCCESS) {
         for (i = 0; !r; i++) {
             nl = sizeof(nm); dl = sizeof(conf) - 1;
+            if (!i) {                                      /* build 216: the exact path first, as core/SettingsDB.cpp does */
+                if (RegQueryValueExA(k, exe, NULL, &t, (BYTE *)conf, &dl) != ERROR_SUCCESS || t != REG_SZ) dl = 0;
+                conf[dl < sizeof(conf) ? dl : sizeof(conf) - 1] = 0;
+                if (dl > 1) { upc(conf); r = nt_conf(conf); if (r == 2 && confout) lstrcpynA(confout, conf, sizeof(g_conf)); break; }
+                nl = sizeof(nm); dl = sizeof(conf) - 1;
+            }
             if (RegEnumValueA(k, i, nm, &nl, NULL, &t, (BYTE *)conf, &dl) != ERROR_SUCCESS) break;
             if (t != REG_SZ) continue;
             conf[dl < sizeof(conf) ? dl : sizeof(conf) - 1] = 0;
             if (!ExpandEnvironmentStringsA(nm, ex, MAX_PATH)) continue;
             upc(ex); upc(conf);
             if (lstrcmpA(ex, exe) && !wild(ex, exe)) continue;
-            r = (lstrcmpA(conf, "DCFG1") && lstrcmpA(conf, "WIN95") && lstrcmpA(conf, "WIN98") &&
-                 lstrcmpA(conf, "WINME") && lstrcmpA(conf, "NOHEAP") &&
-                 lstrcmpA(conf, "WIN98VER")) ? 2 : 1;   /* build 149: Default mode + version API (Java): a 9x program stays one */
+            r = nt_conf(conf);
             if (r == 2 && confout) lstrcpynA(confout, conf, sizeof(g_conf));
         }
         RegCloseKey(k);
@@ -184,6 +194,57 @@ static BOOL newer_cpl(const char *exe)
         r = ((IMAGE_NT_HEADERS32 *)(b + o))->OptionalHeader.MajorSubsystemVersion >= 5;
     CloseHandle(h);
     return r;
+}
+
+/* build 216: an EXE custom action of a Windows Installer package. Windows Installer 2.0 writes it to TEMP\\MSIxxxx.TMP and starts
+ * it from there, where the rule *\\MSI*.TMP = WIN98VER (Java's custom action DLLs) applies: started from KEXMSI (Windows 10),
+ * Microsoft Edge's setup ran in plain Windows 98 mode and said it needs Windows 2000 SP4. Such a program runs with the
+ * configuration of the process that installs the package, as on Windows: just before the start that process gives the exact path
+ * its own NT profile through KernelEx's core (an exact path goes before a wildcard), and the child, which has read it by
+ * then, removes the entry again. Inside Windows 98's own msiexec (no NT profile) nothing changes. */
+typedef void (__cdecl *T_SETMS)(const char *, const char *, DWORD);
+typedef void (__cdecl *T_RESETMS)(const char *);
+static char g_msitmp[MAX_PATH];
+static BOOL is_msitmp(const char *p)
+{
+    const char *b = p; int n;
+    for (; *p; p++) if (*p == '\\') b = p + 1;
+    n = lstrlenA(b);
+    return n > 7 && b[0] == 'M' && b[1] == 'S' && b[2] == 'I' && !lstrcmpA(b + n - 4, ".TMP");
+}
+static void msitmp_forget(const char *exe)
+{
+    T_RESETMS r = (T_RESETMS)(void *)GetProcAddress(GetModuleHandleA("KERNELEX.DLL"), "kexResetModuleSettings");
+    if (r) r(exe);
+}
+void kex_msitmp_before(const char *path)                   /* procspawn_ext.c, before every CreateProcess of a modern process */
+{
+    char exe[MAX_PATH], me[MAX_PATH], conf[sizeof(g_conf)]; BOOL noinh; int r; T_SETMS s;
+    if (g_msitmp[0]) { msitmp_forget(g_msitmp); g_msitmp[0] = 0; }      /* the last one, if its child never got that far */
+    if (!path || !path[0]) return;
+    lstrcpynA(exe, path, MAX_PATH); upc(exe);
+    if (!is_msitmp(exe) || !GetModuleFileNameA(NULL, me, MAX_PATH)) return;
+    upc(me); lstrcpynA(conf, g_conf, sizeof(conf));
+    r = profile_rule_c(me, &noinh, g_conf);
+    if (!r && !in_windows_dirs(me) && inherited_nt_profile()) r = 2;
+    if (r == 2 && g_conf[0] && (s = (T_SETMS)(void *)GetProcAddress(GetModuleHandleA("KERNELEX.DLL"), "kexSetModuleSettings")) != NULL) {
+        void kex_crashnote(const char *what, DWORD a, DWORD b, DWORD c, DWORD d);
+        s(exe, g_conf, 0); lstrcpyA(g_msitmp, exe);
+        kex_crashnote("--- MSI custom action program: runs with this process's KernelEx configuration", 0, 0, 0, 0);
+        kex_crashnote(g_conf, 0, 0, 0, 0);
+    }
+    lstrcpynA(g_conf, conf, sizeof(g_conf));
+}
+void kex_msitmp_child(void)                                /* kexnt.c, process attach */
+{
+    char me[MAX_PATH]; HKEY k; DWORD t, n = 0; BOOL mine = FALSE;
+    if (!GetModuleFileNameA(NULL, me, MAX_PATH)) return;
+    upc(me);
+    if (!is_msitmp(me)) return;
+    if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\AppSettings\\Configs", 0, KEY_QUERY_VALUE, &k) == ERROR_SUCCESS) {
+        mine = RegQueryValueExA(k, me, NULL, &t, NULL, &n) == ERROR_SUCCESS; RegCloseKey(k);
+    }
+    if (mine) msitmp_forget(me);
 }
 
 static LONG decide(void)

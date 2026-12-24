@@ -11,6 +11,7 @@
  * KEXTRACE_<program>.LOG ("gdi guard: <name> ...") whenever the callee had changed them.
  */
 #include "kexnt_common.h"
+int kex_wcmp(const WCHAR *a, const WCHAR *b, int nocase);   /* sysdll_ext.c; lstrcmpW / lstrcmpiW are stubs on Windows 98 */
 int kex_ui_hwnd_ok(HWND w); int kex_ui_limit(DWORD bit, const char *what); DWORD kex_job_ui(void);   /* uilimit_ext.c / job_ext.c (M5 S5b) */
 
 void kex_trace(const char *what, DWORD a, DWORD b, DWORD c, DWORD d);
@@ -523,7 +524,7 @@ static void gct_line(const char *what, DWORD a, DWORD b, DWORD c, DWORD d)   /* 
     gct_hex(t, &l, GetTickCount()); t[l++] = ' '; gct_hex(t, &l, GetCurrentThreadId()); t[l++] = ' ';
     gct_put(t, &l, what); t[l++] = ' '; gct_hex(t, &l, a); t[l++] = ' '; gct_hex(t, &l, b); t[l++] = ' '; gct_hex(t, &l, c); t[l++] = ' '; gct_hex(t, &l, d);
     t[l++] = '\r'; t[l++] = '\n';
-    while (InterlockedExchange(&g_gct_lk, 1)) Sleep(0);
+    kex_spin_acquire(&g_gct_lk);
     WriteFile(g_gct_f, t, (DWORD)l, &w, NULL);
     InterlockedExchange(&g_gct_lk, 0);
 }
@@ -2236,6 +2237,8 @@ static void rgn_keep(void)
     SetLastError(le);
 }
 int kex_xwnd_defproc(HWND w, UINT m, WPARAM wp, LPARAM lp); void kex_xwnd_serve(void);   /* build NEXT: a window style set by another process (xwnd_ext.c) */
+/* build 216: a new title and a change of activation also paint Windows 98's caption (probes/ownbar.c: 666 and 881 of its pixels) - over
+ * the tabs of Microsoft Edge after a page changed the title. NT with desktop composition paints neither on such a window. */
 LRESULT KEXAPI kex_DefWindowProcW(HWND w, UINT m, WPARAM wp, LPARAM lp)
 {
     DWORD a[5] = { D(w), m, wp, lp };
@@ -2243,6 +2246,7 @@ LRESULT KEXAPI kex_DefWindowProcW(HWND w, UINT m, WPARAM wp, LPARAM lp)
     if (m >= 0xC000 && kex_xwnd_defproc(w, m, wp, lp)) return 0;
     UI_HWND_OR(w, 0);
     if (m == WM_NCACTIVATE && lp == -1) return nc_quiet("DefWindowProcW", &c_DefWindowProcW, a);
+    if ((m == WM_SETTEXT || m == WM_NCACTIVATE) && owns_caption(w)) { LRESULT q = nc_quiet("DefWindowProcW", &c_DefWindowProcW, a); return m == WM_SETTEXT ? TRUE : q; }   /* build 216 */
     if (m == WM_SETCURSOR && size_cursor(w, wp, lp)) return TRUE;
     if (m == WM_NCLBUTTONDOWN && size_start(w, wp, lp)) return 0;
     LRESULT r = (LRESULT)guarded_in("USER32.DLL", "DefWindowProcW", &c_DefWindowProcW, 4, a);
@@ -2256,6 +2260,7 @@ LRESULT KEXAPI kex_DefWindowProcA(HWND w, UINT m, WPARAM wp, LPARAM lp)
     if (m >= 0xC000 && kex_xwnd_defproc(w, m, wp, lp)) return 0;
     UI_HWND_OR(w, 0);
     if (m == WM_NCACTIVATE && lp == -1) return nc_quiet("DefWindowProcA", &c_DefWindowProcA, a);
+    if ((m == WM_SETTEXT || m == WM_NCACTIVATE) && owns_caption(w)) { LRESULT q = nc_quiet("DefWindowProcA", &c_DefWindowProcA, a); return m == WM_SETTEXT ? TRUE : q; }   /* build 216 */
     if (m == WM_SETCURSOR && size_cursor(w, wp, lp)) return TRUE;
     if (m == WM_NCLBUTTONDOWN && size_start(w, wp, lp)) return 0;
     LRESULT r = (LRESULT)guarded_in("USER32.DLL", "DefWindowProcA", &c_DefWindowProcA, 4, a);
@@ -2273,7 +2278,7 @@ BOOL KEXAPI kex_SetWindowTextW(HWND w, LPCWSTR s)
     if (r || !w || !s) return r;
     le = GetLastError();
     {   WCHAR buf[256]; int n = lstrlenW(s); DWORD g[4] = { D(w), D(buf), 256 };
-        if (n < 255 && (int)guarded_in("USER32.DLL", "GetWindowTextW", &c_GetWindowTextW, 3, g) == n && !lstrcmpW(buf, s)) return TRUE; }
+        if (n < 255 && (int)guarded_in("USER32.DLL", "GetWindowTextW", &c_GetWindowTextW, 3, g) == n && !kex_wcmp(buf, s, 0)) return TRUE; }
     SetLastError(le);
     return r;
 }

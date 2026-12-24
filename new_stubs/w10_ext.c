@@ -31,6 +31,8 @@ static const char *ns_name(LPCWSTR w, char *a, int cb)
     if (!w) return NULL;
     if (!WideCharToMultiByte(CP_ACP, 0, w, -1, a, cb, NULL, NULL)) { a[0] = 0; return a; }
     a[cb - 1] = 0;
+    {   LPCSTR kex_pns_a(LPCSTR name, char *buf, int cb); char t[MAX_PATH + 32];     /* build 216: private namespaces */
+        if (kex_pns_a(a, t, sizeof(t)) == t) { lstrcpynA(a, t, cb); return a; } }
     p = a;                                                    /* strip Local\ / Global\ */
     if ((p[0] | 32) == 'l' && (p[1] | 32) == 'o' && (p[2] | 32) == 'c' && (p[3] | 32) == 'a' && (p[4] | 32) == 'l' && p[5] == '\\') p += 6;
     else if ((p[0] | 32) == 'g' && (p[1] | 32) == 'l' && (p[2] | 32) == 'o' && (p[3] | 32) == 'b' && (p[4] | 32) == 'a' && (p[5] | 32) == 'l' && p[6] == '\\') p += 7;

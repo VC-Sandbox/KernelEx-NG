@@ -24,6 +24,9 @@ typedef struct { HANDLE h; ULONGLONG off, len, byte; } shlock;
 static shlock g_sh[MAX_SHARED];
 static int g_nsh;
 static CRITICAL_SECTION g_lock_cs;
+/* taken inside a machine-wide lock: its holder must not be ended either (kex_mc_enter), or that lock is never given back */
+#define CS_IN(c) do { kex_mc_enter(); EnterCriticalSection(&c); } while (0)
+#define CS_OUT(c) do { LeaveCriticalSection(&c); kex_mc_leave(); } while (0)
 static LONG g_lock_init;
 static LONG g_lock_dbg = 0, g_lock_dbg_n;   /* 1: note every LockFileEx/UnlockFileEx (first 300); registry LockTrace */
 static DWORD g_seed = 0x9E3779B9UL;
@@ -166,19 +169,19 @@ static int lt_lock_shared(HANDLE h, ULONGLONG off)
 {
     DWORD key = path_key(h); int i, fr = -1;
     if (!key || !lt_open()) return -1;
-    WaitForSingleObject(g_lt_mx, INFINITE);
+    kex_xlock(g_lt_mx, INFINITE);
     if (rl_covers(h, off)) {
         /* 2026-12-19: THIS handle holds the byte exclusively (a real lock) - NT grants the shared lock as well, and the
          * two need two unlocks. LMDB (Mypal 78's extension-store\lock.mdb, mdb_env_share_locks) downgrades exactly
          * so: LockFile(0, 1) exclusive, LockFileEx(shared, 0, 1), UnlockFile(0, 1). Testing the byte with LockFile
          * failed against our own lock and the blocking call waited for itself - Mypal's shutdown froze. */
     } else if (!LockFile(h, (DWORD)off, (DWORD)(off >> 32), 1, 0)) {   /* someone holds it exclusively */
-        DWORD le = GetLastError(); ReleaseMutex(g_lt_mx); SetLastError(le); return 0;
+        DWORD le = GetLastError(); kex_xunlock(g_lt_mx); SetLastError(le); return 0;
     } else UnlockFile(h, (DWORD)off, (DWORD)(off >> 32), 1, 0);
     for (i = 0; i < NLT; i++) if (!g_lt->e[i].pid) { fr = i; break; }
-    if (fr < 0) { ReleaseMutex(g_lt_mx); return -1; }                   /* table full: old behaviour */
+    if (fr < 0) { kex_xunlock(g_lt_mx); return -1; }                   /* table full: old behaviour */
     g_lt->e[fr].h = h; g_lt->e[fr].key = key; g_lt->e[fr].off = off; g_lt->e[fr].pid = GetCurrentProcessId();
-    ReleaseMutex(g_lt_mx);
+    kex_xunlock(g_lt_mx);
     return 1;
 }
 /* exclusive lock through kexnt (table mutex held): another handle has a shared 1-byte entry in the range? */
@@ -192,9 +195,9 @@ static BOOL lt_unlock(HANDLE h, ULONGLONG off)
 {
     int i; DWORD me = GetCurrentProcessId(); BOOL found = FALSE;
     if (!g_lt) return FALSE;
-    WaitForSingleObject(g_lt_mx, INFINITE);
+    kex_xlock(g_lt_mx, INFINITE);
     for (i = 0; i < NLT; i++) if (g_lt->e[i].pid == me && g_lt->e[i].h == h && g_lt->e[i].off == off) { g_lt->e[i].pid = 0; found = TRUE; break; }
-    ReleaseMutex(g_lt_mx);
+    kex_xunlock(g_lt_mx);
     return found;
 }
 
@@ -219,17 +222,17 @@ static BOOL rl_covers(HANDLE h, ULONGLONG off)
 {
     int i; BOOL r = FALSE;
     if (g_lock_init != 2) return FALSE;
-    EnterCriticalSection(&g_lock_cs);
+    CS_IN(g_lock_cs);
     for (i = 0; i < g_nrl && !r; i++) r = g_rl[i].h == h && off >= g_rl[i].off && off < g_rl[i].off + g_rl[i].len;
-    LeaveCriticalSection(&g_lock_cs);
+    CS_OUT(g_lock_cs);
     return r;
 }
 BOOL kex_lockfile_eof_retry(HANDLE h)
 {
     DWORD key; int i, n = 0, idx[64]; BOOL ok;
     if (g_lock_init != 2 || !g_nrl || !(key = path_key(h)) || !lt_open()) return FALSE;
-    WaitForSingleObject(g_lt_mx, INFINITE);
-    EnterCriticalSection(&g_lock_cs);
+    kex_xlock(g_lt_mx, INFINITE);
+    CS_IN(g_lock_cs);
     for (i = 0; i < g_nrl && n < 64; i++)
         if (g_rl[i].h != h && path_key(g_rl[i].h) == key &&
             UnlockFile(g_rl[i].h, (DWORD)g_rl[i].off, (DWORD)(g_rl[i].off >> 32), (DWORD)g_rl[i].len, (DWORD)(g_rl[i].len >> 32)))
@@ -237,8 +240,8 @@ BOOL kex_lockfile_eof_retry(HANDLE h)
     ok = n ? SetEndOfFile(h) : FALSE;
     {   DWORD le = GetLastError(); int bad = 0;
         for (i = 0; i < n; i++) if (!LockFile(g_rl[idx[i]].h, (DWORD)g_rl[idx[i]].off, (DWORD)(g_rl[idx[i]].off >> 32), (DWORD)g_rl[idx[i]].len, (DWORD)(g_rl[idx[i]].len >> 32))) bad++;
-        LeaveCriticalSection(&g_lock_cs);
-        ReleaseMutex(g_lt_mx);
+        CS_OUT(g_lock_cs);
+        kex_xunlock(g_lt_mx);
         { static LONG k; if (InterlockedIncrement(&k) <= 20) note_fail(ok ? "lock: SetEndOfFile done with this process's other locks on the file lifted (handle, lifted, not retaken, -)" : "lock: SetEndOfFile still refused (handle, lifted, not retaken, -)", h, (ULONGLONG)n, (ULONGLONG)bad); }
         SetLastError(le);
     }
@@ -260,11 +263,11 @@ static void note_long_wait(HANDLE h, ULONGLONG off, ULONGLONG len, DWORD flags, 
     if (kind == 1) kex_crashnote("  held by a shared 1-byte entry (process, handle, offset, 1 = this process)", g_cf_pid, (DWORD)(ULONG_PTR)g_cf_h, (DWORD)g_cf_off, g_cf_pid == GetCurrentProcessId());
     else {
         int i, n = 0;
-        EnterCriticalSection(&g_lock_cs);
+        CS_IN(g_lock_cs);
         for (i = 0; i < g_nrl && n < 6; i++)                          /* this process's own real locks on the same file */
             if (g_rl[i].h != h && path_key(g_rl[i].h) == path_key(h)) { kex_crashnote("  this process holds a lock on it (other handle, offset, length, -)", (DWORD)(ULONG_PTR)g_rl[i].h, (DWORD)g_rl[i].off, (DWORD)g_rl[i].len, 0); n++; }
             else if (g_rl[i].h == h) { kex_crashnote("  THIS handle already holds a lock on it (handle, offset, length, -)", (DWORD)(ULONG_PTR)h, (DWORD)g_rl[i].off, (DWORD)g_rl[i].len, 0); n++; }
-        LeaveCriticalSection(&g_lock_cs);
+        CS_OUT(g_lock_cs);
         kex_crashnote("  refused by Windows 98 LockFile (error, own locks listed above, -, -)", le, n, 0, 0);
     }
     SetLastError(le);
@@ -291,25 +294,25 @@ BOOL KEXAPI kex_LockFileEx_0(HANDLE h, DWORD flags, DWORD reserved, DWORD lenLo,
             }
         }
         {   BOOL mx = excl && (g_lt || lt_open());
-            if (mx) WaitForSingleObject(g_lt_mx, INFINITE);       /* build 132: exclusive locks under the table mutex */
+            if (mx) kex_xlock(g_lt_mx, INFINITE);       /* build 132: exclusive locks under the table mutex */
             if (mx && lt_conflict_h(h, off, len)) {                 /* someone holds it shared (1-byte entries) */
-                ReleaseMutex(g_lt_mx);
+                kex_xunlock(g_lt_mx);
                 SetLastError(ERROR_LOCK_VIOLATION);
                 if (g_lock_dbg) note_dbg("lock: exclusive lock refused, shared 1-byte holders (handle, offset, length, -)", h, off, len, 0);
                 if (flags & LOCKFILE_FAIL_IMMEDIATELY_) return FALSE;
                 if (!noted && GetTickCount() - t0 > 5000) { noted = TRUE; note_long_wait(h, off, len, flags, 1, caller); }
                 Sleep(10); continue;
             }
-            EnterCriticalSection(&g_lock_cs);
+            CS_IN(g_lock_cs);
             ok = try_lock(h, excl, off, len, &byte);
             if (ok) { if (byte == (ULONGLONG)-1) rl_add(h, off, clamp_len(off, len)); else rl_add(h, byte, 1); }
-            if (mx) ReleaseMutex(g_lt_mx);
+            if (mx) kex_xunlock(g_lt_mx);
         }
         if (ok && byte != (ULONGLONG)-1) {
             if (g_nsh < MAX_SHARED) { g_sh[g_nsh].h = h; g_sh[g_nsh].off = off; g_sh[g_nsh].len = len; g_sh[g_nsh].byte = byte; g_nsh++; }
             else { UnlockFile(h, (DWORD)byte, (DWORD)(byte >> 32), 1, 0); ok = FALSE; SetLastError(ERROR_NOT_ENOUGH_MEMORY); }
         }
-        LeaveCriticalSection(&g_lock_cs);
+        CS_OUT(g_lock_cs);
         if (g_lock_dbg) note_dbg(ok ? "lock: LockFileEx ok (handle, offset, length|flags<<24, byte)" : "lock: LockFileEx failed (handle, offset, length|flags<<24, error)", h, off, (len & 0xFFFFFF) | (flags << 24), ok ? byte : GetLastError());
         if (ok) { if (ov->hEvent) SetEvent(ov->hEvent); return TRUE; }
         if ((flags & LOCKFILE_FAIL_IMMEDIATELY_) || GetLastError() != ERROR_LOCK_VIOLATION) return FALSE;
@@ -329,7 +332,7 @@ BOOL KEXAPI kex_UnlockFileEx_0(HANDLE h, DWORD reserved, DWORD lenLo, DWORD lenH
         if (g_lock_dbg) note_dbg("lock: shared 1-byte unlock (handle, offset, -, -)", h, off, 0, 0);
         return TRUE;
     }
-    EnterCriticalSection(&g_lock_cs);
+    CS_IN(g_lock_cs);
     for (i = g_nsh - 1; i >= 0; i--)
         if (g_sh[i].h == h && g_sh[i].off == off && g_sh[i].len == len) break;
     if (i >= 0) {
@@ -344,7 +347,7 @@ BOOL KEXAPI kex_UnlockFileEx_0(HANDLE h, DWORD reserved, DWORD lenLo, DWORD lenH
         if (ok) rl_del(h, off, len);
         if (!ok) note_fail("lock: UnlockFileEx of an exclusive range failed (handle, offset, length, error)", h, off, len);
     }
-    LeaveCriticalSection(&g_lock_cs);
+    CS_OUT(g_lock_cs);
     /* build 131: NT says ERROR_NOT_LOCKED (158) for a range this handle does not hold; Windows 98 says
      * ERROR_LOCK_VIOLATION (33). SQLite (winUnlockReadLock) expects 158 - anything else it logs as SQLITE_IOERR_UNLOCK */
     if (!ok && GetLastError() == ERROR_LOCK_VIOLATION) SetLastError(158 /* ERROR_NOT_LOCKED */);
@@ -361,17 +364,17 @@ BOOL KEXAPI kex_LockFile(HANDLE h, DWORD offLo, DWORD offHi, DWORD lenLo, DWORD 
     ULONGLONG off = fold(((ULONGLONG)offHi << 32) | offLo), len = ((ULONGLONG)lenHi << 32) | lenLo; BOOL ok, mx;
     init();
     mx = g_lt || lt_open();
-    if (mx) WaitForSingleObject(g_lt_mx, INFINITE);
+    if (mx) kex_xlock(g_lt_mx, INFINITE);
     if (mx && len && lt_conflict_h(h, off, len)) {
-        ReleaseMutex(g_lt_mx); SetLastError(ERROR_LOCK_VIOLATION);
+        kex_xunlock(g_lt_mx); SetLastError(ERROR_LOCK_VIOLATION);
         if (g_lock_dbg) note_dbg("lock: LockFile refused, shared 1-byte holders (handle, offset, length, -)", h, off, len, 0);
         return FALSE;
     }
-    EnterCriticalSection(&g_lock_cs);
+    CS_IN(g_lock_cs);
     if (offHi) len = clamp_len(off, len);
     ok = LockFile(h, (DWORD)off, (DWORD)(off >> 32), (DWORD)len, (DWORD)(len >> 32));
     if (ok) rl_add(h, off, len);
-    {   DWORD le = GetLastError(); LeaveCriticalSection(&g_lock_cs); if (mx) ReleaseMutex(g_lt_mx); SetLastError(le); }
+    {   DWORD le = GetLastError(); CS_OUT(g_lock_cs); if (mx) kex_xunlock(g_lt_mx); SetLastError(le); }
     if (g_lock_dbg) note_dbg(ok ? "lock: LockFile ok (handle, offset, length, -)" : "lock: LockFile failed (handle, offset, length, error)", h, off, len, ok ? 0 : GetLastError());
     return ok;
 }
@@ -379,12 +382,12 @@ BOOL KEXAPI kex_UnlockFile(HANDLE h, DWORD offLo, DWORD offHi, DWORD lenLo, DWOR
 {
     ULONGLONG off = fold(((ULONGLONG)offHi << 32) | offLo), len = ((ULONGLONG)lenHi << 32) | lenLo; BOOL ok; DWORD le;
     init();
-    EnterCriticalSection(&g_lock_cs);
+    CS_IN(g_lock_cs);
     if (offHi) len = clamp_len(off, len);
     ok = UnlockFile(h, (DWORD)off, (DWORD)(off >> 32), (DWORD)len, (DWORD)(len >> 32));
     le = GetLastError();
     if (ok) rl_del(h, off, len);
-    LeaveCriticalSection(&g_lock_cs);
+    CS_OUT(g_lock_cs);
     if (!ok && len == 1 && lt_unlock(h, off)) { ok = TRUE; le = 0; }   /* the shared lock this handle still holds */
     if (!ok && le == ERROR_LOCK_VIOLATION) le = 158;                   /* ERROR_NOT_LOCKED, as NT */
     if (g_lock_dbg) note_dbg(ok ? "lock: UnlockFile ok (handle, offset, length, -)" : "lock: UnlockFile failed (handle, offset, length, error)", h, off, len, ok ? 0 : le);
@@ -399,15 +402,15 @@ void kex_lockfile_close(HANDLE h)
     int i, n = 0;
     if (g_lt) {                                                        /* build 132: its shared 1-byte entries */
         DWORD me = GetCurrentProcessId();
-        WaitForSingleObject(g_lt_mx, INFINITE);
+        kex_xlock(g_lt_mx, INFINITE);
         for (i = 0; i < NLT; i++) if (g_lt->e[i].pid == me && g_lt->e[i].h == h) g_lt->e[i].pid = 0;
-        ReleaseMutex(g_lt_mx);
+        kex_xunlock(g_lt_mx);
     }
     if (g_lock_init != 2) return;
-    EnterCriticalSection(&g_lock_cs);
+    CS_IN(g_lock_cs);
     for (i = g_nrl - 1; i >= 0; i--) if (g_rl[i].h == h) g_rl[i] = g_rl[--g_nrl];   /* build 132 */
-    if (!g_nsh) { LeaveCriticalSection(&g_lock_cs); return; }
+    if (!g_nsh) { CS_OUT(g_lock_cs); return; }
     for (i = g_nsh - 1; i >= 0; i--) if (g_sh[i].h == h) { g_sh[i] = g_sh[--g_nsh]; n++; }
-    LeaveCriticalSection(&g_lock_cs);
+    CS_OUT(g_lock_cs);
     if (n) note_fail("lock: handle closed with shared locks still held (handle, count, -, -)", h, n, 0);
 }

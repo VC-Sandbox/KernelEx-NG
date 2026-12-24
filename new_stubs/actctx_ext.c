@@ -146,8 +146,61 @@ static int url_helper(const char *url, HANDLE *proc)
     return 1;
 }
 static void shx_note(void) { static LONG n; if (InterlockedIncrement(&n) <= 3) { void kex_crashnote(const char *, DWORD, DWORD, DWORD, DWORD); kex_crashnote("ShellExecute(Ex) open of a non-program: Windows 98's SHELL32 (KernelEx 4.5's strpbrk test bypassed)", 0, 0, 0, 0); } }
+/* build 216: "open" (or the default verb, or "runas" - Windows 98 has no elevation) of a program: started with
+ * CreateProcess as Windows NT's shell does, "file" + parameters, the directory, the show state and SEE_MASK_NOCLOSEPROCESS
+ * honoured. Windows 98's ShellExecuteEx refuses a program whose parameters are long (measured, probes/shexe.c: 20
+ * characters start it, 600 give "Access to the specified device, path, or file is denied", error 5), and KernelEx 4.5's
+ * ShellExecuteExA_fix passes the parameters to CreateProcess without the program name. Microsoft Edge's updater hands
+ * the install over to its installed copy with ShellExecuteEx("...\MicrosoftEdgeUpdate.exe", "/handoff ..." of 540
+ * characters): "Failed to ::ShellExecuteEx", the install was rolled back (0x80040708). Not used with an ID list or a
+ * class (masks 01/02/0C). KexNG\NoShellExecCreate=1: as before. */
+BOOL KEXAPI kex_CreateProcessW(LPCWSTR app, LPWSTR cmd, LPSECURITY_ATTRIBUTES pa, LPSECURITY_ATTRIBUTES ta, BOOL inh, DWORD fl,
+                               LPVOID env, LPCWSTR dir, LPSTARTUPINFOW si, LPPROCESS_INFORMATION pi);
+static int shx_create_off(void)
+{
+    static LONG off = -1;
+    if (off < 0) {
+        HKEY hk; DWORD v = 0, n = sizeof(v);
+        if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\KexNG", 0, KEY_QUERY_VALUE, &hk) == ERROR_SUCCESS) {
+            if (RegQueryValueExA(hk, "NoShellExecCreate", NULL, NULL, (BYTE *)&v, &n) != ERROR_SUCCESS) v = 0;
+            RegCloseKey(hk);
+        }
+        off = v != 0;
+    }
+    return (int)off;
+}
+/* returns -1 when not handled here; else TRUE/FALSE */
+static int shx_create_w(void *info)
+{
+    DWORD cb = *(DWORD *)info, mask = *(DWORD *)((BYTE *)info + 4);
+    LPCWSTR verb = *(LPCWSTR *)((BYTE *)info + 12), file = *(LPCWSTR *)((BYTE *)info + 16),
+            par = *(LPCWSTR *)((BYTE *)info + 20), dir = *(LPCWSTR *)((BYTE *)info + 24);
+    int show = *(int *)((BYTE *)info + 28), fl, pl; WCHAR *cmd; STARTUPINFOW si; PROCESS_INFORMATION pi; BOOL r; DWORD e;
+    if (cb < 60 || shx_create_off() || (mask & 0x0F) || !file || IsBadStringPtrW(file, MAX_PATH) || !file[0] ||
+        !(open_verb_w(verb) || is_runas_w(verb)) || !is_exe_w(file)) return -1;
+    if (par && IsBadStringPtrW(par, 32768)) par = NULL;
+    if (dir && (IsBadStringPtrW(dir, MAX_PATH) || !dir[0])) dir = NULL;
+    fl = lstrlenW(file); pl = par ? lstrlenW(par) : 0;
+    if (!(cmd = (WCHAR *)HeapAlloc(GetProcessHeap(), 0, (fl + pl + 4) * sizeof(WCHAR)))) return -1;
+    if (file[0] == '"') lstrcpyW(cmd, file); else { cmd[0] = '"'; lstrcpyW(cmd + 1, file); lstrcatW(cmd, L"\""); }
+    if (pl) { lstrcatW(cmd, L" "); lstrcatW(cmd, par); }
+    memset(&si, 0, sizeof(si)); si.cb = sizeof(si); si.dwFlags = STARTF_USESHOWWINDOW; si.wShowWindow = (WORD)show;
+    r = kex_CreateProcessW(NULL, cmd, NULL, NULL, FALSE, 0, NULL, dir, &si, &pi); e = GetLastError();
+    HeapFree(GetProcessHeap(), 0, cmd);
+    if (!r) {
+        DWORD se = e == ERROR_FILE_NOT_FOUND ? 2 : e == ERROR_PATH_NOT_FOUND ? 3 : e == ERROR_ACCESS_DENIED ? 5 : e == ERROR_BAD_EXE_FORMAT ? 11 : 31;
+        *(DWORD *)((BYTE *)info + 32) = se; SetLastError(e); return FALSE;
+    }
+    CloseHandle(pi.hThread);
+    if (mask & SEE_MASK_NOCLOSEPROCESS) *(HANDLE *)((BYTE *)info + 56) = pi.hProcess; else CloseHandle(pi.hProcess);
+    *(DWORD *)((BYTE *)info + 32) = 42;
+    {   static LONG k; if (InterlockedIncrement(&k) <= 5) { void kex_crashnote(const char *, DWORD, DWORD, DWORD, DWORD); kex_crashnote("ShellExecuteEx of a program: started with CreateProcess as NT does (parameter length, mask)", (DWORD)pl, mask, 0, 0); } }
+    SetLastError(0);
+    return TRUE;
+}
 BOOL KEXAPI kex_ShellExecuteExW(void *info)
 {
+    if (info && !IsBadReadPtr(info, 60)) { int r = shx_create_w(info); if (r >= 0) return (BOOL)r; }
     if (info && !IsBadReadPtr(info, 20) && *(DWORD *)info >= 20 && !shx_off() && open_verb_w(*(LPCWSTR *)((BYTE *)info + 12)) &&
         !is_exe_w(*(LPCWSTR *)((BYTE *)info + 16))) {
         /* Windows 98's own ShellExecuteExW is a stub (FALSE at once, measured): the ANSI call with converted strings */

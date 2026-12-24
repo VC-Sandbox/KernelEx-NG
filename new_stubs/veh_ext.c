@@ -68,7 +68,6 @@ static void *k32_ordinal(WORD ord)
     if (ord < e->Base || ord - e->Base >= e->NumberOfFunctions) return NULL;
     return b + ((DWORD *)(b + e->AddressOfFunctions))[ord - e->Base];
 }
-void *kex_k32_ordinal(WORD ord) { return k32_ordinal(ord); }      /* mem_ext.c */
 
 typedef DWORD (WINAPI *VXDCALL4)(DWORD svc, DWORD a, DWORD b, DWORD c, DWORD d);
 static BOOL k32_writable(void *addr, DWORD size, BOOL on)
@@ -341,7 +340,7 @@ static LONG veh_activate(void)
     if (!(g_k32_continue = find_continue(disp))) return -4;
 
     mtx = CreateMutexA(NULL, FALSE, "KexNgVehInstall");
-    if (mtx) WaitForSingleObject(mtx, INFINITE);
+    if (mtx) kex_xlock(mtx, INFINITE);
     if (disp[0] == 0xE9) {                                  /* already hooked by another process */
         stub = (veh_stub *)((disp + 5 + *(LONG *)(disp + 1)) - offsetof(veh_stub, code));
         if (IsBadReadPtr(stub, sizeof(*stub)) || stub->magic != STUB_MAGIC) { stub = NULL; why = -8; }
@@ -380,7 +379,7 @@ static LONG veh_activate(void)
         }
     }
 unlock:
-    if (mtx) { ReleaseMutex(mtx); CloseHandle(mtx); }
+    if (mtx) { kex_xunlock(mtx); CloseHandle(mtx); }
     if (!stub) { SetLastError(le); return why; }
 
     g_ps_index = stub->ps_index;
@@ -833,7 +832,7 @@ static LONG hook_activate(BYTE *fn, DWORD magic, EMIT_FN emit, void *entry, big_
     big_stub *stub = NULL; HANDLE mtx; int orig = 0; LONG why = 1; DWORD le = GetLastError();
     if ((why = ps_init()) != 1) return why;
     mtx = CreateMutexA(NULL, FALSE, "KexNgVehInstall");
-    if (mtx) WaitForSingleObject(mtx, INFINITE);
+    if (mtx) kex_xlock(mtx, INFINITE);
     if (fn[0] == 0xE9) {                                    /* already hooked by another process */
         stub = (big_stub *)((fn + 5 + *(LONG *)(fn + 1)) - offsetof(big_stub, code));
         if (IsBadReadPtr(stub, sizeof(*stub)) || stub->magic != magic) { stub = NULL; why = -8; }
@@ -867,7 +866,7 @@ static LONG hook_activate(BYTE *fn, DWORD magic, EMIT_FN emit, void *entry, big_
         }
     }
 unlock:
-    if (mtx) { ReleaseMutex(mtx); CloseHandle(mtx); }
+    if (mtx) { kex_xunlock(mtx); CloseHandle(mtx); }
     if (!stub) { SetLastError(le); return why; }
     p_psset(stub->ps_index, entry);
     {
@@ -1475,7 +1474,7 @@ static LONG rlc_install(void)
     BYTE *j_reloc1, *j_fail, *j_reloc2;
     if (!kex_is_win9x()) return -1;
     mtx = CreateMutexA(NULL, FALSE, "KexNgVehInstall");
-    if (mtx) WaitForSingleObject(mtx, INFINITE);
+    if (mtx) kex_xlock(mtx, INFINITE);
     if (!(site = find_rlc(&hooked))) { why = -3; goto out; }
     if (hooked) goto out;
     if (!(stub = (rlc_stub *)k32_cave((sizeof(rlc_stub) + 15) & ~15UL))) { why = -5; goto out; }
@@ -1504,7 +1503,7 @@ static LONG rlc_install(void)
         k32_writable(site, 8, FALSE);
     }
 out:
-    if (mtx) { ReleaseMutex(mtx); CloseHandle(mtx); }
+    if (mtx) { kex_xunlock(mtx); CloseHandle(mtx); }
     SetLastError(le);
     return why;
 }
@@ -1596,7 +1595,7 @@ static LONG fwd_install(void)
     start = (BYTE *)kxpic_section_start; len = (DWORD)((BYTE *)kxpic_fwd_end - start);
     if (len < 64 || len > 4096 - 320) return -22;
     mtx = CreateMutexA(NULL, FALSE, "KexNgVehInstall");
-    if (mtx) WaitForSingleObject(mtx, INFINITE);
+    if (mtx) kex_xlock(mtx, INFINITE);
     if (!(h = find_fwd(&hooked))) { why = -3; goto out; }
     if (hooked) {
         page = (BYTE *)(((ULONG_PTR)(h + 5 + *(LONG *)(h + 1))) & ~0xFFFUL);
@@ -1670,7 +1669,7 @@ static LONG fwd_install(void)
     }
     g_fwd_ctx = x;
 out:
-    if (mtx) { ReleaseMutex(mtx); CloseHandle(mtx); }
+    if (mtx) { kex_xunlock(mtx); CloseHandle(mtx); }
     SetLastError(le);
     return why;
 }
@@ -1773,7 +1772,7 @@ static LONG sxs_install(void)
     start = (BYTE *)kxpic_sxs_start; len = (DWORD)((BYTE *)kxpic_sxs_end - start);
     if (len < 64 || len > 4096 - 512) return -22;
     mtx = CreateMutexA(NULL, FALSE, "KexNgVehInstall");
-    if (mtx) WaitForSingleObject(mtx, INFINITE);
+    if (mtx) kex_xlock(mtx, INFINITE);
     if (!(jt = sxs_jtab())) { why = -3; goto out; }
     old = jt[4];
     if (!IsBadReadPtr((void *)(old & ~0xFFFUL), 4) && *(DWORD *)(old & ~0xFFFUL) == SXS_MAGIC) goto out;   /* already */
@@ -1805,7 +1804,7 @@ static LONG sxs_install(void)
     *g++ = 0xE9; *(LONG *)g = (LONG)((code + ((BYTE *)kxpic_sxs_known - start)) - (g + 4)); g += 4;   /* jmp kxpic_sxs_known */
     if ((DWORD)InterlockedCompareExchange((LONG *)&jt[4], (LONG)(ULONG_PTR)(page + 16), (LONG)old) != old) why = -7;
 out:
-    if (mtx) { ReleaseMutex(mtx); CloseHandle(mtx); }
+    if (mtx) { kex_xunlock(mtx); CloseHandle(mtx); }
     SetLastError(le);
     return why;
 }

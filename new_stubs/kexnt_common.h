@@ -38,24 +38,32 @@ FARPROC kex_sysproc(const char *dll, const char *name);
  * the same or higher priority: a high-priority thread spinning with Sleep(0) on a lock held by a preempted
  * lower-priority thread never lets it run (priority inversion -> the process crawls or hangs). After a few
  * Sleep(0) rounds (200), Sleep(1) lets every ready thread run. */
+/* ntproc_ext.c: the machine-wide mutexes (KXNP_LOCK, KXTOKEN_LOCK, ...) are only ever taken with this, see NtSuspendProcess */
+DWORD kex_xlock(HANDLE m, DWORD ms); void kex_xunlock(HANDLE m);
+void kex_mc_enter(void); void kex_mc_leave(void);      /* no suspension or termination of this thread in between */
+/* build 216: the lock's value is its holder: the thread database's address (the same in every process), 0 = free. A process may be
+ * ended while one of its threads holds such a lock and another, protected by kex_mc_enter because it holds a machine-wide lock of
+ * kexnt, waits for it: that one took the machine-wide lock with it into an endless wait (pipekill.c). So a long wait looks at the
+ * holder and takes the lock over when that thread is being ended or gone (kex_spin_slow, ntproc_ext.c). */
+static __inline LONG kex_spin_me(void) { DWORD t; __asm__ volatile("movl %%fs:0x18, %0" : "=r"(t)); return (LONG)(t - 8); }
+BOOL kex_spin_slow(volatile LONG *l, DWORD ms);            /* ms INFINITE: always TRUE */
 static __inline void kex_spin_acquire(volatile LONG *l)
 {
-    int n = 0;
-    while (InterlockedExchange((LONG *)l, 1)) { if (++n < 200) Sleep(0); else Sleep(1); }
+    if (InterlockedCompareExchange((LONG *)l, kex_spin_me(), 0)) kex_spin_slow(l, INFINITE);
 }
-/* Build 131: the same, but gives up after about ms milliseconds (returns FALSE). For locks of the diagnostic paths
- * (KEXTRACE, the VxD-call trace): their owner can be a thread that Windows 98 terminated in ExitProcess, or one that the
- * profiler's sampler or a debugger suspended, while it held the lock. A bare spin then waited forever - the full kextest
- * froze Windows at [DirectWrite], and every process that loaded DWrite.dll could not finish exiting (Trace=1 only). */
 static __inline BOOL kex_spin_try(volatile LONG *l, DWORD ms)
 {
-    int n = 0; DWORD t0 = GetTickCount();
-    while (InterlockedExchange((LONG *)l, 1)) {
-        if (++n < 200) Sleep(0); else Sleep(1);
-        if (n >= 200 && GetTickCount() - t0 >= ms) return FALSE;
-    }
-    return TRUE;
+    return !InterlockedCompareExchange((LONG *)l, kex_spin_me(), 0) || kex_spin_slow(l, ms);
 }
 /* svcthread_ext.c: a thread of kexnt's own work, which does not keep the program alive */
 HANDLE kex_service_thread(SIZE_T stack, LPTHREAD_START_ROUTINE fn, LPVOID arg, DWORD flags, DWORD *tid);
+/* time_ext.c: Windows 98's own time functions call DOS under KERNEL32's lock and can hang a shutdown; kexnt itself uses its clock too */
+VOID KEXAPI kex_GetSystemTimeAsFileTime(LPFILETIME f);
+VOID KEXAPI kex_GetSystemTime(LPSYSTEMTIME s);
+VOID KEXAPI kex_GetLocalTime(LPSYSTEMTIME s);
+#ifndef KEX_TIME_EXT
+#define GetSystemTimeAsFileTime kex_GetSystemTimeAsFileTime
+#define GetSystemTime kex_GetSystemTime
+#define GetLocalTime kex_GetLocalTime
+#endif
 #endif

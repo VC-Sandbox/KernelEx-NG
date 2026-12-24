@@ -129,6 +129,8 @@ static int child(int argc, char **argv)
     check("REGISTER", e == 0, e, 0);
     e = reg(d, 0);
     check("second REGISTER refused with 183 (cannot loosen)", e == 183, e, 0);
+    {   DWORD b[16]; b[0] = GetCurrentProcessId() | 0x80000000UL; lstrcpyW((WCHAR *)(b + 1), L"C:\\"); ioc(d, 9, b, 12, NULL, 0, &e);
+        check("IOCTL 9 (more write paths) refused for a registered process (5)", e == 5, e, 0); }
     ioc(d, 5, NULL, 0, &st, 4, &e);
     check("STATUS: registered with the flags", st == (0x80000000UL | 1 | 2 | 8 | 16 | 32 | 64 | 128 | (enforce ? 4 : 0)), st, e);
     r = try_open("C:\\AUTOEXEC.BAT", GENERIC_READ, OPEN_EXISTING);
@@ -263,7 +265,7 @@ int main(int argc, char **argv)
     if (d == INVALID_HANDLE_VALUE) goto done;
     if (argc > 2) { DWORD m = strtoul(argv[2], NULL, 16); ioc(d, 7, &m, 4, NULL, 0, &e); check("hook mask set (test)", e == 0, m, e); }
     ioc(d, 1, NULL, 0, &ver, 4, &e);
-    check("VERSION 1", ver == 1, ver, e);
+    check("VERSION 2", ver == 2, ver, e);
     n = ioc(d, 4, NULL, 0, o, sizeof(o), &e); me = o[0];
     check("DIAG", n >= 11 * 4, n, e);
     fprintf(lg, "  current process handle %08lx, registrations %lu, hook %lu\n  IDT 21h %08lx %08lx  30h %08lx %08lx  31h %08lx %08lx\n  PM vector 31h %04lx:%08lx\n",

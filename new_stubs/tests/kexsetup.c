@@ -582,7 +582,15 @@ static const char *g_gecko_exes[] = { "*\\MYPAL.EXE", "*\\PALEMOON.EXE", "*\\BAS
                                        * Google updater when it is started on its own need the same profile as at install. */
                                       "*\\GOOGLE\\CHROME\\APPLICATION\\CHROME.EXE", "*\\GOOGLE\\CHROME\\APPLICATION\\CHROME_PROXY.EXE",
                                       "*\\GOOGLE\\CHROME\\APPLICATION\\*\\INSTALLER\\SETUP.EXE",
+                                      /* build 216: Active Setup runs it at the first logon after an install, started by Explorer; without a
+                                       * Windows 10 version crashpad does not make its first pipe inheritable and the crash handler dies */
+                                      "*\\GOOGLE\\CHROME\\APPLICATION\\*\\INSTALLER\\CHRMSTP.EXE",
                                       "*\\GOOGLE\\GOOGLEUPDATER\\*\\UPDATER.EXE",
+                                      /* build 216: Microsoft Edge (its setup's version checks: Windows 10), like Google Chrome */
+                                      "*\\MICROSOFT\\EDGE\\APPLICATION\\MSEDGE.EXE", "*\\MICROSOFT\\EDGE\\APPLICATION\\MSEDGE_PROXY.EXE",
+                                      "*\\MICROSOFT\\EDGE\\APPLICATION\\*\\INSTALLER\\SETUP.EXE",
+                                      "*\\MICROSOFT\\EDGEUPDATE\\MICROSOFTEDGEUPDATE.EXE", "*\\MICROSOFTEDGESETUP*.EXE",
+                                      "*\\MICROSOFTEDGE_X86_*.EXE",
                                       /* build 132: .NET Framework 4.0 (its SFX; Setup.exe itself is covered by SETUPENGINE.DLL) */
                                       "*\\DOTNETFX40*.EXE",
                                       /* build 152: .NET Framework 3.5 SP1 full package (dotnetfx35.exe). Its extractor is a
@@ -740,8 +748,13 @@ static const char *const g_retired[][2] = { { "*\\SETUPENGINE.DLL", "WINXPSP3" }
 static const char *default_profile(const char *exe)
 {
     if (!strcmp(exe, "*\\KERNELEX\\KEXMSI.EXE")) return "WIN10_21H2";   /* build 174 */
+    /* build 216: the setup program of an installed Edge, which also removes it. It takes the browser for a part of Windows and
+     * refuses ("Browser/WebView is sticky, uninstall not allowed", exit 93) from Windows 10 1709 on; for older versions its rule is
+     * "Version below RS3 is uninstallable" - and here Edge is a program the user installed. */
+    if (!strcmp(exe, "*\\MICROSOFT\\EDGE\\APPLICATION\\*\\INSTALLER\\SETUP.EXE")) return "WIN10_1607";
     if (!strcmp(exe, "*\\VC_REDIST.X86.EXE") || !strncmp(exe, "*\\FIREFOX?", 10) || !strncmp(exe, "*\\K-LITE", 9) || !strncmp(exe, "*\\CHROME", 8) ||
-        !strncmp(exe, "*\\GOOGLE\\CHROME\\", 16) || !strncmp(exe, "*\\GOOGLE\\GOOGLEUPDATER\\", 22)) return "WIN10_21H2";
+        !strncmp(exe, "*\\GOOGLE\\CHROME\\", 16) || !strncmp(exe, "*\\GOOGLE\\GOOGLEUPDATER\\", 22) ||
+        !strncmp(exe, "*\\MICROSOFT\\EDGE", 16) || !strncmp(exe, "*\\MICROSOFTEDGE", 15)) return "WIN10_21H2";   /* build 216: Edge */
     if (!strcmp(exe, "*\\PALEMOON-*.EXE") || !strcmp(exe, "*\\BASILISK-*.EXE")) return "WIN7";
     if (!strcmp(exe, "*\\NDP48*.EXE")) return "WIN7";   /* build 144: 6.1.7601 Service Pack 1 */
     if (!strcmp(exe, "*\\DOTNETFX40*.EXE") || !strcmp(exe, "*\\DOTNETFX35*.EXE") || !strcmp(exe, "*\\WIC_X86*.EXE") ||

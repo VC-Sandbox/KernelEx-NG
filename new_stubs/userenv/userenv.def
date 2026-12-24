@@ -1,7 +1,7 @@
 LIBRARY userenv.dll
 EXPORTS
-	CreateEnvironmentBlock
-	DestroyEnvironmentBlock
+	CreateEnvironmentBlock=CreateEnvironmentBlock_NG
+	DestroyEnvironmentBlock=DestroyEnvironmentBlock_NG
 	ExpandEnvironmentStringsForUserA
 	ExpandEnvironmentStringsForUserW
 	GetAllUsersProfileDirectoryA

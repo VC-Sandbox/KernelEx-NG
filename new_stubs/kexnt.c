@@ -63,6 +63,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
     switch (reason) {
     case DLL_PROCESS_ATTACH:
         { void kex_manifest_comctl(void); kex_manifest_comctl(); }   /* build 131: manifest_ext.c, every program with a comctl32 6 manifest */
+        { void kex_msitmp_child(void); kex_gate_decide(); kex_msitmp_child(); }   /* build 216: gate_ext.c */
         if (kex_gate_decide() != 2) return TRUE;   /* build 89: a Windows 9x program - kexnt stays out of it */
         { void kex_loaderfix_ensure(void); kex_loaderfix_ensure(); }   /* build 132: NT 5+ DLLs without relocations movable (veh_ext.c) */
         kex_full_init();
@@ -89,9 +90,11 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
         { void kex_svc_thread_detach(void); kex_svc_thread_detach(); }   /* svcthread_ext.c: was it the program's last thread? (does nothing without threads of ours) */
         if (g_init != 2) break;
         { void kex_hang_thread_detach(void); kex_hang_thread_detach(); }   /* hang_ext.c */
+        { void kex_rpc_impersonating(DWORD, BOOL); kex_rpc_impersonating(GetCurrentThreadId(), FALSE); }   /* nttoken_ext.c */
         { void kex_tok_thread_exit(void); kex_tok_thread_exit(); }   /* token_ext.c (M5 S1): its impersonation */
+        kex_fls_thread_detach();      /* before the modules' static TLS goes, as on NT (build 216: Edge's callback freed memory with its TLS block gone, msedge.dll+768a8f2) */
         kex_tls_thread_detach();
-        kex_fls_thread_detach();      /* FLS callbacks may still use locks -> before sync */
+        { void kex_fls_thread_free(void); kex_fls_thread_free(); }      /* a block made meanwhile; locks still usable -> before sync */
         kex_sync_thread_detach();
         break;
     case DLL_PROCESS_DETACH:

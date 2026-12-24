@@ -77,16 +77,16 @@ static void recount_locked(void)
 }
 static BOOL tlock_ms(DWORD ms)
 {
-    DWORD w = WaitForSingleObject(g_mx, ms);
+    DWORD w = kex_xlock(g_mx, ms);
     if (w == WAIT_FAILED && GetLastError() == ERROR_INVALID_HANDLE) {      /* the program closed this number by mistake */
         HANDLE x = CreateMutexA(NULL, FALSE, "KXLAA_LOCK");
-        if (x) { g_mx = x; w = WaitForSingleObject(x, ms); }
+        if (x) { g_mx = x; w = kex_xlock(x, ms); }
     }
     if (w == WAIT_ABANDONED) recount_locked();             /* ours too */
     return w == WAIT_OBJECT_0 || w == WAIT_ABANDONED;
 }
 static void tlock(void)   { tlock_ms(INFINITE); }
-static void tunlock(void) { ReleaseMutex(g_mx); }
+static void tunlock(void) { kex_xunlock(g_mx); }
 static BOOL table(DWORD ms)                                /* ms: how long to wait for the lock */
 {
     static BOOL other; static HANDLE m, x, om; static LTABLE *t; static OTABLE *o; DWORD w;
@@ -98,11 +98,11 @@ static BOOL table(DWORD ms)                                /* ms: how long to wa
         if (!x) x = CreateMutexA(NULL, FALSE, "KXLAA_LOCK");
         if (m && !t) t = (LTABLE *)MapViewOfFile(m, FILE_MAP_ALL_ACCESS, 0, 0, 0);
         if (om && !o) o = (OTABLE *)MapViewOfFile(om, FILE_MAP_ALL_ACCESS, 0, 0, 0);
-        if (x && t && o && ((w = WaitForSingleObject(x, ms)) == WAIT_OBJECT_0 || w == WAIT_ABANDONED)) {
+        if (x && t && o && ((w = kex_xlock(x, ms)) == WAIT_OBJECT_0 || w == WAIT_ABANDONED)) {
             if (!t->magic) { t->version = 1; t->magic = LAA_MAGIC; }
             if (!o->magic) { o->version = 1; o->magic = LAA_MAGIC; }
             other = t->magic != LAA_MAGIC || t->version != 1 || o->magic != LAA_MAGIC || o->version != 1;
-            ReleaseMutex(x);
+            kex_xunlock(x);
             if (other) kex_crashnote("LAA: the table of another kexnt version is in use, nothing is placed above 2 GB before Windows restarts (versions)", t->version, o->version, 0, 0);
             else { g_mx = x; g_map = m; g_omap = om; g_o = o; g_t = t; }                /* handles kept for the life of the process */
         }

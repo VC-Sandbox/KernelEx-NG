@@ -632,7 +632,7 @@ SIZE_T KEXAPI kex_VirtualQuery(LPCVOID a, PMEMORY_BASIC_INFORMATION m, SIZE_T n)
 typedef void (WINAPI *SYSLEVEL)(void *);
 static SYSLEVEL g_k32_enter, g_k32_leave; static BYTE *g_k32_lock;
 BYTE *kex_k32_object(HANDLE h, int type); int kex_process_alive(HANDLE ph);           /* chrome_ext.c */
-void *kex_k32_ordinal(WORD ord);                                                       /* veh_ext.c */
+FARPROC kex_k32_ordinal(DWORD ord);                                                    /* fade_ext.c */
 static BOOL k32_lock_found(void)
 {
     static volatile LONG st;                             /* 0 not yet, 1 there, 2 not there */

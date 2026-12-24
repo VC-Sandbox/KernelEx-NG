@@ -63,7 +63,16 @@ static void patch_msi(void *data, DWORD len)
 static void patch(void *data, DWORD len)
 {
     DWORD maj, min, build, i, *d = (DWORD *)data;
-    if (!data || len < 64 || !kex_profile_nt_version(&maj, &min, &build)) return;
+    if (!data || len < 64) return;
+    if (!kex_profile_nt_version(&maj, &min, &build)) {
+        /* build 216: no api-ms shell in the process has passed the profile (measured, probes/k32ver.c: GetVersionEx 10.0.19044,
+         * kernel32.dll 4.10). Microsoft Edge's msedge.exe imports none: its crash handler's pipe was not made inheritable
+         * ("Vista+" only) and msedge.dll stopped at a CHECK for Windows 10. Ask what GetVersionEx tells this program. */
+        LONG WINAPI kex_RtlGetVersion(OSVERSIONINFOW *v); OSVERSIONINFOW v;
+        ZeroMemory(&v, sizeof(v)); v.dwOSVersionInfoSize = sizeof(v);
+        if (kex_RtlGetVersion(&v) || v.dwPlatformId != VER_PLATFORM_WIN32_NT) return;
+        maj = v.dwMajorVersion; min = v.dwMinorVersion; build = v.dwBuildNumber & 0xFFFF;
+    }
     for (i = 0; i + 13 <= len / 4; i++)
         if (d[i] == 0xFEEF04BDUL) {                          /* VS_FIXEDFILEINFO.dwSignature */
             d[i + 2] = d[i + 4] = (maj << 16) | (min & 0xFFFF);   /* dwFileVersionMS, dwProductVersionMS */
@@ -71,6 +80,93 @@ static void patch(void *data, DWORD len)
             return;
         }
 }
+
+/* build 216: large files. Windows 98's VERSION.DLL maps the whole file into the memory all programs share (0x80000000-0xBFFFFFFF);
+ * with a few hundred MB of it in use (another setup's window still open) it fails with ERROR_NOT_ENOUGH_MEMORY (probes/verbig.c).
+ * Measured: Microsoft Edge's updater reads the version of its 240 MB browser package after checking its signature, got none and
+ * stopped ("Microsoft installer verification failed", 0xa0430233). Then the version resource is read here with plain file reads
+ * and Windows' functions get a small file (a DLL with that resource only, in the TEMP folder, deleted at once): the answer has
+ * the layout they always give. */
+static BOOL rd(HANDLE f, DWORD at, void *p, DWORD n) { DWORD g; return SetFilePointer(f, (LONG)at, NULL, FILE_BEGIN) == at && ReadFile(f, p, n, &g, NULL) && g == n; }
+static BOOL small_copy(const void *name, int wide, char *tmp)
+{
+    enum { HD = 0x200, DATA = 0x60 };
+    char a[MAX_PATH], dir[MAX_PATH]; BYTE h[1024], *b = NULL; DWORD pe, no, so, i, va, rsva, raw = 0, vs = 0, at, len, lang = 0, wr, e; int lv; HANDLE f, o; BOOL ok = FALSE; WORD ns;
+    if (wide) { if (!WideCharToMultiByte(CP_ACP, 0, (LPCWSTR)name, -1, a, MAX_PATH, NULL, NULL)) return FALSE; }
+    else lstrcpynA(a, (LPCSTR)name, MAX_PATH);
+    f = CreateFileA(a, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    if (f == INVALID_HANDLE_VALUE) return FALSE;
+    if (!rd(f, 0, h, 64) || h[0] != 'M' || h[1] != 'Z') goto out;
+    pe = *(DWORD *)(h + 60);
+    if (!rd(f, pe, h, 24 + 240) || *(DWORD *)h != 0x4550) goto out;
+    ns = *(WORD *)(h + 6); so = *(WORD *)(h + 20); no = *(WORD *)(h + 24) == 0x20B ? 112 : 96;
+    rsva = *(DWORD *)(h + 24 + no + 16);                            /* directory 2: resources */
+    if (!rsva || ns > 96) goto out;
+    for (i = 0; i < ns; i++) {
+        BYTE sh[40];
+        if (!rd(f, pe + 24 + so + 40 * i, sh, 40)) goto out;
+        va = *(DWORD *)(sh + 12); vs = *(DWORD *)(sh + 16);
+        if (rsva >= va && rsva - va < vs) { raw = *(DWORD *)(sh + 20) + (rsva - va); vs -= rsva - va; break; }
+    }
+    if (!raw) goto out;
+    for (at = 0, lv = 0; lv < 3; lv++) {                            /* type 16 (RT_VERSION), its first name, its first language */
+        DWORD d[4], en[2], n, k;
+        if (at > vs || !rd(f, raw + at, d, 16)) goto out;
+        n = (d[3] & 0xFFFF) + (d[3] >> 16);
+        for (k = 0; k < n && k < 4096; k++) {
+            if (!rd(f, raw + at + 16 + 8 * k, en, 8)) goto out;
+            if (lv || en[0] == 16) break;
+        }
+        if (k == n || k == 4096 || !(en[1] >> 31) != (lv == 2)) goto out;
+        if (lv == 2) lang = en[0];
+        at = en[1] & 0x7FFFFFFF;
+    }
+    {   DWORD d[4];
+        if (at > vs || !rd(f, raw + at, d, 16)) goto out;
+        len = d[1];
+        if (len < 64 || len > 0x40000 || d[0] < rsva || d[0] - rsva > vs || len > vs - (d[0] - rsva)) goto out;
+        at = raw + (d[0] - rsva); }
+    wr = HD + ((DATA + len + 511) & ~511UL);
+    if (!(b = (BYTE *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, wr)) || !rd(f, at, b + HD + DATA, len)) goto out;
+    b[0] = 'M'; b[1] = 'Z'; b[2] = 0x90; b[4] = 3; b[8] = 4; b[0x18] = 0x40 /* e_lfarlc: a new-style executable */; *(DWORD *)(b + 60) = 64;
+    {   IMAGE_NT_HEADERS32 *nt = (IMAGE_NT_HEADERS32 *)(b + 64); IMAGE_SECTION_HEADER *sc = (IMAGE_SECTION_HEADER *)(nt + 1); DWORD *r = (DWORD *)(b + HD);
+        nt->Signature = IMAGE_NT_SIGNATURE; nt->FileHeader.Machine = 0x14C; nt->FileHeader.NumberOfSections = 1; nt->FileHeader.SizeOfOptionalHeader = sizeof(nt->OptionalHeader); nt->FileHeader.Characteristics = 0x2102;
+        nt->OptionalHeader.Magic = 0x10B; nt->OptionalHeader.ImageBase = 0x10000000; nt->OptionalHeader.SectionAlignment = 0x1000; nt->OptionalHeader.FileAlignment = 0x200;
+        nt->OptionalHeader.MajorOperatingSystemVersion = nt->OptionalHeader.MajorSubsystemVersion = 4; nt->OptionalHeader.Subsystem = 2;
+        nt->OptionalHeader.SizeOfImage = 0x1000 + ((wr - HD + 0xFFF) & ~0xFFFUL); nt->OptionalHeader.SizeOfHeaders = HD; nt->OptionalHeader.NumberOfRvaAndSizes = 16;
+        nt->OptionalHeader.DataDirectory[2].VirtualAddress = 0x1000; nt->OptionalHeader.DataDirectory[2].Size = DATA + len;
+        lstrcpynA((char *)sc->Name, ".rsrc", 8); sc->Misc.VirtualSize = DATA + len; sc->VirtualAddress = 0x1000; sc->SizeOfRawData = wr - HD; sc->PointerToRawData = HD; sc->Characteristics = 0x40000040;
+        r[3] = 0x10000; r[4] = 16; r[5] = 0x80000018;               /* type -> name -> language -> data */
+        r[9] = 0x10000; r[10] = 1; r[11] = 0x80000030;
+        r[15] = 0x10000; r[16] = lang; r[17] = 0x48;
+        r[18] = 0x1000 + DATA; r[19] = len; }
+    if (!GetTempPathA(MAX_PATH - 14, dir) || !GetTempFileNameA(dir, "KXV", 0, tmp)) goto out;
+    o = CreateFileA(tmp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+    if (o != INVALID_HANDLE_VALUE) { ok = WriteFile(o, b, wr, &e, NULL) && e == wr; CloseHandle(o); }
+    if (!ok) DeleteFileA(tmp);
+out:
+    if (b) HeapFree(GetProcessHeap(), 0, b);
+    CloseHandle(f);
+    return ok;
+}
+void kex_crashnote(const char *what, DWORD a, DWORD b, DWORD c, DWORD d);
+static DWORD vsize(const char *fn, FARPROC *cache, const void *name, LPDWORD h, int wide)
+{
+    typedef DWORD (WINAPI *T)(const void *, LPDWORD); DWORD r, e; char t[MAX_PATH]; WCHAR w[MAX_PATH];
+    if (!*cache) *cache = kex_prev_impl("VERSION.DLL", fn);
+    if (!*cache) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return 0; }
+    r = ((T)(void *)*cache)(name, h);
+    if (r || (e = GetLastError()) != ERROR_NOT_ENOUGH_MEMORY || !name || !small_copy(name, wide, t)) return r;
+    if (wide) MultiByteToWideChar(CP_ACP, 0, t, -1, w, MAX_PATH);
+    r = ((T)(void *)*cache)(wide ? (const void *)w : (const void *)t, h);
+    kex_crashnote("--- version information of a large file read by kexnt, Windows had no memory for it (size, error)", r, r ? 0 : GetLastError(), 0, 0);
+    DeleteFileA(t);
+    SetLastError(r ? 0 : e);
+    return r;
+}
+static FARPROC c_sa, c_sw;
+DWORD KEXAPI kex_GetFileVersionInfoSizeA(LPCSTR name, LPDWORD h) { return vsize("GetFileVersionInfoSizeA", &c_sa, name, h, 0); }
+DWORD KEXAPI kex_GetFileVersionInfoSizeW(LPCWSTR name, LPDWORD h) { return vsize("GetFileVersionInfoSizeW", &c_sw, name, h, 1); }
 
 typedef BOOL (WINAPI *T_GFVI)(const void *, DWORD, DWORD, LPVOID);
 typedef BOOL (WINAPI *T_GFVIX)(DWORD, const void *, DWORD, DWORD, LPVOID);
@@ -80,6 +176,12 @@ static BOOL gfvi(const char *fn, T_GFVI *cache, const void *name, DWORD h, DWORD
     if (!*cache) *cache = (T_GFVI)(void *)kex_prev_impl("VERSION.DLL", fn);
     if (!*cache) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
     r = (*cache)(name, h, len, data);
+    if (!r && GetLastError() == ERROR_NOT_ENOUGH_MEMORY && name) {
+        char t[MAX_PATH]; WCHAR w[MAX_PATH];
+        if (small_copy(name, wide, t)) {
+            if (wide) MultiByteToWideChar(CP_ACP, 0, t, -1, w, MAX_PATH);
+            r = (*cache)(wide ? (const void *)w : (const void *)t, h, len, data); DeleteFileA(t); SetLastError(r ? 0 : ERROR_NOT_ENOUGH_MEMORY); }
+    }
     if (r) { int c = is_core(name, wide); if (c == 1) patch(data, len); else if (c == 2) patch_msi(data, len); }
     return r;
 }
@@ -105,6 +207,17 @@ BOOL KEXAPI kex_GetFileVersionInfoExA(DWORD fl, LPCSTR name, DWORD h, DWORD len,
 { return gfvix("GetFileVersionInfoExA", "GetFileVersionInfoA", &cx_a, &c_a, fl, name, h, len, data, 0); }
 BOOL KEXAPI kex_GetFileVersionInfoExW(DWORD fl, LPCWSTR name, DWORD h, DWORD len, LPVOID data)
 { return gfvix("GetFileVersionInfoExW", "GetFileVersionInfoW", &cx_w, &c_w, fl, name, h, len, data, 1); }
+
+/* build 216: GetFileVersionInfoSizeExA/W (Vista+): the flags only choose MUI / neutral resources, which Windows 98 has
+ * not; the size is the plain function's. Microsoft Edge's msedgeupdate.dll imports the W form statically (KEXIMP). */
+DWORD KEXAPI kex_GetFileVersionInfoSizeExW(DWORD fl, LPCWSTR name, LPDWORD h)
+{
+    (void)fl; return kex_GetFileVersionInfoSizeW(name, h);
+}
+DWORD KEXAPI kex_GetFileVersionInfoSizeExA(DWORD fl, LPCSTR name, LPDWORD h)
+{
+    (void)fl; return kex_GetFileVersionInfoSizeA(name, h);
+}
 
 /* Build 152: VerQueryValueA on a raw 32-bit (UTF-16) version resource. Windows NT's VerQueryValueA reads such a block
  * (as LoadResource returns it) and hands back strings converted to ANSI in the upper part of the caller's buffer,

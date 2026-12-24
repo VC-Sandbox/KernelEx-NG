@@ -41,6 +41,55 @@ static HMODULE try_dir(char *path, HANDLE f, DWORD flags)
     return GetFileAttributesA(path) == 0xFFFFFFFF ? NULL : LoadLibraryExA(path, f, flags);
 }
 
+/* build 216: a data file (LOAD_LIBRARY_AS_DATAFILE / _AS_IMAGE_RESOURCE) that Windows 98 has no room for. It maps such files into
+ * the arena all programs share (1 GB, largest free block 180 MB on the test machine) and answers ERROR_NOT_ENOUGH_MEMORY; NT
+ * maps them into the program's own 2 GB. Measured: Google Chrome's setup.exe loads its 443 MB update package this way
+ * ("unpack_archive.cc: Failed to load ... (0x8)"), so Chrome could not update itself (probes/bigdata.c). The file is read
+ * into memory of the program instead; the handle is that address + 1, as Windows 98's are, and res_ext.c reads its
+ * resources. Only after Windows itself failed with that error. */
+static LPVOID volatile g_bigdata[16];
+static HMODULE bigdata_load(LPCSTR name)
+{
+    void kex_crashnote(const char *w, DWORD a, DWORD b, DWORD c, DWORD d); void kex_crashnote_text(const char *t);
+    HANDLE f = CreateFileA(name, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, NULL);
+    DWORD hi = 0, size, at = 0, n, old; BYTE *m = NULL; int i; BOOL ok = FALSE;
+    if (f == INVALID_HANDLE_VALUE) { SetLastError(ERROR_NOT_ENOUGH_MEMORY); return NULL; }
+    size = GetFileSize(f, &hi);
+    if (!hi && size > 0x1000 && size < 0x7F000000UL) m = (BYTE *)VirtualAlloc(NULL, size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    if (m) {
+        for (; at < size; at += n) {
+            DWORD want = size - at > 0x100000 ? 0x100000 : size - at;
+            if (!ReadFile(f, m + at, want, &n, NULL) || !n) break;
+            if (at == 0 && (n < 2 || m[0] != 'M' || m[1] != 'Z')) break;
+        }
+        ok = at == size;
+    }
+    CloseHandle(f);
+    if (ok) {
+        VirtualProtect(m, size, PAGE_READONLY, &old);
+        for (i = 0; i < 16; i++) if (!InterlockedCompareExchange((LONG *)&g_bigdata[i], (LONG)(ULONG_PTR)m, 0)) break;
+        if (i < 16) {
+            kex_crashnote("LoadLibrary: data file too big for Windows 98's shared area, read into the program's own memory (handle, size, -, -)", (DWORD)(ULONG_PTR)m | 1, size, 0, 0);
+            kex_crashnote_text(name);
+            return (HMODULE)((ULONG_PTR)m | 1);
+        }
+    }
+    if (m) VirtualFree(m, 0, MEM_RELEASE);
+    SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+    return NULL;
+}
+/* FreeLibrary (ntfacade_ext.c): TRUE when h was one of those */
+BOOL kex_bigdata_free(HMODULE h)
+{
+    LONG m = (LONG)((ULONG_PTR)h & ~(ULONG_PTR)3); int i;
+    if (((ULONG_PTR)h & 3) != 1) return FALSE;
+    for (i = 0; i < 16; i++)
+        if (g_bigdata[i] == (LPVOID)(ULONG_PTR)m && InterlockedCompareExchange((LONG *)&g_bigdata[i], 0, m) == m) {
+            void kex_res_forget(LPVOID base); kex_res_forget((LPVOID)(ULONG_PTR)m);   /* res_ext.c */
+            VirtualFree((LPVOID)(ULONG_PTR)m, 0, MEM_RELEASE); return TRUE; }
+    return FALSE;
+}
+
 static HMODULE load_ex_a(LPCSTR name, HANDLE file, DWORD flags)
 {
     DWORD native = flags & LL_NATIVE_MASK;
@@ -82,6 +131,18 @@ static HMODULE load_ex_a(LPCSTR name, HANDLE file, DWORD flags)
             }
         }
     }
+    /* build 216: AddDllDirectory's folders (edge_ext.c), when the call or SetDefaultDllDirectories allows them:
+     * LOAD_LIBRARY_SEARCH_USER_DIRS (0x400) or _DEFAULT_DIRS (0x1000) */
+    if (bare_name(name)) {
+        DWORD kex_GetDefaultDllDirectories(void); BOOL kex_user_dll_dir(int i, char *out);
+        char path[MAX_PATH + 1]; int i; DWORD how = (flags & 0x1F00) ? flags : kex_GetDefaultDllDirectories();
+        if ((how & 0x1400) && !GetModuleHandleA(name))
+            for (i = 0; kex_user_dll_dir(i, path); i++) {
+                if (lstrlenA(path) + 1 + lstrlenA(name) >= MAX_PATH) continue;
+                lstrcatA(path, "\\"); lstrcatA(path, name);
+                if ((h = try_dir(path, file, native)) != NULL) return h;
+            }
+    }
     if ((flags & (LL_SEARCH_SYSTEM32 | LL_SEARCH_APPDIR)) && bare_name(name)) {
         char path[MAX_PATH + 1];
         int n = 0;
@@ -112,6 +173,7 @@ static HMODULE load_ex_a(LPCSTR name, HANDLE file, DWORD flags)
         if (!(flags & 0x1500)) { SetLastError(ERROR_MOD_NOT_FOUND); return NULL; }
     }
     h = LoadLibraryExA(name, file, native);
+    if (!h && (native & LOAD_LIBRARY_AS_DATAFILE) && !bare_name(name) && GetLastError() == ERROR_NOT_ENOUGH_MEMORY) return bigdata_load(name);
     if (!h && !bare_name(name) && !(native & (LOAD_WITH_ALTERED_SEARCH_PATH | LOAD_LIBRARY_AS_DATAFILE))) {
         /* build 131: a DLL loaded by its full path whose own DLLs lie next to it. Windows XP+ finds them through the
          * DLL's manifest (private side-by-side assembly: LAV Filters' "LAVFilters.Dependencies" = avcodec-lav etc.);

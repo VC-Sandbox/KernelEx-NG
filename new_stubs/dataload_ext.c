@@ -66,6 +66,7 @@ BOOL kex_dataload_free(HMODULE h)
     for (p = &g_data; *p; p = &(*p)->next) if ((*p)->h == h) { d = *p; *p = d->next; break; }
     InterlockedExchange(&g_lock, 0);
     if (!d) return FALSE;
+    {   void kex_res_forget(LPVOID base); kex_res_forget((LPVOID)((ULONG_PTR)d->h & ~(ULONG_PTR)3)); }   /* res_ext.c */
     VirtualFree((LPVOID)((ULONG_PTR)d->h & ~(ULONG_PTR)3), 0, MEM_RELEASE); HeapFree(GetProcessHeap(), 0, d);
     return TRUE;
 }
