@@ -92,7 +92,13 @@ Explorer crash diagnosis (EXPLDBG) - independent of KernelEx-NG
   c) The log is appended after each crash. Run EXPLDBG.BAT again after each Windows start.
 
 Build history (most recent first)
-  Build 217 (@DATE@): Microsoft Office 2010, all programs. Install this build over the old one; Office stays installed.
+  Build NEXT (@DATE@): repairs for build 217. Install this build over the old one and restart Windows.
+    - Fixed: PowerPoint 2010 crashed in many starts after it had been ended by force (builds 216 and 217).
+    - Fixed: Access 2010 stayed in memory when it was closed after it had been started with a database; Windows then did not
+      restart. An error inside a DLL while a program ends no longer reaches the program's own error handler, as on
+      Windows NT; this can help other programs that did not end.
+    - Fixed: compiling .NET programs (ngen, a part of the .NET setups) took about twice as long since build 216.
+  Build 217 (2026-12-24): Microsoft Office 2010, all programs. Install this build over the old one; Office stays installed.
     Close Google Chrome, Edge and other modern browsers first and restart Windows right after the installation.
     - Printing: Word, Excel, PowerPoint, Publisher, OneNote and Outlook print with Windows 98's own printer drivers, with
       pictures. After a Word printout with a large picture Windows could start hardly any programs any more (fixed).

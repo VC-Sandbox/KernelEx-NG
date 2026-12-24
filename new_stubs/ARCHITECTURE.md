@@ -3221,3 +3221,16 @@ Results: WPFSTEP 14/14 (RenderTargetBitmap pixel FFFF0000), WPF 5/5 (PNG), XPS 3
   names resolved), off for everything else; 0 = off, 1 = on for every modern program. Both browsers fail without it. All users of the
   switch go through kex_tok_on. DEFAULTS.REG deletes the value.
 - setup.exe --uninstall of Edge ends with 93 ("Browser/WebView is sticky, uninstall not allowed"): Edge's own rule, not ours.
+
+## Build NEXT - PEB reads in XP programs, errors while a program ends
+
+- peb_ext.c: the fs:[30h] rewrite for subsystem 5.x (build 216) searches the program file only, no longer every DLL made for XP. The search of all modules
+  made PowerPoint 2010 fault on kexnt's own pages after a forced end of the one before (page not readable at kex_veh_entry): build 215 0 of 64 starts,
+  216 14 of 30, 217 16 of 60, now 0 of 158. ngen.exe did a third to a half of its work in the same time (assemblies in 150 s: build 215 111, 217 43,
+  now 111). KexNG\PebPatchXP=2: all modules, as in 216 and 217; 0: Vista+ only.
+- crashlog_ext.c unhandled_wrapper / threadterm_ext.c kex_ct_exiting: an exception on the thread that is in ExitProcess is not given to the program's filter
+  (NT catches it around each DllMain in LdrShutdownProcess). It returns EXCEPTION_EXECUTE_HANDLER and Windows 98 finishes ending the process
+  (probes/exitdet.c modes 0-8). Access 2010 with a database: OLEAUT32's DllMain reads memory given back already; Office's filter then enters a deleted
+  critical section, which faults again, about 310 times until the stack is used up; the process stayed with the loader lock.
+- crashlog_ext.c rep_in: a report never waits for its own lock again (a fault inside a report came back on the same thread) and gives up after 2 s.
+- Outlook 2010 answers WM_QUERYENDSESSION with 0 while one of its dialogs is open (window mspim_wnd32): not a KernelEx-NG fault, same on build 215.

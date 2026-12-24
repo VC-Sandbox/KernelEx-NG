@@ -113,10 +113,11 @@ leaves the empty folders; at most 64 links.
 - **SharePoint Workspace:** closing takes 13 to 20 seconds when the account server does not answer; an open dialog of it blocks the restart of Windows.
 - **Access:** can crash when it is closed within seconds of its very first start.
 - **Printing:** PostScript files are large.
-- **PowerPoint started again right after it was ended by force** can crash some seconds after its start, and its crash report can then block Windows (build 216:
-  14 of 30 such starts, build 217: about 1 of 7). Close PowerPoint normally. The cause is being looked for.
-- **Fault after the end:** PowerPoint 2010 logs an error in a DLL's end routine after it has closed (KEXCRASH only, nothing visible; saved files are
-  complete).
+- **PowerPoint started again after it was ended by force** crashed some seconds after its start in builds 216 and 217 (about a quarter to half of such
+  starts). Fixed in build NEXT.
+- **Restarting Windows while an Outlook dialog is open** does nothing: Outlook refuses it. Close the dialog first.
+- **Fault after the end:** PowerPoint 2010 and Access 2010 log an error in a DLL's end routine after they have closed (KEXCRASH only, nothing visible;
+  saved files are complete). In build 217 and earlier Access stayed in memory because of it and blocked the restart of Windows.
 - **Not tested:** real printers, a real microphone, processors without SSE, Windows 95.
 
 ## Chromium-based browsers on a very busy PC
