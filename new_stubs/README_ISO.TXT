@@ -96,7 +96,9 @@ Build history (most recent first)
     Close Google Chrome, Edge and other modern browsers first and restart Windows right after the installation.
     - Printing: Word, Excel, PowerPoint, Publisher, OneNote and Outlook print with Windows 98's own printer drivers, with
       pictures. After a Word printout with a large picture Windows could start hardly any programs any more (fixed).
-    - PDF export ("Save as PDF") works in Word, Excel, PowerPoint, OneNote and Publisher.
+    - PDF export ("Save as PDF") works in Word, Excel, PowerPoint and OneNote, with photographs and drawings. Publisher's PDFs
+      contain the text only.
+    - Word crashed when Chinese text copied in it was pasted as a picture elsewhere (fixed; a fault of Windows 98 itself).
     - Publisher 2010 works. Charts work in Word and PowerPoint; saving in the old .ppt format works.
     - Clip Organizer: collections, search, adding pictures, clips into Word and PowerPoint.
     - Outlook: search box, junk filter, contact cards, Auto Account Setup, the Mail applet in the Control Panel.
@@ -115,6 +117,11 @@ Build history (most recent first)
     - Fixed: memory above 2 GB of a program that was ended by force stayed taken until the next restart.
     - Pictures drawn through GDI+ into large bitmaps are complete.
     - KEXSETUP recognises all of KernelEx-NG's own DLLs when it is installed over an older build.
+    Known limits:
+    - On a very busy or slow PC a Chromium-based browser can start without showing its page: Chromium gives its processes
+      15 seconds to connect. Press F5, or close the browser and start it again.
+    - Word 2010: documents with an equation cannot be printed or saved as PDF.
+    - The full list for Office 2010 is in docs/wiki/10-Status-and-Limitations.md of the source.
   Build 216 (@DATE@): Microsoft Edge 159 (Microsoft's 32-bit MSI for businesses) installs, starts and browses. Google Chrome
     and Edge need the sandbox support; it is now on for these two by itself, SBXON.REG is no longer needed (see above).
     - Edge can be uninstalled in Add/Remove Programs (its setup refuses that on newer versions of Windows, where Edge is
