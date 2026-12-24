@@ -2875,6 +2875,8 @@ GpStatus WINGDIPAPI GdipDeleteGraphics(GpGraphics *graphics)
     {
         DeleteDC(graphics->temp_hdc);
         graphics->temp_hdc = NULL;
+        if (graphics->temp_hbitmap) DeleteObject(graphics->temp_hbitmap);     /* KernelEx-NG (build NEXT): GdipReleaseDC leaves it */
+        graphics->temp_hbitmap = NULL;
     }
 
     if(graphics->owndc)
@@ -7644,13 +7646,14 @@ GpStatus WINGDIPAPI GdipGetDC(GpGraphics *graphics, HDC *hdc)
             int row = (((bmp->format >> 8) & 255) * bmp->width + 31) / 32 * 4, used = (((bmp->format >> 8) & 255) * bmp->width + 7) / 8;
 
             if (!(hbitmap = create_scan0_dib(bmp->width, bmp->height, bmp->format, &graphics->temp_bits))) return GenericError;
-            if (!(temp_hdc = CreateCompatibleDC(0)))
+            if (!(temp_hdc = graphics->temp_hdc) && !(temp_hdc = CreateCompatibleDC(0)))
             {
                 DeleteObject(hbitmap);
                 return GenericError;
             }
             for (i = 0; i < bmp->height; i++) memcpy(graphics->temp_bits + i * row, bmp->bits + i * bmp->stride, used);
             SelectObject(temp_hdc, hbitmap);
+            if (graphics->temp_hbitmap) DeleteObject(graphics->temp_hbitmap);     /* of the last time */
             graphics->temp_copy = TRUE;
             graphics->temp_hbitmap = hbitmap;
             *hdc = graphics->temp_hdc = temp_hdc;
@@ -7701,6 +7704,7 @@ GpStatus WINGDIPAPI GdipGetDC(GpGraphics *graphics, HDC *hdc)
             ((DWORD*)graphics->temp_bits)[i] = DC_BACKGROUND_KEY;
 
         SelectObject(temp_hdc, hbitmap);
+        if (graphics->temp_hbitmap) DeleteObject(graphics->temp_hbitmap);     /* KernelEx-NG (build NEXT): of the last time */
 
         graphics->temp_hbitmap = hbitmap;
         *hdc = graphics->temp_hdc = temp_hdc;
@@ -7763,10 +7767,7 @@ GpStatus WINGDIPAPI GdipReleaseDC(GpGraphics *graphics, HDC hdc)
     done:
         /* Clean up. KernelEx-NG (build NEXT): the DC first. Windows 98 says yes to deleting a bitmap that is selected in one, but keeps it:
          * memory and descriptors were gone for good, after 16 rounds with 3000 x 2000 points no large bitmap could be made any more. */
-        DeleteDC(graphics->temp_hdc);
-        graphics->temp_hdc = NULL;
-        DeleteObject(graphics->temp_hbitmap);
-        graphics->temp_hbitmap = NULL;
+        /* Not here, though: PowerPoint 2010 asks the DC for its size after this. It lives as long as the graphics, or until the next GdipGetDC. */
     }
     else if (hdc != graphics->hdc)
     {
