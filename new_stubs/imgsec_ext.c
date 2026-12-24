@@ -26,7 +26,7 @@ BOOL kex_fpath_get(HANDLE h, char *buf, DWORD cb);       /* fpath_ext.c */
 typedef struct IMGSEC { struct IMGSEC *next; HANDLE sec; void *obj; DWORD size; char path[MAX_PATH]; } IMGSEC;   /* obj: the mapping itself - handle values are reused */
 void *kex_handle_obj(HANDLE h);                          /* procspawn_ext.c */
 void kex_imgsec_forget(HANDLE sec);
-typedef struct IMGVIEW { struct IMGVIEW *next; void *view; } IMGVIEW;
+typedef struct IMGVIEW { struct IMGVIEW *next; void *view; DWORD size, hdr; HANDLE file; BOOL rw; int nsec; IMAGE_SECTION_HEADER *sec; } IMGVIEW;   /* file: a view filled on demand */
 static IMGSEC *g_img;
 static IMGVIEW *g_imgv;
 static volatile LONG g_lock;
@@ -95,10 +95,70 @@ static BOOL rd(HANDLE f, DWORD off, void *b, DWORD n)
     return TRUE;
 }
 
+/* build 216: large images are filled when they are touched, 64 KB at a time. Chromium, Chrome and Edge map their main DLL (270 MB) this
+ * way at the start of EVERY process, call PrefetchVirtualMemory on the view and unmap it (base::PreReadFile). Filled at once
+ * that meant 270 MB of memory and 270 MB of disk reads per process, ten times at a browser start: slow, and it froze Windows 98
+ * (memory snapshot 2026-12-23: eight processes in this ReadFile; the one holding the VMM's critical section ran the others'
+ * disk events on top of its own wait, seven deep, and waited for ever). As on NT now: the view costs address space until it
+ * is read. A block nobody has read yet is not there for ring 0 (a file write straight from the view): only for images of
+ * LAZY_MIN and more; .NET's and installers' views stay as they were. KexNG\\ImgSecLazy=0: all at once, as before. */
+#define LAZY_MIN 0x2000000UL                 /* 32 MB */
+#define LAZY_BLK 0x10000UL
+PVOID KEXAPI kex_AddVectoredExceptionHandler(ULONG first, PVECTORED_EXCEPTION_HANDLER fn);
+static BOOL lazy_on(void)
+{
+    static LONG on = -1;
+    if (on < 0) {
+        HKEY hk; DWORD v = 1, n = sizeof(v);
+        if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\KexNG", 0, KEY_QUERY_VALUE, &hk) == ERROR_SUCCESS) {
+            if (RegQueryValueExA(hk, "ImgSecLazy", NULL, NULL, (BYTE *)&v, &n) != ERROR_SUCCESS) v = 1;
+            RegCloseKey(hk);
+        }
+        on = v != 0;
+    }
+    return on != 0;
+}
+static CRITICAL_SECTION g_fill;
+static LONG CALLBACK lazy_fault(PEXCEPTION_POINTERS ep)
+{
+    PEXCEPTION_RECORD r = ep->ExceptionRecord; BYTE *a, *blk, *t; IMGVIEW *w, c; MEMORY_BASIC_INFORMATION mi; DWORD off, n, i, le, old; int pr; BOOL ok = TRUE;
+    if (r->ExceptionCode != EXCEPTION_ACCESS_VIOLATION || r->NumberParameters < 2 || !g_imgv) return EXCEPTION_CONTINUE_SEARCH;
+    a = (BYTE *)(ULONG_PTR)r->ExceptionInformation[1];
+    lk();
+    for (w = g_imgv; w; w = w->next) if (w->file && a >= (BYTE *)w->view && a < (BYTE *)w->view + w->size) { c = *w; break; }
+    ulk();
+    if (!w || (r->ExceptionInformation[0] && !c.rw)) return EXCEPTION_CONTINUE_SEARCH;      /* a write to a read-only view: the program's */
+    le = GetLastError();
+    EnterCriticalSection(&g_fill);
+    if (!VirtualQuery(a, &mi, sizeof(mi)) || mi.State != MEM_COMMIT) {
+        off = (DWORD)(a - (BYTE *)c.view) & ~(LAZY_BLK - 1); blk = (BYTE *)c.view + off;
+        n = c.size - off < LAZY_BLK ? c.size - off : LAZY_BLK;
+        t = (BYTE *)VirtualAlloc(NULL, LAZY_BLK, MEM_COMMIT, PAGE_READWRITE);
+        ok = t != NULL && (off || rd(c.file, 0, t, c.hdr));          /* the first block: the headers too */
+        for (i = 0; ok && i < (DWORD)c.nsec; i++) {
+            DWORD raw = c.sec[i].SizeOfRawData, va = c.sec[i].VirtualAddress, vs = c.sec[i].Misc.VirtualSize, x, y;
+            if (vs && raw > vs) raw = vs;
+            if (!raw || !c.sec[i].PointerToRawData || va >= off + n || va + raw <= off) continue;
+            x = va > off ? va : off; y = va + raw < off + n ? va + raw : off + n;
+            ok = rd(c.file, c.sec[i].PointerToRawData + (x - va), t + (x - off), y - x);
+        }
+        if (ok) {   /* another thread must not see the new pages before they are filled: one CPU, highest priority for the copy */
+            pr = GetThreadPriority(GetCurrentThread()); SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+            ok = VirtualAlloc(blk, n, MEM_COMMIT, PAGE_READWRITE) != NULL;
+            if (ok) { CopyMemory(blk, t, n); if (!c.rw) VirtualProtect(blk, n, PAGE_READONLY, &old); }
+            SetThreadPriority(GetCurrentThread(), pr);
+        }
+        if (t) VirtualFree(t, 0, MEM_RELEASE);
+    }
+    LeaveCriticalSection(&g_fill);
+    SetLastError(le);
+    return ok ? EXCEPTION_CONTINUE_EXECUTION : EXCEPTION_CONTINUE_SEARCH;
+}
+
 /* MapViewOfFile(Ex) of a remembered image mapping: the view, or NULL (not ours / failed - error set) */
 LPVOID kex_imgsec_map(HANDLE sec, DWORD access, DWORD hi, DWORD lo, SIZE_T n, LPVOID base, BOOL *ours)
 {
-    char path[MAX_PATH]; DWORD size = 0, i, old; IMGSEC *m; IMGVIEW *w; HANDLE f; BYTE *v; IMAGE_NT_HEADERS32 *nt; IMAGE_SECTION_HEADER *s; BOOL ok = TRUE;
+    char path[MAX_PATH]; DWORD size = 0, i, old; IMGSEC *m; IMGVIEW *w; HANDLE f; BYTE *v; IMAGE_NT_HEADERS32 *nt; IMAGE_SECTION_HEADER *s; BOOL ok = TRUE, lazy;
     void *obj;
     *ours = FALSE;
     if (!g_img) return NULL;
@@ -112,17 +172,30 @@ LPVOID kex_imgsec_map(HANDLE sec, DWORD access, DWORD hi, DWORD lo, SIZE_T n, LP
     f = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, NULL);
     if (f == INVALID_HANDLE_VALUE) f = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
     if (f == INVALID_HANDLE_VALUE) return NULL;
-    w = (IMGVIEW *)HeapAlloc(GetProcessHeap(), 0, sizeof(*w));
-    v = w ? (BYTE *)VirtualAlloc(base, size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) : NULL;
+    w = (IMGVIEW *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*w)); lazy = size >= LAZY_MIN && lazy_on();
+    v = w ? (BYTE *)VirtualAlloc(base, size, lazy ? MEM_RESERVE : MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) : NULL;
     if (!v) { if (w) HeapFree(GetProcessHeap(), 0, w); DWORD e = GetLastError(); CloseHandle(f); SetLastError(e ? e : ERROR_NOT_ENOUGH_MEMORY); return NULL; }
     {   BYTE h[0x1000]; DWORD hs;
         ok = rd(f, 0, h, sizeof(h) < size ? sizeof(h) : size) || rd(f, 0, h, 0x400);
         nt = (IMAGE_NT_HEADERS32 *)(h + ((IMAGE_DOS_HEADER *)h)->e_lfanew);
         hs = nt->OptionalHeader.SizeOfHeaders; if (hs > size) hs = size;
+        if (lazy && !VirtualAlloc(v, hs, MEM_COMMIT, PAGE_READWRITE)) ok = FALSE;
         ok = ok && rd(f, 0, v, hs < GetFileSize(f, NULL) ? hs : GetFileSize(f, NULL));
     }
     nt = (IMAGE_NT_HEADERS32 *)(v + ((IMAGE_DOS_HEADER *)v)->e_lfanew);
     s = IMAGE_FIRST_SECTION(nt);
+    if (ok && lazy) {
+        static LONG once;
+        w->sec = (IMAGE_SECTION_HEADER *)HeapAlloc(GetProcessHeap(), 0, sizeof(*s) * (nt->FileHeader.NumberOfSections + 1));
+        if (!w->sec || (nt->OptionalHeader.SectionAlignment < 0x1000)) { ok = FALSE; goto done; }
+        CopyMemory(w->sec, s, sizeof(*s) * nt->FileHeader.NumberOfSections); w->nsec = nt->FileHeader.NumberOfSections;
+        w->hdr = nt->OptionalHeader.SizeOfHeaders < 0x10000 ? nt->OptionalHeader.SizeOfHeaders : 0x10000;
+        w->file = f; w->size = size; w->view = v; w->rw = (access & (FILE_MAP_WRITE | FILE_MAP_COPY)) != 0;
+        if (!InterlockedExchange(&once, 1)) { InitializeCriticalSection(&g_fill); kex_AddVectoredExceptionHandler(1, lazy_fault); }
+        if (!w->rw) VirtualProtect(v, nt->OptionalHeader.SizeOfHeaders, PAGE_READONLY, &old);
+        lk(); w->next = g_imgv; g_imgv = w; ulk();
+        return v;
+    }
     for (i = 0; ok && i < nt->FileHeader.NumberOfSections; i++) {
         DWORD raw = s[i].SizeOfRawData, va = s[i].VirtualAddress, vs = s[i].Misc.VirtualSize;
         if (vs && raw > vs) raw = vs;
@@ -130,8 +203,9 @@ LPVOID kex_imgsec_map(HANDLE sec, DWORD access, DWORD hi, DWORD lo, SIZE_T n, LP
         if (raw > size - va) raw = size - va;
         if (raw && s[i].PointerToRawData) ok = rd(f, s[i].PointerToRawData, v + va, raw);
     }
+done:
     CloseHandle(f);
-    if (!ok) { VirtualFree(v, 0, MEM_RELEASE); HeapFree(GetProcessHeap(), 0, w); SetLastError(ERROR_BAD_EXE_FORMAT); return NULL; }
+    if (!ok) { if (w->sec) HeapFree(GetProcessHeap(), 0, w->sec); VirtualFree(v, 0, MEM_RELEASE); HeapFree(GetProcessHeap(), 0, w); SetLastError(ERROR_BAD_EXE_FORMAT); return NULL; }
     VirtualProtect(v, size, (access & (FILE_MAP_WRITE | FILE_MAP_COPY)) ? PAGE_READWRITE : PAGE_READONLY, &old);
     w->view = v;
     lk(); w->next = g_imgv; g_imgv = w; ulk();
@@ -147,7 +221,9 @@ BOOL kex_imgsec_unmap(LPCVOID a)
     for (p = &g_imgv; *p; p = &(*p)->next) if ((*p)->view == a) { w = *p; *p = w->next; break; }
     ulk();
     if (!w) return FALSE;
+    if (w->file) EnterCriticalSection(&g_fill);                  /* no fill of this view is under way */
     VirtualFree(w->view, 0, MEM_RELEASE);
+    if (w->file) { CloseHandle(w->file); HeapFree(GetProcessHeap(), 0, w->sec); LeaveCriticalSection(&g_fill); }
     HeapFree(GetProcessHeap(), 0, w);
     return TRUE;
 }

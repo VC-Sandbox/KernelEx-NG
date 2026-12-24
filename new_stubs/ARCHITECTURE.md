@@ -285,6 +285,11 @@ debugging only plus the page probe (KEXCLICK/KEXGAP/KEXLATE/KEXLONG/KEXEVT) on t
   NtAllocateVirtualMemory, Nt(Un)MapViewOfSection, NtQueryInformationFile, Rtl* memory/PC helpers. ntcrt_ext.c: the
   116 C library names NT's NTDLL exports (lazy jumps into MSVCRT). psapi/: KernelEx's PSAPI rebuilt with
   GetModuleInformation/GetMappedFileName*/EnumProcessModulesEx/GetPerformanceInfo (KEXSETUP replaces PSAPI.DLL).
+- imgsec_ext.c, large images on demand (2026-12-23): Chromium, Chrome and Edge map their main DLL (270 MB) as SEC_IMAGE at the start of every
+  process, call PrefetchVirtualMemory and unmap it. The view was filled at once: 4.5 s, 270 MB of memory and of disk reads per process.
+  Images of 32 MB and more are now only reserved; a vectored handler reads a 64 KB block when it is touched (`KexNG\ImgSecLazy`=0: as before).
+  Chrome cold 29.7 -> 16.1 s, warm 8.6 -> 5-6 s. It also froze Windows 98 (memory snapshot): eight processes in that ReadFile, the one
+  holding the VMM's critical section ran the others' disk events nested in its own wait. probes/lazyimg.c (bytes against the file, two threads).
 - filever_ext.c, large files (2026-12-23): Windows 98's VERSION.DLL maps the whole file into the shared arena and fails with error 8 when a few
   hundred MB are in use. GetFileVersionInfoSize(Ex)A/W and GetFileVersionInfo(Ex)A/W then read the version resource with plain file reads and
   give Windows' functions a small temporary DLL with that resource alone, so the layout of the answer is Windows' own. Found on a clean disk:

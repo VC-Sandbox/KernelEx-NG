@@ -100,7 +100,9 @@ Build history (most recent first)
     - Programs made for Windows XP that read Windows NT's process block directly no longer crash (Edge's and Google's
       updaters). KernelEx-NG did this for programs made for Windows Vista and later already.
     - Signatures with SHA-384 and SHA-512 certificates are checked (Microsoft and others use them now).
-    - Google Chrome and other large programs start faster after Windows was restarted (Chrome in tests: 15 instead of 23 s).
+    - Google Chrome, Edge and Chromium start about twice as fast and need far less memory: every one of their processes read
+      the whole 270 MB browser file at its start (in tests 16 instead of 30 s after a restart of Windows, then 5 to 6 s).
+      The many reads at once could also freeze Windows.
     - Google Chrome can update itself: its update package (443 MB) did not fit into the memory all Windows 98 programs share,
       and Windows 98 does not let a running program's file be replaced. The new version is used after the next restart
       of Windows; until then Chrome goes on with the old one.
