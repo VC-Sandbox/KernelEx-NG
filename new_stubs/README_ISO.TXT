@@ -31,7 +31,7 @@ Windows Imaging Component (optional, for WPF images)
   next to it). The file is inside the .NET Framework 3.5 SP1 full setup (dotnetfx35.exe, folder
   wcu\dotNetFramework\dotNetFX30 - open it with 7-Zip) and is also Microsoft's separate WIC download.
 
-Microsoft Office 2010 (in progress)
+Microsoft Office 2010
   Office 2010's setup.exe needs the Windows XP SP3 setting (Properties > KernelEx tab); KEXSETUP sets it for the Office
   programs and installs C:\WINDOWS\SYSTEM\WBEM\MOFCOMP.EXE, a KernelEx stand-in for the WMI compiler that setup runs
   at its end (Windows 98 has no WMI; without it setup rolls back part of the registry and Office "cannot verify the
@@ -92,6 +92,24 @@ Explorer crash diagnosis (EXPLDBG) - independent of KernelEx-NG
   c) The log is appended after each crash. Run EXPLDBG.BAT again after each Windows start.
 
 Build history (most recent first)
+  Build NEXT (@DATE@): Microsoft Office 2010, all programs. Install this build over the old one; Office stays installed.
+    Close Google Chrome, Edge and other modern browsers first and restart Windows right after the installation.
+    - Printing: Word, Excel, PowerPoint, Publisher, OneNote and Outlook print with Windows 98's own printer drivers, with
+      pictures. After a Word printout with a large picture Windows could start hardly any programs any more (fixed).
+    - PDF export ("Save as PDF") works in Word, Excel, PowerPoint, OneNote and Publisher.
+    - Publisher 2010 works. Charts work in Word and PowerPoint; saving in the old .ppt format works.
+    - Clip Organizer: collections, search, adding pictures, clips into Word and PowerPoint.
+    - Outlook: search box, junk filter, contact cards, Auto Account Setup, the Mail applet in the Control Panel.
+    - Protected View opens files. PowerPoint leaves no parts of frames on the slide.
+    - SharePoint Workspace closes in seconds instead of minutes.
+    - Fixed: characters were missing or wrong in text boxes (rich edit) with some letters of other alphabets.
+    Programs in general:
+    - Fixed: Windows restarted by itself, mostly while a Chromium-based browser was starting (build 216 and earlier, with
+      the sandbox support on): KernelEx-NG's sandbox driver could install itself twice.
+    - Fixed: after many starts of sandboxed browsers or SharePoint Workspace, pages stopped loading.
+    - Fixed: memory above 2 GB of a program that was ended by force stayed taken until the next restart.
+    - Pictures drawn through GDI+ into large bitmaps are complete.
+    - KEXSETUP recognises all of KernelEx-NG's own DLLs when it is installed over an older build.
   Build 216 (@DATE@): Microsoft Edge 159 (Microsoft's 32-bit MSI for businesses) installs, starts and browses. Google Chrome
     and Edge need the sandbox support; it is now on for these two by itself, SBXON.REG is no longer needed (see above).
     - Edge can be uninstalled in Add/Remove Programs (its setup refuses that on newer versions of Windows, where Edge is
