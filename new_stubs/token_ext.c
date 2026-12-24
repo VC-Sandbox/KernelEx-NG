@@ -139,7 +139,7 @@ typedef struct { DWORD pid; LONG slot; DWORD restricted; LONG winsta, desk; DWOR
 typedef struct { DWORD tid, pid; LONG slot; DWORD stack, claimed; } TTHR;    /* impersonation token of a thread; stack: its stack base (ids are reused) */
 typedef struct { void *obj; LONG slot; LONG uo; DWORD pid; } THND;             /* handle (kernel object) -> token (slot) or window station / desktop (uo = record + 1, slot -1) */
 #define UO_NAME 64
-typedef struct { LONG refs; DWORD kind, builtin; LONG parent; WCHAR name[UO_NAME]; DWORD il, ilpol, dacl_len; BYTE dacl[256]; } TUO;   /* kind 1 window station, 2 desktop */
+typedef struct { LONG refs; DWORD kind, builtin; LONG parent; WCHAR name[UO_NAME]; DWORD il, ilpol, dacl_len; BYTE dacl[256];  DWORD maker; } TUO;   /* kind 1 window station, 2 desktop */
 #define NUO 96
 #define OSD_DACL 192
 typedef struct { void *obj; DWORD type, il, ilpol, dacl_len; BYTE dacl[OSD_DACL]; } TOSD;   /* named object -> its DACL */
@@ -167,12 +167,14 @@ typedef struct {
     TUO   uo[NUO];
     TGRANT grant[NGRANT];
 } TTAB;
-#define TTAB_MAGIC 0x4B58543AUL       /* 'KXT:' (layout 10: the owner of a handle, 96 desktops; layout 9: folder grants; layout 8: AppContainers; layout 7: larger tables; layout 6: nochild; layout 5 added claimed flags against reused ids) */
+#define TTAB_MAGIC 0x4B58543BUL       /* 'KXT;' (layout 11: who makes a desktop; layout 10: the owner of a handle, 96 desktops; layout 9: folder grants; layout 8: AppContainers; layout 7: larger tables; layout 6: nochild; layout 5 added claimed flags against reused ids) */
 
 /* build NEXT: 96 descriptors were too few, and those of programs that were ended by force stayed for ever: SharePoint Workspace 2010 and a few
  * programs ended by force filled the table, no descriptor was kept any more, and sandboxed Chromium was refused its own pipe (FATAL
  * platform_channel.cc:112, no page loaded). A full table is now cleared of objects that are gone (osd_gc), and there is a second table for
- * more. KXTOKEN_TABLE itself keeps its layout: a kexnt.dll of builds up to 215 may be running beside this one. */
+ * more. The section's name carries the layout: a kexnt.dll of another build may be running beside this one until Windows restarts, and each
+ * of them cleared a table it did not know (a smaller one even past its end). */
+#define TTAB_NAME "KXTOKEN_TABLE_L11"
 #define NOSD2 256
 typedef struct { DWORD magic, version; TOSD osd[NOSD2]; } TTAB2;
 static TTAB *g_t; static TTAB2 *g_t2; static HANDLE g_tmtx; static LONG g_tinit;
@@ -183,13 +185,13 @@ static TTAB *tab(void)
     if (InterlockedCompareExchange(&g_tinit, 1, 0) == 0) {
         HANDLE m;
         g_tmtx = CreateMutexA(NULL, FALSE, "KXTOKEN_LOCK");
-        m = CreateFileMappingA(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, sizeof(TTAB), "KXTOKEN_TABLE");
+        m = CreateFileMappingA(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, sizeof(TTAB), TTAB_NAME);
         if (m && g_tmtx) {
             TTAB *t = (TTAB *)MapViewOfFile(m, FILE_MAP_ALL_ACCESS, 0, 0, 0);   /* mapping kept for the process's life */
             if (t) {
                 kex_xlock(g_tmtx, INFINITE);
                 if (t->magic != TTAB_MAGIC) { memset(t, 0, sizeof(*t)); t->magic = TTAB_MAGIC; t->next_id = 0x1000; }
-                {   HANDLE m2 = CreateFileMappingA(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, sizeof(TTAB2), "KXTOKEN_TABLE2"); TTAB2 *t2;
+                {   HANDLE m2 = CreateFileMappingA(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, sizeof(TTAB2), TTAB_NAME "B"); TTAB2 *t2;
                     if (m2 && (t2 = (TTAB2 *)MapViewOfFile(m2, FILE_MAP_ALL_ACCESS, 0, 0, 0)) != NULL) {
                         if (!t2->magic) { t2->version = 1; t2->magic = TTAB_MAGIC; }
                         if (t2->magic == TTAB_MAGIC && t2->version == 1) g_t2 = t2;      /* another version's: left alone, the first table only */
@@ -1861,7 +1863,7 @@ static void uo_sweep(void)
     for (kind = 2; kind; kind--)                                   /* desktops first: they keep their window station */
         for (r = 0; r < NUO; r++) {
             TUO *u = &g_t->uo[r];
-            if (u->kind != (DWORD)kind || (!u->refs && !u->builtin)) continue;   /* 0: its creator, without the lock for a moment, has no handle yet */
+            if (u->kind != (DWORD)kind || (!u->refs && !u->builtin && pid_alive(u->maker))) continue;   /* 0: its creator, without the lock for a moment, has no handle yet */
             for (n = 0, i = 0; i < NHND; i++) if (g_t->hnd[i].obj && g_t->hnd[i].uo == r + 1) n++;
             for (i = 0; i < NPROC; i++) if (g_t->proc[i].pid && (g_t->proc[i].desk == r + 1 || g_t->proc[i].winsta == r + 1)) n++;
             if (kind == 1) for (i = 0; i < NUO; i++) if (g_t->uo[i].kind == 2 && g_t->uo[i].parent == r) n++;
@@ -1875,6 +1877,7 @@ static LONG uo_new(DWORD kind, const WCHAR *name, LONG parent, DWORD builtin)
     for (i = 0; i < NUO; i++) if (!g_t->uo[i].kind) {
         memset(&g_t->uo[i], 0, sizeof(TUO));
         g_t->uo[i].kind = kind; g_t->uo[i].parent = parent; g_t->uo[i].builtin = builtin; g_t->uo[i].il = IL_MEDIUM; g_t->uo[i].ilpol = 1;
+        g_t->uo[i].maker = GetCurrentProcessId();
         wcopy(g_t->uo[i].name, name, UO_NAME);
         return i;
     }
@@ -1992,7 +1995,8 @@ HANDLE kex_uo_create_winsta(const WCHAR *name, DWORD flags, DWORD access, LPSECU
     if (r < 0) return (HANDLE)(ULONG_PTR)fail(ERROR_NOT_ENOUGH_MEMORY);
     if (existed && !uo_access(r, access)) return NULL;
     if (existed && (flags & 1)) return (HANDLE)(ULONG_PTR)fail(ERROR_ALREADY_EXISTS);   /* CWF_CREATE_ONLY */
-    tlock(); h = uo_handle(r); tunlock();
+    tlock(); h = uo_handle(r); if (!h && !existed) memset(&g_t->uo[r], 0, sizeof(TUO)); tunlock();
+    if (!h) return NULL;                                  /* uo_handle's error */
     SetLastError(existed ? ERROR_ALREADY_EXISTS : ERROR_SUCCESS);
     return h;
 }
@@ -2014,7 +2018,8 @@ HANDLE kex_uo_create_desktop(const WCHAR *name, DWORD flags, DWORD access, LPSEC
     tunlock();
     if (r < 0) return (HANDLE)(ULONG_PTR)fail(ERROR_NOT_ENOUGH_MEMORY);
     if (existed && !uo_access(r, access)) return NULL;
-    tlock(); h = uo_handle(r); tunlock();
+    tlock(); h = uo_handle(r); if (!h && !existed) memset(&g_t->uo[r], 0, sizeof(TUO)); tunlock();
+    if (!h) return NULL;                                  /* uo_handle's error */
     SetLastError(existed ? ERROR_ALREADY_EXISTS : ERROR_SUCCESS);
     return h;
 }

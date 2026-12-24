@@ -2867,7 +2867,7 @@ static void md_note(DWORD mem, DWORD prn)
 typedef struct CMT { struct CMT *next; DWORD dc, n, id; char *file; BYTE data[4]; } CMT;       /* file: not a comment, the full name of the metafile */
 static CMT *g_cm; static volatile LONG g_cm_lock, g_cm_id, g_cm_tmp;
 static const DWORD g_cm_mark[4] = { 0x474E584B, 0x9C5A31E7, 0x40D2B86F, 0x7E15A3C4 };   /* "KXNG" ... */
-static void cm_lock(void) { while (InterlockedExchange(&g_cm_lock, 1)) Sleep(1); }
+static void cm_lock(void) { kex_spin_acquire(&g_cm_lock); }
 static CMT *cm_take(DWORD dc)                                       /* everything of a DC, the last one first */
 {
     CMT **p, *c, *l = NULL, **e = &l; cm_lock();

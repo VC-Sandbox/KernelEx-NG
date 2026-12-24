@@ -4,7 +4,7 @@
  * (kexnt's token check does not apply: these processes have an unrestricted token, so only the VxD can refuse).
  * Checked: registration is per process and cannot be repeated; children inherit it; the hook sees CreateFile and an
  * int 21h LFN open made through VWIN32; unregistered processes are not affected while a registered one runs; the
- * registration ends with the process and the hook goes away with the last one.
+ * registration ends with the process; the hook, once installed, stays (driver version 3).
  * usage: SBXVXD <log>    (needs KXSBX.VXD next to it or in SYSTEM). Build: i686-w64-mingw32-gcc -O1 -o SBXVXD.EXE
  *        sbxvxd.c -Wl,--major-subsystem-version,6 -Wl,--minor-subsystem-version,0 */
 #include <windows.h>
@@ -265,7 +265,7 @@ int main(int argc, char **argv)
     if (d == INVALID_HANDLE_VALUE) goto done;
     if (argc > 2) { DWORD m = strtoul(argv[2], NULL, 16); ioc(d, 7, &m, 4, NULL, 0, &e); check("hook mask set (test)", e == 0, m, e); }
     ioc(d, 1, NULL, 0, &ver, 4, &e);
-    check("VERSION 2", ver == 2, ver, e);
+    check("VERSION 3", ver == 3, ver, e);
     n = ioc(d, 4, NULL, 0, o, sizeof(o), &e); me = o[0];
     check("DIAG", n >= 11 * 4, n, e);
     fprintf(lg, "  current process handle %08lx, registrations %lu, hook %lu\n  IDT 21h %08lx %08lx  30h %08lx %08lx  31h %08lx %08lx\n  PM vector 31h %04lx:%08lx\n",
@@ -279,7 +279,7 @@ int main(int argc, char **argv)
         } }
     n = ioc(d, 4, NULL, 0, o, sizeof(o), &e);
     check("the process handle is stable within a process", o[0] == me && me, o[0], me);
-    check("nothing registered, no hook at the start", o[1] == 0 && o[2] == 0, o[1], o[2]);
+    check("nothing registered at the start", o[1] == 0, o[1], o[2]);
     { DWORD s[64]; dump_log(d, 0, &rg, &dn, &cr, &ds); (void)s; }
     dump_events(d);
     { FILE *f = fopen("C:\\SBXP.TXT", "w"); if (f) { fputs("parent", f); fclose(f); } }
@@ -296,7 +296,7 @@ int main(int argc, char **argv)
     check("log: CREATE_PROCESS of the grandchild, DESTROY_PROCESS of child and grandchild", cr >= 1 && ds >= 2, cr, ds);
     { FILE *f = fopen("C:\\SBXA.TXT", "r"); (void)f; if (f) fclose(f); }
     n = ioc(d, 4, NULL, 0, o, sizeof(o), &e);
-    check("after the child ended: no registration, hook removed", o[1] == 0 && o[2] == 0, o[1], o[2]);
+    check("after the child ended: no registration (the hook stays since version 3)", o[1] == 0, o[1], o[2]);
 
     fprintf(lg, "--- enforcing child\n");
     DeleteFileA("C:\\SBXW.TXT");
@@ -309,7 +309,7 @@ int main(int argc, char **argv)
     check("C:\\SBXX.TXT was not created", GetFileAttributesA("C:\\SBXX.TXT") == INVALID_FILE_ATTRIBUTES, 0, 0);
     check("C:\\SBXP.TXT still there", GetFileAttributesA("C:\\SBXP.TXT") != INVALID_FILE_ATTRIBUTES, 0, 0);
     n = ioc(d, 4, NULL, 0, o, sizeof(o), &e);
-    check("after the child ended: no registration, hook removed", o[1] == 0 && o[2] == 0, o[1], o[2]);
+    check("after the child ended: no registration (the hook stays since version 3)", o[1] == 0, o[1], o[2]);
     fprintf(lg, "--- two registrations with different paths at the same time (each keeps its own)\n"); fflush(lg);
     {   char cmd[MAX_PATH + 64], path[MAX_PATH]; STARTUPINFOA si; PROCESS_INFORMATION pi[2]; DWORD x[2] = { 999, 999 }; int k, ok = 1;
         HANDLE go = CreateEventA(NULL, TRUE, FALSE, "SbxPsGo"), rdy[2];
@@ -332,7 +332,7 @@ int main(int argc, char **argv)
         DeleteFileA("C:\\SBXQ1.TXT"); DeleteFileA("C:\\SBXQ2.TXT");
         Sleep(500);
         n = ioc(d, 4, NULL, 0, o, sizeof(o), &e);
-        check("after both ended: no registration, hook removed", o[1] == 0 && o[2] == 0, o[1], o[2]);
+        check("after both ended: no registration", o[1] == 0, o[1], o[2]);
     }
     fprintf(lg, "--- int 31h from 32-bit code in a registered process (sbxprobe A14; unregistered it hangs Windows)\n"); fflush(lg);
     {   char cmd[MAX_PATH + 64], path[MAX_PATH]; STARTUPINFOA si; PROCESS_INFORMATION pi; DWORD x = 0, w;

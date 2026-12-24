@@ -32,7 +32,7 @@ BOOL KEXAPI kex_GdiRealizationInfo(HDC dc, DWORD *info)
     k.tech = cap(dc, TECHNOLOGY); k.dpix = cap(dc, LOGPIXELSX); k.dpiy = cap(dc, LOGPIXELSY); k.mode = mm(dc); if (k.mode != MM_TEXT) { we(dc, &k.w); ve(dc, &k.v); }
     {   char face[256]; memset(face, 0, sizeof face); tf(dc, sizeof face, face); memcpy(k.face, face, LF_FACESIZE - 1); }
     if ((t.tmPitchAndFamily & TMPF_TRUETYPE) && fd(dc, 0x64616568 /* 'head' */, 0, k.head, sizeof k.head) == GDI_ERROR) memset(k.head, 0, sizeof k.head);
-    while (InterlockedExchange(&lock, 1)) Sleep(0);
+    kex_spin_acquire(&lock);
     for (i = 0; i < 64; i++) if (tab[i].id && !memcmp(&tab[i].k, &k, sizeof k)) { id = tab[i].id; break; }
     if (!id) { id = ++n; i = id & 63; tab[i].k = k; tab[i].id = id; }
     InterlockedExchange(&lock, 0);
@@ -148,13 +148,13 @@ static int ras_missing(HDC dc, DWORD *miss, UINT *cp)
     if (!dc || !tm(dc, &t) || (t.tmPitchAndFamily & (TMPF_TRUETYPE | TMPF_VECTOR | TMPF_DEVICE)) || !(f = co(dc, OBJ_FONT)) || !go(f, sizeof lf, &lf)) return 0;
     *cp = ci((DWORD *)(ULONG_PTR)t.tmCharSet, &cs, TCI_SRCCHARSET) ? cs.ciACP : CP_ACP;
     for (i = 0; i < LF_FACESIZE && lf.lfFaceName[i]; i++) ; for (; i < LF_FACESIZE; i++) lf.lfFaceName[i] = 0;
-    if (!InterlockedExchange(&lock, 1)) {
+    if (!InterlockedCompareExchange((LONG *)&lock, kex_spin_me(), 0)) {
         for (i = 0; i < 64 && !hit; i++) if (tab[i].ok && !memcmp(&tab[i].lf, &lf, sizeof lf)) { memcpy(miss, tab[i].miss, 16); hit = 1; }
         InterlockedExchange(&lock, 0);
     }
     if (!hit) {
         if (!ras_look(dc, f, (BYTE)t.tmDefaultChar, miss)) return 0;
-        if (!InterlockedExchange(&lock, 1)) { i = n++ & 63; tab[i].lf = lf; memcpy(tab[i].miss, miss, 16); tab[i].ok = 1; InterlockedExchange(&lock, 0); }
+        if (!InterlockedCompareExchange((LONG *)&lock, kex_spin_me(), 0)) { i = n++ & 63; tab[i].lf = lf; memcpy(tab[i].miss, miss, 16); tab[i].ok = 1; InterlockedExchange(&lock, 0); }
     }
     return (miss[0] | miss[1] | miss[2] | miss[3]) != 0;
 }

@@ -692,7 +692,8 @@ the real Radeon 9000 PC with KEXCRASH / KexNG\FileTrace / KEXDUMP, and in the VM
   went down in one run of 100 s.
 - token_ext.c: the descriptors of named objects. The table had 96 entries, and those of programs ended by force stayed for ever; once it was full,
   sandboxed Chromium was refused its own pipe (FATAL platform_channel.cc:112) and showed no page. A full table is now cleared of entries whose object is certainly gone (another type in the object's first byte, or no
-  reference), and KXTOKEN_TABLE2 holds 256 more. KXTOKEN_TABLE keeps its layout for an older kexnt.dll running beside. In doubt an
+  reference), and a second section holds 256 more. The sections' names carry the layout (TTAB_NAME): builds up to 216 cleared a table of another
+  layout, the smaller one of an older kexnt.dll running beside even past its end. In doubt an
   entry stays. kextest [descriptors of named objects, table full].
   The 32 records of window stations and desktops had the same fault (after about 25 starts of sandboxed Chromium, most of them ended by force:
   no desktop, error 8, FATAL sandbox.cc:71); when they are used up, those no living handle or process names are removed (uo_gc).

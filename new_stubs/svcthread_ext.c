@@ -25,6 +25,7 @@
 #include <tlhelp32.h>
 
 int kex_ct_enter(void); void kex_ct_leave(void);   /* threadterm_ext.c */
+BOOL kex_proc_ending(void);                        /* ntproc_ext.c */
 VOID KEXAPI kex_ExitProcess(UINT code);            /* crashlog_ext.c */
 FARPROC kex_prev_impl(const char *dll, const char *name);   /* gdiguard_ext.c */
 
@@ -48,11 +49,15 @@ HANDLE kex_service_thread(SIZE_T stack, LPTHREAD_START_ROUTINE fn, LPVOID arg, D
 {
     DWORD tid = 0; int i; HANDLE h;
     if (kex_ct_enter() < 0) return NULL;        /* the process is being ended: Windows 98 would leave the new thread running through the exit */
-    if (!(h = CreateThread(NULL, stack, fn, arg, CREATE_SUSPENDED, &tid))) { kex_ct_leave(); return NULL; }
+    if (kex_proc_ending()) { kex_ct_leave(); return NULL; }
+    /* TerminateProcess misses a thread made at that moment. It must run then, to find out and leave (kex_proc_ending): this thread is not
+     * ended between making it and letting it go, or it would stay suspended and the process with it. */
+    kex_mc_enter();
+    if (!(h = CreateThread(NULL, stack, fn, arg, CREATE_SUSPENDED, &tid))) { DWORD e = GetLastError(); kex_mc_leave(); kex_ct_leave(); SetLastError(e); return NULL; }
     for (i = 0; i < NSVC; i++) if (!InterlockedCompareExchange((LONG *)&g_svc[i], (LONG)tid, 0)) { g_busy[i] = g_seen[i] = 0; InterlockedIncrement((LONG *)&g_nsvc); break; }
     if (ptid) *ptid = tid;
     if (!(flags & CREATE_SUSPENDED)) ResumeThread(h);
-    kex_ct_leave();
+    kex_mc_leave(); kex_ct_leave();
     return h;
 }
 
