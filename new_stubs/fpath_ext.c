@@ -62,7 +62,7 @@ BOOL kex_fpath_set_delete(HANDLE h, BOOL del)
     return ok;
 }
 
-/* build NEXT: shm_ext.c asks at each writable mapping of a file: was this handle mapped before? (marked from now on) */
+/* build 218: shm_ext.c asks at each writable mapping of a file: was this handle mapped before? (marked from now on) */
 BOOL kex_fpath_mapped(HANDLE h)
 {
     int s; BOOL was = FALSE;

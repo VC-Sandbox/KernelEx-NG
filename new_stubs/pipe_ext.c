@@ -1355,7 +1355,7 @@ void kex_fpos_unlock(HANDLE h)
     InterlockedDecrement(&g_fpos_busy[i]);
 }
 
-/* build NEXT: handles opened with FILE_FLAG_OVERLAPPED, and copies of them. NT does not touch their file pointer when it reads or writes at an offset;
+/* build 218: handles opened with FILE_FLAG_OVERLAPPED, and copies of them. NT does not touch their file pointer when it reads or writes at an offset;
  * Windows 98 has no such call, so kexnt moves the pointer, which all copies of the handle share. Outlook 2010 sets the pointer of its mail file to the
  * new size and calls SetEndOfFile while another thread writes mails through a copy: the file was cut in the middle of the mails (trace: all 513
  * writes behind the cut lost, all 545 others there; probes/growrace.c). The pointer is put back now after each such transfer, moving

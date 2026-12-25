@@ -365,7 +365,7 @@ static DWORD g_lock_owner;
 /* One report. kind: "exception" (first chance, from the vectored logger) or "UNHANDLED exception" (it reached
  * the program's unhandled-exception filter: what Chromium's crash reporter saw before it ended the process). */
 static void put_str_at(DWORD p);
-/* build NEXT: the lock for a report. A fault inside a report, not caught by anybody, comes here again on the same thread (unhandled_wrapper): it waited for
+/* build 218: the lock for a report. A fault inside a report, not caught by anybody, comes here again on the same thread (unhandled_wrapper): it waited for
  * ever for the lock it held itself. Access 2010, closed after it had been started with a database, stayed that way with one thread, and Windows
  * did not restart (memory snapshot 2026-12-24). FALSE: this thread is in a report already, or the lock stays taken: nothing is written. */
 static BOOL rep_in(DWORD me)
@@ -612,7 +612,7 @@ static LONG CALLBACK crash_logger(PEXCEPTION_POINTERS ep)
  * filter is returned. */
 static LPTOP_LEVEL_EXCEPTION_FILTER g_app_filter;
 static LONG g_filter_wrapped;
-/* build NEXT: a DLL that faults in its DLL_PROCESS_DETACH while the program ends. NT catches that around every DllMain (LdrShutdownProcess), the program's
+/* build 218: a DLL that faults in its DLL_PROCESS_DETACH while the program ends. NT catches that around every DllMain (LdrShutdownProcess), the program's
  * filter never hears of it. Windows 98 asked the filter. Measured: Access 2010, started with a database and closed: OLEAUT32 reads memory it has given
  * back already, Office's filter enters a critical section that is deleted by now, that is an access violation again (KernelEx's check), which goes to
  * the filter again, 310 times, until the stack was used up; the process stayed and Windows did not restart. Now Windows goes on ending the

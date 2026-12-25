@@ -200,7 +200,7 @@ static BOOL eligible(BYTE *base, const char *name)
      * EAX=103h (PDB+10h = TerminationStatus), so Edge could not be installed; Google Updater's qualification_app.exe
      * (5.1) faulted the same way ([PEB+10h]+8, EAX=103h). Only in processes kexnt runs as modern (as before); Windows 98
      * programs are never touched. KexNG\PebPatchXP=0: Vista+ modules only, as before.
-     * build NEXT: only the program file itself. Both cases measured were in the .exe; looking through every DLL built for XP read all of Office's and
+     * build 218: only the program file itself. Both cases measured were in the .exe; looking through every DLL built for XP read all of Office's and
      * .NET's code at each program start: ngen took three times as long, and PowerPoint 2010 crashed in up to half of its starts after a
      * forced end (Windows 98 refused a page of kexnt.dll to another thread meanwhile; 0 of 24 without the search). PebPatchXP=2: all modules, as in builds 216 and 217. */
     return nt->OptionalHeader.MajorSubsystemVersion >= 5 && (peb_xp_on() == 2 || (peb_xp_on() && base == (BYTE *)GetModuleHandleA(NULL)));

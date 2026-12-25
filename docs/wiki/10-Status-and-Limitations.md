@@ -115,7 +115,7 @@ leaves the empty folders; at most 64 links.
 - **Access:** can crash when it is closed within seconds of its very first start.
 - **Printing:** PostScript files are large.
 - **PowerPoint started again after it was ended by force** crashed some seconds after its start in builds 216 and 217 (about a quarter to half of such
-  starts). Fixed in build NEXT.
+  starts). Fixed in build 218.
 - **Restarting Windows while an Outlook dialog is open** does nothing: Outlook refuses it. Close the dialog first.
 - **Fault after the end:** PowerPoint 2010 and Access 2010 log an error in a DLL's end routine after they have closed (KEXCRASH only, nothing visible;
   saved files are complete). In build 217 and earlier Access stayed in memory because of it and blocked the restart of Windows.

@@ -245,7 +245,7 @@ BOOL KEXAPI kex_SetEndOfFile_0(HANDLE h)
 {
     int i; BOOL mapped = FALSE; DWORD le;
     {   void kex_zero_to_pos(HANDLE h); void kex_fpos_lock(HANDLE h); void kex_fpos_unlock(HANDLE h); BOOL r, d = GetFileType(h) == FILE_TYPE_DISK;
-        if (d) kex_fpos_lock(h);                                /* build NEXT: nobody moves the file pointer in between (pipe_ext.c g_async) */
+        if (d) kex_fpos_lock(h);                                /* build 218: nobody moves the file pointer in between (pipe_ext.c g_async) */
         kex_zero_to_pos(h);                                     /* build 92: growing = zeros, as on NT */
         r = SetEndOfFile(h); le = GetLastError();
         if (d) kex_fpos_unlock(h);

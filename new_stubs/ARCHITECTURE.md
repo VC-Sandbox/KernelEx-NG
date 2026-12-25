@@ -3222,7 +3222,7 @@ Results: WPFSTEP 14/14 (RenderTargetBitmap pixel FFFF0000), WPF 5/5 (PNG), XPS 3
   switch go through kex_tok_on. DEFAULTS.REG deletes the value.
 - setup.exe --uninstall of Edge ends with 93 ("Browser/WebView is sticky, uninstall not allowed"): Edge's own rule, not ours.
 
-## Build NEXT - PEB reads in XP programs, errors while a program ends
+## Build 218 - PEB reads in XP programs, errors while a program ends
 
 - peb_ext.c: the fs:[30h] rewrite for subsystem 5.x (build 216) searches the program file only, no longer every DLL made for XP. The search of all modules
   made PowerPoint 2010 fault on kexnt's own pages after a forced end of the one before (page not readable at kex_veh_entry): build 215 0 of 64 starts,

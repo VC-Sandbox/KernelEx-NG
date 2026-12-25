@@ -8375,7 +8375,7 @@ static HRESULT WINAPI wb_full(WBTS *s)      /* a buffer of 8 characters: nothing
     lstrcpyW(g_wbbuf, L"ij k"); s->cur = 0; s->end = 4; return S_OK;
 }
 static HRESULT WINAPI wb_empty(WBTS *s) { return S_OK; }
-/* build NEXT: a file mapped in pieces, each piece a mapping object of its own from the same file handle (the journal of Outlook's mail file) */
+/* build 218: a file mapped in pieces, each piece a mapping object of its own from the same file handle (the journal of Outlook's mail file) */
 static void test_asyncpos(void)
 {
     typedef HANDLE (WINAPI *T_CF)(LPCSTR, DWORD, DWORD, LPSECURITY_ATTRIBUTES, DWORD, DWORD, HANDLE); typedef BOOL (WINAPI *T_WF)(HANDLE, LPCVOID, DWORD, LPDWORD, LPOVERLAPPED);

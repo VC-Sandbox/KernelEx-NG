@@ -92,7 +92,7 @@ Explorer crash diagnosis (EXPLDBG) - independent of KernelEx-NG
   c) The log is appended after each crash. Run EXPLDBG.BAT again after each Windows start.
 
 Build history (most recent first)
-  Build NEXT (@DATE@): repairs for build 217. Install this build over the old one and restart Windows.
+  Build 218 (2026-12-24): repairs for build 217. Install this build over the old one and restart Windows.
     - Fixed: PowerPoint 2010 crashed in many starts after it had been ended by force (builds 216 and 217).
     - Fixed: Access 2010 stayed in memory when it was closed after it had been started with a database; Windows then did not
       restart. An error inside a DLL while a program ends no longer reaches the program's own error handler, as on

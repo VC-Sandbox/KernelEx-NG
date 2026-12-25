@@ -187,7 +187,7 @@ static HANDLE foreign_copy(HANDLE file, LPSECURITY_ATTRIBUTES ps, DWORD size_lo)
     return m;
 }
 
-/* build NEXT: a file handle of its own for each further writable mapping of a file. Windows 98: two mapping objects made from one file handle, both with a
+/* build 218: a file handle of its own for each further writable mapping of a file. Windows 98: two mapping objects made from one file handle, both with a
  * view; when the second one is given back, the program's handle is destroyed with it (GetFileType 0, error 6) while the file stays open inside Windows:
  * nobody can delete it or open it exclusively any more until Windows is restarted (probes/growmap.c, the same with KERNEL32's own functions).
  * Outlook 2010 grows the journal of its mail file that way, 64 KB at a time: after mail had been fetched and Outlook closed, "The file ... .pst cannot be
@@ -503,7 +503,7 @@ BOOL KEXAPI kex_DuplicateHandle(HANDLE sp, HANDLE h, HANDLE tp, LPHANDLE out, DW
         BOOL pe = is_self_process(sp) && !is_self_process(tp) && kex_pipe_end_info(h, nm, sizeof(nm), &srv);
         BOOL kex_async_file(HANDLE h); void kex_async_copy(HANDLE from, HANDLE to); void kex_async_close(HANDLE h); BOOL as = is_self_process(sp) && kex_async_file(h);
         r = dh(sp, h, tp, out, access, inherit, opts);
-        if (r && out && is_self_process(sp) && is_self_process(tp)) {          /* build NEXT: a copy is a file opened for overlapped I/O too */
+        if (r && out && is_self_process(sp) && is_self_process(tp)) {          /* build 218: a copy is a file opened for overlapped I/O too */
             if (as) kex_async_copy(h, *out); else kex_async_close(*out);
             if (as && (opts & DUPLICATE_CLOSE_SOURCE) && *out != h) kex_async_close(h);
         }
