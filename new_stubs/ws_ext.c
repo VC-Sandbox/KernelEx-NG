@@ -590,8 +590,9 @@ BOOL kex_sock_axresult(LPWSAOVERLAPPED ov, LPDWORD n, BOOL *ok);
 int KEXAPI kex_WSARecvFrom(SOCKET s, LPWSABUF b, DWORD nb, LPDWORD got, LPDWORD fl, struct sockaddr *from, LPINT fromlen,
                            LPWSAOVERLAPPED ov, LPWSAOVERLAPPED_COMPLETION_ROUTINE cr)
 {
-    static T_WRF f; static volatile LONG n; int on, r, e; DWORD t0 = GetTickCount();
+    static T_WRF f; static volatile LONG n; int on, r, e; DWORD t0 = GetTickCount(), cnt = 0;
     if (!f) f = (T_WRF)ws("WSARecvFrom");
+    if (ov && !got) got = &cnt;                                /* NT: optional with an OVERLAPPED; Windows 98: WSAEINVAL (probes/connex.c) */
     on = ws_t_enter(&n, "WSARecvFrom", (DWORD)s, nb ? b->len : 0, (DWORD)(ULONG_PTR)ov, (DWORD)(ULONG_PTR)cr); t0 = GetTickCount();
     { SOCKET rs = kex_sock_real(s); KOV k; kex_sock_ov_pre(s, ov, (LPVOID)cr, &k);
       r = f(rs, b, nb, got, fl, from, fromlen, ov, cr); e = r ? WS_ERR() : 0;
@@ -603,8 +604,9 @@ int KEXAPI kex_WSARecvFrom(SOCKET s, LPWSABUF b, DWORD nb, LPDWORD got, LPDWORD 
 int KEXAPI kex_WSASendTo(SOCKET s, LPWSABUF b, DWORD nb, LPDWORD sent, DWORD fl, const struct sockaddr *to, int tolen,
                          LPWSAOVERLAPPED ov, LPWSAOVERLAPPED_COMPLETION_ROUTINE cr)
 {
-    static T_WSTO f; static volatile LONG n; int on, r, e; DWORD t0 = GetTickCount();
+    static T_WSTO f; static volatile LONG n; int on, r, e; DWORD t0 = GetTickCount(), cnt = 0;
     if (!f) f = (T_WSTO)ws("WSASendTo");
+    if (ov && !sent) sent = &cnt;                                /* NT: optional with an OVERLAPPED; Windows 98: WSAEINVAL (probes/connex.c) */
     on = ws_t_enter(&n, "WSASendTo", (DWORD)s, nb ? b->len : 0, (DWORD)(ULONG_PTR)ov, (DWORD)(ULONG_PTR)cr); t0 = GetTickCount();
     { SOCKET rs = kex_sock_real(s); KOV k; kex_sock_ov_pre(s, ov, (LPVOID)cr, &k);
       r = f(rs, b, nb, sent, fl, to, tolen, ov, cr); e = r ? WS_ERR() : 0;
@@ -615,8 +617,9 @@ int KEXAPI kex_WSASendTo(SOCKET s, LPWSABUF b, DWORD nb, LPDWORD sent, DWORD fl,
 }
 int KEXAPI kex_WSARecv(SOCKET s, LPWSABUF b, DWORD nb, LPDWORD got, LPDWORD fl, LPWSAOVERLAPPED ov, LPWSAOVERLAPPED_COMPLETION_ROUTINE cr)
 {
-    static T_WR f; static volatile LONG n; int on, r, e; DWORD t0 = GetTickCount();
+    static T_WR f; static volatile LONG n; int on, r, e; DWORD t0 = GetTickCount(), cnt = 0;
     if (!f) f = (T_WR)ws("WSARecv");
+    if (ov && !got) got = &cnt;                                /* NT: optional with an OVERLAPPED; Windows 98: WSAEINVAL (probes/connex.c) */
     on = ws_t_enter(&n, "WSARecv", (DWORD)s, nb ? b->len : 0, (DWORD)(ULONG_PTR)ov, (DWORD)(ULONG_PTR)cr); t0 = GetTickCount();
     { SOCKET rs = kex_sock_real(s); KOV k; kex_sock_ov_pre(s, ov, (LPVOID)cr, &k);
       r = f(rs, b, nb, got, fl, ov, cr); e = r ? WS_ERR() : 0;
@@ -627,8 +630,9 @@ int KEXAPI kex_WSARecv(SOCKET s, LPWSABUF b, DWORD nb, LPDWORD got, LPDWORD fl, 
 }
 int KEXAPI kex_WSASend(SOCKET s, LPWSABUF b, DWORD nb, LPDWORD sent, DWORD fl, LPWSAOVERLAPPED ov, LPWSAOVERLAPPED_COMPLETION_ROUTINE cr)
 {
-    static T_WS f; static volatile LONG n; int on, r, e; DWORD t0 = GetTickCount();
+    static T_WS f; static volatile LONG n; int on, r, e; DWORD t0 = GetTickCount(), cnt = 0;
     if (!f) f = (T_WS)ws("WSASend");
+    if (ov && !sent) sent = &cnt;                                /* NT: optional with an OVERLAPPED; Windows 98: WSAEINVAL (probes/connex.c) */
     on = ws_t_enter(&n, "WSASend", (DWORD)s, nb ? b->len : 0, (DWORD)(ULONG_PTR)ov, (DWORD)(ULONG_PTR)cr); t0 = GetTickCount();
     { SOCKET rs = kex_sock_real(s); KOV k; kex_sock_ov_pre(s, ov, (LPVOID)cr, &k);
       r = f(rs, b, nb, sent, fl, ov, cr); e = r ? WS_ERR() : 0;
@@ -676,6 +680,9 @@ int KEXAPI kex_WSAEnumNetworkEvents(SOCKET s, HANDLE ev, LPWSANETWORKEVENTS ne)
  * when no provider for the family is installed; the caller then simply treats IPv6 as unavailable.
  * Without protocol info the call goes through WSASocketA, the path every Win98 program uses. */
 typedef SOCKET (WSAAPI *T_WSOCKA)(int, int, int, LPWSAPROTOCOL_INFOA, GROUP, DWORD);
+/* WSA_FLAG_NO_HANDLE_INHERIT (Windows 7 SP1): Windows 98 answers WSAEINVAL. The socket is made without it and then marked. */
+#define WSF_NOINHERIT 0x80
+static void ws_noinherit(SOCKET r, DWORD fl) { if (r != INVALID_SOCKET && (fl & WSF_NOINHERIT)) SetHandleInformation((HANDLE)r, HANDLE_FLAG_INHERIT, 0); }
 static int ws_family_ok(int af) { return af == AF_INET || af == AF_UNSPEC; }
 BOOL kex_tok_check_fixed(int kind, DWORD desired);   /* token_ext.c (M5 S1): network = kind 8 */
 #define TOK_NET_DENIED() (!kex_tok_check_fixed(8, GENERIC_READ | GENERIC_WRITE))
@@ -688,8 +695,8 @@ SOCKET KEXAPI kex_WSASocketW(int af, int type, int proto, LPWSAPROTOCOL_INFOW pi
     if (!ws_family_ok(af) || (pi && !ws_family_ok(pi->iAddressFamily))) { r = INVALID_SOCKET; e = WSAEAFNOSUPPORT; }
     else if (TOK_NET_DENIED()) { r = INVALID_SOCKET; e = WSAEACCES; }
     else {
-        r = (!pi && fa) ? fa(af, type, proto, NULL, g, fl) : f(af, type, proto, pi, g, fl);
-        e = (r == INVALID_SOCKET) ? WS_ERR() : 0;
+        r = (!pi && fa) ? fa(af, type, proto, NULL, g, fl & ~WSF_NOINHERIT) : f(af, type, proto, pi, g, fl & ~WSF_NOINHERIT);
+        e = (r == INVALID_SOCKET) ? WS_ERR() : 0; ws_noinherit(r, fl);
         if (r != INVALID_SOCKET && type == SOCK_STREAM) tcp_tune(r);
     }
     ws_t_leave(on, "WSASocketW", (DWORD)r, (DWORD)e, t0, 0);
@@ -703,7 +710,7 @@ SOCKET KEXAPI kex_WSASocketA(int af, int type, int proto, LPWSAPROTOCOL_INFOA pi
     on = ws_t_enter(&c, "WSASocketA", (DWORD)af, (DWORD)type, (DWORD)proto, fl); t0 = GetTickCount();
     if (!ws_family_ok(af) || (pi && !ws_family_ok(pi->iAddressFamily)) || !fa) { r = INVALID_SOCKET; e = WSAEAFNOSUPPORT; }
     else if (TOK_NET_DENIED()) { r = INVALID_SOCKET; e = WSAEACCES; }
-    else { r = fa(af, type, proto, pi, g, fl); e = (r == INVALID_SOCKET) ? WS_ERR() : 0; }
+    else { r = fa(af, type, proto, pi, g, fl & ~WSF_NOINHERIT); e = (r == INVALID_SOCKET) ? WS_ERR() : 0; ws_noinherit(r, fl); }
     ws_t_leave(on, "WSASocketA", (DWORD)r, (DWORD)e, t0, 0);
     if (e) WS_SETERR(e);
     return r;

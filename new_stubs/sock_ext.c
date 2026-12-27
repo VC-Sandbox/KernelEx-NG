@@ -19,6 +19,8 @@
  *     one: every socket call .NET makes (the list was taken from System.dll / System.ServiceModel.dll's P/Invokes,
  *     probe dotnet/pinvokes.cs) translates it first. The program's own socket stays open, unused, until it is closed,
  *     so its value is not handed out again meanwhile. GetAcceptExSockaddrs reads the addresses the worker wrote.
+ * The same happens in a program that asks Winsock for ConnectEx (WSAIoctl SIO_GET_EXTENSION_FUNCTION_POINTER) and thereby
+ * says that it uses NT's socket model (ConnectEx section below); from that call on.
  * Other programs: the map stays empty, every call goes straight to Windows, as before.
  */
 #include "kexnt_common.h"
@@ -31,6 +33,8 @@ void kex_crashnote(const char *what, DWORD a, DWORD b, DWORD c, DWORD d);
 void kex_trace(const char *what, DWORD a, DWORD b, DWORD c, DWORD d);
 void kex_iocp_done2(HANDLE h, LPOVERLAPPED ov, HANDLE ev, DWORD bytes, DWORD err, BOOL immediate);   /* iocp_ext.c */
 void kex_iocp_close(HANDLE h);
+BOOL kex_iocp_ref(HANDLE h, HANDLE *port, ULONG_PTR *key);
+void kex_iocp_post_ref(HANDLE port, ULONG_PTR key, LPOVERLAPPED ov, DWORD bytes, DWORD err);
 BOOL kex_iocp_is_assoc(HANDLE h);
 
 static FARPROC wsf(const char *n) { return kex_sysproc("WS2_32.DLL", n); }
@@ -40,11 +44,12 @@ typedef void (WSAAPI *T_SLE)(int);
 static int wserr(void) { static T_GLE f; if (!f) f = (T_GLE)wsf("WSAGetLastError"); return f ? f() : 0; }
 static void wsset(int e) { static T_SLE f; if (!f) f = (T_SLE)wsf("WSASetLastError"); if (f) f(e); }
 
-/* the .NET runtime is in this process */
+static volatile LONG g_ntsock;                       /* the program asked for ConnectEx (kex_WSAIoctl) */
+/* NT's socket model is in use: the .NET runtime is in this process, or the program asked for ConnectEx */
 static int clr(void)
 {
     static volatile LONG v;
-    if (v) return 1;
+    if (v || g_ntsock) return 1;
     /* build 144: .NET 4's runtime is CLR.DLL (BeginAccept was PlatformNotSupportedException again: sockets refused) */
     if (GetModuleHandleA("MSCORWKS.DLL") || GetModuleHandleA("CLR.DLL")) { InterlockedExchange((LONG *)&v, 1); return 1; }
     return 0;
@@ -103,7 +108,7 @@ BOOL kex_sock_portable(HANDLE h)
 }
 
 /* ---------------------------------------------------------------- completion watchers */
-typedef struct { SOCKET user, real; LPWSAOVERLAPPED ov; HANDLE uev, ev; } OP;
+typedef struct { SOCKET user, real; LPWSAOVERLAPPED ov; HANDLE uev, ev; HANDLE port; ULONG_PTR key; } OP;   /* port: ConnectEx programs only */
 #define NW 8
 #define WSLOTS 62
 typedef struct { HANDLE th, wake; OP op[WSLOTS]; int n; } WATCH;
@@ -129,6 +134,21 @@ static void ev_put(HANDLE e)
     if (e) CloseHandle(e);
 }
 
+/* what GetQueuedCompletionStatus reports on NT for a failed socket operation: Win32 codes, not Winsock's */
+static DWORD nt_err(DWORD e)
+{
+    switch (e) {
+    case WSAECONNREFUSED: return 1225;                   /* ERROR_CONNECTION_REFUSED */
+    case WSAETIMEDOUT:    return ERROR_SEM_TIMEOUT;
+    case WSAENETUNREACH:  return 1231;                   /* ERROR_NETWORK_UNREACHABLE */
+    case WSAEHOSTUNREACH: return 1232;                   /* ERROR_HOST_UNREACHABLE */
+    case WSAECONNRESET:   return ERROR_NETNAME_DELETED;
+    case WSAECONNABORTED: return 1236;                   /* ERROR_CONNECTION_ABORTED */
+    case WSAENOTSOCK: case WSAEINTR: return ERROR_OPERATION_ABORTED;   /* the socket was closed meanwhile */
+    case WSAEMSGSIZE:     return ERROR_MORE_DATA;
+    }
+    return e;
+}
 typedef BOOL (WSAAPI *T_WGOR)(SOCKET, LPWSAOVERLAPPED, LPDWORD, BOOL, LPDWORD);
 static void op_complete(const OP *o)
 {
@@ -137,6 +157,8 @@ static void op_complete(const OP *o)
     if (!gor || !gor(o->real, o->ov, &n, FALSE, &fl)) err = gor ? (DWORD)wserr() : WSAENOTSOCK;
     o->ov->hEvent = o->uev;                              /* the program's OVERLAPPED as it was, before it gets it back */
     if (o->ev != o->uev) ev_put(o->ev);
+    /* NT also delivers the operations that closesocket() ended; the socket's own note of its port is gone by then */
+    if (o->port) { kex_iocp_post_ref(o->port, o->key, (LPOVERLAPPED)o->ov, n, nt_err(err)); return; }
     kex_iocp_done2((HANDLE)o->user, (LPOVERLAPPED)o->ov, o->uev, n, err, FALSE);
 }
 
@@ -182,12 +204,13 @@ static BOOL watch_add(const OP *o)
 }
 
 /* An overlapped call is about to be made on user socket s. Managed = its completion must become a packet. */
-typedef struct { int managed; HANDLE uev, ev; } KOV;
+typedef struct { int managed; HANDLE uev, ev; } KOV;   /* also in ws_ext.c */
 void kex_sock_ov_pre(SOCKET s, LPWSAOVERLAPPED ov, LPVOID cr, KOV *k)
 {
     k->managed = 0; k->uev = k->ev = NULL;
     if (!ov || cr || !clr() || ((ULONG_PTR)ov->hEvent & 1) || !kex_iocp_is_assoc((HANDLE)s)) return;
     k->managed = 1; k->uev = ov->hEvent;
+    if (g_ntsock && ov->Offset == 0x5841584BUL) ov->Offset = 0;   /* used for ConnectEx before: no longer its result */
     k->ev = k->uev ? k->uev : ev_get();
     if (!k->ev) { k->managed = 0; return; }
     ov->hEvent = k->ev;
@@ -201,7 +224,8 @@ int kex_sock_ov_post(SOCKET s, SOCKET real, LPWSAOVERLAPPED ov, KOV *k, int r, i
         ov->hEvent = k->uev; if (k->ev != k->uev) ev_put(k->ev);
         return e;
     }
-    o.user = s; o.real = real; o.ov = ov; o.uev = k->uev; o.ev = k->ev;
+    o.user = s; o.real = real; o.ov = ov; o.uev = k->uev; o.ev = k->ev; o.port = NULL; o.key = 0;
+    if (g_ntsock) kex_iocp_ref((HANDLE)s, &o.port, &o.key);
     if (!watch_add(&o)) {
         static LONG nf; if (InterlockedIncrement(&nf) <= 5) kex_crashnote("socket completion: all watchers full (socket, -, -, -)", (DWORD)s, 0, 0, 0);
     }
@@ -381,17 +405,22 @@ BOOL KEXAPI kex_TransmitFile(SOCKET s, HANDLE fh, DWORD n, DWORD per, LPOVERLAPP
 /* build 144: .NET 4 (System.dll DynamicWinsockMethods) gets AcceptEx & co. with WSAIoctl(SIO_GET_EXTENSION_FUNCTION_POINTER)
  * instead of importing them from MSWSOCK. Windows 98 answers WSAEINVAL for every one of them (probe wsaext.c), so WCF 4's
  * listener faulted (SocketException 10022 in SocketConnectionListener.EndAccept). In a .NET process the functions this
- * file already provides are handed out; the others (ConnectEx, DisconnectEx, TransmitPackets, WSARecvMsg) stay
- * WSAEINVAL, as before. */
+ * file already provides are handed out; the others (TransmitPackets, WSARecvMsg) stay WSAEINVAL, as before.
+ * ConnectEx is handed to any program that asks for it, DisconnectEx after that. */
+BOOL PASCAL kex_ConnectEx(SOCKET s, const struct sockaddr *a, int l, PVOID sb, DWORD sl, LPDWORD sent, LPOVERLAPPED ov);
+BOOL PASCAL kex_DisconnectEx(SOCKET s, LPOVERLAPPED ov, DWORD fl, DWORD rsv);
 int KEXAPI kex_WSAIoctl(SOCKET s, DWORD c, LPVOID in, DWORD inl, LPVOID out, DWORD outl, LPDWORD ret, LPWSAOVERLAPPED ov, LPWSAOVERLAPPED_COMPLETION_ROUTINE cr)
 {
     FWD("WSAIoctl", T_WIOC)
-    if (c == SIO_GET_EXTENSION_FUNCTION_POINTER && clr() && in && inl >= sizeof(GUID) && out && outl >= sizeof(void *)) {
-        static const GUID ga = WSAID_ACCEPTEX, gs = WSAID_GETACCEPTEXSOCKADDRS, gt = WSAID_TRANSMITFILE;
+    if (c == SIO_GET_EXTENSION_FUNCTION_POINTER && in && (clr() || !memcmp(in, &(const GUID)WSAID_CONNECTEX, sizeof(GUID))) && inl >= sizeof(GUID) && out && outl >= sizeof(void *)) {
+        static const GUID ga = WSAID_ACCEPTEX, gs = WSAID_GETACCEPTEXSOCKADDRS, gt = WSAID_TRANSMITFILE,
+                          gc = WSAID_CONNECTEX, gd = WSAID_DISCONNECTEX;
         void *p = NULL;
         if (!memcmp(in, &ga, sizeof(GUID))) p = (void *)kex_AcceptEx;
         else if (!memcmp(in, &gs, sizeof(GUID))) p = (void *)kex_GetAcceptExSockaddrs;
         else if (!memcmp(in, &gt, sizeof(GUID))) p = (void *)kex_TransmitFile;
+        else if (!memcmp(in, &gc, sizeof(GUID))) { InterlockedExchange((LONG *)&g_ntsock, 1); p = (void *)kex_ConnectEx; }
+        else if (g_ntsock && !memcmp(in, &gd, sizeof(GUID))) p = (void *)kex_DisconnectEx;
         if (p) {
             *(void **)out = p;
             if (ret) *ret = sizeof(void *);
@@ -400,7 +429,15 @@ int KEXAPI kex_WSAIoctl(SOCKET s, DWORD c, LPVOID in, DWORD inl, LPVOID out, DWO
             return 0;
         }
     }
-    return f(kex_sock_real(s), c, in, inl, out, outl, ret, ov, cr);
+    {   int r = f(kex_sock_real(s), c, in, inl, out, outl, ret, ov, cr), e = r ? wserr() : 0;
+        if (r && e != WSA_IO_PENDING && e != WSAEWOULDBLOCK) {   /* what a program asks for that Windows 98 lacks */
+            static LONG n;
+            if (InterlockedIncrement(&n) <= 40) kex_trace("sock WSAIoctl refused (code, error, first input dword, caller)", c, (DWORD)e,
+                in && inl >= 4 ? *(DWORD *)in : 0, (DWORD)(ULONG_PTR)__builtin_return_address(0));
+            wsset(e);
+        }
+        return r;
+    }
 }
 typedef BOOL (PASCAL *T_TF)(SOCKET, HANDLE, DWORD, DWORD, LPOVERLAPPED, LPTRANSMIT_FILE_BUFFERS, DWORD);
 BOOL KEXAPI kex_TransmitFile(SOCKET s, HANDLE fh, DWORD n, DWORD per, LPOVERLAPPED ov, LPTRANSMIT_FILE_BUFFERS tb, DWORD fl)
@@ -717,4 +754,87 @@ int KEXAPI kex_connect(SOCKET s, const struct sockaddr *a, int l)
 {
     FWD("connect", T_CON)
     {   SOCKET real = kex_sock_real(s); int k = cw_begin(real, a, l); return cw_end(k, f(real, a, l)); }
+}
+
+/* ---------------------------------------------------------------- ConnectEx, DisconnectEx (Steam)
+ * Steam's own network code connects with ConnectEx and takes every result from a completion port. It asks for both
+ * functions at its start; Windows 98 refuses them (WSAEINVAL), and Steam ended with "PlatformSocketsInit failed ...
+ * (10022)" before it had a window. The connection is made by a worker thread with connect() on the program's own socket. */
+typedef struct { SOCKET s; struct sockaddr_in to; BYTE *sb; DWORD sl; LPOVERLAPPED ov; HANDLE uev, port; ULONG_PTR key; } CXJOB;
+static void cx_finish(HANDLE port, ULONG_PTR key, LPOVERLAPPED ov, HANDLE uev, DWORD bytes, DWORD err)
+{
+    ov->Offset = KXAX; ov->OffsetHigh = err;             /* kex_WSAGetOverlappedResult answers from these */
+    ov->InternalHigh = bytes; ov->Internal = err ? 0xC0000001UL : 0;
+    if (port && !((ULONG_PTR)uev & 1)) kex_iocp_post_ref(port, key, ov, bytes, nt_err(err));   /* ov is the program's again */
+    uev = (HANDLE)((ULONG_PTR)uev & ~(ULONG_PTR)1);
+    if (uev) SetEvent(uev);
+}
+static DWORD WINAPI connect_worker(LPVOID arg)
+{
+    CXJOB *j = (CXJOB *)arg; static T_SEL sel; static T_GSO gso; static T_SND snd;
+    int err = 0; DWORD bytes = 0;
+    if (!sel) sel = (T_SEL)wsf("select");
+    if (!gso) gso = (T_GSO)wsf("getsockopt");
+    if (!snd) snd = (T_SND)wsf("send");
+    if (kex_connect(j->s, (struct sockaddr *)&j->to, sizeof(j->to))) {
+        err = wserr();
+        if (err == WSAEWOULDBLOCK) {                     /* the program made the socket non-blocking */
+            for (;;) {
+                fd_set wr, ex; struct timeval tv; int r, so = 0, n = sizeof(so);
+                wr.fd_count = ex.fd_count = 1; wr.fd_array[0] = ex.fd_array[0] = kex_sock_real(j->s); tv.tv_sec = 1; tv.tv_usec = 0;
+                r = sel(0, NULL, &wr, &ex, &tv);
+                if (!r) continue;
+                if (r < 0) { err = wserr(); break; }
+                if (wr.fd_count) { err = 0; break; }
+                err = gso(kex_sock_real(j->s), SOL_SOCKET, SO_ERROR, (char *)&so, &n) ? wserr() : so ? so : WSAECONNREFUSED;
+                break;
+            }
+        }
+    }
+    while (!err && bytes < j->sl) {
+        int k = snd(kex_sock_real(j->s), (char *)j->sb + bytes, (int)(j->sl - bytes), 0);
+        if (k > 0) { bytes += (DWORD)k; continue; }
+        err = wserr();
+        if (err == WSAEWOULDBLOCK) {
+            fd_set wr; struct timeval tv; wr.fd_count = 1; wr.fd_array[0] = kex_sock_real(j->s); tv.tv_sec = 1; tv.tv_usec = 0;
+            err = sel(0, NULL, &wr, NULL, &tv) < 0 ? wserr() : 0;
+        }
+    }
+    kex_trace("sock ConnectEx done (socket, address, error, bytes)", (DWORD)j->s, j->to.sin_addr.s_addr, (DWORD)err, bytes);
+    cx_finish(j->port, j->key, j->ov, j->uev, bytes, (DWORD)err);
+    HeapFree(GetProcessHeap(), 0, j);
+    return 0;
+}
+BOOL PASCAL kex_ConnectEx(SOCKET s, const struct sockaddr *a, int l, PVOID sb, DWORD sl, LPDWORD sent, LPOVERLAPPED ov)
+{
+    CXJOB *j; HANDLE th; DWORD id; struct sockaddr_in me; int n = sizeof(me); static T_GN gsn;
+    if (!gsn) gsn = (T_GN)wsf("getsockname");
+    if (!ov) { wsset(ERROR_INVALID_PARAMETER); return FALSE; }
+    if (!a || l < (int)sizeof(struct sockaddr_in) || a->sa_family != AF_INET) { wsset(a && l >= 2 ? WSAEAFNOSUPPORT : WSAEFAULT); return FALSE; }
+    if (gsn(kex_sock_real(s), (struct sockaddr *)&me, &n)) return FALSE;   /* NT too: WSAEINVAL for a socket that is not bound */
+    if (!(j = (CXJOB *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*j)))) { wsset(WSAENOBUFS); return FALSE; }
+    j->s = s; memcpy(&j->to, a, sizeof(j->to)); j->sb = (BYTE *)sb; j->sl = sb ? sl : 0; j->ov = ov; j->uev = ov->hEvent;
+    kex_iocp_ref((HANDLE)s, &j->port, &j->key);
+    ov->Internal = 0x103; ov->InternalHigh = 0;          /* STATUS_PENDING */
+    if (ov->Offset == KXAX) ov->Offset = 0;
+    {   HANDLE e = (HANDLE)((ULONG_PTR)ov->hEvent & ~(ULONG_PTR)1); if (e) ResetEvent(e); }
+    if (!(th = kex_service_thread(0, connect_worker, j, 0, &id))) { HeapFree(GetProcessHeap(), 0, j); wsset(WSAENOBUFS); return FALSE; }
+    CloseHandle(th);
+    if (sent) *sent = 0;
+    wsset(WSA_IO_PENDING);
+    return FALSE;
+}
+/* Ends the connection. A Windows 98 socket cannot be connected again afterwards, so TF_REUSE_SOCKET is refused. */
+BOOL PASCAL kex_DisconnectEx(SOCKET s, LPOVERLAPPED ov, DWORD fl, DWORD rsv)
+{
+    HANDLE port = NULL; ULONG_PTR key = 0;
+    kex_trace("sock DisconnectEx (socket, overlapped, flags)", (DWORD)s, (DWORD)(ULONG_PTR)ov, fl, 0);
+    if (rsv) { wsset(WSAEINVAL); return FALSE; }
+    if (fl & TF_REUSE_SOCKET) { wsset(WSAEOPNOTSUPP); return FALSE; }
+    if (kex_shutdown(s, SD_SEND)) return FALSE;
+    if (!ov) return TRUE;
+    kex_iocp_ref((HANDLE)s, &port, &key);
+    cx_finish(port, key, ov, ov->hEvent, 0, 0);
+    wsset(WSA_IO_PENDING);
+    return FALSE;
 }

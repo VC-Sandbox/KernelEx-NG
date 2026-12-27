@@ -125,6 +125,21 @@ BOOL kex_iocp_is_assoc(HANDLE h)
     return r;
 }
 
+/* sock_ext.c: an operation remembers its port, so that its packet still arrives when the socket is closed first (as on NT) */
+BOOL kex_iocp_ref(HANDLE h, HANDLE *port, ULONG_PTR *key)
+{
+    ASSOC *a; BOOL r = FALSE;
+    *port = NULL; *key = 0;
+    if (!g_nassoc_hi) return FALSE;
+    lk(); a = assoc_of(h); if (a && a->port) { *port = a->port; *key = a->key; r = TRUE; } ulk();
+    return r;
+}
+void kex_iocp_post_ref(HANDLE port, ULONG_PTR key, LPOVERLAPPED ov, DWORD bytes, DWORD err)
+{
+    PORT *p;
+    lk(); if ((p = port_of(port)) != NULL) push(p, bytes, key, ov, err); ulk();
+}
+
 /* CloseHandle: a port or an associated handle goes away. */
 void kex_iocp_close(HANDLE h)
 {
