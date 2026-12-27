@@ -21,3 +21,7 @@ EXPORTS
 	CreateLinkFileA @119 NONAME
 	DeleteLinkFileA @121 NONAME
 	CreateLinkFileExA @138 NONAME
+	CreateAppContainerProfile=ng_CreateAppContainerProfile
+	DeleteAppContainerProfile=ng_DeleteAppContainerProfile
+	DeriveAppContainerSidFromAppContainerName=ng_DeriveAppContainerSidFromAppContainerName
+	DeriveRestrictedAppContainerSidFromAppContainerSidAndRestrictedName=ng_DeriveRestricted

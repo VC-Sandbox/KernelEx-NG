@@ -162,3 +162,16 @@ BOOL WINAPI DestroyEnvironmentBlock_NG(LPVOID env)
     if (!env) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
     return HeapFree(GetProcessHeap(), 0, env);
 }
+
+/* AppContainer profiles for DLLs that import them statically (CEF's libcef.dll, Steam's steamwebhelper.exe): "linked to missing
+ * export USERENV.DLL:CreateAppContainerProfile". Chrome and Edge ask with GetProcAddress and get kexnt's functions
+ * (appcont_ext.c); these hand over to the same ones. */
+static FARPROC kx(const char *n) { static HMODULE m; if (!m) m = LoadLibraryA("KEXNT.DLL"); return m ? GetProcAddress(m, n) : NULL; }
+HRESULT WINAPI ng_CreateAppContainerProfile(PCWSTR name, PCWSTR display, PCWSTR desc, PVOID caps, DWORD ncaps, PVOID *sid)
+{ typedef HRESULT (WINAPI *T)(PCWSTR, PCWSTR, PCWSTR, PVOID, DWORD, PVOID *); T f = (T)(void *)kx("CreateAppContainerProfile"); return f ? f(name, display, desc, caps, ncaps, sid) : E_NOTIMPL; }
+HRESULT WINAPI ng_DeleteAppContainerProfile(PCWSTR name)
+{ typedef HRESULT (WINAPI *T)(PCWSTR); T f = (T)(void *)kx("DeleteAppContainerProfile"); return f ? f(name) : E_NOTIMPL; }
+HRESULT WINAPI ng_DeriveAppContainerSidFromAppContainerName(PCWSTR name, PVOID *sid)
+{ typedef HRESULT (WINAPI *T)(PCWSTR, PVOID *); T f = (T)(void *)kx("DeriveAppContainerSidFromAppContainerName"); return f ? f(name, sid) : E_NOTIMPL; }
+HRESULT WINAPI ng_DeriveRestricted(PVOID parent, PCWSTR name, PVOID *sid)
+{ typedef HRESULT (WINAPI *T)(PVOID, PCWSTR, PVOID *); T f = (T)(void *)kx("DeriveRestrictedAppContainerSidFromAppContainerSidAndRestrictedName"); return f ? f(parent, name, sid) : E_NOTIMPL; }
