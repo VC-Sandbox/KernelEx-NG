@@ -1379,18 +1379,16 @@ DWORD KEXAPI kex_SetFilePointer(HANDLE h, LONG lo, PLONG hi, DWORD how)
     kex_fpos_lock(h); r = SetFilePointer(h, lo, hi, how); e = GetLastError(); kex_fpos_unlock(h); SetLastError(e);
     return r;
 }
+/* Not through KernelEx's own SetFilePointerEx: it turns every error into 87. Windows 98's SetFilePointer gives NT's 131 (ERROR_NEGATIVE_SEEK)
+ * for a place before the start, and Microsoft's C runtime needs it: fopen("w+", "r+", "a+") looks at the last byte of the file and takes any
+ * other error as its own. No modern program could make an empty text file that way (Steam: "Failed to save package manifest"; probes/negseek.c). */
 BOOL KEXAPI kex_SetFilePointerEx(HANDLE h, LARGE_INTEGER to, PLARGE_INTEGER now, DWORD how)
 {
-    typedef BOOL (WINAPI *T_SFPE)(HANDLE, LARGE_INTEGER, PLARGE_INTEGER, DWORD); static T_SFPE prev; FARPROC kex_prev_impl(const char *dll, const char *name);
     BOOL r, a = kex_async_file(h); DWORD e = GetLastError(), lo; LONG hi = to.HighPart;
-    if (!prev) { prev = (T_SFPE)(void *)kex_prev_impl("KERNEL32.DLL", "SetFilePointerEx"); SetLastError(e); }
     if (a) kex_fpos_lock(h);
-    if (prev) { r = prev(h, to, now, how); e = GetLastError(); }
-    else {
-        SetLastError(NO_ERROR); lo = SetFilePointer(h, (LONG)to.LowPart, &hi, how);
-        r = lo != INVALID_SET_FILE_POINTER || GetLastError() == NO_ERROR; if (!r) e = GetLastError();
-        if (r && now) { now->LowPart = lo; now->HighPart = hi; }
-    }
+    SetLastError(NO_ERROR); lo = SetFilePointer(h, (LONG)to.LowPart, &hi, how);
+    r = lo != INVALID_SET_FILE_POINTER || GetLastError() == NO_ERROR; if (!r) e = GetLastError();
+    if (r && now) { now->LowPart = lo; now->HighPart = hi; }
     if (a) kex_fpos_unlock(h);
     SetLastError(e); return r;
 }
