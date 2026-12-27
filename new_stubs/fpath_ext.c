@@ -229,6 +229,65 @@ static BOOL mv_schedule(const char *src, const char *dst)      /* dst NULL: dele
     if (!pa) pa = (T)(void *)kex_prev_impl("KERNEL32.DLL", "MoveFileExA");
     return pa && pa(src, dst, MOVEFILE_DELAY_UNTIL_REBOOT | (dst ? MOVEFILE_REPLACE_EXISTING : 0));
 }
+/* KEXSWAP.EXE (tests/kexswap.c) makes the replacements when this process has ended: for the program's own files the restart is too late */
+static BOOL mv_helper(const char *dir, const char *cmd, LPPROCESS_INFORMATION out)
+{
+    typedef BOOL (WINAPI *T)(LPCSTR, LPSTR, LPSECURITY_ATTRIBUTES, LPSECURITY_ATTRIBUTES, BOOL, DWORD, LPVOID, LPCSTR, LPSTARTUPINFOA, LPPROCESS_INFORMATION);
+    static T cp; char w[MAX_PATH], *c; STARTUPINFOA si; PROCESS_INFORMATION pi; BOOL r = FALSE; DWORD e = GetLastError(); UINT n = GetWindowsDirectoryA(w, MAX_PATH - 24);
+    if (!n || (dir && lstrlenA(dir) >= MAX_PATH)) return FALSE;
+    lstrcatA(w, w[n - 1] == '\\' ? "KERNELEX\\KEXSWAP.EXE" : "\\KERNELEX\\KEXSWAP.EXE");
+    if (GetFileAttributesA(w) == INVALID_FILE_ATTRIBUTES) { SetLastError(e); return FALSE; }
+    if (!cp) cp = (T)(void *)kex_prev_impl("KERNEL32.DLL", "CreateProcessA");
+    if (!cp || !(c = (char *)HeapAlloc(GetProcessHeap(), 0, 2 * MAX_PATH + 64 + (cmd ? lstrlenA(cmd) : 0)))) return FALSE;
+    {   DWORD id = GetCurrentProcessId(); char h[10]; int k;
+        for (k = 0; k < 8; k++) h[k] = "0123456789abcdef"[(id >> (28 - 4 * k)) & 15];
+        h[8] = ' '; h[9] = 0; c[0] = '"'; lstrcpyA(c + 1, w); lstrcatA(c, "\" "); lstrcatA(c, h); }
+    lstrcatA(c, "\""); if (dir) lstrcatA(c, dir); lstrcatA(c, "\""); if (cmd) { lstrcatA(c, " "); lstrcatA(c, cmd); }
+    memset(&si, 0, sizeof(si)); si.cb = sizeof(si);
+    if (cp(NULL, c, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) { r = TRUE; if (out) *out = pi; else { CloseHandle(pi.hThread); CloseHandle(pi.hProcess); } }
+    HeapFree(GetProcessHeap(), 0, c); SetLastError(e);
+    return r;
+}
+static BOOL mv_own_module(const char *f)                      /* the program itself or a DLL it has loaded */
+{
+    const char *n = f + lstrlenA(f); char m[MAX_PATH]; HMODULE h;
+    if (GetModuleFileNameA(NULL, m, MAX_PATH) && !lstrcmpiA(m, f)) return TRUE;
+    while (n > f && n[-1] != '\\') n--;
+    return (h = GetModuleHandleA(n)) != NULL && GetModuleFileNameA(h, m, MAX_PATH) && !lstrcmpiA(m, f);
+}
+/* CreateProcess: a file of ours that waits for its replacement is to be started. TRUE: KEXSWAP does it once we have ended. */
+BOOL kex_mv_relaunch(LPCSTR app, LPCSTR cmd, LPCSTR dir, DWORD flags, LPPROCESS_INFORMATION pi)
+{
+    char x[MAX_PATH], f[MAX_PATH], d[MAX_PATH]; const char *s; char *q = NULL; int n = 0; MVA *e; BOOL w, r;
+    if (!g_mva || !pi || (flags & CREATE_SUSPENDED)) return FALSE;
+    if (app) lstrcpynA(x, app, MAX_PATH);
+    else {
+        if (!(s = cmd)) return FALSE;
+        if (*s == '"') { for (s++; *s && *s != '"' && n < MAX_PATH - 1; s++) x[n++] = *s; }
+        else for (; *s && n < MAX_PATH - 1; s++) { if (*s == ' ' && n > 4 && !lstrcmpiA((x[n] = 0, x + n - 4), ".exe")) break; x[n++] = *s; }
+        x[n] = 0;
+    }
+    if (!mv_full(x, f)) return FALSE;
+    kex_spin_acquire(&g_mvlk); e = mv_find(f); w = e && !e->alias && e->repl[0]; InterlockedExchange(&g_mvlk, 0);
+    if (!w || !mv_own_module(f)) return FALSE;
+    if (!cmd) { if (!(q = (char *)HeapAlloc(GetProcessHeap(), 0, MAX_PATH + 4))) return FALSE; q[0] = '"'; lstrcpyA(q + 1, f); lstrcatA(q, "\""); }
+    if (!dir && GetCurrentDirectoryA(MAX_PATH, d)) dir = d;
+    r = mv_helper(dir, cmd ? cmd : q, pi);
+    if (q) HeapFree(GetProcessHeap(), 0, q);
+    if (r) mv_text("starting it again once this process has ended and its new file is in place: ", f);
+    return r;
+}
+BOOL kex_mv_relaunch_w(LPCWSTR app, LPCWSTR cmd, LPCWSTR dir, DWORD flags, LPPROCESS_INFORMATION pi)
+{
+    char a[MAX_PATH], d[MAX_PATH], *c = NULL; int n; BOOL r;
+    if (!g_mva) return FALSE;
+    if (app) w2a(app, a, MAX_PATH);
+    if (dir) w2a(dir, d, MAX_PATH);
+    if (cmd) { n = WideCharToMultiByte(CP_ACP, 0, cmd, -1, NULL, 0, NULL, NULL); if (!n || !(c = (char *)HeapAlloc(GetProcessHeap(), 0, n))) return FALSE; WideCharToMultiByte(CP_ACP, 0, cmd, -1, c, n, NULL, NULL); }
+    r = kex_mv_relaunch(app ? a : NULL, c, dir ? d : NULL, flags, pi);
+    if (c) HeapFree(GetProcessHeap(), 0, c);
+    return r;
+}
 static BOOL mv_in_use(const char *f)
 {
     HANDLE h = CreateFileA(f, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL); DWORD e;
@@ -250,7 +309,7 @@ BOOL kex_mv_gone_w(LPCWSTR w) { char a[MAX_PATH]; if (!g_mva || !w) return FALSE
 /* before a move: TRUE = answered here (*r, last error set) */
 static BOOL mv_before(const char *from, const char *to, DWORD flags, BOOL *r)
 {
-    char f[MAX_PATH], t[MAX_PATH], sf[MAX_PATH], st[MAX_PATH]; MVA *a, *b; BOOL done = FALSE; DWORD err = 0; const char *say = NULL;
+    char f[MAX_PATH], t[MAX_PATH], sf[MAX_PATH], st[MAX_PATH]; MVA *a, *b; BOOL done = FALSE, own = FALSE; DWORD err = 0; const char *say = NULL; static LONG helper;
     if ((flags & MOVEFILE_DELAY_UNTIL_REBOOT) || mv_off() || !mv_full(from, f) || !mv_full(to, t)) return FALSE;
     if (g_mva) {
         kex_spin_acquire(&g_mvlk);
@@ -269,9 +328,10 @@ static BOOL mv_before(const char *from, const char *to, DWORD flags, BOOL *r)
             } else if (GetFileAttributesA(f) & FILE_ATTRIBUTE_DIRECTORY) err = ERROR_ACCESS_DENIED;
             else if (!mv_schedule(f, t)) { err = GetLastError(); if (!err) err = ERROR_ACCESS_DENIED; }
             else if (!mv_add(f, NULL, 1)) { mv_ini(st, sf, TRUE); err = ERROR_NOT_ENOUGH_MEMORY; }
-            else { lstrcpyA(b->repl, f); say = "the name is still in use; replaced at the next restart: "; }
+            else { lstrcpyA(b->repl, f); say = "the name is still in use; replaced at the next restart: "; own = mv_own_module(t); }
         } else if (b) { done = TRUE; err = (flags & MOVEFILE_REPLACE_EXISTING) || b->alias ? ERROR_ACCESS_DENIED : ERROR_ALREADY_EXISTS; }
         InterlockedExchange(&g_mvlk, 0);
+        if (own && !InterlockedExchange(&helper, 1)) mv_helper(NULL, NULL, NULL);
         if (done) { if (say) mv_text(say, t); *r = !err; SetLastError(err); return TRUE; }
     }
     if (mv_ini_there() && GetShortPathNameA(f, sf, MAX_PATH) && mv_ini(sf, NULL, FALSE) && mv_in_use(f)) {

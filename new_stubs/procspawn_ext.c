@@ -281,6 +281,7 @@ BOOL KEXAPI kex_CreateProcessW(LPCWSTR app, LPWSTR cmd, LPSECURITY_ATTRIBUTES pa
     if (!si) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
     if (child_blocked()) return FALSE;                    /* M5: child process policy */
     { DWORD je = kex_job_spawn_check(flags, &jn); if (je) { SetLastError(je); return FALSE; } }   /* M5: the caller's job */
+    {   BOOL kex_mv_relaunch_w(LPCWSTR, LPCWSTR, LPCWSTR, DWORD, LPPROCESS_INFORMATION); if (kex_mv_relaunch_w(app, cmd, dir, flags, pi)) return TRUE; }   /* fpath_ext.c: a program that replaced its own file */
     sa_x = spawn_attrs(si, flags, sizeof(STARTUPINFOW), &sa) | jn;
     memset(&s, 0, sizeof(s));
     memcpy(&s, si, si->cb && si->cb < sizeof(s) ? si->cb : sizeof(s));
@@ -396,6 +397,7 @@ BOOL KEXAPI kex_CreateProcessA(LPCSTR app, LPSTR cmd, LPSECURITY_ATTRIBUTES pa, 
     if (!si) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
     if (child_blocked()) return FALSE;                    /* M5: child process policy */
     { DWORD je = kex_job_spawn_check(flags, &jn); if (je) { SetLastError(je); return FALSE; } }   /* M5: the caller's job */
+    {   BOOL kex_mv_relaunch(LPCSTR, LPCSTR, LPCSTR, DWORD, LPPROCESS_INFORMATION); if (kex_mv_relaunch(app, cmd, dir, flags, pi)) return TRUE; }   /* fpath_ext.c: a program that replaced its own file */
     sa_x = spawn_attrs(si, flags, sizeof(STARTUPINFOA), &sa) | jn;
     memset(&s, 0, sizeof(s));
     memcpy(&s, si, si->cb && si->cb < sizeof(s) ? si->cb : sizeof(s));

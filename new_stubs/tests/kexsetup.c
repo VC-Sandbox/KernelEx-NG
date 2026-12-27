@@ -2013,6 +2013,9 @@ int main(int argc, char **argv)
         join(path, g_kexdir, "KEXMSI.EXE");
         if (GetFileAttributesA(src) == 0xFFFFFFFF) LOG("  kexmsi.exe not next to kexsetup.exe - .msi Open verb left alone\n");
         else { install_file(src, path); msi_open_verb(TRUE, path); }
+        srcfile(src, "kexswap.exe");                /* programs that replace their own files (Steam's updater; fpath_ext.c) */
+        join(path, g_kexdir, "KEXSWAP.EXE");
+        if (GetFileAttributesA(src) != 0xFFFFFFFF) install_file(src, path);
         /* build 58: KernelEx tab (sheet.dll) with "Report real OS version to websites" for browsers. The
          * KernelEx 4.5.2 original is kept as SHEET.ORG (put back by /u). Explorer holds sheet.dll -> WININIT. */
         srcfile(src, "sheet.dll");
@@ -2090,6 +2093,8 @@ int main(int argc, char **argv)
         join(path, g_kexdir, "KEXCPP60.DLL");
         if (GetFileAttributesA(path) != 0xFFFFFFFF) remove_file(path);
         join(path, g_kexdir, "KEXMSI.EXE");
+        if (GetFileAttributesA(path) != 0xFFFFFFFF) remove_file(path);
+        join(path, g_kexdir, "KEXSWAP.EXE");
         if (GetFileAttributesA(path) != 0xFFFFFFFF) remove_file(path);
         audio_register(FALSE, NULL);
         oledbps_register(FALSE, NULL);
