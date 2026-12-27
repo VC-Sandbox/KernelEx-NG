@@ -117,6 +117,13 @@ LONG KEXAPI kex_RegDeleteTreeW(HKEY k, LPCWSTR sub)
     return ERROR_SUCCESS;
 }
 
+LONG KEXAPI kex_RegDeleteTreeA(HKEY k, LPCSTR sub)
+{
+    WCHAR w[MAX_PATH];
+    if (sub && !MultiByteToWideChar(CP_ACP, 0, sub, -1, w, MAX_PATH)) return ERROR_INVALID_PARAMETER;
+    return kex_RegDeleteTreeW(k, sub ? w : NULL);
+}
+
 LONG KEXAPI kex_RegSetKeyValueW(HKEY k, LPCWSTR sub, LPCWSTR value, DWORD type, LPCVOID data, DWORD cb)
 {
     char s[MAX_PATH], v[MAX_PATH]; HKEY h = k; LONG r; DWORD disp;

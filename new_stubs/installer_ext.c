@@ -45,6 +45,14 @@ ULONG KEXAPI kex_ControlTraceA(ULONGLONG handle, LPCSTR name, PVOID props, ULONG
  * StopTraceW; without it Outlook does not start (CreateProcess error 31), the original 2010 version does not use it. */
 ULONG KEXAPI kex_StopTraceW(ULONGLONG handle, LPCWSTR name, PVOID props) { return kex_ControlTraceW(handle, name, props, 1); }
 ULONG KEXAPI kex_StopTraceA(ULONGLONG handle, LPCSTR name, PVOID props) { return kex_ControlTraceA(handle, name, props, 1); }
+/* reading event traces (Steam's service: SteamService.dll imports them): there are none */
+ULONGLONG KEXAPI kex_OpenTraceA(PVOID log) { (void)log; SetLastError(ERROR_ACCESS_DENIED); return ~(ULONGLONG)0; }   /* INVALID_PROCESSTRACE_HANDLE */
+ULONGLONG KEXAPI kex_OpenTraceW(PVOID log) { (void)log; SetLastError(ERROR_ACCESS_DENIED); return ~(ULONGLONG)0; }
+ULONG KEXAPI kex_ProcessTrace(PVOID handles, ULONG n, PVOID from, PVOID to) { (void)handles; (void)n; (void)from; (void)to; return ERROR_INVALID_HANDLE; }
+ULONG KEXAPI kex_CloseTrace(ULONGLONG handle) { (void)handle; return ERROR_INVALID_HANDLE; }
+/* a 32-bit Windows has no registry reflection: XP x64's own answer for a key it does not concern is success */
+LONG KEXAPI kex_RegDisableReflectionKey(HKEY k) { (void)k; return ERROR_SUCCESS; }
+LONG KEXAPI kex_RegEnableReflectionKey(HKEY k) { (void)k; return ERROR_SUCCESS; }
 ULONG KEXAPI kex_EnableTrace(ULONG enable, ULONG flags, ULONG level, LPCGUID guid, ULONGLONG session)
 { (void)enable; (void)flags; (void)level; (void)guid; (void)session; return ERROR_ACCESS_DENIED; }
 ULONG KEXAPI kex_EnumerateTraceGuids(PVOID *props, ULONG count, PULONG got)

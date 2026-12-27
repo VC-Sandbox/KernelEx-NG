@@ -2842,3 +2842,14 @@ DeriveRestrictedAppContainerSidFromAppContainerSidAndRestrictedName USERENV
 AppContainerRegisterSid KERNEL32
 AppContainerUnregisterSid KERNEL32
 CreateAppContainerToken KERNEL32
+# Steam's client (steamui.dll, steamclient.dll, SteamService.dll, libavformat-62.dll import these)
+CM_Get_DevNode_Status SETUPAPI
+CryptHashCertificate2 CRYPT32
+ConvertInterfaceGuidToLuid IPHLPAPI
+RegDeleteTreeA ADVAPI32
+RegDisableReflectionKey ADVAPI32
+RegEnableReflectionKey ADVAPI32
+OpenTraceA ADVAPI32
+OpenTraceW ADVAPI32
+ProcessTrace ADVAPI32
+CloseTrace ADVAPI32

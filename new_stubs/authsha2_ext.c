@@ -1136,3 +1136,32 @@ BOOL KEXAPI kex_CryptExportKey(ULONG_PTR key, ULONG_PTR exp, DWORD type, DWORD f
 }
 
 void kex_sha256(const void *p, DWORD n, BYTE *out) { HC c; hinit(&c, 2); hupd(&c, (const BYTE *)p, n); hfin(&c, out); }   /* appcont_ext.c */
+
+/* CryptHashCertificate2 (Windows Vista): a hash of the encoded bytes, the algorithm by its CNG name. Steam's libavformat-62.dll
+ * imports it. The hash itself is BCRYPT.DLL's work. */
+BOOL KEXAPI kex_CryptHashCertificate2(LPCWSTR alg, DWORD flags, void *rsv, const BYTE *p, DWORD n, BYTE *out, DWORD *cb)
+{
+    typedef LONG (WINAPI *T_O)(PVOID *, LPCWSTR, LPCWSTR, ULONG); typedef LONG (WINAPI *T_C)(PVOID, ULONG); typedef LONG (WINAPI *T_D)(PVOID);
+    typedef LONG (WINAPI *T_H)(PVOID, PVOID *, PBYTE, ULONG, PBYTE, ULONG, ULONG); typedef LONG (WINAPI *T_U)(PVOID, PBYTE, ULONG, ULONG);
+    typedef LONG (WINAPI *T_G)(PVOID, LPCWSTR, PBYTE, ULONG, ULONG *, ULONG);
+    static const WCHAR hl[] = { 'H','a','s','h','D','i','g','e','s','t','L','e','n','g','t','h',0 };
+    HMODULE m = LoadLibraryA("BCRYPT.DLL"); T_O o; T_C c; T_D d; T_H h; T_U u, f; T_G g; PVOID a = NULL, x = NULL; DWORD len = 0, k = 0, room, err = 0;
+    (void)flags; (void)rsv;
+    if (!alg || !cb || (!p && n)) { if (m) FreeLibrary(m); SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    room = *cb;
+    if (!m) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
+    o = (T_O)(void *)GetProcAddress(m, "BCryptOpenAlgorithmProvider"); c = (T_C)(void *)GetProcAddress(m, "BCryptCloseAlgorithmProvider");
+    d = (T_D)(void *)GetProcAddress(m, "BCryptDestroyHash"); h = (T_H)(void *)GetProcAddress(m, "BCryptCreateHash");
+    u = (T_U)(void *)GetProcAddress(m, "BCryptHashData"); f = (T_U)(void *)GetProcAddress(m, "BCryptFinishHash"); g = (T_G)(void *)GetProcAddress(m, "BCryptGetProperty");
+    if (!o || !c || !d || !h || !u || !f || !g) err = ERROR_CALL_NOT_IMPLEMENTED;
+    else if (o(&a, alg, NULL, 0) || g(a, hl, (PBYTE)&len, sizeof(len), &k, 0)) err = 0x80090008UL;       /* NTE_BAD_ALGID */
+    else {
+        *cb = len;
+        if (out && room < len) err = ERROR_MORE_DATA;
+        else if (out && (h(a, &x, NULL, 0, NULL, 0, 0) || u(x, (PBYTE)p, n, 0) || f(x, out, len, 0))) err = 0x80090020UL;   /* NTE_FAIL */
+    }
+    if (x) d(x);
+    if (a) c(a, 0);
+    FreeLibrary(m); if (err) SetLastError(err);
+    return !err;
+}

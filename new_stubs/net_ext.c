@@ -336,3 +336,10 @@ DWORD KEXAPI kex_ConvertInterfaceLuidToGuid(const NET_LUID *luid, GUID *g)
     g->Data1 = (ULONG)luid->Info.NetLuidIndex; g->Data2 = (WORD)luid->Info.IfType; g->Data4[7] = 0x98;
     return NO_ERROR;
 }
+DWORD KEXAPI kex_ConvertInterfaceGuidToLuid(const GUID *g, NET_LUID *luid)      /* the GUIDs above */
+{
+    GUID t; DWORD r;
+    if (!g || !luid) return ERROR_INVALID_PARAMETER;
+    if ((r = kex_ConvertInterfaceIndexToLuid(g->Data1, luid)) == NO_ERROR && (kex_ConvertInterfaceLuidToGuid(luid, &t) || memcmp(&t, g, sizeof(t)))) { luid->Value = 0; r = ERROR_FILE_NOT_FOUND; }
+    return r;
+}

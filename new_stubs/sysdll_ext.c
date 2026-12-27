@@ -1133,6 +1133,13 @@ DWORD KEXAPI kex_CM_Get_Device_IDW(DWORD dev, PWSTR buf, ULONG len, ULONG flags)
     if (!MultiByteToWideChar(CP_ACP, 0, a, -1, buf, (int)len)) return 0x1A;   /* CR_BUFFER_SMALL */
     return 0;
 }
+/* Windows 98 has it in CFGMGR32 only, NT in SETUPAPI too (Steam's SteamUI.dll) */
+DWORD KEXAPI kex_CM_Get_DevNode_Status(PULONG st, PULONG prob, DWORD dev, ULONG flags)
+{
+    typedef DWORD (WINAPI *T)(PULONG, PULONG, DWORD, ULONG); static T f;
+    if (!f) f = (T)(void *)kex_sysproc("CFGMGR32.DLL", "CM_Get_DevNode_Status");
+    return f ? f(st, prob, dev, flags) : 0x34;           /* CR_CALL_NOT_IMPLEMENTED */
+}
 DWORD KEXAPI kex_CM_Get_DevNode_PropertyW(DWORD dev, const void *key, PULONG type, PBYTE buf, PULONG size, ULONG flags) { return 0x25; /* CR_NO_SUCH_VALUE */ }
 /* the other CryptCAT* functions call Windows 98's MSCAT32 (wintrust_ext.c, build 152); the ...2 forms have no 98 equivalent */
 BOOL KEXAPI kex_CryptCATAdminAcquireContext2(HANDLE *h, const GUID *sub, PCWSTR alg, const void *pol, DWORD flags) { if (h) *h = NULL; SetLastError(ERROR_NOT_SUPPORTED); return FALSE; }

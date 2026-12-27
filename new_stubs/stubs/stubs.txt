@@ -440,3 +440,7 @@ esent.dll JetDetachDatabase2W val:0
 esent.dll JetEndSession val:0
 esent.dll JetGetSystemParameterW val:-1001
 tbs.dll Tbsi_Get_TCG_Log_Ex val:0x8028400F
+# Steam (steamerrorreporter.exe, libcef.dll)
+dbghelp.dll SymGetSymFromAddr bool:120
+dbghelp.dll SymLoadModule val:0
+uiautomationcore.dll UiaRaiseNotificationEvent hr:80004001
