@@ -49,7 +49,7 @@
 #define F_WRITE 2
 #define F_ENFORCE 4
 #define F_INHERIT 8
-#define F_DIOC 16       /* DeviceIoControl only to KEXALIAS / KXSBX */
+#define F_DIOC 16       /* DeviceIoControl only to KEXALIAS / KXSBX / KXSSE3 */
 #define F_I31 32        /* int 31h from 32-bit code ends the process */
 #define F_REGREAD 64    /* registry: no reads (opens, queries below the predefined roots) */
 #define F_REGWRITE 128  /* registry: no writes */
@@ -479,7 +479,7 @@ DWORD __stdcall dioc_judge(BYTE *ddb, struct DIOCParams *dp)
 	if (!r || !ddb) return 0;
 	n0 = *(DWORD *)(ddb + 12); n1 = *(DWORD *)(ddb + 16);
 	evt(11, p, n0, dp ? dp->dwIoControlCode : 0xFFFFFFFF);
-	if (!memcmp_k(ddb + 12, "KEXALIAS", 8) || !memcmp_k(ddb + 12, "KXSBX   ", 8)) return 0;
+	if (!memcmp_k(ddb + 12, "KEXALIAS", 8) || !memcmp_k(ddb + 12, "KXSBX   ", 8) || !memcmp_k(ddb + 12, "KXSSE3  ", 8)) return 0;
 	if (!(r->flags & F_DIOC) || !(r->flags & F_ENFORCE)) return 0;
 	evt(12, p, n0, n1);
 	return 5;

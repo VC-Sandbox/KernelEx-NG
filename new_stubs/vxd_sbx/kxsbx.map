@@ -1,7 +1,7 @@
 Open Watcom Linker Version 2.0 beta Nov 10 2026 07:50:07 (64-bit)
 Copyright (c) 2002-2026 The Open Watcom Contributors. All Rights Reserved.
 Portions Copyright (c) 1985-2002 Sybase, Inc. All Rights Reserved.
-Created on:       26/12/24 08:46:48
+Created on:       26/12/27 18:13:45
 Executable Image: kxsbx.vxd
 creating a Windows VxD dynamic link library
 
@@ -13,7 +13,7 @@ creating a Windows VxD dynamic link library
 Group                           Address              Size
 =====                           =======              ====
 
-DGROUP                          0002:00000000        000300ac
+DGROUP                          0002:00000000        000300b8
 
 
 
@@ -24,11 +24,11 @@ DGROUP                          0002:00000000        000300ac
 Segment                Class          Group          Address         Size
 =======                =====          =====          =======         ====
 
-_TEXT                  CODE           AUTO           0001:00000000   0000257b
-CONST                  DATA           DGROUP         0002:00000000   0000004c
-CONST2                 DATA           DGROUP         0002:0000004c   00000060
-_DATA                  DATA           DGROUP         0002:000000ac   00000054
-_BSS                   BSS            DGROUP         0002:00000100   0002ffac
+_TEXT                  CODE           AUTO           0001:00000000   0000259b
+CONST                  DATA           DGROUP         0002:00000000   00000056
+CONST2                 DATA           DGROUP         0002:00000058   00000060
+_DATA                  DATA           DGROUP         0002:000000b8   00000054
+_BSS                   BSS            DGROUP         0002:0000010c   0002ffac
 
 
                         +----------------+
@@ -42,29 +42,29 @@ Address        Symbol
 =======        ======
 
 Module: kxsbx.obj(kxsbx.obj)
-0002:000000ac  VXD_DDB
+0002:000000b8  VXD_DDB
 0001:00000000* _k_InstallHook
 0001:00000010* _cur_proc
 0001:00000e60+ _i31_judge@4
 0001:00000fb0+ i31_cb
 0001:00001180+ _dioc_judge@8
-0001:00001230+ dsc_hook
-0001:00001340+ _reg_judge@12
-0001:000014c0+ rh_0
-0001:00001500+ rh_1
-0001:00001540+ rh_2
-0001:00001580+ rh_3
-0001:000015c0+ rh_4
-0001:00001600+ rh_5
-0001:00001640+ rh_6
-0001:00001680+ rh_7
-0001:000016c0+ rh_8
-0001:00001700+ rh_9
-0001:00001810+ _v86_judge@8
-0001:000018d0+ v86_hook
-0001:00001f20+ _KXSBX_ioctl@8
-0001:000022d0+ _KXSBX_proc_msg@8
-0001:00002530+ KXSBX_control
+0001:00001250+ dsc_hook
+0001:00001360+ _reg_judge@12
+0001:000014e0+ rh_0
+0001:00001520+ rh_1
+0001:00001560+ rh_2
+0001:000015a0+ rh_3
+0001:000015e0+ rh_4
+0001:00001620+ rh_5
+0001:00001660+ rh_6
+0001:000016a0+ rh_7
+0001:000016e0+ rh_8
+0001:00001720+ rh_9
+0001:00001830+ _v86_judge@8
+0001:000018f0+ v86_hook
+0001:00001f40+ _KXSBX_ioctl@8
+0001:000022f0+ _KXSBX_proc_msg@8
+0001:00002550+ KXSBX_control
 
 
                         +-----------------------+
@@ -72,5 +72,5 @@ Module: kxsbx.obj(kxsbx.obj)
                         +-----------------------+
 
 Stack size:  0000 (0.)
-Memory size:  00032627 (206375.)
-Link time: 00:00.52
+Memory size:  00032653 (206419.)
+Link time: 00:00.87

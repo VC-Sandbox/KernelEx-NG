@@ -1,0 +1,59 @@
+Open Watcom Linker Version 2.0 beta Nov 10 2026 07:50:07 (64-bit)
+Copyright (c) 2002-2026 The Open Watcom Contributors. All Rights Reserved.
+Portions Copyright (c) 1985-2002 Sybase, Inc. All Rights Reserved.
+Created on:       26/12/27 18:13:46
+Executable Image: kxsse3.vxd
+creating a Windows VxD dynamic link library
+
+
+                        +------------+
+                        |   Groups   |
+                        +------------+
+
+Group                           Address              Size
+=====                           =======              ====
+
+DGROUP                          0002:00000000        00000d64
+
+
+
+                        +--------------+
+                        |   Segments   |
+                        +--------------+
+
+Segment                Class          Group          Address         Size
+=======                =====          =====          =======         ====
+
+_TEXT                  CODE           AUTO           0001:00000000   0000178c
+CONST                  DATA           DGROUP         0002:00000000   00000000
+CONST2                 DATA           DGROUP         0002:00000000   000000a7
+_DATA                  DATA           DGROUP         0002:000000a8   00000050
+_BSS                   BSS            DGROUP         0002:000000f8   00000c6c
+
+
+                        +----------------+
+                        |   Memory Map   |
+                        +----------------+
+
+* = unreferenced symbol
++ = symbol only referenced locally
+
+Address        Symbol
+=======        ======
+
+Module: kxsse3.obj(kxsse3.obj)
+0001:00000cb0* cur_proc
+0001:00000d40+ _ud_judge@4
+0001:000011a0+ ud_entry
+0001:00001480+ _KXSSE3_ioctl@8
+0001:00001760+ KXSSE3_control
+0002:000000a8  VXD_DDB
+
+
+                        +-----------------------+
+                        |   Linker Statistics   |
+                        +-----------------------+
+
+Stack size:  0000 (0.)
+Memory size:  24f0 (9456.)
+Link time: 00:00.76

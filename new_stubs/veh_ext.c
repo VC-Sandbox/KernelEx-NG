@@ -533,6 +533,8 @@ static void av_address(PCONTEXT c, PEXCEPTION_RECORD rec)
     rec->ExceptionInformation[1] = ea;
 }
 
+void kex_av_address(PCONTEXT c, PEXCEPTION_RECORD rec) { av_address(c, rec); }      /* sse3_ext.c */
+
 /* build 217: the other threads run on while Windows 98 ends a process (NT ends them first), and one whose exception handler faults itself,
  * always at the same place, uses up its stack. Windows 98 cannot end a thread in that state: the process stays, and the
  * restart of Windows hangs at a black screen (memory snapshot 2026-12-24: Microsoft Edge, 1 of some 110 runs; the thread was in the DllMain
@@ -573,6 +575,7 @@ int __cdecl kex_veh_dispatch(PCONTEXT ctx, PEXCEPTION_RECORD rec)
     int n, i, r = 0, bp_fix = 0;
     PVOID bp_addr = NULL;
     DWORD le = GetLastError();
+    { int kex_sse3_fault(PCONTEXT c, PEXCEPTION_RECORD r); if (kex_sse3_fault(ctx, rec)) { SetLastError(le); return 1; } }   /* sse3_ext.c: SSE3 on a processor without it */
     if (teb_tls_fix(ctx, rec)) { SetLastError(le); return 1; }   /* build 132: kexnt's own fix, before any handler */
     leftover_loop(ctx);
     av_address(ctx, rec);                                     /* build 132: NT's faulting address for every handler */

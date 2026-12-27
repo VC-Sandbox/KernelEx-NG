@@ -1964,6 +1964,10 @@ int main(int argc, char **argv)
         join(path, g_kexdir, "KXSBX.VXD");
         if (GetFileAttributesA(src) == 0xFFFFFFFF) LOG("  kxsbx.vxd not next to kexsetup.exe - skipped\n");
         else install_file(src, path);
+        srcfile(src, "kxsse3.vxd");                 /* SSE3 on processors that have only SSE2 (sse3_ext.c) */
+        join(path, g_kexdir, "KXSSE3.VXD");
+        if (GetFileAttributesA(src) == 0xFFFFFFFF) LOG("  kxsse3.vxd not next to kexsetup.exe - skipped\n");
+        else install_file(src, path);
         srcfile(src, "kexaudio.dll");               /* Core Audio over waveOut (build 39) */
         join(path, g_sysdir, "KEXAUDIO.DLL");
         if (GetFileAttributesA(src) == 0xFFFFFFFF) LOG("  kexaudio.dll not next to kexsetup.exe - skipped\n");
@@ -2058,6 +2062,8 @@ int main(int argc, char **argv)
         join(path, g_kexdir, "KEXALIAS.VXD");
         if (GetFileAttributesA(path) != 0xFFFFFFFF) remove_file(path);
         join(path, g_kexdir, "KXSBX.VXD");
+        if (GetFileAttributesA(path) != 0xFFFFFFFF) remove_file(path);
+        join(path, g_kexdir, "KXSSE3.VXD");
         if (GetFileAttributesA(path) != 0xFFFFFFFF) remove_file(path);
         known_dll(FALSE); xul_rule(FALSE); wpf_software(FALSE); root_cert(FALSE); loader_boot(FALSE); nt_csd(FALSE); nt_curtype(FALSE); nls_casing(FALSE); nt_data_dll(FALSE, "PIDGEN.DLL"); nt_data_dll(FALSE, "HAL.DLL"); nt_data_dll(FALSE, "MSFTEDIT.DLL"); wbem_mofcomp(FALSE); shared_mscoree(FALSE);
         msi_open_verb(FALSE, NULL);
