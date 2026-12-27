@@ -44,6 +44,7 @@ typedef void (WSAAPI *T_SLE)(int);
 static int wserr(void) { static T_GLE f; if (!f) f = (T_GLE)wsf("WSAGetLastError"); return f ? f() : 0; }
 static void wsset(int e) { static T_SLE f; if (!f) f = (T_SLE)wsf("WSASetLastError"); if (f) f(e); }
 
+#define ntohs_(v) ((WORD)(((WORD)(v) >> 8) | ((WORD)(v) << 8)))
 static volatile LONG g_ntsock;                       /* the program asked for ConnectEx (kex_WSAIoctl) */
 /* NT's socket model is in use: the .NET runtime is in this process, or the program asked for ConnectEx */
 static int clr(void)
@@ -337,15 +338,17 @@ static void cw_soerror(SOCKET real, char *v);
 #define FWD(name, T) static T f; if (!f) f = (T)wsf(name); if (!f) { wsset(WSANOTINITIALISED); return SOCKET_ERROR; }
 typedef SOCKET (WSAAPI *T_ACC2)(SOCKET, struct sockaddr *, int *);
 SOCKET KEXAPI kex_accept(SOCKET s, struct sockaddr *a, int *l) { static T_ACC2 f; if (!f) f = (T_ACC2)wsf("accept"); if (!f) { wsset(WSANOTINITIALISED); return INVALID_SOCKET; } return f(kex_sock_real(s), a, l); }
+static void own_note(SOCKET real, int kind);             /* who has this TCP port (GetExtendedTcpTable), below */
 typedef int (WSAAPI *T_BIND)(SOCKET, const struct sockaddr *, int);
-int KEXAPI kex_bind(SOCKET s, const struct sockaddr *a, int l) { FWD("bind", T_BIND) return f(kex_sock_real(s), a, l); }
+int KEXAPI kex_bind(SOCKET s, const struct sockaddr *a, int l) { FWD("bind", T_BIND) { SOCKET real = kex_sock_real(s); int r = f(real, a, l); if (!r) own_note(real, 0); return r; } }
 typedef int (WSAAPI *T_LIS)(SOCKET, int);
-int KEXAPI kex_listen(SOCKET s, int n) { FWD("listen", T_LIS) return f(kex_sock_real(s), n); }
+int KEXAPI kex_listen(SOCKET s, int n) { FWD("listen", T_LIS) { SOCKET real = kex_sock_real(s); int r = f(real, n); if (!r) own_note(real, 1); return r; } }
 typedef int (WSAAPI *T_CLS)(SOCKET);
 int KEXAPI kex_closesocket(SOCKET s)
 {
     FWD("closesocket", T_CLS)
     {   SOCKET real = map_take(s); int r;
+        own_note(real ? real : s, 2);
         evs_forget(s); if (real) evs_forget(real);
         cw_closed(real ? real : s);
         if (clr()) kex_iocp_close((HANDLE)s);
@@ -395,7 +398,7 @@ int KEXAPI kex_shutdown(SOCKET s, int h) { FWD("shutdown", T_SHUT) return f(kex_
 static int cw_begin(SOCKET real, const struct sockaddr *a, int l);
 static int cw_end(int slot, int r);
 typedef int (WSAAPI *T_WCON)(SOCKET, const struct sockaddr *, int, LPWSABUF, LPWSABUF, LPQOS, LPQOS);
-int KEXAPI kex_WSAConnect(SOCKET s, const struct sockaddr *a, int l, LPWSABUF ci, LPWSABUF co, LPQOS q, LPQOS gq) { FWD("WSAConnect", T_WCON) { SOCKET real = kex_sock_real(s); int k = cw_begin(real, a, l); return cw_end(k, f(real, a, l, ci, co, q, gq)); } }
+int KEXAPI kex_WSAConnect(SOCKET s, const struct sockaddr *a, int l, LPWSABUF ci, LPWSABUF co, LPQOS q, LPQOS gq) { FWD("WSAConnect", T_WCON) { SOCKET real = kex_sock_real(s); int k = cw_begin(real, a, l), r = cw_end(k, f(real, a, l, ci, co, q, gq)); own_note(real, 0); return r; } }
 typedef int (WSAAPI *T_DUPA)(SOCKET, DWORD, LPWSAPROTOCOL_INFOA);
 int KEXAPI kex_WSADuplicateSocketA(SOCKET s, DWORD pid, LPWSAPROTOCOL_INFOA pi) { FWD("WSADuplicateSocketA", T_DUPA) return f(kex_sock_real(s), pid, pi); }
 typedef int (WSAAPI *T_DUPW)(SOCKET, DWORD, LPWSAPROTOCOL_INFOW);
@@ -753,7 +756,7 @@ typedef int (WSAAPI *T_CON)(SOCKET, const struct sockaddr *, int);
 int KEXAPI kex_connect(SOCKET s, const struct sockaddr *a, int l)
 {
     FWD("connect", T_CON)
-    {   SOCKET real = kex_sock_real(s); int k = cw_begin(real, a, l); return cw_end(k, f(real, a, l)); }
+    {   SOCKET real = kex_sock_real(s); int k = cw_begin(real, a, l), r = cw_end(k, f(real, a, l)); own_note(real, 0); return r; }
 }
 
 /* ---------------------------------------------------------------- ConnectEx, DisconnectEx (Steam)
@@ -837,4 +840,80 @@ BOOL PASCAL kex_DisconnectEx(SOCKET s, LPOVERLAPPED ov, DWORD fl, DWORD rsv)
     cx_finish(port, key, ov, ov->hEvent, 0, 0);
     wsset(WSA_IO_PENDING);
     return FALSE;
+}
+
+/* ---------------------------------------------------------------- GetExtendedTcpTable: connections with their owner
+ * Windows 98's TCP table has no process ids. Steam asks for the owner of each connection to its local port and takes only those
+ * of its own web helper ("WebUITransport: Connection rejected"), so an honest answer is needed: every program that runs with kexnt
+ * notes its process id for the local TCP ports it uses, in memory all of them share; the connections are Windows 98's own.
+ * A port kexnt knows nothing of (a Windows 98 program's, or its owner has ended) has owner 0. */
+#define OWN_LISTEN 0x80000000UL
+DWORD KEXAPI kex_GetCurrentProcessId(void);
+static DWORD *own_map(void)
+{
+    static DWORD *m; static volatile LONG st;
+    if (st == 2) return m;
+    if (InterlockedCompareExchange((LONG *)&st, 1, 0) == 0) {
+        HANDLE h = CreateFileMappingA(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, 65536 * 4, "KexNG.TcpOwner");
+        if (h) m = (DWORD *)MapViewOfFile(h, FILE_MAP_WRITE, 0, 0, 0);      /* kept for the life of the process */
+        InterlockedExchange((LONG *)&st, 2);
+    } else while (st != 2) Sleep(1);
+    return m;
+}
+/* kind 0: bound or connecting, 1: listening, 2: about to be closed. The last error stays. */
+static void own_note(SOCKET real, int kind)
+{
+    static T_GN gsn; static T_GSO gso; struct sockaddr_in a; int n = sizeof(a), t = 0, tl = sizeof(t), e = wserr(); DWORD *m, me, v; WORD p;
+    if (!gsn) { gso = (T_GSO)wsf("getsockopt"); gsn = (T_GN)wsf("getsockname"); }
+    if (gsn && gso && !gso(real, SOL_SOCKET, SO_TYPE, (char *)&t, &tl) && t == SOCK_STREAM &&
+        !gsn(real, (struct sockaddr *)&a, &n) && a.sin_family == AF_INET && (p = ntohs_(a.sin_port)) != 0 && (m = own_map()) != NULL) {
+        me = kex_GetCurrentProcessId() & ~OWN_LISTEN; v = m[p];
+        if (kind == 1) m[p] = me | OWN_LISTEN;
+        else if (kind == 0) { if ((v & ~OWN_LISTEN) != me) m[p] = me; }
+        else if ((v & ~OWN_LISTEN) == me) {                  /* an accepted connection has its listener's port: that stays */
+            int ac = 0; tl = sizeof(ac);
+            if (!(v & OWN_LISTEN) || (!gso(real, SOL_SOCKET, SO_ACCEPTCONN, (char *)&ac, &tl) && ac)) m[p] = 0;
+        }
+    }
+    wsset(e);
+}
+static DWORD own_of(WORD port)
+{
+    DWORD *m = own_map(), v = m ? m[port] & ~OWN_LISTEN : 0, x; HANDLE h;
+    HANDLE KEXAPI kex_OpenProcess(DWORD, BOOL, DWORD);
+    if (!v || v == (kex_GetCurrentProcessId() & ~OWN_LISTEN)) return v;
+    if (!(h = kex_OpenProcess(PROCESS_QUERY_INFORMATION, FALSE, v))) return 0;
+    if (!GetExitCodeProcess(h, &x) || x != STILL_ACTIVE) v = 0;
+    CloseHandle(h);
+    return v;
+}
+DWORD KEXAPI kex_GetExtendedTcpTable(PVOID out, PDWORD size, BOOL order, ULONG af, int cls, ULONG res)
+{
+    typedef DWORD (WINAPI *T)(PMIB_TCPTABLE, PDWORD, BOOL); static T f; PMIB_TCPTABLE t = NULL; DWORD n = 0, i, k = 0, need, r, *w; int own = cls >= 3, want = cls % 3, tries;
+    (void)res;
+    if (!size) return ERROR_INVALID_PARAMETER;
+    if (af != AF_INET || cls < 0 || cls > 5) return ERROR_NOT_SUPPORTED;      /* no IPv6 here; no module information */
+    if (!f) f = (T)(void *)kex_sysproc("IPHLPAPI.DLL", "GetTcpTable");
+    if (!f) return ERROR_NOT_SUPPORTED;
+    for (tries = 0; ; tries++) {
+        r = f(t, &n, order);
+        if (r != ERROR_INSUFFICIENT_BUFFER || tries == 5) break;
+        if (t) HeapFree(GetProcessHeap(), 0, t);
+        n += 40 * sizeof(MIB_TCPROW);
+        if (!(t = (PMIB_TCPTABLE)HeapAlloc(GetProcessHeap(), 0, n))) return ERROR_NOT_ENOUGH_MEMORY;
+    }
+    if (r == ERROR_NO_DATA) { if (t) { t->dwNumEntries = 0; r = NO_ERROR; } }
+    if (r != NO_ERROR || !t) { if (t) HeapFree(GetProcessHeap(), 0, t); if (r) return r; }
+#define ROW_IN(x) (want == 2 || ((x).dwState == MIB_TCP_STATE_LISTEN) == (want == 0))
+    for (i = 0; t && i < t->dwNumEntries; i++) if (ROW_IN(t->table[i])) k++;
+    need = 4 + k * (own ? 24 : 20);
+    if (!out || *size < need) { *size = need; if (t) HeapFree(GetProcessHeap(), 0, t); return ERROR_INSUFFICIENT_BUFFER; }
+    w = (DWORD *)out; *w++ = k; *size = need;
+    for (i = 0; t && i < t->dwNumEntries; i++) {
+        if (!ROW_IN(t->table[i])) continue;
+        memcpy(w, &t->table[i], 20); w += 5;
+        if (own) *w++ = own_of(ntohs_((WORD)t->table[i].dwLocalPort));
+    }
+    if (t) HeapFree(GetProcessHeap(), 0, t);
+    return NO_ERROR;
 }

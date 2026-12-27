@@ -362,8 +362,6 @@ PVOID KEXAPI kex_PerfCreateInstance(HANDLE h, const GUID *set, PCWSTR name, ULON
 ULONG KEXAPI kex_PerfDeleteInstance(HANDLE h, PVOID inst) { (void)h; (void)inst; return ERROR_INVALID_PARAMETER; }
 ULONG KEXAPI kex_PerfSetCounterRefValue(HANDLE h, PVOID inst, ULONG id, PVOID addr) { (void)h; (void)inst; (void)id; (void)addr; return ERROR_INVALID_PARAMETER; }
 ULONG KEXAPI kex_PerfSetCounterSetInfo(HANDLE h, PVOID tmpl, ULONG size) { (void)h; (void)tmpl; (void)size; return ERROR_INVALID_PARAMETER; }
-DWORD KEXAPI kex_GetExtendedTcpTable(PVOID t, PDWORD size, BOOL order, ULONG af, int cls, ULONG res)
-{ (void)t; (void)order; (void)af; (void)cls; (void)res; if (!size) return ERROR_INVALID_PARAMETER; *size = 0; return ERROR_NOT_SUPPORTED; }     /* no owner process per connection */
 DWORD KEXAPI kex_GetIpForwardTable2(USHORT af, PVOID *t) { (void)af; if (!t) return ERROR_INVALID_PARAMETER; *t = NULL; return ERROR_NOT_SUPPORTED; }
 HRESULT KEXAPI kex_CreateUri(PCWSTR s, DWORD flags, DWORD_PTR res, void **out) { (void)s; (void)flags; (void)res; if (out) *out = NULL; return HR_NOTIMPL_; }   /* IE 7+ */
 LONG KEXAPI kex_SspiEncodeAuthIdentityAsStrings(PVOID id, PCWSTR *u, PCWSTR *d, PCWSTR *p) { (void)id; if (u) *u = NULL; if (d) *d = NULL; if (p) *p = NULL; return (LONG)0x80090302L; }   /* SEC_E_UNSUPPORTED_FUNCTION */
