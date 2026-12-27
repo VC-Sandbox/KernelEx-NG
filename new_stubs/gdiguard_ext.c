@@ -2118,14 +2118,30 @@ static void meas_end(MEASFIX *f, MEASFIX *prev)
     TlsSetValue(g_meas_tls, prev);
     SetLastError(le);
 }
-static FARPROC c_SendMessageW;
+static FARPROC c_SendMessageW, c_GetWindowTextW;
+/* build NEXT: Windows answered FALSE to a new text: does the window hold it all the same? TRUE = NT's answer. A text Windows 98's code page
+ * cannot show comes back with '?' for each such character, so the length counts, not the characters. */
+static BOOL text_held(HWND w, LPCWSTR s)
+{
+    typedef int (WINAPI *T_LEN)(HWND); static T_LEN len; WCHAR buf[256]; DWORD g[4] = { D(w), D(buf), 256 }, le = GetLastError(); int n; BOOL ok;
+    if (!w || !s) return FALSE;
+    n = lstrlenW(s);
+    if (n < 255) ok = (int)guarded_in("USER32.DLL", "GetWindowTextW", &c_GetWindowTextW, 3, g) == n;
+    else { if (!len) len = (T_LEN)(void *)kex_sysproc("USER32.DLL", "GetWindowTextLengthA"); ok = len && len(w) >= n; }
+    if (ok && !n) { typedef BOOL (WINAPI *T_IW)(HWND); static T_IW iw; if (!iw) iw = (T_IW)(void *)kex_sysproc("USER32.DLL", "IsWindow"); ok = iw && iw(w); }
+    SetLastError(le);
+    return ok;
+}
 int kex_rich_text(HWND w, UINT m, WPARAM wp, LPARAM lp, BOOL wide, void *caller, DWORD *out);     /* richtext_ext.c */
 LRESULT KEXAPI kex_SendMessageW(HWND w, UINT m, WPARAM wp, LPARAM lp)
 {
     DWORD a[5] = { D(w), m, wp, lp }; MEASFIX f, *prev; LRESULT r;
     if (kex_job_ui() && !kex_ui_hwnd_ok(w)) return 0;                  /* M5 S5b */
     {   DWORD out; if (kex_rich_text(w, m, wp, lp, TRUE, __builtin_return_address(0), &out)) return (LRESULT)out; }
-    if (!meas_needed(w, m, lp)) return (LRESULT)guarded_in("USER32.DLL", "SendMessageW", &c_SendMessageW, 4, a);
+    if (!meas_needed(w, m, lp)) {
+        r = (LRESULT)guarded_in("USER32.DLL", "SendMessageW", &c_SendMessageW, 4, a);
+        return !r && m == WM_SETTEXT && text_held(w, (LPCWSTR)lp) ? TRUE : r;
+    }
     meas_begin(&f, &prev, lp);
     r = (LRESULT)guarded_in("USER32.DLL", "SendMessageW", &c_SendMessageW, 4, a);
     meas_end(&f, prev);
@@ -2138,7 +2154,7 @@ LRESULT KEXAPI kex_SendMessageW(HWND w, UINT m, WPARAM wp, LPARAM lp)
  * only (kexnt); Windows 9x programs keep Windows 98's answer. */
 /* M5 S5b: a window of a process outside the caller's job (JOB_OBJECT_UILIMIT_HANDLES) is not usable, as on NT */
 #define UI_HWND_OR(w, fail) do { if (kex_job_ui() && !kex_ui_hwnd_ok(w)) { SetLastError(ERROR_INVALID_WINDOW_HANDLE); return fail; } } while (0)
-static FARPROC c_DefWindowProcW, c_DefWindowProcA, c_SetWindowTextW, c_GetWindowTextW;
+static FARPROC c_DefWindowProcW, c_DefWindowProcA, c_SetWindowTextW;
 /* build 215: WM_NCACTIVATE with lParam -1 = "take over the new state, do not repaint" (documented; NT's DefWindowProc). Windows 98
  * does not look at lParam and paints its caption. Office 2010 draws its own title bar in a child window over that place and
  * answers WM_NCACTIVATE with DefWindowProc(..., -1): the Windows 98 caption stayed over it whenever the state had not really
@@ -2306,12 +2322,7 @@ BOOL KEXAPI kex_SetWindowTextW(HWND w, LPCWSTR s)
     UI_HWND_OR(w, FALSE);
     if (kex_rich_text(w, WM_SETTEXT, 0, (LPARAM)s, TRUE, __builtin_return_address(0), &le)) return TRUE;
     r = (BOOL)guarded_in("USER32.DLL", "SetWindowTextW", &c_SetWindowTextW, 2, a);
-    if (r || !w || !s) return r;
-    le = GetLastError();
-    {   WCHAR buf[256]; int n = lstrlenW(s); DWORD g[4] = { D(w), D(buf), 256 };
-        if (n < 255 && (int)guarded_in("USER32.DLL", "GetWindowTextW", &c_GetWindowTextW, 3, g) == n && !kex_wcmp(buf, s, 0)) return TRUE; }
-    SetLastError(le);
-    return r;
+    return r || text_held(w, s);
 }
 static FARPROC c_CallWindowProcW;
 int kex_rich_text_next(const DWORD *a, BOOL wide, void *caller, DWORD *out);     /* richtext_ext.c */
@@ -2424,6 +2435,8 @@ static int cur_alpha(const KII *o, KII *n)
     HeapFree(GetProcessHeap(), 0, px);
     return ok;
 }
+static int g_ix_play = -1, g_ix_prec = -1;      /* build NEXT: PlayEnhMetaFile, PlayEnhMetaFileRecord */
+static int g_ix_dlg[8] = { -1, -1, -1, -1, -1, -1, -1, -1 }, g_ix_sdtw = -1;       /* build NEXT: dialogs of data-file modules; SetDlgItemTextW */
 static int g_ix_swl[2] = { -1, -1 };       /* build 217: SetWindowLongA/W (xwnd_ext.c) */
 static void ix_init(void)
 {
@@ -2511,6 +2524,17 @@ static void ix_init(void)
         else if (!lstrcmpA(n, "SetCapture")) g_ix_setcap = i;
         else if (!lstrcmpA(n, "ReleaseCapture")) g_ix_relcap = i;
         else if (!lstrcmpA(n, "GetMessageExtraInfo")) g_ix_gmei = i;
+        else if (!lstrcmpA(n, "SetDlgItemTextW")) g_ix_sdtw = i;
+        else if (!lstrcmpA(n, "PlayEnhMetaFile")) g_ix_play = i;
+        else if (!lstrcmpA(n, "PlayEnhMetaFileRecord")) g_ix_prec = i;
+        else if (!lstrcmpA(n, "CreateDialogParamA")) g_ix_dlg[0] = i;
+        else if (!lstrcmpA(n, "CreateDialogParamW")) g_ix_dlg[1] = i;
+        else if (!lstrcmpA(n, "DialogBoxParamA")) g_ix_dlg[2] = i;
+        else if (!lstrcmpA(n, "DialogBoxParamW")) g_ix_dlg[3] = i;
+        else if (!lstrcmpA(n, "CreateDialogIndirectParamA")) g_ix_dlg[4] = i;
+        else if (!lstrcmpA(n, "CreateDialogIndirectParamW")) g_ix_dlg[5] = i;
+        else if (!lstrcmpA(n, "DialogBoxIndirectParamA")) g_ix_dlg[6] = i;
+        else if (!lstrcmpA(n, "DialogBoxIndirectParamW")) g_ix_dlg[7] = i;
         else if (!lstrcmpA(n, "SetWindowLongA")) g_ix_swl[0] = i;
         else if (!lstrcmpA(n, "SetWindowLongW")) g_ix_swl[1] = i;
         else if (!lstrcmpA(n, "SetWindowPos")) g_ix_wpos[0] = i;
@@ -3060,6 +3084,32 @@ static DWORD emenum_call(int idx, const char *n, const DWORD *args)
     }
     return r;
 }
+/* build NEXT: metafile records of shapes with 32-bit points. Windows 98 refuses them (EMR_POLYGON: PlayEnhMetaFileRecord and PlayEnhMetaFile
+ * answer 0, error 87, the shape is missing), but draws the same points with the same DC when asked directly (probes/emfpic.c: dot for dot
+ * the same count as Wine). Edge Update's window is such a picture. A refused record is drawn directly; a whole metafile that failed this
+ * way is played again record by record, in its order. */
+static BOOL shape_direct(HDC dc, const ENHMETARECORD *r)
+{
+    typedef BOOL (WINAPI *T_PL)(HDC, const POINT *, int); static T_PL f[7]; static const char *const nm[7] = { NULL, NULL, "PolyBezier", "Polygon", "Polyline", "PolyBezierTo", "PolylineTo" };
+    const EMRPOLYGON *q = (const EMRPOLYGON *)r; DWORD t = r->iType;
+    if (t < EMR_POLYBEZIER || t > EMR_POLYLINETO || r->nSize < 28 || q->cptl > (r->nSize - 28) / sizeof(POINTL) || !q->cptl) return FALSE;
+    if (!f[t]) f[t] = (T_PL)(void *)kex_sysproc("GDI32.DLL", nm[t]);
+    return f[t] && f[t](dc, (const POINT *)q->aptl, (int)q->cptl);
+}
+static int CALLBACK play_cb(HDC dc, HANDLETABLE *t, const ENHMETARECORD *r, int n, LPARAM l)
+{
+    typedef BOOL (WINAPI *T_PR)(HDC, HANDLETABLE *, const ENHMETARECORD *, UINT); static T_PR pr;
+    if (!pr) pr = (T_PR)(void *)kex_sysproc("GDI32.DLL", "PlayEnhMetaFileRecord");
+    if (!pr || (!pr(dc, t, r, (UINT)n) && !shape_direct(dc, r))) *(BOOL *)l = FALSE;
+    return 1;
+}
+static DWORD emplay_again(const DWORD *args)
+{
+    typedef BOOL (WINAPI *T_EN)(HDC, HENHMETAFILE, ENHMFENUMPROC, LPVOID, const RECT *); static T_EN en; BOOL all = TRUE;
+    if (!en) en = (T_EN)(void *)kex_sysproc("GDI32.DLL", "EnumEnhMetaFile");
+    if (!en || !en((HDC)(ULONG_PTR)args[0], (HENHMETAFILE)(ULONG_PTR)args[1], (ENHMFENUMPROC)play_cb, &all, (const RECT *)(ULONG_PTR)args[2])) return FALSE;
+    return all;
+}
 /* build 217: LPtoDP and DPtoLP beyond 16 bits. Windows 98 uses the low 16 bits of each coordinate; Word 2010 opens the clip region of a
  * PDF page with LPtoDP(+-4194304), got 0, 0, 0, 0 and the page showed nothing. Computed here from the DC's extents. */
 static int map1(int v, int from, int num, int den, int to) { __int64 x; if (!den) return v; x = ((__int64)v - from) * num; x = x < 0 ? (x * 2 - (den < 0 ? -den : den)) / (2 * (__int64)den) : (x * 2 + (den < 0 ? -den : den)) / (2 * (__int64)den); x += to; return x > 0x7FFFFFFF ? 0x7FFFFFFF : x < -0x7FFFFFFF ? -0x7FFFFFFF : (int)x; }
@@ -3315,6 +3365,30 @@ DWORD kexg_dispatch(int idx, const DWORD *args)
         a[0] = args[0]; a[1] = args[1]; a[2] = IMAGE_BITMAP; a[3] = a[4] = a[5] = 0;
         if (kex_res_load_image(a, idx == g_ix_lbw, &out)) return out;
     }
+    /* build NEXT: windows and dialogs with the handle of a data-file module (base + 1) as their instance. NT does not look at it;
+     * Windows 98 makes no window at all (error 6). Measured: Edge Update keeps its texts and dialogs in msedgeupdateres_en.dll, loaded as a
+     * data file, and CreateDialogIndirectParamW with that handle gave no window: "CreateClientUI failed", error 0x80040e80
+     * (probes/dlgtext.c). The program's own handle is used; a dialog named in the data file is read from it (res_ext.c). */
+    if (args && ((idx == g_ix_cwa || idx == g_ix_cww) ? (args[10] & 3) && args[10] > 0x10000 : (args[0] & 3) && args[0] > 0x10000)) {
+        int k;
+        if (idx == g_ix_cwa || idx == g_ix_cww) {
+            memcpy(fixed, args, sizeof(fixed)); fixed[10] = (DWORD)(ULONG_PTR)GetModuleHandleA(NULL); args = fixed;
+        } else for (k = 0; k < 8; k++) if (idx == g_ix_dlg[k]) {
+            HRSRC KEXAPI kex_FindResourceA(HMODULE h, LPCSTR name, LPCSTR type); HRSRC KEXAPI kex_FindResourceW(HMODULE h, LPCWSTR name, LPCWSTR type);
+            HGLOBAL KEXAPI kex_LoadResource(HMODULE h, HRSRC x); LPVOID KEXAPI kex_LockResource(HGLOBAL g);
+            DWORD a2[6]; HMODULE m = (HMODULE)(ULONG_PTR)args[0];
+            memcpy(a2 + 1, args, 5 * 4); a2[0] = caller; a2[1] = (DWORD)(ULONG_PTR)GetModuleHandleA(NULL);
+            if (k < 4) {
+                HRSRC x = (k & 1) ? kex_FindResourceW(m, (LPCWSTR)(ULONG_PTR)args[1], (LPCWSTR)RT_DIALOG) : kex_FindResourceA(m, (LPCSTR)(ULONG_PTR)args[1], (LPCSTR)RT_DIALOG);
+                HGLOBAL g = x ? kex_LoadResource(m, x) : NULL; void *t = g ? kex_LockResource(g) : NULL;
+                if (!t) return (k & 2) ? (DWORD)-1 : 0;
+                a2[2] = (DWORD)(ULONG_PTR)t;
+                if (g_ix_dlg[k + 4] < 0) break;
+                return kexg_dispatch(g_ix_dlg[k + 4], a2 + 1);
+            }
+            return kexg_dispatch(idx, a2 + 1);
+        }
+    }
     /* build 108: a DC for a window that no longer exists (Chromium's HWNDMessageHandler paints the frame while the
      * window is being destroyed): NT returns NULL; Windows 98's 16-bit USER came back WITHOUT popping its argument
      * (build 91, three times, then the GDI crash). Answer like NT and do not enter the thunk. */
@@ -3368,7 +3442,8 @@ DWORD kexg_dispatch(int idx, const DWORD *args)
         InterlockedExchange((LONG *)(ULONG_PTR)args[0], 0);
         return TRUE;
     }
-    if (idx == g_ix_ccb && args && (int)args[1] > 0 && (int)args[2] > 0 && (int)args[1] <= 256 && (int)args[2] <= 256) {
+    /* build NEXT: every size, as on NT (was: up to 256 x 256). Edge Update's window draws from a new bitmap of 1964 x 700 and showed coloured noise */
+    if (idx == g_ix_ccb && args && (int)args[1] > 0 && (int)args[2] > 0 && (int)args[1] <= 32767 && (int)args[2] <= 32767) {
         r = guarded_in(kexg_dlls[kexg_dll[idx]], n, &kexg_cache[idx], kexg_nargs[idx], args);
         if (r) ccb_clear((HBITMAP)(ULONG_PTR)r, (int)args[1], (int)args[2]);
         return r;
@@ -3496,6 +3571,16 @@ DWORD kexg_dispatch(int idx, const DWORD *args)
         return r;
     }
     r = guarded_at(kexg_dlls[kexg_dll[idx]], n, &kexg_cache[idx], kexg_nargs[idx], args, caller);
+    if (!r && args && args[0] && (idx == g_ix_play ? args[1] && args[2] : idx == g_ix_prec && args[2]) && GetLastError() == ERROR_INVALID_PARAMETER) {
+        if (idx == g_ix_play) r = emplay_again(args);
+        else r = shape_direct((HDC)(ULONG_PTR)args[0], (const ENHMETARECORD *)(ULONG_PTR)args[2]);
+        SetLastError(r ? 0 : ERROR_INVALID_PARAMETER);
+    }
+    if (!r && idx == g_ix_sdtw && args && args[2]) {               /* build NEXT: see text_held; Edge Update ends its installation on FALSE */
+        typedef HWND (WINAPI *T_GDI2)(HWND, int); static T_GDI2 gdi2;
+        if (!gdi2) gdi2 = (T_GDI2)(void *)kex_sysproc("USER32.DLL", "GetDlgItem");
+        if (gdi2 && text_held(gdi2((HWND)(ULONG_PTR)args[0], (int)args[1]), (LPCWSTR)(ULONG_PTR)args[2])) r = TRUE;
+    }
     /* build 217: AnimateWindow that cannot fade. Measured: Groove 2010's notification (X pressed) AnimateWindow(w, 400,
      * AW_BLEND|AW_HIDE) = 0 on Windows 98, the window stayed on top of everything and could not be closed. The program wants the
      * window gone (or shown); that is done without the animation. */
