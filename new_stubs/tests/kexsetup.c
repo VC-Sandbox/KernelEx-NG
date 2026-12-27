@@ -591,6 +591,11 @@ static const char *g_gecko_exes[] = { "*\\MYPAL.EXE", "*\\PALEMOON.EXE", "*\\BAS
                                       "*\\MICROSOFT\\EDGE\\APPLICATION\\*\\INSTALLER\\SETUP.EXE",
                                       "*\\MICROSOFT\\EDGEUPDATE\\MICROSOFTEDGEUPDATE.EXE", "*\\MICROSOFTEDGESETUP*.EXE",
                                       "*\\MICROSOFTEDGE_X86_*.EXE",
+                                      /* Steam (Valve's last client for 32-bit Windows): in Default mode it has no completion ports and stops
+                                       * with "no longer supported on your operating system version". Its own programs only - see g_noinherit */
+                                      "*\\STEAMSETUP*.EXE", "*\\STEAM.EXE", "*\\STEAMSERVICE.EXE", "*\\STEAMWEBHELPER.EXE",
+                                      "*\\STEAMERRORREPORTER.EXE", "*\\STEAMSYSINFO.EXE", "*\\GAMEOVERLAYUI.EXE",
+                                      "*\\GLDRIVERQUERY.EXE", "*\\VULKANDRIVERQUERY.EXE", "*\\STEAMCMD.EXE",
                                       /* build 132: .NET Framework 4.0 (its SFX; Setup.exe itself is covered by SETUPENGINE.DLL) */
                                       "*\\DOTNETFX40*.EXE",
                                       /* build 152: .NET Framework 3.5 SP1 full package (dotnetfx35.exe). Its extractor is a
@@ -747,6 +752,8 @@ static const char *const g_retired[][2] = { { "*\\SETUPENGINE.DLL", "WINXPSP3" }
  * Firefox 115 ESR's needs Windows 7, Firefox 116+ (160.0.1 here) Windows 10 - Windows 10 21H2 satisfies all of them. */
 static const char *default_profile(const char *exe)
 {
+    if (!strncmp(exe, "*\\STEAM", 7) || !strcmp(exe, "*\\GAMEOVERLAYUI.EXE") || !strcmp(exe, "*\\GLDRIVERQUERY.EXE") ||
+        !strcmp(exe, "*\\VULKANDRIVERQUERY.EXE")) return "WIN10_21H2";
     if (!strcmp(exe, "*\\KERNELEX\\KEXMSI.EXE")) return "WIN10_21H2";   /* build 174 */
     /* build 216: the setup program of an installed Edge, which also removes it. It takes the browser for a part of Windows and
      * refuses ("Browser/WebView is sticky, uninstall not allowed", exit 93) from Windows 10 1709 on; for older versions its rule is
@@ -837,6 +844,24 @@ static void adopt_rules(HKEY k, char *rec, int cap)
     }
 }
 
+/* KernelEx gives a program without a rule its parent's settings. A game that Steam starts must run as if it was started from
+ * the desktop (a game for Windows 98 on Windows 98's own functions), so Steam's rule is not passed on: KernelEx's own flag
+ * "don't inherit configuration and flags to child processes". A value the user has set is kept; uninstall removes only 16. */
+#define KX_NO_INHERIT 16
+static const char *const g_noinherit[] = { "*\\STEAM.EXE", "*\\STEAMSERVICE.EXE", "*\\STEAMCMD.EXE" };
+static void noinherit_flags(BOOL add)
+{
+    HKEY k; int i;
+    if (RegOpenKeyA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\AppSettings\\Flags", &k) != ERROR_SUCCESS) return;
+    for (i = 0; i < (int)(sizeof(g_noinherit) / sizeof(g_noinherit[0])); i++) {
+        DWORD v = 0, t, n = sizeof(v); LONG r = RegQueryValueExA(k, g_noinherit[i], NULL, &t, (BYTE *)&v, &n);
+        if (add && r != ERROR_SUCCESS) {
+            v = KX_NO_INHERIT; RegSetValueExA(k, g_noinherit[i], 0, REG_DWORD, (BYTE *)&v, sizeof(v));
+            LOG("  rule %s is not passed on to the programs it starts\n", g_noinherit[i]);
+        } else if (!add && r == ERROR_SUCCESS && t == REG_DWORD && v == KX_NO_INHERIT) RegDeleteValueA(k, g_noinherit[i]);
+    }
+    RegCloseKey(k);
+}
 static void xul_rule(BOOL add)
 {
     HKEY k, ng; char v[64] = "", old[64] = "", added[8192] = ""; DWORD t, n = sizeof(v), no = sizeof(old), na = sizeof(added);
@@ -846,6 +871,7 @@ static void xul_rule(BOOL add)
     }
     RegQueryValueExA(k, name, NULL, &t, (BYTE *)v, &n);
     if (RegCreateKeyA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\KexNG", &ng) != ERROR_SUCCESS) { RegCloseKey(k); return; }
+    noinherit_flags(add);
     if (add) {
         if (RegQueryValueExA(ng, "XulRule", NULL, &t, (BYTE *)old, &no) != ERROR_SUCCESS)   /* first install: remember KernelEx's own */
             RegSetValueExA(ng, "XulRule", 0, REG_SZ, (BYTE *)(v[0] ? v : "-"), lstrlenA(v[0] ? v : "-") + 1);
