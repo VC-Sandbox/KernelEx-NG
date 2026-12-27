@@ -3263,6 +3263,28 @@ static int big_setdib(const DWORD *args, DWORD *ret)
     if (!(i = bd_copy((HBITMAP)(ULONG_PTR)args[1], args[2], args[3], (BYTE *)(ULONG_PTR)args[4], h, (DWORD)z, 1))) return 0;
     *ret = i; return 1;
 }
+/* GetDIBits asked for the colour masks only (no bits, no lines, header already filled with BI_BITFIELDS): the usual way to learn the screen's
+ * format. NT gives the masks; Windows 98 fails (87) and leaves garbage in their place, and CreateDIBSection then refuses the header. SDL 3 makes
+ * every window surface so (Steam's sign-in window could not be made again after its first time; probes/sdlfb.c). */
+static int mask_getdib(const DWORD *args, DWORD *ret)
+{
+    BITMAPINFOHEADER *h = (BITMAPINFOHEADER *)(ULONG_PTR)args[5]; DWORD *m = (DWORD *)((BYTE *)h + 40);
+    if (args[4] || args[3] || args[6] != DIB_RGB_COLORS || !h || IsBadWritePtr(h, 40 + 12) || h->biSize < 40 || h->biCompression != BI_BITFIELDS) return 0;
+    if (h->biBitCount == 32) { m[0] = 0xFF0000; m[1] = 0xFF00; m[2] = 0xFF; }
+    else if (h->biBitCount == 16) {                      /* 5-6-5 or 5-5-5: what white is on this device */
+        typedef HDC (WINAPI *T_C)(HDC); typedef HBITMAP (WINAPI *T_B)(HDC, int, int); typedef HGDIOBJ (WINAPI *T_S)(HDC, HGDIOBJ); typedef COLORREF (WINAPI *T_P)(HDC, int, int, COLORREF);
+        typedef LONG (WINAPI *T_G)(HBITMAP, LONG, LPVOID); typedef BOOL (WINAPI *T_D)(HGDIOBJ); typedef BOOL (WINAPI *T_X)(HDC);
+        T_C cc = (T_C)(void *)kex_sysproc("GDI32.DLL", "CreateCompatibleDC"); T_B cb = (T_B)(void *)kex_sysproc("GDI32.DLL", "CreateCompatibleBitmap");
+        T_S so = (T_S)(void *)kex_sysproc("GDI32.DLL", "SelectObject"); T_P sp = (T_P)(void *)kex_sysproc("GDI32.DLL", "SetPixel");
+        T_G gb = (T_G)(void *)kex_sysproc("GDI32.DLL", "GetBitmapBits"); T_D del = (T_D)(void *)kex_sysproc("GDI32.DLL", "DeleteObject"); T_X dd = (T_X)(void *)kex_sysproc("GDI32.DLL", "DeleteDC");
+        HDC mem; HBITMAP b; HGDIOBJ o; WORD px[2] = { 0, 0 };
+        if (!cc || !cb || !so || !sp || !gb || !del || !dd || !(mem = cc((HDC)(ULONG_PTR)args[0]))) return 0;
+        if ((b = cb((HDC)(ULONG_PTR)args[0], 1, 1)) != NULL) { o = so(mem, b); sp(mem, 0, 0, 0xFFFFFF); so(mem, o); gb(b, sizeof px, px); del(b); }
+        dd(mem);
+        if (px[0] == 0xFFFF) { m[0] = 0xF800; m[1] = 0x07E0; m[2] = 0x001F; } else if (px[0] == 0x7FFF) { m[0] = 0x7C00; m[1] = 0x03E0; m[2] = 0x001F; } else return 0;
+    } else return 0;
+    *ret = 1; return 1;
+}
 DWORD kexg_dispatch(int idx, const DWORD *args)
 {
     const char *n = kexg_names[idx];
@@ -3278,6 +3300,7 @@ DWORD kexg_dispatch(int idx, const DWORD *args)
     if (idx == g_ix_demf && args && g_cm_tmp) return cm_delete(idx, args);
     if (idx == g_ix_gcmt && args && g_em_any) { DWORD br; if (cm_comment(args, &br)) return br; }   /* build 217 */
     if (idx == g_ix_setdib && args && g_bd_live) { DWORD br; if (big_setdib(args, &br)) return br; }
+    if (idx == g_ix_gdib && args) { DWORD br; if (mask_getdib(args, &br)) return br; }
     if (idx == g_ix_gdib && args) { DWORD br; if (big_getdib(idx, args, &br)) return br; }   /* build 217 */
     if (g_bd_live && args && idx == g_ix_delo && args[0]) {                                /* build 217: see bd_delete */
         int i; for (i = 0; i < 32; i++) if ((DWORD)(ULONG_PTR)g_bdl[i].b == args[0]) {
