@@ -158,7 +158,13 @@ static volatile LONG g_mvlk;
 #define MVINI "WININIT.INI"
 #define MVSEC 32767
 static MVA *mv_find(const char *f) { MVA *e; for (e = g_mva; e; e = e->next) if (!lstrcmpiA(e->path, f)) break; return e; }
-static BOOL mv_full(const char *in, char *out) { char *x; DWORD n = in ? GetFullPathNameA(in, MAX_PATH, out, &x) : 0; return n && n < MAX_PATH; }
+static BOOL mv_full(const char *in, char *out)
+{
+    char *x; DWORD n;
+    if (in && in[0] == '\\' && in[1] == '\\' && in[2] == '?' && in[3] == '\\' && in[4] && in[5] == ':') in += 4;   /* \\?\C:\... (Steam) */
+    n = in ? GetFullPathNameA(in, MAX_PATH, out, &x) : 0;
+    return n && n < MAX_PATH;
+}
 static BOOL mv_add(const char *f, const char *copy, int alias)
 {
     MVA *e = mv_find(f);
@@ -319,7 +325,7 @@ BOOL KEXAPI kex_MoveFileExW_0(LPCWSTR from, LPCWSTR to, DWORD flags)
             w2a(from, fa, MAX_PATH); if (to) w2a(to, ta, MAX_PATH);
             r = kex_MoveFileExA(fa, to ? ta : NULL, flags); le = GetLastError();
             if (to) sd_after_link_move(fa, ta, flags, &r, &le);
-            if (to && (flags & MOVEFILE_COPY_ALLOWED)) move_left_source(fa, ta, flags, r);
+            if (to) move_left_source(fa, ta, flags, r);
             if (r && to && !(flags & MOVEFILE_DELAY_UNTIL_REBOOT)) kex_mv_target_written(ta);
             note_move("MoveFileExW", from, to, r, le, flags);
             SetLastError(le); return r; } }
@@ -327,7 +333,8 @@ BOOL KEXAPI kex_MoveFileExW_0(LPCWSTR from, LPCWSTR to, DWORD flags)
     if (!r && (le == ERROR_ACCESS_DENIED || le == ERROR_SHARING_VIOLATION)) {   /* build 147: FILE_SHARE_DELETE (sharedel_ext.c) */
         BOOL kex_sd_move(const char *from, const char *to, DWORD flags); char fa[MAX_PATH], ta[MAX_PATH]; w2a(from, fa, MAX_PATH); w2a(to, ta, MAX_PATH);
         if (kex_sd_move(fa, ta, flags)) { r = TRUE; le = 0; } }
-    if (r && from && to && (flags & MOVEFILE_COPY_ALLOWED)) { char fa[MAX_PATH], ta[MAX_PATH]; w2a(from, fa, MAX_PATH); w2a(to, ta, MAX_PATH); move_left_source(fa, ta, flags, r); }
+    /* also without MOVEFILE_COPY_ALLOWED: KernelEx copies then too and leaves the source (Steam's update of its own steam.exe) */
+    if (r && from && to) { char fa[MAX_PATH], ta[MAX_PATH]; w2a(from, fa, MAX_PATH); w2a(to, ta, MAX_PATH); move_left_source(fa, ta, flags, r); }
     if (r && to && !(flags & MOVEFILE_DELAY_UNTIL_REBOOT)) { char ta[MAX_PATH]; w2a(to, ta, MAX_PATH); kex_mv_target_written(ta); }
     note_move("MoveFileExW", from, to, r, le, flags);
     { char a[MAX_PATH]; w2a(to, a, MAX_PATH); kex_dl_note("MoveFileExW (to)", a, r, le, flags); }
