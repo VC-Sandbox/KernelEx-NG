@@ -205,6 +205,8 @@ static mbedtls_x509_crt g_roots;          /* trust anchors from the ROOT store *
 static int g_roots_n = -1;
 static DWORD g_roots_tick;
 
+static int global_init(void);
+int ks_global_init(void) { return global_init(); }      /* revoke.c: called without a TLS connection */
 static int global_init(void)
 {
     int r; char e[128];

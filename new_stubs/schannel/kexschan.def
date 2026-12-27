@@ -36,3 +36,4 @@ EXPORTS
     KexSchanOwnsHandle = KexSchanOwnsHandle@4
     KexSchanVerifyResult = KexSchanVerifyResult@8
     KexSchanCheckSignature = KexSchanCheckSignature@16
+    KexSchanCheckRevocation = KexSchanCheckRevocation@16

@@ -411,21 +411,29 @@ PVOID KEXAPI kex_InitSecurityInterfaceA(void)
  * tls48.cs: www.google.com -> NotSignatureValid on all three elements). For modern programs such elements are checked
  * again with KEXSCHAN (mbedTLS) against the next element's key (a self-signed root against its own); only when that
  * signature really verifies is the flag cleared, here and in the simple chain / chain status when no element keeps it.
- * Every other result of Windows 98's chain engine (trust, time, usage, revocation) stays as it is. */
+ * Revocation: Windows 98 cannot read today's CRLs either (same signatures) and answers CERT_TRUST_REVOCATION_STATUS_UNKNOWN; for a
+ * program that asked for the check, KEXSCHAN then asks OCSP / the CRL. Good clears the flag, revoked sets CERT_TRUST_IS_REVOKED.
+ * CERT_TRUST_IS_NOT_TIME_NESTED (a certificate older than its issuer's: usual since cross-signed roots) is only of that time's CryptoAPI.
+ * Every other result of Windows 98's chain engine (trust, time, usage) stays as it is. */
+#define CH_FIX (CERT_TRUST_IS_NOT_SIGNATURE_VALID | CERT_TRUST_REVOCATION_STATUS_UNKNOWN | 0x2 /* CERT_TRUST_IS_NOT_TIME_NESTED */)
+#define CH_REVFLAGS 0x70000000UL      /* CERT_CHAIN_REVOCATION_CHECK_END_CERT, _CHAIN, _CHAIN_EXCLUDE_ROOT */
+#define CH_REVCACHE 0x80000000UL      /* CERT_CHAIN_REVOCATION_CHECK_CACHE_ONLY */
 typedef BOOL (WINAPI *T_GCC)(HCERTCHAINENGINE, PCCERT_CONTEXT, LPFILETIME, HCERTSTORE, PCERT_CHAIN_PARA, DWORD, LPVOID, PCCERT_CHAIN_CONTEXT *);
 typedef BOOL (WINAPI *T_CSIG)(const BYTE *, DWORD, const BYTE *, DWORD);
+typedef DWORD (WINAPI *T_CREV)(const BYTE *, DWORD, const BYTE *, DWORD);
 BOOL KEXAPI kex_CertGetCertificateChain(HCERTCHAINENGINE eng, PCCERT_CONTEXT cert, LPFILETIME t, HCERTSTORE store,
                                         PCERT_CHAIN_PARA para, DWORD flags, LPVOID res, PCCERT_CHAIN_CONTEXT *out)
 {
-    static T_GCC f; T_CSIG chk; PCERT_CHAIN_CONTEXT cc; DWORD i, j, fixed = 0, left = 0;
+    static T_GCC f; T_CSIG chk; T_CREV rev; PCERT_CHAIN_CONTEXT cc; DWORD i, j, fixed = 0, left = 0, all = 0;
     if (!f) f = (T_GCC)(void *)kex_sysproc("CRYPT32.DLL", "CertGetCertificateChain");
     if (!f) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
     if (!f(eng, cert, t, store, para, flags, res, out)) return FALSE;
     cc = (PCERT_CHAIN_CONTEXT)*out;
-    if (!cc || !(cc->TrustStatus.dwErrorStatus & CERT_TRUST_IS_NOT_SIGNATURE_VALID) || !(chk = (T_CSIG)(void *)ks("KexSchanCheckSignature")))
+    if (!cc || !(cc->TrustStatus.dwErrorStatus & CH_FIX) || !(chk = (T_CSIG)(void *)ks("KexSchanCheckSignature")))
         return TRUE;
+    rev = (flags & CH_REVFLAGS) && !(flags & CH_REVCACHE) ? (T_CREV)(void *)ks("KexSchanCheckRevocation") : NULL;
     for (i = 0; i < cc->cChain; i++) {
-        PCERT_SIMPLE_CHAIN sc = cc->rgpChain[i]; DWORD keep = 0;
+        PCERT_SIMPLE_CHAIN sc = cc->rgpChain[i]; DWORD keep = 0, un = 0;
         if (!sc) continue;
         for (j = 0; j < sc->cElement; j++) {
             PCERT_CHAIN_ELEMENT el = sc->rgpElement[j]; PCCERT_CONTEXT is;
@@ -436,8 +444,26 @@ BOOL KEXAPI kex_CertGetCertificateChain(HCERTCHAINENGINE eng, PCCERT_CONTEXT cer
             } else keep = 1;
         }
         if (!keep) sc->TrustStatus.dwErrorStatus &= ~CERT_TRUST_IS_NOT_SIGNATURE_VALID; else left++;
+        for (j = 0; j < sc->cElement; j++) {
+            PCERT_CHAIN_ELEMENT el = sc->rgpElement[j]; PCCERT_CONTEXT is;
+            if (!el) continue;
+            el->TrustStatus.dwErrorStatus &= ~0x2UL;
+            if (!keep && rev && j + 1 < sc->cElement && (el->TrustStatus.dwErrorStatus & CERT_TRUST_REVOCATION_STATUS_UNKNOWN)) {
+                DWORD r; is = sc->rgpElement[j + 1]->pCertContext;
+                r = rev(el->pCertContext->pbCertEncoded, el->pCertContext->cbCertEncoded, is->pbCertEncoded, is->cbCertEncoded);
+                if (r == 0 || r == 1) {                       /* KS_REV_GOOD, KS_REV_REVOKED */
+                    el->TrustStatus.dwErrorStatus &= ~(CERT_TRUST_REVOCATION_STATUS_UNKNOWN | CERT_TRUST_IS_OFFLINE_REVOCATION);
+                    if (r) el->TrustStatus.dwErrorStatus |= CERT_TRUST_IS_REVOKED;
+                    if (el->pRevocationInfo) el->pRevocationInfo->dwRevocationResult = r ? 0x80092010UL /* CRYPT_E_REVOKED */ : 0;
+                }
+            }
+            un |= el->TrustStatus.dwErrorStatus & (CERT_TRUST_REVOCATION_STATUS_UNKNOWN | CERT_TRUST_IS_OFFLINE_REVOCATION | CERT_TRUST_IS_REVOKED);
+        }
+        sc->TrustStatus.dwErrorStatus = (sc->TrustStatus.dwErrorStatus & ~(0x2UL | CERT_TRUST_REVOCATION_STATUS_UNKNOWN | CERT_TRUST_IS_OFFLINE_REVOCATION | CERT_TRUST_IS_REVOKED)) | un;
+        all |= un;
     }
     if (!left) cc->TrustStatus.dwErrorStatus &= ~CERT_TRUST_IS_NOT_SIGNATURE_VALID;
+    cc->TrustStatus.dwErrorStatus = (cc->TrustStatus.dwErrorStatus & ~(0x2UL | CERT_TRUST_REVOCATION_STATUS_UNKNOWN | CERT_TRUST_IS_OFFLINE_REVOCATION | CERT_TRUST_IS_REVOKED)) | all;
     kex_trace("sspi: chain signatures checked again (fixed, chains still bad, chain error)", fixed, left, cc->TrustStatus.dwErrorStatus, 0);
     return TRUE;
 }

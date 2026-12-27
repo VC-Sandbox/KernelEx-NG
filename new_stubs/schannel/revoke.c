@@ -531,6 +531,7 @@ int ks_revocation(unsigned char *const *ders, const size_t *lens, int n, int whi
 BOOL WINAPI KexSchanCheckSignature(const BYTE *cert, DWORD clen, const BYTE *issuer, DWORD ilen)
 {
     mbedtls_x509_crt c, i; BOOL ok = FALSE;
+    if (!ks_global_init()) return FALSE;                 /* without it every signature failed until the program's first TLS connection (Steam) */
     mbedtls_x509_crt_init(&c); mbedtls_x509_crt_init(&i);
     if (cert && issuer && !mbedtls_x509_crt_parse_der(&c, cert, clen) && !mbedtls_x509_crt_parse_der(&i, issuer, ilen) &&
         c.issuer_raw.len == i.subject_raw.len && !memcmp(c.issuer_raw.p, i.subject_raw.p, c.issuer_raw.len)) {
@@ -540,4 +541,12 @@ BOOL WINAPI KexSchanCheckSignature(const BYTE *cert, DWORD clen, const BYTE *iss
     }
     mbedtls_x509_crt_free(&c); mbedtls_x509_crt_free(&i);
     return ok;
+}
+/* ... and: has issuer revoked cert (OCSP, then CRL)? KS_REV_GOOD, _REVOKED, _OFFLINE or _NONE (nobody to ask). The caller has checked the signatures. */
+DWORD WINAPI KexSchanCheckRevocation(const BYTE *cert, DWORD clen, const BYTE *issuer, DWORD ilen)
+{
+    unsigned char *d[2]; size_t l[2];
+    if (!cert || !issuer || !ks_global_init()) return KS_REV_OFFLINE;
+    d[0] = (unsigned char *)cert; d[1] = (unsigned char *)issuer; l[0] = clen; l[1] = ilen;
+    return (DWORD)ks_revocation(d, l, 2, 1);
 }
