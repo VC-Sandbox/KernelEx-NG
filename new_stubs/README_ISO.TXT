@@ -109,6 +109,7 @@ Build history (most recent first)
       Geometry Dash 2.204 crashed at start because of that and now reaches its main menu.
     - New: Half-Life from Steam (the current version) starts and plays; it needs the Visual C++ 2015-2022 x86 runtime.
     - New: programs with older Chromium code inside (libcef.dll) can read their thread data the NT way.
+    - Fixed: the .NET Framework 4.8 offline setup ended without a message (exit code 3).
     - Fixed: KEXTEST could end in a blue screen (exception 0E in VWIN32) during its DirectWrite test. Seen only in KEXTEST.
   Build 219 (2026-12-27): Microsoft's small Edge installer. Install this build over the old one and restart Windows.
     - MicrosoftEdgeSetup.exe (the web installer) downloads and installs Edge 159. In build 218 its updater crashed

@@ -398,6 +398,11 @@ rstrtmgr.dll RmGetList val:6
 rstrtmgr.dll RmShutdown val:6
 rstrtmgr.dll RmRestart val:6
 rstrtmgr.dll RmEndSession val:6
+rstrtmgr.dll RmJoinSession val:120:1
+rstrtmgr.dll RmCancelCurrentTask val:6
+rstrtmgr.dll RmAddFilter val:6
+rstrtmgr.dll RmRemoveFilter val:6
+rstrtmgr.dll RmGetFilterList val:6
 bcrypt.dll BCryptHash val:0xC0000225
 bcrypt.dll BCryptSetProperty val:0xC00000BB
 bcrypt.dll BCryptGenerateSymmetricKey val:0xC0000225:2
@@ -428,6 +433,18 @@ wevtapi.dll EvtGetLogInfo bool:120
 wevtapi.dll EvtGetObjectArraySize bool:120
 wevtapi.dll EvtGetObjectArrayProperty bool:120
 wevtapi.dll EvtSubscribe ptr:120
+# .NET Framework 4.8's setup asks for these by name and ends (exit code 3) when one is missing from a DLL that is there
+wevtapi.dll EvtSetChannelConfigProperty bool:120
+wevtapi.dll EvtSaveChannelConfig bool:120
+wevtapi.dll EvtOpenSession ptr:120
+wevtapi.dll EvtCancel bool:120
+wevtapi.dll EvtSeek bool:120
+wevtapi.dll EvtClearLog bool:120
+wevtapi.dll EvtExportLog bool:120
+wevtapi.dll EvtArchiveExportedLog bool:120
+wevtapi.dll EvtGetQueryInfo bool:120
+wevtapi.dll EvtGetEventInfo bool:120
+wevtapi.dll EvtGetExtendedStatus val:120:1,3
 mfplat.dll MFCreateMediaBufferWrapper hr:80004001:4
 mfplat.dll MFCreateWaveFormatExFromMFMediaType hr:80004001:2
 mfplat.dll MFInitMediaTypeFromWaveFormatEx hr:80004001

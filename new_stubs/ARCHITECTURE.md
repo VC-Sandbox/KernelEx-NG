@@ -3305,3 +3305,11 @@ Open: the updater starts Edge through Explorer (IShellWindows, desktop window); 
   the first form is written but no program here got a slot below 64 to try it with.
 - Colours in hw.dll (OpenGL) are wrong in the test VM: Mesa 9x (vmwsgl32.dll, not ours) shows an ARGB4444 frame as RGB565. Decoded as 4444 the picture is
   right; no GDI call carries the frames. sw.dll (the game's software renderer) is right.
+
+## After build 219 - .NET Framework 4.8's setup (NDP48-x86-x64-AllOS-ENU.exe) ends with exit code 3
+- The stand-ins wevtapi.dll and (build 216) rstrtmgr.dll had only the names met so far. The setup (SetupEngine.dll) looks up 8 Evt and 7 Rm functions by
+  name; without the DLL it does without, with the DLL and one name missing (EvtSetChannelConfigProperty, RmAddFilter) it throws an exception that
+  nothing catches: abort, exit code 3, right after "Verifying Digital Signatures". Seen after 46 s with build 214 to 219; build 213 and older were only watched for
+  70 to 100 s, and there the file reads were slower (pipe_ext.c disk_rw came with 214), so when it began is not known. stubs.txt now has them and the rest of both sets.
+- Such a DLL stand-in must have every name a program may ask for: a missing one is worse than a missing DLL. kextest [names .NET 4.8's setup needs].
+- Its folder is deleted at the end and KEXCRASH_setup.LOG with it; found with a test build that keeps all notes in WINDOWS\KEXLOGS.

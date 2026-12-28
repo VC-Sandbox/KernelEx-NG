@@ -8440,6 +8440,19 @@ static void test_asyncpos(void)
     }
     DeleteFileA(n);
 }
+/* .NET Framework 4.8's setup looks these up by name; one missing from a DLL that is there ends it with exit code 3 */
+static void test_net48names(void)
+{
+    static const char *const nm[] = { "wevtapi.dll", "EvtClose", "EvtGetChannelConfigProperty", "EvtNext", "EvtOpenChannelConfig", "EvtRender", "EvtSaveChannelConfig",
+        "EvtSetChannelConfigProperty", "EvtSubscribe", NULL, "rstrtmgr.dll", "RmAddFilter", "RmEndSession", "RmGetList", "RmRegisterResources", "RmRestart", "RmShutdown", "RmStartSession", NULL, NULL };
+    int i = 0; HMODULE m;
+    LOG("[names .NET 4.8's setup needs]\n");
+    while (nm[i]) {
+        m = LoadLibraryA(nm[i]); CHECK(m != NULL, "%s does not load", nm[i]);
+        for (i++; nm[i]; i++) if (m) CHECK(GetProcAddress(m, nm[i]) != NULL, "%s missing", nm[i]);
+        if (m) FreeLibrary(m); i++;
+    }
+}
 static void test_growmap(void)
 {
     char d[MAX_PATH], n[MAX_PATH], b[4] = { 0 }; HANDLE f, m[3] = { 0 }; BYTE *v[3] = { 0 }; DWORD g; int i, ok = 0; BOOL r;
@@ -8901,7 +8914,7 @@ int main(int argc, char **argv)
     test_alias_end();
     test_ended_process(); test_bad_oldprot(); test_osd_table();
     test_installer();
-    test_growmap(); test_asyncpos();
+    test_net48names(); test_growmap(); test_asyncpos();
     LOG("\n%d passed, %d failed\n", g_pass, g_fail);
     return finish(g_fail);
 }
