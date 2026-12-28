@@ -110,6 +110,13 @@ Build history (most recent first)
     - New: Half-Life from Steam (the current version) starts and plays; it needs the Visual C++ 2015-2022 x86 runtime.
     - New: programs with older Chromium code inside (libcef.dll) can read their thread data the NT way.
     - Fixed: KEXTEST could end in a blue screen (exception 0E in VWIN32) during its DirectWrite test. Seen only in KEXTEST.
+  Build 219 (2026-12-27): Microsoft's small Edge installer. Install this build over the old one and restart Windows.
+    - MicrosoftEdgeSetup.exe (the web installer) downloads and installs Edge 159. In build 218 its updater crashed
+      (MSEDGEUPDATE.DLL at 1817ae06) and it ended with error 0x80040e80; in older builds it did not work either.
+      Edge does not open by itself at the end: start it from its icon on the desktop.
+    - Fixed for programs in general: dialogs from language files that are loaded as data; new bitmaps contained leftovers of
+      the memory; metafile pictures with filled shapes stayed empty; programs that use WinHTTP could lose the part of an address
+      after the question mark; setting a text could be reported as failed although it was set.
   Build 218 (2026-12-24): repairs for build 217. Install this build over the old one and restart Windows.
     - Fixed: PowerPoint 2010 crashed in many starts after it had been ended by force (builds 216 and 217).
     - Fixed: Access 2010 stayed in memory when it was closed after it had been started with a database; Windows then did not

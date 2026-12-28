@@ -151,7 +151,7 @@ typedef HRESULT (WINAPI *T_CCI)(const GUID *, void *, DWORD, const GUID *, void 
  * recorded service, start it and ask again; otherwise return `hr` unchanged. */
 HRESULT kex_svc_com_create(const GUID *clsid, void *outer, DWORD ctx, const GUID *riid, void **out, void *prevfn, HRESULT hr)
 {
-    char cs[40], path[120], appid[64], svc[260], args[600]; DWORD pid, t0; HRESULT h2;
+    char cs[40], path[120], appid[64], svc[260], args[600]; DWORD pid, t0; HRESULT h2; int again;
     T_CCI prev = (T_CCI)prevfn;
     if (!clsid || !(ctx & 4 /* CLSCTX_LOCAL_SERVER */) || run_off()) return hr;
     guid_str(clsid, cs);
@@ -160,13 +160,15 @@ HRESULT kex_svc_com_create(const GUID *clsid, void *outer, DWORD ctx, const GUID
     lstrcpyA(path, "AppID\\"); lstrcatA(path, appid);
     if (!hkcr_s(path, "LocalService", svc, sizeof svc)) return hr;
     hkcr_s(path, "ServiceParameters", args, sizeof args);
-    if (!(pid = kex_svc_run_pid(svc)) && !(pid = start_service(svc, args, 0))) return hr;
+    { DWORD had = kex_svc_run_pid(svc); if (!(pid = had) && !(pid = start_service(svc, args, 0))) return hr; again = had != 0; }
     for (t0 = GetTickCount(); GetTickCount() - t0 < 30000;) {
         h2 = prev(clsid, outer, ctx, riid, out);
         if (h2 != REGDB_E_CLASSNOTREG && h2 != (HRESULT)0x80080005L /* CO_E_SERVER_EXEC_FAILURE */) {
             static LONG n; if (InterlockedIncrement(&n) <= 10) kex_crashnote("CoCreateInstance of a service's class after its start (result, ms, class)", (DWORD)h2, GetTickCount() - t0, clsid->Data1, 0);
             return h2;
         }
+        /* build 219: it was on its way out already when we found it (Edge Update's service ends at once after its last client): once anew */
+        if (!pid_alive(pid) && again) { again = 0; if ((pid = start_service(svc, args, 0)) != 0) continue; return hr; }
         if (!pid_alive(pid)) { kex_crashnote("service process ended before it registered its class (class)", clsid->Data1, 0, 0, 0); break; }
         Sleep(100);
     }

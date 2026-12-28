@@ -3245,12 +3245,29 @@ Results: WPFSTEP 14/14 (RenderTargetBitmap pixel FFFF0000), WPF 5/5 (PNG), XPS 3
   CreateFileMapping. Outlook 2010 grows the journal of its mail file that way: 80040111 at the next start after a fetch. kextest: test_growmap.
 - Outlook 2010 answers WM_QUERYENDSESSION with 0 while one of its dialogs is open (window mspim_wnd32): not a KernelEx-NG fault, same on build 215.
 
-## After build 218 - sandbox support on by default
+## Build 219: Microsoft's small Edge installer (MicrosoftEdgeSetup.exe)
+
+Build 218 crashed in msedgeupdate.dll at 1817ae06 (EAX=103h); build 216 had only been tested with the MSI. In the order in which they stopped the installer:
+- peb_ext.c eligible(): DLLs of subsystem 5.x are searched again when their linker version is 14 or higher. The C runtime of Visual Studio 2015 and later
+  reads the PEB (process end policy); none of Office 2010's 226 files for XP and none of .NET 2.0/4.0's is that new. PebPatchXP keeps its values.
+- stdmarshal_ext.c handler_inner(): CoGetStdMarshalEx(SMEXF_HANDLER). The inner object has to be the proxy side of the remote object. OLE32's
+  own class factory (DllGetClassObject) makes one for aggregation: IMarshal and 0000001b (identity), fetched once during set-up, because
+  OLE32 counts its owner up and down and an ATL wrapper still has the count 0 there. 00000021 (one method: the inner object's own interface
+  for an IID) is ours. probes/aggstd.c, probes/comsvcq.c.
+- svcrun_ext.c kex_svc_com_create(): a service process that ends while its class is asked for is started once more.
+- gdiguard_ext.c: CreateWindowEx, CreateDialog*, DialogBox* with a data-file module (base + 1) as instance get the program's handle, dialogs
+  named in such a file are read by res_ext.c; text_held(): SetWindowTextW, SetDlgItemTextW, WM_SETTEXT = TRUE when the window has the text
+  (probes/dlgtext.c). CreateCompatibleBitmap is black at every size; metafile records 2..6 refused with error 87 are drawn directly
+  (probes/emfpic.c: same counts as Wine).
+- winhttp.c WinHttpCrackUrl(): without a request for the extra info "?..." stays with the path (probes/crackq.c).
+Open: the updater starts Edge through Explorer (IShellWindows, desktop window); Windows 98's answers "not found" (0x80070490).
+
+## After build 219 - sandbox support on by default
 - token_ext.c kex_tok_on: SandboxEnforce not set = on for every modern program (216 to 218: Google Chrome and Microsoft Edge only). 0 = off.
   Every Chromium-based program needs it; found with Steam's steamwebhelper.exe (failed CHECK right after looking for --no-sandbox).
   A Windows 98 program never has it, also with a modern DLL inside (kex_gate_modern).
 
-## After build 218 - kextest's blue screen 0E at VWIN32(05) + 00002363
+## After build 219 - kextest's blue screen 0E at VWIN32(05) + 00002363
 - Seen in 7 of 26 full runs of kextest (build 218 and later code, sandbox support on or off), at [DirectWrite] where the test's window was seen.
 - Caught with a debugger (hardware breakpoint on VWIN32's lock entry, stop when the lock's memory is not there): a thread ends, VWIN32 frees the
   list at thread record + 208h, and that field held a pointer to DWRITE.DLL's thread-local data. 208h is where slot 94 of the thread's TLS array
@@ -3263,7 +3280,7 @@ Results: WPFSTEP 14/14 (RenderTargetBitmap pixel FFFF0000), WPF 5/5 (PNG), XPS 3
   behind the array. kextest [DirectWrite] keeps another thread waiting and compares its record before and after the load: build 218 fails there in the
   first run tried (offset 208h). The slot number alone shows nothing: the second kexnt.dll sets the DLL up again with a proper one. probes/tlsrace.c.
 
-## After build 218 - two faults behind Steam's games
+## After build 219 - two faults behind Steam's games
 - Visual C++ 2008 runtime setup (9.0.30729.5677), "R6009 - not enough space for environment": its install.exe has Microsoft's Layer for Unicode
   linked in. That asks for "ntdll.dll", reads the export table itself and takes LdrUnloadDll as "this is NT"; the facade of build 131 has it. Then W
   functions came straight from Windows 98's KERNEL32 (GetEnvironmentStringsW = NULL). ntfacade_ext.c mslu_query: the query is recognised by its
@@ -3279,7 +3296,7 @@ Results: WPFSTEP 14/14 (RenderTargetBitmap pixel FFFF0000), WPF 5/5 (PNG), XPS 3
   for 4 to 64 KB. Heaps from HeapCreate, HeapReAlloc's new part and Windows 98 programs are as before. kextest [cleared memory].
   The game then starts from Steam by itself (3 of 3 starts, up to its Terms of Use notice).
 
-## After build 218 - Half-Life (Steam's current build, 2024) starts and runs
+## After build 219 - Half-Life (Steam's current build, 2024) starts and runs
 - Its files are built for Windows 6.0 (hl.exe, hw.dll, sw.dll, ...); needs the Visual C++ 2015-2022 runtime, which Steam delivers but did not install here.
 - SDL2.dll imports CM_Get_Device_IDA, CM_Get_Parent and CM_Locate_DevNodeA from SETUPAPI; Windows 98 has them in CFGMGR32 (sysdll_ext.c).
 - libcef.dll (Chromium code) reads TLS slots inline: fs:[0E10h + 4*index] and TEB->TlsExpansionSlots at fs:[0F94h]. Its browser thread died at the first
