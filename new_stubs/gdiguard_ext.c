@@ -2119,7 +2119,7 @@ static void meas_end(MEASFIX *f, MEASFIX *prev)
     SetLastError(le);
 }
 static FARPROC c_SendMessageW, c_GetWindowTextW;
-/* build NEXT: Windows answered FALSE to a new text: does the window hold it all the same? TRUE = NT's answer. A text Windows 98's code page
+/* build 219: Windows answered FALSE to a new text: does the window hold it all the same? TRUE = NT's answer. A text Windows 98's code page
  * cannot show comes back with '?' for each such character, so the length counts, not the characters. */
 static BOOL text_held(HWND w, LPCWSTR s)
 {
@@ -2435,8 +2435,8 @@ static int cur_alpha(const KII *o, KII *n)
     HeapFree(GetProcessHeap(), 0, px);
     return ok;
 }
-static int g_ix_play = -1, g_ix_prec = -1;      /* build NEXT: PlayEnhMetaFile, PlayEnhMetaFileRecord */
-static int g_ix_dlg[8] = { -1, -1, -1, -1, -1, -1, -1, -1 }, g_ix_sdtw = -1;       /* build NEXT: dialogs of data-file modules; SetDlgItemTextW */
+static int g_ix_play = -1, g_ix_prec = -1;      /* build 219: PlayEnhMetaFile, PlayEnhMetaFileRecord */
+static int g_ix_dlg[8] = { -1, -1, -1, -1, -1, -1, -1, -1 }, g_ix_sdtw = -1;       /* build 219: dialogs of data-file modules; SetDlgItemTextW */
 static int g_ix_swl[2] = { -1, -1 };       /* build 217: SetWindowLongA/W (xwnd_ext.c) */
 static void ix_init(void)
 {
@@ -3084,7 +3084,7 @@ static DWORD emenum_call(int idx, const char *n, const DWORD *args)
     }
     return r;
 }
-/* build NEXT: metafile records of shapes with 32-bit points. Windows 98 refuses them (EMR_POLYGON: PlayEnhMetaFileRecord and PlayEnhMetaFile
+/* build 219: metafile records of shapes with 32-bit points. Windows 98 refuses them (EMR_POLYGON: PlayEnhMetaFileRecord and PlayEnhMetaFile
  * answer 0, error 87, the shape is missing), but draws the same points with the same DC when asked directly (probes/emfpic.c: dot for dot
  * the same count as Wine). Edge Update's window is such a picture. A refused record is drawn directly; a whole metafile that failed this
  * way is played again record by record, in its order. */
@@ -3365,7 +3365,7 @@ DWORD kexg_dispatch(int idx, const DWORD *args)
         a[0] = args[0]; a[1] = args[1]; a[2] = IMAGE_BITMAP; a[3] = a[4] = a[5] = 0;
         if (kex_res_load_image(a, idx == g_ix_lbw, &out)) return out;
     }
-    /* build NEXT: windows and dialogs with the handle of a data-file module (base + 1) as their instance. NT does not look at it;
+    /* build 219: windows and dialogs with the handle of a data-file module (base + 1) as their instance. NT does not look at it;
      * Windows 98 makes no window at all (error 6). Measured: Edge Update keeps its texts and dialogs in msedgeupdateres_en.dll, loaded as a
      * data file, and CreateDialogIndirectParamW with that handle gave no window: "CreateClientUI failed", error 0x80040e80
      * (probes/dlgtext.c). The program's own handle is used; a dialog named in the data file is read from it (res_ext.c). */
@@ -3442,7 +3442,7 @@ DWORD kexg_dispatch(int idx, const DWORD *args)
         InterlockedExchange((LONG *)(ULONG_PTR)args[0], 0);
         return TRUE;
     }
-    /* build NEXT: every size, as on NT (was: up to 256 x 256). Edge Update's window draws from a new bitmap of 1964 x 700 and showed coloured noise */
+    /* build 219: every size, as on NT (was: up to 256 x 256). Edge Update's window draws from a new bitmap of 1964 x 700 and showed coloured noise */
     if (idx == g_ix_ccb && args && (int)args[1] > 0 && (int)args[2] > 0 && (int)args[1] <= 32767 && (int)args[2] <= 32767) {
         r = guarded_in(kexg_dlls[kexg_dll[idx]], n, &kexg_cache[idx], kexg_nargs[idx], args);
         if (r) ccb_clear((HBITMAP)(ULONG_PTR)r, (int)args[1], (int)args[2]);
@@ -3576,7 +3576,7 @@ DWORD kexg_dispatch(int idx, const DWORD *args)
         else r = shape_direct((HDC)(ULONG_PTR)args[0], (const ENHMETARECORD *)(ULONG_PTR)args[2]);
         SetLastError(r ? 0 : ERROR_INVALID_PARAMETER);
     }
-    if (!r && idx == g_ix_sdtw && args && args[2]) {               /* build NEXT: see text_held; Edge Update ends its installation on FALSE */
+    if (!r && idx == g_ix_sdtw && args && args[2]) {               /* build 219: see text_held; Edge Update ends its installation on FALSE */
         typedef HWND (WINAPI *T_GDI2)(HWND, int); static T_GDI2 gdi2;
         if (!gdi2) gdi2 = (T_GDI2)(void *)kex_sysproc("USER32.DLL", "GetDlgItem");
         if (gdi2 && text_held(gdi2((HWND)(ULONG_PTR)args[0], (int)args[1]), (LPCWSTR)(ULONG_PTR)args[2])) r = TRUE;

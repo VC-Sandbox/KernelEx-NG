@@ -100,7 +100,7 @@ static HRESULT STDMETHODCALLTYPE m_disconnect(IMarshal *m, DWORD res)
 }
 static IMarshalVtbl g_marshal = { m_qi, m_addref, m_release, m_getclass, m_getsize, m_marshal, m_unmarshal, m_releasedata, m_disconnect };
 
-/* build NEXT: SMEXF_HANDLER, the client side. The inner object has to BE the proxy side of the remote object: OLE32 asks the
+/* build 219: SMEXF_HANDLER, the client side. The inner object has to BE the proxy side of the remote object: OLE32 asks the
  * wrapper for its identity (interface 0000001b), unmarshals into it, and the wrapper hands every later QueryInterface to
  * it. The IMarshal above only forwards single calls, so CoCreateInstance of Edge Update's service class ended with E_NOINTERFACE
  * even for IUnknown, and Microsoft's small Edge installer gave up. Windows 98's OLE32 makes such an object itself, for

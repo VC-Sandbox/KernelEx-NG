@@ -3244,3 +3244,20 @@ Results: WPFSTEP 14/14 (RenderTargetBitmap pixel FFFF0000), WPF 5/5 (PNG), XPS 3
   functions (probes/growmap.c modes N). Each further writable mapping of a handle is made from a file handle of its own now, closed right after
   CreateFileMapping. Outlook 2010 grows the journal of its mail file that way: 80040111 at the next start after a fetch. kextest: test_growmap.
 - Outlook 2010 answers WM_QUERYENDSESSION with 0 while one of its dialogs is open (window mspim_wnd32): not a KernelEx-NG fault, same on build 215.
+
+## Build 219: Microsoft's small Edge installer (MicrosoftEdgeSetup.exe)
+
+Build 218 crashed in msedgeupdate.dll at 1817ae06 (EAX=103h); build 216 had only been tested with the MSI. In the order in which they stopped the installer:
+- peb_ext.c eligible(): DLLs of subsystem 5.x are searched again when their linker version is 14 or higher. The C runtime of Visual Studio 2015 and later
+  reads the PEB (process end policy); none of Office 2010's 226 files for XP and none of .NET 2.0/4.0's is that new. PebPatchXP keeps its values.
+- stdmarshal_ext.c handler_inner(): CoGetStdMarshalEx(SMEXF_HANDLER). The inner object has to be the proxy side of the remote object. OLE32's
+  own class factory (DllGetClassObject) makes one for aggregation: IMarshal and 0000001b (identity), fetched once during set-up, because
+  OLE32 counts its owner up and down and an ATL wrapper still has the count 0 there. 00000021 (one method: the inner object's own interface
+  for an IID) is ours. probes/aggstd.c, probes/comsvcq.c.
+- svcrun_ext.c kex_svc_com_create(): a service process that ends while its class is asked for is started once more.
+- gdiguard_ext.c: CreateWindowEx, CreateDialog*, DialogBox* with a data-file module (base + 1) as instance get the program's handle, dialogs
+  named in such a file are read by res_ext.c; text_held(): SetWindowTextW, SetDlgItemTextW, WM_SETTEXT = TRUE when the window has the text
+  (probes/dlgtext.c). CreateCompatibleBitmap is black at every size; metafile records 2..6 refused with error 87 are drawn directly
+  (probes/emfpic.c: same counts as Wine).
+- winhttp.c WinHttpCrackUrl(): without a request for the extra info "?..." stays with the path (probes/crackq.c).
+Open: the updater starts Edge through Explorer (IShellWindows, desktop window); Windows 98's answers "not found" (0x80070490).

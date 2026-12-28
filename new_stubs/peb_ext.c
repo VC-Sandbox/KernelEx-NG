@@ -205,7 +205,7 @@ static BOOL eligible(BYTE *base, const char *name)
      * forced end (Windows 98 refused a page of kexnt.dll to another thread meanwhile; 0 of 24 without the search). PebPatchXP=2: all modules, as in builds 216 and 217. */
     if (nt->OptionalHeader.MajorSubsystemVersion < 5 || !peb_xp_on()) return FALSE;
     if (peb_xp_on() == 2 || base == (BYTE *)GetModuleHandleA(NULL)) return TRUE;
-    /* build NEXT: and DLLs linked by Visual Studio 2015 or later (linker 14). Their built-in C runtime always has this read (the process
+    /* build 219: and DLLs linked by Visual Studio 2015 or later (linker 14). Their built-in C runtime always has this read (the process
      * end policy, "mov eax, fs:[30h]; mov eax, [eax+10h]; cmp [eax+8], 0"): Edge's msedgeupdate.dll (subsystem 5.1, linker 14.31)
      * faulted there at 1817ae06 with EAX=103h in build 218, so Microsoft's small Edge installer stopped with 0x80040e80. None of Office 2010's
      * 226 files built for XP is that new (all below 14), so they are still not searched. */

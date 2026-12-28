@@ -167,7 +167,7 @@ HRESULT kex_svc_com_create(const GUID *clsid, void *outer, DWORD ctx, const GUID
             static LONG n; if (InterlockedIncrement(&n) <= 10) kex_crashnote("CoCreateInstance of a service's class after its start (result, ms, class)", (DWORD)h2, GetTickCount() - t0, clsid->Data1, 0);
             return h2;
         }
-        /* build NEXT: it was on its way out already when we found it (Edge Update's service ends at once after its last client): once anew */
+        /* build 219: it was on its way out already when we found it (Edge Update's service ends at once after its last client): once anew */
         if (!pid_alive(pid) && again) { again = 0; if ((pid = start_service(svc, args, 0)) != 0) continue; return hr; }
         if (!pid_alive(pid)) { kex_crashnote("service process ended before it registered its class (class)", clsid->Data1, 0, 0, 0); break; }
         Sleep(100);

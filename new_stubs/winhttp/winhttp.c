@@ -1728,7 +1728,7 @@ BOOL WINAPI WinHttpCrackUrl(LPCWSTR url, DWORD ulen, DWORD flags, LPURL_COMPONEN
     } else ok &= put_comp(&uc->lpszHostName, &uc->dwHostNameLength, host, (DWORD)(he - host));
     p = he;
     {   const WCHAR *q = p; while (q < e && *q != '?' && *q != '#') q++;
-        /* build NEXT: a caller that does not ask for the extra info gets it with the path, as on Windows (probes/crackq.c). Without this
+        /* build 219: a caller that does not ask for the extra info gets it with the path, as on Windows (probes/crackq.c). Without this
          * Edge Update's request ".../names?action=batchupdates" went out without its query: "400, Action cannot be empty", 0x80042190 */
         if (!uc->lpszExtraInfo && !uc->dwExtraInfoLength) q = e;
         ok &= put_comp(&uc->lpszUrlPath, &uc->dwUrlPathLength, p, (DWORD)(q - p));
