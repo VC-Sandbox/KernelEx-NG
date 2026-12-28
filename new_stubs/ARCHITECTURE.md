@@ -3249,3 +3249,16 @@ Results: WPFSTEP 14/14 (RenderTargetBitmap pixel FFFF0000), WPF 5/5 (PNG), XPS 3
 - token_ext.c kex_tok_on: SandboxEnforce not set = on for every modern program (216 to 218: Google Chrome and Microsoft Edge only). 0 = off.
   Every Chromium-based program needs it; found with Steam's steamwebhelper.exe (failed CHECK right after looking for --no-sandbox).
   A Windows 98 program never has it, also with a modern DLL inside (kex_gate_modern).
+
+## After build 218 - kextest's blue screen 0E at VWIN32(05) + 00002363
+- Seen in 7 of 26 full runs of kextest (build 218 and later code, sandbox support on or off), at [DirectWrite] where the test's window was seen.
+- Caught with a debugger (hardware breakpoint on VWIN32's lock entry, stop when the lock's memory is not there): a thread ends, VWIN32 frees the
+  list at thread record + 208h, and that field held a pointer to DWRITE.DLL's thread-local data. 208h is where slot 94 of the thread's TLS array
+  would be; Windows 98 has 80 slots (record + 90h to 1CFh).
+- Cause: tls_ext.c took the slot with TlsAlloc. kextest loads a second kexnt.dll (its own copy), whose TlsAlloc is the first one's kex_TlsAlloc:
+  KernelEx's extended slots, 80 and up. DWRITE.DLL got 94, and existing_threads wrote its data into the record of every other thread. Whether one
+  was alive just then was chance.
+- Ordinary programs have one kexnt.dll and got Windows' own slots: 41627 set-ups in the logs of Chromium, Edge, Steam and others, highest slot 52.
+- Now: kex_tls_native_alloc (KERNEL32's own TlsAlloc, then kexnt's reserve), TlsAlloc only if both have none; nothing is ever written for a slot
+  behind the array. kextest [DirectWrite] keeps another thread waiting and compares its record before and after the load: build 218 fails there in the
+  first run tried (offset 208h). The slot number alone shows nothing: the second kexnt.dll sets the DLL up again with a proper one. probes/tlsrace.c.

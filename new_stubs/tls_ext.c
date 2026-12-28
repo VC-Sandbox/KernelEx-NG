@@ -33,6 +33,13 @@
 #include "kexnt_common.h"
 #include <tlhelp32.h>
 void kex_crashlog_text(const char *s);   /* crashlog_ext.c */
+/* Compiled code reads its copy as fs:[2Ch][index], and that array has 80 entries: only a slot of Windows' own will do. Plain TlsAlloc gives one in
+ * an ordinary program, but not in a second kexnt.dll of the same process (kextest loads one): its TlsAlloc is the first one's kex_TlsAlloc, which
+ * hands out KernelEx's extended slots. DWRITE.DLL got slot 94 there, and existing_threads wrote its data 208h bytes into the record of any other
+ * thread alive at that moment - VWIN32 walks a list from that field when the thread ends: blue screen 0E at VWIN32(05) + 00002363 in about one of
+ * three first runs of kextest (builds up to 218; caught with a debugger 2026-12-27). */
+#define NATIVE_SLOTS 80
+DWORD kex_tls_native_alloc(void);        /* veh_ext.c */
 
 #define TLS_MAX_MODS  256   /* build 47: was 32 - Chromium has 40+ modules with static TLS; the 33rd (vk_swiftshader.dll) got none */
 #define KNOWN_MAX     512
@@ -182,6 +189,7 @@ static DWORD *slots_of_thread(DWORD tid)
 static void existing_threads(const TLSMOD *m)
 {
     THREADENTRY32 te; HANDLE s; DWORD me = GetCurrentThreadId(), pid = GetCurrentProcessId();
+    if (m->index >= NATIVE_SLOTS) return;                    /* behind the array: other fields of the thread record */
     s = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
     if (s == INVALID_HANDLE_VALUE) return;
     te.dwSize = sizeof(te);
@@ -243,7 +251,7 @@ static BOOL setup_module(HMODULE h, TLSMOD *out)
         return FALSE;
     }
     if (old_index != TLS_OUT_OF_INDEXES) m.index = old_index;
-    else if ((m.index = TlsAlloc()) == TLS_OUT_OF_INDEXES) {
+    else if ((m.index = kex_tls_native_alloc()) == TLS_OUT_OF_INDEXES && (m.index = TlsAlloc()) == TLS_OUT_OF_INDEXES) {
         char t[MAX_PATH + 80]; lstrcpyA(t, "--- static TLS FAILED (no TLS slot left): ");
         GetModuleFileNameA(h, t + lstrlenA(t), MAX_PATH); kex_crashlog_text(t);
         lock(); g_mods[slot].pending = 0; unlock();

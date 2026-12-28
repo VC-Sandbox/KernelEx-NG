@@ -2793,8 +2793,16 @@ static void test_spi(void)
 #define COBJMACROS
 #include <dwrite.h>
 static const GUID kIID_IDWriteFactory = { 0xb859ee5a, 0xd838, 0x4b5b, { 0xa2, 0xe8, 0x1a, 0xdc, 0x7d, 0x93, 0xdb, 0x48 } };
+typedef struct { HANDLE ready, go, th; DWORD *tdb; } DWWAIT;
+static DWORD WINAPI dwrite_waiter(LPVOID p)
+{
+    DWWAIT *w = (DWWAIT *)p;
+    if (GetVersion() & 0x80000000UL) w->tdb = (DWORD *)((BYTE *)(ULONG_PTR)__readfsdword(0x18) - 8);
+    SetEvent(w->ready); WaitForSingleObject(w->go, 60000); return 0;
+}
 static void test_dwrite(void)
 {
+    DWWAIT w; DWORD was[(0x210 - 0x1D0) / 4];
     typedef HRESULT (WINAPI *T_DCF)(DWRITE_FACTORY_TYPE, REFIID, IUnknown **);
     HMODULE h; T_DCF dcf; IDWriteFactory *f = NULL; IDWriteFontCollection *coll = NULL; IDWriteFontFamily *fam = NULL;
     IDWriteFont *font = NULL; IDWriteFontFace *face = NULL; IDWriteTextFormat *fmt = NULL; IDWriteTextLayout *lay = NULL;
@@ -2803,9 +2811,22 @@ static void test_dwrite(void)
     LOG("[DirectWrite]\n");
     GetSystemDirectoryA(path, sizeof(path) - 16);            /* the SYSTEM copy, not the placeholder next to kextest */
     lstrcatA(path, "\\DWRITE.DLL");
+    memset(&w, 0, sizeof(w)); w.ready = CreateEventA(NULL, FALSE, FALSE, NULL); w.go = CreateEventA(NULL, FALSE, FALSE, NULL);
+    if ((w.th = CreateThread(NULL, 0, dwrite_waiter, &w, 0, &t0))) { WaitForSingleObject(w.ready, 10000); if (w.tdb) memcpy(was, &w.tdb[0x1D0 / 4], sizeof(was)); }
     h = LoadLibraryA(path);
     if (!h) { LOG("    no dwrite.dll (error %lu)\n", GetLastError()); CHECK(0, "dwrite.dll loads"); return; }
     GetModuleFileNameA(h, path, sizeof(path));
+    {   /* its thread_local data (compiled code reads fs:[2Ch][index], 80 entries) must not land behind the array in another thread's record */
+        BYTE *b = (BYTE *)h; IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)(b + ((IMAGE_DOS_HEADER *)b)->e_lfanew); DWORD rva = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_TLS].VirtualAddress, k;
+        if (rva) LOG("    thread-local slot %lu\n", *(DWORD *)(ULONG_PTR)((IMAGE_TLS_DIRECTORY *)(b + rva))->AddressOfIndex);
+        if (w.th && w.tdb) {
+            for (k = 0; k < sizeof(was) / 4 && w.tdb[0x1D0 / 4 + k] == was[k]; k++) ;
+            CHECK(k == sizeof(was) / 4, "loading dwrite.dll leaves another thread's record behind its 80 TLS slots alone (offset %03lx is %08lx)", 0x1D0 + 4 * k, k < sizeof(was) / 4 ? w.tdb[0x1D0 / 4 + k] : 0);
+            memcpy(&w.tdb[0x1D0 / 4], was, sizeof(was));       /* else a blue screen when it ends: 0E at VWIN32(05)+2363, builds up to 218 */
+        }
+        if (w.th) { SetEvent(w.go); WaitForSingleObject(w.th, 10000); CloseHandle(w.th); }
+        CloseHandle(w.go); CloseHandle(w.ready);
+    }
     dcf = (T_DCF)(void *)GetProcAddress(h, "DWriteCreateFactory");
     t0 = GetTickCount();
     hr = dcf ? dcf(DWRITE_FACTORY_TYPE_SHARED, &kIID_IDWriteFactory, (IUnknown **)&f) : E_FAIL;

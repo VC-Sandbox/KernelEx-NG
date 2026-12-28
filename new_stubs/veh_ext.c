@@ -1069,12 +1069,10 @@ DWORD kex_tls_native_alloc(void)
     typedef DWORD (WINAPI *T_TA)(void);
     static T_TA f; DWORD r;
     if (!f) f = (T_TA)k32_export("TlsAlloc");
+    kex_spin_acquire((volatile LONG *)&g_tlsalloc_lock);      /* kex_TlsAlloc holds all free native slots for a moment */
     r = f ? f() : TLS_OUT_OF_INDEXES;
-    if (r == TLS_OUT_OF_INDEXES) {
-        kex_spin_acquire((volatile LONG *)&g_tlsalloc_lock);
-        if (g_res_n > 0) r = g_res[--g_res_n];
-        InterlockedExchange(&g_tlsalloc_lock, 0);
-    }
+    if (r == TLS_OUT_OF_INDEXES && g_res_n > 0) r = g_res[--g_res_n];
+    InterlockedExchange(&g_tlsalloc_lock, 0);
     return r < 80 ? r : TLS_OUT_OF_INDEXES;
 }
 
