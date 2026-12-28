@@ -239,7 +239,13 @@ HMODULE KEXAPI kex_GetModuleHandleA(LPCSTR n)
 {
     PREV(T_GMHA, p, "GetModuleHandleA");
     if (n && kex_peb_active() && ntdll_name(n) && FACADE_FOR_CALLER && facade()) return (HMODULE)g_fac;
-    { HMODULE h = p ? p(n) : NULL; KBASE(h, kbase_a); return h; }
+    {   HMODULE h = p ? p(n) : NULL; KBASE(h, kbase_a);
+        if (!h && n && HIWORD(n) && (n[0] | 32) == 'k' && !lstrcmpiA(n, "KERNEL32.DLL")) {   /* never on NT; a program's C runtime can loop for ever on it */
+            void kex_crashnote(const char *, DWORD, DWORD, DWORD, DWORD); static LONG k; DWORD e = GetLastError();
+            if (InterlockedIncrement(&k) <= 3) kex_crashnote("KERNEL32.DLL not found by GetModuleHandle (previous function, error, fs:[30h], caller)", (DWORD)(ULONG_PTR)p, e, __readfsdword(0x30), (DWORD)(ULONG_PTR)__builtin_return_address(0));
+            SetLastError(e);
+        }
+        return h; }
 }
 HMODULE KEXAPI kex_GetModuleHandleW(LPCWSTR n)
 {
