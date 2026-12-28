@@ -8,6 +8,7 @@ extern DWORD _tls_index; static int seen = -1;
 __attribute__((section(".tls$KEX"))) DWORD t_val = 0x1234ABCD;
 static DWORD get(void) { BYTE **a = (BYTE **)__readfsdword(0x2C); extern char _tls_start[]; return a && a[_tls_index] ? *(DWORD *)(a[_tls_index] + ((char *)&t_val - _tls_start)) : 0; }
 __declspec(dllexport) DWORD Val(void) { return get(); }
+__declspec(dllexport) int Port(void) { HANDLE p = CreateIoCompletionPort(INVALID_HANDLE_VALUE, NULL, 0, 0); if (p) CloseHandle(p); return p != NULL; }   /* kexnt's function for this DLL */
 __declspec(dllexport) int Seen(void) { return seen; }
 BOOL WINAPI DllMain(HINSTANCE h, DWORD why, LPVOID r) { (void)h; (void)r; if (why == DLL_PROCESS_ATTACH) { CRITICAL_SECTION c; InitializeCriticalSectionEx(&c, 0, 0); seen = get() == 0x1234ABCD; DeleteCriticalSection(&c); } return TRUE; }
 #else
@@ -18,6 +19,8 @@ int main(int c, char **v)
     if (!h) { printf("not loaded: %lu\nlatetls: 1 failures\n", GetLastError()); return 1; }
     val = (DWORD (*)(void))GetProcAddress(h, "Val"); bad += ((int (*)(void))GetProcAddress(h, "Seen"))() != 1; bad += val() != 0x1234ABCD;
     x = CreateThread(NULL, 0, th, &t, 0, &id); WaitForSingleObject(x, 5000); bad += t != 0x1234ABCD;
+    bad += ((int (*)(void))GetProcAddress(h, "Port"))() != 1;
+    printf("the DLL's completion port %d; ", ((int (*)(void))GetProcAddress(h, "Port"))());
     printf("in DllMain %d, main thread %lx, new thread %lx\nlatetls: %d failures\n", ((int (*)(void))GetProcAddress(h, "Seen"))(), val(), t, bad); return bad;
 }
 #endif

@@ -426,11 +426,32 @@ __asm__(".text\n"
         "    ret $8\n"
         "1:  jmp *_kex_g9_gpa_prev\n");
 
-void *__cdecl kexgate_resolve(int i)
+/* Modern DLLs inside a Windows 98 program (Steam puts its overlay and steamclient.dll into every game). The gate decides for the program; for
+ * these DLLs it decides by the caller: a call that returns into one of them gets kexnt's function, the program's own calls stay Windows 98's.
+ * Without it steamclient.dll stopped in its start-up inside Plants vs. Zombies (no completion port: "m_hIOCP"). The list is kept by the DLL-entry
+ * hook (veh_ext.c), which runs once modern_tls_dll() has woken kexnt; a program without such a DLL never gets past the first test. */
+static struct { DWORD lo, hi; } g_mdll[64]; static volatile LONG g_mdll_n;
+void kex_gate_dll(BYTE *base, const IMAGE_NT_HEADERS32 *nt, BOOL come)
+{
+    int i; DWORD lo = (DWORD)(ULONG_PTR)base;
+    if (kex_gate_state != 1 || lo >= 0x80000000UL) return;
+    if (come) {
+        if (nt->OptionalHeader.MajorOperatingSystemVersion < 6) return;
+        for (i = 0; i < 64; i++) if (!g_mdll[i].hi || g_mdll[i].lo == lo) { g_mdll[i].lo = lo; g_mdll[i].hi = lo + nt->OptionalHeader.SizeOfImage; if (i >= g_mdll_n) InterlockedExchange((LONG *)&g_mdll_n, i + 1); return; }
+    } else for (i = 0; i < g_mdll_n; i++) if (g_mdll[i].hi && g_mdll[i].lo == lo) g_mdll[i].hi = 0;
+}
+static BOOL from_modern_dll(DWORD ret)
+{
+    int i;
+    for (i = 0; i < g_mdll_n; i++) if (ret >= g_mdll[i].lo && ret < g_mdll[i].hi) return TRUE;
+    return FALSE;
+}
+void *__cdecl kexgate_resolve(int i, DWORD ret)
 {
     FARPROC p;
     if (i < 0 || i >= kexgate_count) return NULL;
     if (kex_gate_decide() == 2) return (void *)kexgate_tab[i].real;
+    if (g_mdll_n && from_modern_dll(ret)) return (void *)kexgate_tab[i].real;
     if (g_prev && (p = g_prev[i]) != NULL) return (void *)p;
     if (always_kexnt(i)) { if (g_prev) g_prev[i] = (FARPROC)kexgate_tab[i].real; return (void *)kexgate_tab[i].real; }
     if (!g_prev) {
@@ -467,9 +488,10 @@ __asm__(".text\n"
         ".globl _kexgate_slow\n_kexgate_slow:\n"
         "  pushfl\n"
         "  pushl %eax\n  pushl %ecx\n  pushl %edx\n"
-        "  pushl 16(%esp)\n"
+        "  pushl 20(%esp)\n"               /* the return address: who calls */
+        "  pushl 20(%esp)\n"
         "  call _kexgate_resolve\n"
-        "  addl $4, %esp\n"
+        "  addl $8, %esp\n"
         "  movl %eax, 16(%esp)\n"          /* the index slot now holds the target */
         "  popl %edx\n  popl %ecx\n  popl %eax\n"
         "  popfl\n"

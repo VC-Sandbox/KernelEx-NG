@@ -596,6 +596,10 @@ static const char *g_gecko_exes[] = { "*\\MYPAL.EXE", "*\\PALEMOON.EXE", "*\\BAS
                                       "*\\STEAMSETUP*.EXE", "*\\STEAM.EXE", "*\\STEAMSERVICE.EXE", "*\\STEAMWEBHELPER.EXE",
                                       "*\\STEAMERRORREPORTER.EXE", "*\\STEAMSYSINFO.EXE", "*\\GAMEOVERLAYUI.EXE",
                                       "*\\GLDRIVERQUERY.EXE", "*\\VULKANDRIVERQUERY.EXE", "*\\STEAMCMD.EXE",
+                                      /* the DLLs Steam puts into the games it starts, also into Windows 98 games: the same functions as in Steam itself
+                                       * (completion ports, ...); the game's own rule stays as it is. gate_ext.c decides by the caller there. */
+                                      "*\\GAMEOVERLAYRENDERER.DLL", "*\\STEAMCLIENT.DLL", "*\\TIER0_S.DLL", "*\\VSTDLIB_S.DLL", "*\\CRASHHANDLER.DLL",
+                                      "*\\STEAM\\STEAM.DLL",
                                       /* build 132: .NET Framework 4.0 (its SFX; Setup.exe itself is covered by SETUPENGINE.DLL) */
                                       "*\\DOTNETFX40*.EXE",
                                       /* build 152: .NET Framework 3.5 SP1 full package (dotnetfx35.exe). Its extractor is a
@@ -752,7 +756,8 @@ static const char *const g_retired[][2] = { { "*\\SETUPENGINE.DLL", "WINXPSP3" }
  * Firefox 115 ESR's needs Windows 7, Firefox 116+ (160.0.1 here) Windows 10 - Windows 10 21H2 satisfies all of them. */
 static const char *default_profile(const char *exe)
 {
-    if (!strncmp(exe, "*\\STEAM", 7) || !strcmp(exe, "*\\GAMEOVERLAYUI.EXE") || !strcmp(exe, "*\\GLDRIVERQUERY.EXE") ||
+    if (!strncmp(exe, "*\\STEAM", 7) || !strcmp(exe, "*\\GAMEOVERLAYRENDERER.DLL") || !strcmp(exe, "*\\TIER0_S.DLL") || !strcmp(exe, "*\\VSTDLIB_S.DLL") ||
+        !strcmp(exe, "*\\CRASHHANDLER.DLL") || !strcmp(exe, "*\\GAMEOVERLAYUI.EXE") || !strcmp(exe, "*\\GLDRIVERQUERY.EXE") ||
         !strcmp(exe, "*\\VULKANDRIVERQUERY.EXE")) return "WIN10_21H2";
     if (!strcmp(exe, "*\\KERNELEX\\KEXMSI.EXE")) return "WIN10_21H2";   /* build 174 */
     /* build 216: the setup program of an installed Edge, which also removes it. It takes the browser for a part of Windows and

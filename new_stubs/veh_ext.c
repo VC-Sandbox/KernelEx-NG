@@ -1253,6 +1253,7 @@ static void big_check_iat(BYTE *base)
     }
 }
 
+BOOL kex_gate_modern(void);
 static BOOL WINAPI entry_inner(void *mr, DWORD reason, LPVOID reserved);
 static void ent_prepare(void);
 /* LoadLibraryEx(DONT_RESOLVE_DLL_REFERENCES): NT never calls the entry point of such a DLL, Windows 98 does (probes/noresolve.c, also in a
@@ -1286,6 +1287,12 @@ static BOOL noentry(void *mr, DWORD reason)
 static BOOL WINAPI kex_dllentry_entry(void *mr, DWORD reason, LPVOID reserved)
 {
     BOOL r, rel = FALSE;
+    if ((reason == DLL_PROCESS_ATTACH || reason == DLL_PROCESS_DETACH) && !kex_gate_modern() && g_big_modtab && mr) {   /* gate_ext.c: a modern DLL in a Windows 98 program */
+        void kex_gate_dll(BYTE *, const IMAGE_NT_HEADERS32 *, BOOL); BYTE **tab = *(BYTE ***)(ULONG_PTR)g_big_modtab, *imte = tab ? tab[*(SHORT *)((BYTE *)mr + 0x10)] : NULL; DWORD le = GetLastError();
+        IMAGE_NT_HEADERS32 *nt = imte && !IsBadReadPtr(imte + 4, 4) ? *(IMAGE_NT_HEADERS32 **)(imte + 4) : NULL;
+        if (nt && !IsBadReadPtr(nt, sizeof(*nt))) kex_gate_dll((BYTE *)(ULONG_PTR)nt->OptionalHeader.ImageBase, nt, reason == DLL_PROCESS_ATTACH);
+        SetLastError(le);
+    }
     if ((g_noent_tid || g_noent_n) && noentry(mr, reason)) return 0;       /* this routine of KERNEL32 answers 0 for success */
     if (reason == DLL_PROCESS_ATTACH && g_res_n >= 0) {
         DWORD le = GetLastError(); const char *path = entry_path(mr);
