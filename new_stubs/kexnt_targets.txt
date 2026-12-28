@@ -2853,3 +2853,4 @@ OpenTraceA ADVAPI32
 OpenTraceW ADVAPI32
 ProcessTrace ADVAPI32
 CloseTrace ADVAPI32
+CommandLineToArgvW SHELL32

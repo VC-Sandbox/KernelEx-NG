@@ -1133,6 +1133,22 @@ DWORD KEXAPI kex_CM_Get_Device_IDW(DWORD dev, PWSTR buf, ULONG len, ULONG flags)
     if (!MultiByteToWideChar(CP_ACP, 0, a, -1, buf, (int)len)) return 0x1A;   /* CR_BUFFER_SMALL */
     return 0;
 }
+/* For an empty command line KernelEx's CommandLineToArgvW gives the program's path (cut after 6 characters) as one argument but the count 2:
+ * the second "pointer" is the text of the path. Steam makes this call when it starts a game and crashed reading 003a0043 = "C:" (probes/argvw.c). */
+LPWSTR *KEXAPI kex_CommandLineToArgvW(LPCWSTR cmd, int *n)
+{
+    typedef LPWSTR *(WINAPI *T)(LPCWSTR, int *); static T prev; char a[MAX_PATH]; LPWSTR *v; DWORD l; int w;
+    if (!cmd || !n) { SetLastError(ERROR_INVALID_PARAMETER); return NULL; }
+    if (*cmd) {
+        if (!prev) prev = (T)(void *)kex_prev_impl("SHELL32.DLL", "CommandLineToArgvW");
+        if (!prev) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return NULL; }
+        return prev(cmd, n);
+    }
+    l = GetModuleFileNameA(NULL, a, MAX_PATH);
+    if (!l || l >= MAX_PATH || !(w = MultiByteToWideChar(CP_ACP, 0, a, -1, NULL, 0)) || !(v = (LPWSTR *)LocalAlloc(LMEM_FIXED, 2 * sizeof(*v) + w * sizeof(WCHAR)))) return NULL;
+    v[0] = (LPWSTR)(v + 2); v[1] = NULL; MultiByteToWideChar(CP_ACP, 0, a, -1, v[0], w); *n = 1;
+    return v;
+}
 /* Windows 98 has it in CFGMGR32 only, NT in SETUPAPI too (Steam's SteamUI.dll) */
 DWORD KEXAPI kex_CM_Get_DevNode_Status(PULONG st, PULONG prob, DWORD dev, ULONG flags)
 {
