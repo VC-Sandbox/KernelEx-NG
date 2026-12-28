@@ -338,9 +338,31 @@ static BOOL caller_is_nt5(void *ret)
     if (ntl) { ntl_prev = g_ntload_tid; g_ntload_tid = GetCurrentThreadId(); InterlockedIncrement((LONG *)&g_ntload_depth); }
 #define NTLOAD_END() if (ntl) { InterlockedDecrement((LONG *)&g_ntload_depth); g_ntload_tid = ntl_prev; }
 BOOL KEXAPI kex_KexNtCallerLoad(void) { return g_ntload_depth > 0 && g_ntload_tid == GetCurrentThreadId(); }
+/* A DLL built for Windows Vista or later with static TLS, about to be loaded into a Windows 98 program (Steam's overlay in a game for Windows 98:
+ * page fault at its first thread-safe static). Windows 98 sets up static TLS only for the modules a program starts with; kexnt does it for later
+ * ones (tls_ext.c kex_tls_foreign), but sleeps in such a program. It is woken for this DLL; the program's own calls still go to Windows 98
+ * (probes/latetls.c). */
+static void modern_tls_dll(LPCSTR n)
+{
+    static BOOL awake; char p[MAX_PATH], *fp; BYTE h[0x400]; DWORD got = 0, e = GetLastError(); HANDLE f; IMAGE_NT_HEADERS32 *nt; void kex_ent_ensure(void);
+    if (awake || !n || !SearchPathA(NULL, n, ".dll", MAX_PATH, p, &fp)) { SetLastError(e); return; }
+    f = CreateFileA(p, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    if (f != INVALID_HANDLE_VALUE) {
+        if (ReadFile(f, h, sizeof(h), &got, NULL) && got == sizeof(h) && *(WORD *)h == IMAGE_DOS_SIGNATURE && *(DWORD *)(h + 0x3C) <= sizeof(h) - sizeof(*nt)) {
+            nt = (IMAGE_NT_HEADERS32 *)(h + *(DWORD *)(h + 0x3C));
+            if (nt->Signature == IMAGE_NT_SIGNATURE && nt->OptionalHeader.Magic == IMAGE_NT_OPTIONAL_HDR32_MAGIC && nt->OptionalHeader.MajorOperatingSystemVersion >= 6 &&
+                nt->OptionalHeader.NumberOfRvaAndSizes > IMAGE_DIRECTORY_ENTRY_TLS && nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_TLS].VirtualAddress) awake = TRUE;
+        }
+        CloseHandle(f);
+    }
+    if (awake) { kex_full_init(); kex_ent_ensure(); }
+    SetLastError(e);
+}
+static void modern_tls_dll_w(LPCWSTR n) { char a[MAX_PATH]; if (n && WideCharToMultiByte(CP_ACP, 0, n, -1, a, MAX_PATH, NULL, NULL)) modern_tls_dll(a); }
 static HMODULE WINAPI g9_LoadLibraryExA(LPCSTR n, HANDLE f, DWORD fl)
 {
     HMODULE h; DWORD e; NTLOAD_BEGIN(__builtin_return_address(0))
+    if (!(fl & 0x63)) modern_tls_dll(n);
     h = p_llea(n, f, fl);
     if (!h && has_dir_a(n) && !(fl & 0x0A) && retry_err()) { e = GetLastError(); if (!(h = p_llea(n, f, fl | 8))) SetLastError(e); }
     NTLOAD_END() return h;
@@ -348,6 +370,7 @@ static HMODULE WINAPI g9_LoadLibraryExA(LPCSTR n, HANDLE f, DWORD fl)
 static HMODULE WINAPI g9_LoadLibraryA(LPCSTR n)
 {
     HMODULE h; DWORD e; NTLOAD_BEGIN(__builtin_return_address(0))
+    modern_tls_dll(n);
     h = p_lla(n);
     if (!h && has_dir_a(n) && retry_err() && p_llea) { e = GetLastError(); if (!(h = p_llea(n, NULL, 8))) SetLastError(e); }
     NTLOAD_END() return h;
@@ -355,6 +378,7 @@ static HMODULE WINAPI g9_LoadLibraryA(LPCSTR n)
 static HMODULE WINAPI g9_LoadLibraryExW(LPCWSTR n, HANDLE f, DWORD fl)
 {
     HMODULE h; DWORD e; NTLOAD_BEGIN(__builtin_return_address(0))
+    if (!(fl & 0x63)) modern_tls_dll_w(n);
     h = p_llew(n, f, fl);
     if (!h && has_dir_w(n) && !(fl & 0x0A) && retry_err()) { e = GetLastError(); if (!(h = p_llew(n, f, fl | 8))) SetLastError(e); }
     NTLOAD_END() return h;
@@ -362,6 +386,7 @@ static HMODULE WINAPI g9_LoadLibraryExW(LPCWSTR n, HANDLE f, DWORD fl)
 static HMODULE WINAPI g9_LoadLibraryW(LPCWSTR n)
 {
     HMODULE h; DWORD e; NTLOAD_BEGIN(__builtin_return_address(0))
+    modern_tls_dll_w(n);
     h = p_llw(n);
     if (!h && has_dir_w(n) && retry_err() && p_llew) { e = GetLastError(); if (!(h = p_llew(n, NULL, 8))) SetLastError(e); }
     NTLOAD_END() return h;
