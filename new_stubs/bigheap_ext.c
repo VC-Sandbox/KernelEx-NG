@@ -164,10 +164,15 @@ static LPVOID al_place(LPVOID p)                    /* p: real block (4-aligned)
  * KernelEx's size footer moves them to the 8-byte class). NT returns 8-aligned blocks (MEMORY_ALLOCATION_ALIGNMENT);
  * programs keep tag bits in the low bits of such pointers. They are asked for as 4 bytes now; HeapSize then says 4. */
 #define TINY_UP(heap, n) ((heap) != GetProcessHeap() && (n) < 4 ? 4 : (n))
+/* After build 218: blocks up to 64 KB from the process heap come cleared. NT promises that only with HEAP_ZERO_MEMORY, but programs read fields they
+ * never set and get away with it there. Measured: Geometry Dash 2.204 passes two such fields of its audio object (4DCh bytes, +18Ch and +19Ch)
+ * to FMOD before it starts FMOD; 0 is refused politely, the piece of an old path that was there on Windows 98 crashed in fmod.dll. Larger blocks are
+ * left alone: clearing them costs time and makes Windows commit pages the program may never touch. probes/heapzero.c (also the speed). */
+#define CLEAR_MAX 0x10000UL
 LPVOID KEXAPI kex_HeapAlloc(HANDLE heap, DWORD flags, SIZE_T n)
 {
     if (heap != GetProcessHeap() || n > 0x7FFFFFF0UL) return big_HeapAlloc(heap, flags, TINY_UP(heap, n));
-    return al_place(big_HeapAlloc(heap, flags, n + 8));
+    return al_place(big_HeapAlloc(heap, n <= CLEAR_MAX ? flags | HEAP_ZERO_MEMORY : flags, n + 8));
 }
 BOOL KEXAPI kex_HeapFree(HANDLE heap, DWORD flags, LPVOID q)
 {

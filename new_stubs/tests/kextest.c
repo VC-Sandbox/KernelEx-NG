@@ -2793,6 +2793,20 @@ static void test_spi(void)
 #define COBJMACROS
 #include <dwrite.h>
 static const GUID kIID_IDWriteFactory = { 0xb859ee5a, 0xd838, 0x4b5b, { 0xa2, 0xe8, 0x1a, 0xdc, 0x7d, 0x93, 0xdb, 0x48 } };
+/* blocks up to 64 KB of the process heap come cleared, also ones used before (Geometry Dash 2.204 reads fields it never set) */
+static void test_heap_clear(void)
+{
+    static const SIZE_T sz[] = { 24, 1244, 65536 }; int i, k, dirty; SIZE_T j; BYTE *p[24]; HANDLE h = GetProcessHeap();
+    LOG("[cleared memory]\n");
+    if (!(__readfsdword(0x18) & 0x80000000UL)) return;
+    for (i = 0; i < 3; i++) {
+        for (k = 0; k < 24; k++) if ((p[k] = (BYTE *)HeapAlloc(h, 0, sz[i]))) memset(p[k], 0xA5, sz[i]);
+        for (k = 0; k < 24; k++) if (p[k]) HeapFree(h, 0, p[k]);
+        for (k = dirty = 0; k < 24; k++) if ((p[k] = (BYTE *)HeapAlloc(h, 0, sz[i]))) { for (j = 0; j < sz[i] && !p[k][j]; j++) ; dirty += j < sz[i]; }
+        for (k = 0; k < 24; k++) if (p[k]) HeapFree(h, 0, p[k]);
+        CHECK(!dirty, "blocks of %lu bytes from the process heap are cleared (%d of 24 are not)", (unsigned long)sz[i], dirty);
+    }
+}
 typedef struct { HANDLE ready, go, th; DWORD *tdb; } DWWAIT;
 static DWORD WINAPI dwrite_waiter(LPVOID p)
 {
@@ -8853,6 +8867,7 @@ int main(int argc, char **argv)
     test_dns();
     test_tls_dll();
     test_tls_ole();
+    test_heap_clear();
     test_dwrite();
     test_coreaudio();
     test_capture();

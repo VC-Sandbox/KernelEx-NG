@@ -105,6 +105,8 @@ Build history (most recent first)
     - Fixed: the Visual C++ 2008 runtime setup stopped with "R6009 - not enough space for environment".
     - Fixed: games started from Steam could show an "illegal operation" message at start (a DLL was told about a new
       thread before it had been started itself).
+    - New: modern programs get cleared memory for blocks up to 64 KB. Some programs read values they never set;
+      Geometry Dash 2.204 crashed at start because of that and now reaches its main menu.
     - Fixed: KEXTEST could end in a blue screen (exception 0E in VWIN32) during its DirectWrite test. Seen only in KEXTEST.
   Build 218 (2026-12-24): repairs for build 217. Install this build over the old one and restart Windows.
     - Fixed: PowerPoint 2010 crashed in many starts after it had been ended by force (builds 216 and 217).

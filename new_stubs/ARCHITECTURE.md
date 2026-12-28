@@ -3273,5 +3273,8 @@ Results: WPFSTEP 14/14 (RenderTargetBitmap pixel FFFF0000), WPF 5/5 (PNG), XPS 3
   those that have not had DLL_PROCESS_ATTACH. Visual C++ 2005's C runtime then calls itself for ever. NT never sends it. veh_ext.c not_ready holds the
   notice back while flag 8 of the module's record (+14h) is not set; the DLL entry stub (magic KXE2) now passes all reasons on, not only
   DLL_PROCESS_ATTACH. Seen with a debugger: glew32's first notice was reason 2. Both games start without a crash note now.
-- Open: Geometry Dash 2.204 reads two fields of its audio object it never set (GeometryDash.exe+12cf53: +18Ch, +19Ch). Old heap contents there = crash in
-  fmod.dll. With the fields set to 0 in the debugger the game runs to its main menu.
+- Geometry Dash 2.204 reads two fields of its audio object it never set (GeometryDash.exe+12cf53: +18Ch, +19Ch of a 4DCh byte block) and hands them to
+  FMOD before FMOD is started. Old heap contents there = crash in fmod.dll. bigheap_ext.c: blocks up to 64 KB (CLEAR_MAX) that a modern program gets
+  from the process heap are cleared. Cost (probes/heapzero.c, HeapAlloc + HeapFree in a VM): 0.12-0.14 -> 0.15-0.16 us up to 1 KB, 3.2-3.7 -> 3.7-3.9 us
+  for 4 to 64 KB. Heaps from HeapCreate, HeapReAlloc's new part and Windows 98 programs are as before. kextest [cleared memory].
+  The game then starts from Steam by itself (3 of 3 starts, up to its Terms of Use notice).
