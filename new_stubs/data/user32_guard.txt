@@ -368,7 +368,6 @@ IsDlgButtonChecked 8
 IsIconic 4
 IsMenu 4
 IsRectEmpty 4
-IsWindow 4
 IsWindowEnabled 4
 IsWindowUnicode 4
 IsWindowVisible 4

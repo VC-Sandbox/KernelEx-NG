@@ -23,6 +23,7 @@ compatibility layer like this yourself, these pages should show you the road, in
 9. [Case studies](09-Case-Studies.md): real bugs, start to finish, showing how each cause was proven.
 10. [Status and limitations](10-Status-and-Limitations.md): what works, what does not, and what never can.
 11. [Doing this yourself](11-Doing-It-Yourself.md): the method, condensed.
+12. [Steam](12-Steam.md): the last 32-bit client, and which games run.
 
 ## The idea in one paragraph
 

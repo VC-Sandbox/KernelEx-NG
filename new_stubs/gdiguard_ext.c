@@ -2314,6 +2314,16 @@ LRESULT KEXAPI kex_DefWindowProcA(HWND w, UINT m, WPARAM wp, LPARAM lp)
     if (m == WM_SYSCOMMAND) rgn_keep();
     return m == WM_SETTEXT ? TRUE : r;
 }
+/* After build 219: Windows 98 answers IsWindow with the address of its window record, Windows NT with 1 (probes/iswin.c). ANGLE, the
+ * OpenGL ES layer of Chromium programs, takes a window only when IsWindow(w) == TRUE: no Chromium program could create its graphics
+ * surface ("eglCreateWindowSurface failed with error EGL_BAD_NATIVE_WINDOW"), all went back to drawing by the processor. That change
+ * while a window appears could end in a wait without end in Steam (browser thread in Compositor::DisableSwapUntilResize). */
+static FARPROC c_IsWindow;
+BOOL KEXAPI kex_IsWindow(HWND w)
+{
+    DWORD a[2] = { D(w) };
+    return guarded_in("USER32.DLL", "IsWindow", &c_IsWindow, 1, a) != 0;
+}
 /* the system's own window classes (buttons, statics, ...) answer WM_SETTEXT through Windows 98's DefWindowProc too:
  * FALSE from Windows while the window now holds the new text counts as success */
 BOOL KEXAPI kex_SetWindowTextW(HWND w, LPCWSTR s)

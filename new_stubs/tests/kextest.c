@@ -8447,6 +8447,8 @@ static void test_net48names(void)
         "EvtSetChannelConfigProperty", "EvtSubscribe", NULL, "rstrtmgr.dll", "RmAddFilter", "RmEndSession", "RmGetList", "RmRegisterResources", "RmRestart", "RmShutdown", "RmStartSession", NULL, NULL };
     int i = 0; HMODULE m;
     LOG("[names .NET 4.8's setup needs]\n");
+    {   typedef BOOL (WINAPI *T_IW)(HWND); T_IW iw = (T_IW)(void *)GetProcAddress(GetModuleHandleA("kexnt.dll"), "IsWindow");   /* 98: an address */
+        CHECK(iw && iw(GetDesktopWindow()) == TRUE && !iw(NULL) && !iw((HWND)0x7777), "IsWindow: %08x", iw ? iw(GetDesktopWindow()) : 0); }
     while (nm[i]) {
         m = LoadLibraryA(nm[i]); CHECK(m != NULL, "%s does not load", nm[i]);
         for (i++; nm[i]; i++) if (m) CHECK(GetProcAddress(m, nm[i]) != NULL, "%s missing", nm[i]);
