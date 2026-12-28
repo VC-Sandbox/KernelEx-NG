@@ -5728,7 +5728,7 @@ static int osd_child(const char *tag, int n, const char *ready)
 }
 static void test_osd_table(void)
 {
-    char exe[MAX_PATH], cmd[MAX_PATH * 2], nm[64]; STARTUPINFOA si; PROCESS_INFORMATION pi, live; HANDLE ready, h, lowev = NULL, tok = NULL, rt = NULL, it = NULL; HKEY k; DWORD v = 0, vl = sizeof(v), e = 0; int i, round, good = 0, mine = 0, started = 0; PSID il = NULL; BOOL ok;
+    char exe[MAX_PATH], cmd[MAX_PATH * 2], nm[64]; STARTUPINFOA si; PROCESS_INFORMATION pi, live; HANDLE ready, h, lowev = NULL, tok = NULL, rt = NULL, it = NULL; HKEY k; DWORD v = 1 /* not set = on */, vl = sizeof(v), e = 0; int i, round, good = 0, mine = 0, started = 0; PSID il = NULL; BOOL ok;
     LOG("[descriptors of named objects, table full]\n");
     if (!RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\KexNG", 0, KEY_READ, &k)) { RegQueryValueExA(k, "SandboxEnforce", NULL, NULL, (BYTE *)&v, &vl); RegCloseKey(k); }
     if (!v) { LOG("    SandboxEnforce=0: no descriptors are kept - skipped\n"); return; }
@@ -6230,7 +6230,7 @@ static void test_sbtoken(void)
         free(dd);
     }
     if (rt2) {                                            /* build 217: an explicit NULL default DACL is read back as NULL (real tokens only) */
-        TOKEN_DEFAULT_DACL z = { NULL }; BYTE rb[256]; HKEY k; DWORD v = 0, vl = sizeof v; ((TOKEN_DEFAULT_DACL *)rb)->DefaultDacl = (PACL)1;
+        TOKEN_DEFAULT_DACL z = { NULL }; BYTE rb[256]; HKEY k; DWORD v = 1 /* not set = on */, vl = sizeof v; ((TOKEN_DEFAULT_DACL *)rb)->DefaultDacl = (PACL)1;
         if (!RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\KexNG", 0, KEY_READ, &k)) { RegQueryValueExA(k, "SandboxEnforce", NULL, NULL, (BYTE *)&v, &vl); RegCloseKey(k); }
         ok = SetTokenInformation(rt2, TokenDefaultDacl, &z, sizeof z) && GetTokenInformation(rt2, TokenDefaultDacl, rb, sizeof rb, &len);
         if (v) CHECK(ok && !((TOKEN_DEFAULT_DACL *)rb)->DefaultDacl, "a default DACL set to NULL is read back as NULL (%p)", (void *)((TOKEN_DEFAULT_DACL *)rb)->DefaultDacl);

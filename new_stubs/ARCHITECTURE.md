@@ -3244,3 +3244,8 @@ Results: WPFSTEP 14/14 (RenderTargetBitmap pixel FFFF0000), WPF 5/5 (PNG), XPS 3
   functions (probes/growmap.c modes N). Each further writable mapping of a handle is made from a file handle of its own now, closed right after
   CreateFileMapping. Outlook 2010 grows the journal of its mail file that way: 80040111 at the next start after a fetch. kextest: test_growmap.
 - Outlook 2010 answers WM_QUERYENDSESSION with 0 while one of its dialogs is open (window mspim_wnd32): not a KernelEx-NG fault, same on build 215.
+
+## After build 218 - sandbox support on by default
+- token_ext.c kex_tok_on: SandboxEnforce not set = on for every modern program (216 to 218: Google Chrome and Microsoft Edge only). 0 = off.
+  Every Chromium-based program needs it; found with Steam's steamwebhelper.exe (failed CHECK right after looking for --no-sandbox).
+  A Windows 98 program never has it, also with a modern DLL inside (kex_gate_modern).

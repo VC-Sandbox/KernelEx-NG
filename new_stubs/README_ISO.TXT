@@ -92,6 +92,16 @@ Explorer crash diagnosis (EXPLDBG) - independent of KernelEx-NG
   c) The log is appended after each crash. Run EXPLDBG.BAT again after each Windows start.
 
 Build history (most recent first)
+  Build NEXT: Steam. Valve's last client for 32-bit Windows (January 2026) installs, updates itself, signs in, shows
+    store and library and installs games. Valve no longer supports it and can switch it off at any time.
+    - Sandbox support is now ON by default for every modern program (before: Chrome and Edge only). Plain Chromium and
+      other Chromium-based programs need neither SBXON.REG nor --no-sandbox any more. An earlier SBXOFF.REG stays in
+      force: use DEFAULTS.REG once. Windows 98 programs are not affected.
+    - Games made for Windows 98 that Steam starts keep running on Windows 98's own functions; only Steam's DLLs inside
+      them use KernelEx-NG.
+    - Known: Steam can freeze before its window appears while "GPU accelerated rendering in web views" is on.
+    - New for all modern programs: ConnectEx and sockets on completion ports, ReadFileEx / WriteFileEx on files, the owner
+      process of TCP connections, programs that replace their own files while they run, and several smaller repairs.
   Build 218 (2026-12-24): repairs for build 217. Install this build over the old one and restart Windows.
     - Fixed: PowerPoint 2010 crashed in many starts after it had been ended by force (builds 216 and 217).
     - Fixed: Access 2010 stayed in memory when it was closed after it had been started with a database; Windows then did not

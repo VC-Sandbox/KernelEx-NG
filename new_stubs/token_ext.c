@@ -24,7 +24,7 @@
  *     checked against Everyone read/write (NT's \Device\Afd).
  * Checks run only in processes whose primary or impersonation token is not the full default token (a sandboxed
  * process). Everything else - Windows 9x programs, modern programs without a sandbox - takes the old path; with
- * SandboxEnforce=0 (and by default in all but Google Chrome and Edge) nothing here runs at all and the old placeholder answers stay.
+ * SandboxEnforce=0 (and in Windows 98 programs) nothing here runs at all and the old placeholder answers stay.
  * The shared table is writable by every process: KXSBX.VXD (M5 S3) protects it later; until then this layer is
  * enforcement against well-behaved and generic code, not an isolation boundary.
  * Written from the documentation only.
@@ -42,35 +42,21 @@ FARPROC kex_prev_impl(const char *dll, const char *name);
 void kex_crashnote(const char *what, DWORD a, DWORD b, DWORD c, DWORD d);
 
 /* ---------------------------------------------------------------- switch */
-/* SandboxEnforce: 1 = on for every modern program, 0 = off, not set (the default since build 216) = on for Google Chrome and
- * Microsoft Edge only. Neither works without it (measured: Chrome ends after some 3 s, Edge shows no page), and nobody adds
- * --no-sandbox to their shortcuts. Chromium builds of others stay as they are. */
-static BOOL path_has(const char *s, const char *what)
-{
-    int n = lstrlenA(what);
-    for (; *s; s++) if (CompareStringA(LOCALE_SYSTEM_DEFAULT, NORM_IGNORECASE, s, lstrlenA(s) < n ? lstrlenA(s) : n, what, n) == CSTR_EQUAL) return TRUE;
-    return FALSE;
-}
-static BOOL auto_program(void)
-{
-    char p[MAX_PATH], l[MAX_PATH]; const char *b, *q; DWORD n;
-    n = GetModuleFileNameA(NULL, p, MAX_PATH); if (!n || n >= MAX_PATH) return FALSE;
-    n = GetLongPathNameA(p, l, MAX_PATH); if (!n || n >= MAX_PATH) lstrcpyA(l, p);      /* started by its short name */
-    for (b = q = l; *q; q++) if (*q == '\\') b = q + 1;
-    if (!lstrcmpiA(b, "chrome.exe")) return path_has(l, "\\Google\\Chrome");
-    if (!lstrcmpiA(b, "msedge.exe") || !lstrcmpiA(b, "msedgewebview2.exe")) return path_has(l, "\\Microsoft\\Edge");
-    return FALSE;
-}
+/* SandboxEnforce: 0 = off; anything else, and not set (the default) = on for every modern program. A Chromium-based program ends or shows no
+ * page without it (Chrome, Edge, plain Chromium builds, Steam's steamwebhelper.exe), and nobody adds --no-sandbox to its shortcuts.
+ * From build 216 to 218 "not set" meant Google Chrome and Microsoft Edge only. A Windows 98 program never has it, also when a modern DLL is
+ * loaded into it (gate_ext.c). */
+BOOL kex_gate_modern(void);
 static LONG g_on = -1;
 int kex_tok_on(void)
 {
     if (g_on < 0) {
-        HKEY k; DWORD v = 0, n = sizeof(v); BOOL set = FALSE;
+        HKEY k; DWORD v = 1, n = sizeof(v);
         if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\KexNG", 0, KEY_QUERY_VALUE, &k) == ERROR_SUCCESS) {
-            set = RegQueryValueExA(k, "SandboxEnforce", NULL, NULL, (BYTE *)&v, &n) == ERROR_SUCCESS;
+            if (RegQueryValueExA(k, "SandboxEnforce", NULL, NULL, (BYTE *)&v, &n) != ERROR_SUCCESS) v = 1;
             RegCloseKey(k);
         }
-        g_on = kex_is_win9x() && (set ? v != 0 : auto_program());
+        g_on = kex_is_win9x() && v != 0 && kex_gate_modern();
     }
     return (int)g_on;
 }
