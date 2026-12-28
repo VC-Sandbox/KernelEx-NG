@@ -1804,14 +1804,38 @@ static BOOL pipe_io_ex(BOOL wr, HANDLE h, LPVOID buf, DWORD n, LPOVERLAPPED ov, 
     return TRUE;
 }
 
+/* ... and on disk files: Windows 98 answers ERROR_NOT_SUPPORTED (50). The transfer is done at once (as every overlapped one here) and the
+ * routine queued to the calling thread. Steam writes its downloads only this way: "Disk write failure" for every game (probes/filex.c).
+ * hEvent belongs to the program in these two calls and is not touched. */
+typedef struct { LPOVERLAPPED user; LPOVERLAPPED_COMPLETION_ROUTINE cr; DWORD n; } DXR;
+static VOID CALLBACK dxr_apc(ULONG_PTR p) { DXR d = *(DXR *)p; HeapFree(GetProcessHeap(), 0, (void *)p); d.cr(0, d.n, d.user); }
+static BOOL disk_io_ex(BOOL wr, HANDLE h, LPVOID buf, DWORD n, LPOVERLAPPED ov, LPOVERLAPPED_COMPLETION_ROUTINE cr)
+{
+    OVERLAPPED in; DXR *d; HANDLE t; DWORD e; BOOL r;
+    if (!ov || !cr) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    if (!(d = (DXR *)HeapAlloc(GetProcessHeap(), 0, sizeof(*d)))) { SetLastError(ERROR_NOT_ENOUGH_MEMORY); return FALSE; }
+    if (!DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &t, 0, FALSE, DUPLICATE_SAME_ACCESS)) { e = GetLastError(); HeapFree(GetProcessHeap(), 0, d); SetLastError(e); return FALSE; }
+    ZeroMemory(&in, sizeof(in)); in.Offset = ov->Offset; in.OffsetHigh = ov->OffsetHigh;
+    r = wr ? kex_WriteFile_0(h, buf, n, NULL, &in) : kex_ReadFile_0(h, buf, n, NULL, &in); e = r ? 0 : GetLastError();
+    if (r && !wr && n && !in.InternalHigh) { r = FALSE; e = ERROR_HANDLE_EOF; }
+    ov->InternalHigh = r ? in.InternalHigh : 0; ov->Internal = r ? 0 : e == ERROR_HANDLE_EOF ? 0xC0000011UL : 0xC0000001UL;
+    d->user = ov; d->cr = cr; d->n = (DWORD)in.InternalHigh;
+    if (r && !QueueUserAPC(dxr_apc, t, (ULONG_PTR)d)) { r = FALSE; e = GetLastError(); }
+    if (!r) HeapFree(GetProcessHeap(), 0, d);
+    CloseHandle(t); SetLastError(e);
+    return r;
+}
+
 BOOL KEXAPI kex_ReadFileEx(HANDLE h, LPVOID buf, DWORD n, LPOVERLAPPED ov, LPOVERLAPPED_COMPLETION_ROUTINE cr)
 {
     if (is_event_handle(h) && arena()) return pipe_io_ex(FALSE, h, buf, n, ov, cr);
+    if (is_disk(h)) return disk_io_ex(FALSE, h, buf, n, ov, cr);
     return ReadFileEx(h, buf, n, ov, cr);
 }
 BOOL KEXAPI kex_WriteFileEx(HANDLE h, LPCVOID buf, DWORD n, LPOVERLAPPED ov, LPOVERLAPPED_COMPLETION_ROUTINE cr)
 {
     if (is_event_handle(h) && arena()) return pipe_io_ex(TRUE, h, (LPVOID)buf, n, ov, cr);
+    if (is_disk(h)) return disk_io_ex(TRUE, h, (LPVOID)buf, n, ov, cr);
     return WriteFileEx(h, buf, n, ov, cr);
 }
 /* the request of ours behind a program's ReadFileEx/WriteFileEx OVERLAPPED, for CancelIoEx */
