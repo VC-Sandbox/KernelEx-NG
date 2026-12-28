@@ -3278,3 +3278,13 @@ Results: WPFSTEP 14/14 (RenderTargetBitmap pixel FFFF0000), WPF 5/5 (PNG), XPS 3
   from the process heap are cleared. Cost (probes/heapzero.c, HeapAlloc + HeapFree in a VM): 0.12-0.14 -> 0.15-0.16 us up to 1 KB, 3.2-3.7 -> 3.7-3.9 us
   for 4 to 64 KB. Heaps from HeapCreate, HeapReAlloc's new part and Windows 98 programs are as before. kextest [cleared memory].
   The game then starts from Steam by itself (3 of 3 starts, up to its Terms of Use notice).
+
+## After build 218 - Half-Life (Steam's current build, 2024) starts and runs
+- Its files are built for Windows 6.0 (hl.exe, hw.dll, sw.dll, ...); needs the Visual C++ 2015-2022 runtime, which Steam delivers but did not install here.
+- SDL2.dll imports CM_Get_Device_IDA, CM_Get_Parent and CM_Locate_DevNodeA from SETUPAPI; Windows 98 has them in CFGMGR32 (sysdll_ext.c).
+- libcef.dll (Chromium code) reads TLS slots inline: fs:[0E10h + 4*index] and TEB->TlsExpansionSlots at fs:[0F94h]. Its browser thread died at the first
+  read; the game ran on with an "illegal operation" message behind it. veh_ext.c teb_slots_read answers both reads when they fault, nothing is
+  rewritten. Slots of modern programs are KernelEx's (80 and up), so the second form is the one in use (probes/tebslots.c: 90 slots, two threads);
+  the first form is written but no program here got a slot below 64 to try it with.
+- Colours in hw.dll (OpenGL) are wrong in the test VM: Mesa 9x (vmwsgl32.dll, not ours) shows an ARGB4444 frame as RGB565. Decoded as 4444 the picture is
+  right; no GDI call carries the frames. sw.dll (the game's software renderer) is right.

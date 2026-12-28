@@ -107,6 +107,8 @@ Build history (most recent first)
       thread before it had been started itself).
     - New: modern programs get cleared memory for blocks up to 64 KB. Some programs read values they never set;
       Geometry Dash 2.204 crashed at start because of that and now reaches its main menu.
+    - New: Half-Life from Steam (the current version) starts and plays; it needs the Visual C++ 2015-2022 x86 runtime.
+    - New: programs with older Chromium code inside (libcef.dll) can read their thread data the NT way.
     - Fixed: KEXTEST could end in a blue screen (exception 0E in VWIN32) during its DirectWrite test. Seen only in KEXTEST.
   Build 218 (2026-12-24): repairs for build 217. Install this build over the old one and restart Windows.
     - Fixed: PowerPoint 2010 crashed in many starts after it had been ended by force (builds 216 and 217).

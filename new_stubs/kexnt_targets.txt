@@ -2844,6 +2844,9 @@ AppContainerUnregisterSid KERNEL32
 CreateAppContainerToken KERNEL32
 # Steam's client (steamui.dll, steamclient.dll, SteamService.dll, libavformat-62.dll import these)
 CM_Get_DevNode_Status SETUPAPI
+CM_Get_Device_IDA SETUPAPI
+CM_Get_Parent SETUPAPI
+CM_Locate_DevNodeA SETUPAPI
 CryptHashCertificate2 CRYPT32
 ConvertInterfaceGuidToLuid IPHLPAPI
 RegDeleteTreeA ADVAPI32

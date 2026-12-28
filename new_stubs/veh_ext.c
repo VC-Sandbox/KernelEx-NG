@@ -473,6 +473,32 @@ static int teb_tls_fix(PCONTEXT ctx, PEXCEPTION_RECORD rec)
     if (InterlockedIncrement(&g_tebfix_n) <= 20) kex_crashnote("TEB TLS slot read (NT fs:[0E10h+4*i]) rewritten to Windows 98's fs:[2Ch] array (site, index, register, -)", (DWORD)(ULONG_PTR)p, (disp - 0xE10) / 4, (DWORD)reg, 0);
     return 1;                                         /* resume at the same EIP: now the call */
 }
+/* After build 218: the other two ways of compiled NT code to read a TLS slot, as Chromium's base/V8 inline them (libcef.dll in Half-Life, 939 + 355
+ * places; its browser thread died at the first one, the game ran on with an "illegal operation" message):
+ *   mov r, fs:[0E10h + 4*index]   slot index in a register, below 64       -> Windows 98's fs:[2Ch] array
+ *   mov r, fs:[0F94h]             TEB->TlsExpansionSlots, then [r + 4*index - 100h] for 64 and up
+ * Answered when they fault, the program's code stays as it is. Slots from 79 up are KernelEx's: their table hangs in native slot 79 and starts with
+ * slot 79, so the pointer handed out is 15 entries before it. A thread that never set such a slot has no table: it reads zeros. */
+static int teb_slots_read(PCONTEXT ctx, PEXCEPTION_RECORD rec)
+{
+    static const DWORD none[1088]; const BYTE *p = (const BYTE *)ctx->Eip; DWORD *slots, v; int reg, len;
+    DWORD *r[8] = { &ctx->Eax, &ctx->Ecx, &ctx->Edx, &ctx->Ebx, &ctx->Esp, &ctx->Ebp, &ctx->Esi, &ctx->Edi };
+    if (rec->ExceptionCode != EXCEPTION_ACCESS_VIOLATION || !p || IsBadReadPtr(p, 8) || p[0] != 0x64) return 0;
+    slots = (DWORD *)(ULONG_PTR)__readfsdword(0x2C);
+    if (!slots || IsBadReadPtr(slots, 80 * 4)) return 0;
+    if (p[1] == 0xA1 && *(const DWORD *)(p + 2) == 0xF94) { reg = 0; len = 6; }
+    else if (p[1] == 0x8B && (p[2] & 0xC7) == 0x05 && *(const DWORD *)(p + 3) == 0xF94) { reg = (p[2] >> 3) & 7; len = 7; }
+    else if (p[1] == 0x8B && (p[2] & 0xC7) == 0x04 && (p[3] & 0xC7) == 0x85 && ((p[3] >> 3) & 7) != 4 && *(const DWORD *)(p + 4) == 0xE10) {
+        DWORD ix = *r[(p[3] >> 3) & 7];
+        if (ix >= 64) return 0;
+        *r[(p[2] >> 3) & 7] = slots[ix]; ctx->Eip += 8;
+        return 1;
+    }
+    else return 0;
+    v = slots[79];
+    *r[reg] = v ? v - 15 * 4 : (DWORD)(ULONG_PTR)none; ctx->Eip += len;
+    return 1;
+}
 void kex_veh_ensure(void);
 
 /* build 132: the faulting address of an access violation, as NT's exception record carries it. Windows 98 often puts
@@ -573,6 +599,7 @@ int __cdecl kex_veh_dispatch(PCONTEXT ctx, PEXCEPTION_RECORD rec)
     int n, i, r = 0, bp_fix = 0;
     PVOID bp_addr = NULL;
     DWORD le = GetLastError();
+    if (teb_slots_read(ctx, rec)) { SetLastError(le); return 1; }
     if (teb_tls_fix(ctx, rec)) { SetLastError(le); return 1; }   /* build 132: kexnt's own fix, before any handler */
     leftover_loop(ctx);
     av_address(ctx, rec);                                     /* build 132: NT's faulting address for every handler */

@@ -1156,6 +1156,25 @@ DWORD KEXAPI kex_CM_Get_DevNode_Status(PULONG st, PULONG prob, DWORD dev, ULONG 
     if (!f) f = (T)(void *)kex_sysproc("CFGMGR32.DLL", "CM_Get_DevNode_Status");
     return f ? f(st, prob, dev, flags) : 0x34;           /* CR_CALL_NOT_IMPLEMENTED */
 }
+/* the same for SDL2.dll in Half-Life (game controllers): "linked to missing export SETUPAPI.DLL:CM_Get_Device_IDA" */
+DWORD KEXAPI kex_CM_Get_Device_IDA(DWORD dev, PSTR buf, ULONG len, ULONG flags)
+{
+    typedef DWORD (WINAPI *T)(DWORD, PSTR, ULONG, ULONG); static T f;
+    if (!f) f = (T)(void *)kex_sysproc("CFGMGR32.DLL", "CM_Get_Device_IDA");
+    return f ? f(dev, buf, len, flags) : 0x34;
+}
+DWORD KEXAPI kex_CM_Get_Parent(DWORD *parent, DWORD dev, ULONG flags)
+{
+    typedef DWORD (WINAPI *T)(DWORD *, DWORD, ULONG); static T f;
+    if (!f) f = (T)(void *)kex_sysproc("CFGMGR32.DLL", "CM_Get_Parent");
+    return f ? f(parent, dev, flags) : 0x34;
+}
+DWORD KEXAPI kex_CM_Locate_DevNodeA(DWORD *dev, PSTR id, ULONG flags)
+{
+    typedef DWORD (WINAPI *T)(DWORD *, PSTR, ULONG); static T f;
+    if (!f) f = (T)(void *)kex_sysproc("CFGMGR32.DLL", "CM_Locate_DevNodeA");
+    return f ? f(dev, id, flags) : 0x34;
+}
 DWORD KEXAPI kex_CM_Get_DevNode_PropertyW(DWORD dev, const void *key, PULONG type, PBYTE buf, PULONG size, ULONG flags) { return 0x25; /* CR_NO_SUCH_VALUE */ }
 /* the other CryptCAT* functions call Windows 98's MSCAT32 (wintrust_ext.c, build 152); the ...2 forms have no 98 equivalent */
 BOOL KEXAPI kex_CryptCATAdminAcquireContext2(HANDLE *h, const GUID *sub, PCWSTR alg, const void *pol, DWORD flags) { if (h) *h = NULL; SetLastError(ERROR_NOT_SUPPORTED); return FALSE; }
