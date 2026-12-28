@@ -2314,7 +2314,7 @@ LRESULT KEXAPI kex_DefWindowProcA(HWND w, UINT m, WPARAM wp, LPARAM lp)
     if (m == WM_SYSCOMMAND) rgn_keep();
     return m == WM_SETTEXT ? TRUE : r;
 }
-/* After build 219: Windows 98 answers IsWindow with the address of its window record, Windows NT with 1 (probes/iswin.c). ANGLE, the
+/* Build 220: Windows 98 answers IsWindow with the address of its window record, Windows NT with 1 (probes/iswin.c). ANGLE, the
  * OpenGL ES layer of Chromium programs, takes a window only when IsWindow(w) == TRUE: no Chromium program could create its graphics
  * surface ("eglCreateWindowSurface failed with error EGL_BAD_NATIVE_WINDOW"), all went back to drawing by the processor. That change
  * while a window appears could end in a wait without end in Steam (browser thread in Compositor::DisableSwapUntilResize). */

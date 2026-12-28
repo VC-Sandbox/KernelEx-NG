@@ -174,7 +174,7 @@ static HMODULE load_ex_a(LPCSTR name, HANDLE file, DWORD flags)
                 lstrcatA(path, "\\"); lstrcatA(path, name);
                 h = try_dir(path, file, native);
             }
-            /* after build 219: system DLLs Windows 98 does not have (UXTHEME, PSAPI, USERENV, WTSAPI32) are in KernelEx's folder. .NET 4.8's
+            /* build 220: system DLLs Windows 98 does not have (UXTHEME, PSAPI, USERENV, WTSAPI32) are in KernelEx's folder. .NET 4.8's
              * WPF asks for uxtheme.dll this way: DllNotFoundException, no WPF window */
             if (!h && kex_dir_file(path, name)) h = try_dir(path, file, native);
         }
@@ -386,7 +386,7 @@ static LPCSTR opengl_pick(LPCSTR name, char *out, void *ra)
     return layer_pick(name, out, "d3d9.dll", "d3d9", "D3D9Layer", "d3d9.dll: the Direct3D 9 layer from KexNG\\D3D9Layer instead of Windows 98's (-, -, -, -)", ra);
 }
 
-/* After build 219: ANGLE (libGLESv2.dll of Chromium programs) does not get Windows 98's Direct3D 9. It never could draw into a window
+/* Build 220: ANGLE (libGLESv2.dll of Chromium programs) does not get Windows 98's Direct3D 9. It never could draw into a window
  * with it (see kex_IsWindow), so every Chromium program changed to software drawing after its first window - and Steam could hang when
  * that happened while a window came up. With IsWindow corrected and Mesa's driver, Steam's main window stayed black in most places.
  * Without Direct3D 9 these programs draw by software from the start. KexNG\AngleD3D9=1 allows it (a card with a good DirectX 9

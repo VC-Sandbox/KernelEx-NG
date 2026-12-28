@@ -92,8 +92,9 @@ Explorer crash diagnosis (EXPLDBG) - independent of KernelEx-NG
   c) The log is appended after each crash. Run EXPLDBG.BAT again after each Windows start.
 
 Build history (most recent first)
-  Build NEXT: Steam. Valve's last client for 32-bit Windows (January 2026) installs, updates itself, signs in, shows
-    store and library and installs games. Valve no longer supports it and can switch it off at any time.
+  Build 220 (2026-12-28): Steam. Install this build over the old one and restart Windows.
+    - Valve's last client for 32-bit Windows (January 2026) installs, updates itself, signs in, shows store and library
+      and installs and starts games. Valve no longer supports it and can switch it off at any time.
     - Sandbox support is now ON by default for every modern program (before: Chrome and Edge only). Plain Chromium and
       other Chromium-based programs need neither SBXON.REG nor --no-sandbox any more. An earlier SBXOFF.REG stays in
       force: use DEFAULTS.REG once. Windows 98 programs are not affected.

@@ -267,7 +267,7 @@ BOOL kex_std_pipes(BOOL inherit, DWORD flags_si, HANDLE in, HANDLE out, HANDLE e
 void kex_std_pass(HANDLE proc, DWORD pid, HANDLE in, HANDLE out, HANDLE err);
 int kex_tok_on(void); int kex_tok_spawn_begin(void); void kex_tok_spawn_end(BOOL ok, DWORD child_pid); BOOL kex_tok_spawn_as(HANDLE tok);   /* token_ext.c (M5 S1) */
 void kex_uo_spawn_desktop(const WCHAR *name); int kex_uo_spawn_pending(void); void kex_uo_spawn_end(BOOL ok, DWORD child_pid);   /* token_ext.c (M5 S5a) */
-/* After build 219: "\\?\C:\..." as program, first word of the command line or working folder. Windows 98 does not know the
+/* Build 220: "\\?\C:\..." as program, first word of the command line or working folder. Windows 98 does not know the
  * prefix (error 2): Steam starts its SteamService.exe that way, which installs the runtimes a game needs. */
 static LPCWSTR no_prefix_w(LPCWSTR p)
 { return p && !IsBadReadPtr(p, 14) && p[0] == '\\' && p[1] == '\\' && p[2] == '?' && p[3] == '\\' && p[4] && p[5] == ':' ? p + 4 : NULL; }

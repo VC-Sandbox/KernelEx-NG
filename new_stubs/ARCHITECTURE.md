@@ -3262,12 +3262,12 @@ Build 218 crashed in msedgeupdate.dll at 1817ae06 (EAX=103h); build 216 had only
 - winhttp.c WinHttpCrackUrl(): without a request for the extra info "?..." stays with the path (probes/crackq.c).
 Open: the updater starts Edge through Explorer (IShellWindows, desktop window); Windows 98's answers "not found" (0x80070490).
 
-## After build 219 - sandbox support on by default
+## Build 220 - sandbox support on by default
 - token_ext.c kex_tok_on: SandboxEnforce not set = on for every modern program (216 to 218: Google Chrome and Microsoft Edge only). 0 = off.
   Every Chromium-based program needs it; found with Steam's steamwebhelper.exe (failed CHECK right after looking for --no-sandbox).
   A Windows 98 program never has it, also with a modern DLL inside (kex_gate_modern).
 
-## After build 219 - kextest's blue screen 0E at VWIN32(05) + 00002363
+## Build 220 - kextest's blue screen 0E at VWIN32(05) + 00002363
 - Seen in 7 of 26 full runs of kextest (build 218 and later code, sandbox support on or off), at [DirectWrite] where the test's window was seen.
 - Caught with a debugger (hardware breakpoint on VWIN32's lock entry, stop when the lock's memory is not there): a thread ends, VWIN32 frees the
   list at thread record + 208h, and that field held a pointer to DWRITE.DLL's thread-local data. 208h is where slot 94 of the thread's TLS array
@@ -3280,7 +3280,7 @@ Open: the updater starts Edge through Explorer (IShellWindows, desktop window); 
   behind the array. kextest [DirectWrite] keeps another thread waiting and compares its record before and after the load: build 218 fails there in the
   first run tried (offset 208h). The slot number alone shows nothing: the second kexnt.dll sets the DLL up again with a proper one. probes/tlsrace.c.
 
-## After build 219 - two faults behind Steam's games
+## Build 220 - two faults behind Steam's games
 - Visual C++ 2008 runtime setup (9.0.30729.5677), "R6009 - not enough space for environment": its install.exe has Microsoft's Layer for Unicode
   linked in. That asks for "ntdll.dll", reads the export table itself and takes LdrUnloadDll as "this is NT"; the facade of build 131 has it. Then W
   functions came straight from Windows 98's KERNEL32 (GetEnvironmentStringsW = NULL). ntfacade_ext.c mslu_query: the query is recognised by its
@@ -3296,7 +3296,7 @@ Open: the updater starts Edge through Explorer (IShellWindows, desktop window); 
   for 4 to 64 KB. Heaps from HeapCreate, HeapReAlloc's new part and Windows 98 programs are as before. kextest [cleared memory].
   The game then starts from Steam by itself (3 of 3 starts, up to its Terms of Use notice).
 
-## After build 219 - Half-Life (Steam's current build, 2024) starts and runs
+## Build 220 - Half-Life (Steam's current build, 2024) starts and runs
 - Its files are built for Windows 6.0 (hl.exe, hw.dll, sw.dll, ...); needs the Visual C++ 2015-2022 runtime, which Steam delivers but did not install here.
 - SDL2.dll imports CM_Get_Device_IDA, CM_Get_Parent and CM_Locate_DevNodeA from SETUPAPI; Windows 98 has them in CFGMGR32 (sysdll_ext.c).
 - libcef.dll (Chromium code) reads TLS slots inline: fs:[0E10h + 4*index] and TEB->TlsExpansionSlots at fs:[0F94h]. Its browser thread died at the first
@@ -3306,7 +3306,7 @@ Open: the updater starts Edge through Explorer (IShellWindows, desktop window); 
 - Colours in hw.dll (OpenGL) are wrong in the test VM: Mesa 9x (vmwsgl32.dll, not ours) shows an ARGB4444 frame as RGB565. Decoded as 4444 the picture is
   right; no GDI call carries the frames. sw.dll (the game's software renderer) is right.
 
-## After build 219 - .NET Framework 4.8's setup (NDP48-x86-x64-AllOS-ENU.exe) ends with exit code 3
+## Build 220 - .NET Framework 4.8's setup (NDP48-x86-x64-AllOS-ENU.exe) ends with exit code 3
 - The stand-ins wevtapi.dll and (build 216) rstrtmgr.dll had only the names met so far. The setup (SetupEngine.dll) looks up 8 Evt and 7 Rm functions by
   name; without the DLL it does without, with the DLL and one name missing (EvtSetChannelConfigProperty, RmAddFilter) it throws an exception that
   nothing catches: abort, exit code 3, right after "Verifying Digital Signatures". Seen after 46 s with build 214 to 219; build 213 and older were only watched for
@@ -3316,7 +3316,7 @@ Open: the updater starts Edge through Explorer (IShellWindows, desktop window); 
 - With 4.8 installed WPF stopped: DllNotFoundException for uxtheme.dll. It loads it with LOAD_LIBRARY_SEARCH_SYSTEM32; loader_ext.c searched SYSTEM only,
   KernelEx's own UXTHEME, PSAPI, USERENV and WTSAPI32 are in WINDOWS\KERNELEX. That folder now comes after SYSTEM, for "<Windows>\system32\name" too.
 
-## After build 219 - Steam installs the runtimes of a game (installscript_log.txt: "Failed to start SteamService.exe ... GLE 2")
+## Build 220 - Steam installs the runtimes of a game (installscript_log.txt: "Failed to start SteamService.exe ... GLE 2")
 - Steam starts "\\?\C:\Program Files\Common Files\Steam\SteamService.exe" /installscript ...: Windows 98's CreateProcess does not know the long path
   prefix. procspawn_ext.c takes it off the program, the first word of the command line and the folder.
 - The script's process is a .cmd file (start /w "" "%~dp0\VC_redist.x86.exe" /q ..., IF %ERRORLEVEL% == 3010 EXIT /B 0). Windows 98 has no interpreter for
@@ -3324,7 +3324,7 @@ Open: the updater starts Edge through Explorer (IShellWindows, desktop window); 
   COMMAND.COM. Anything it does not know ends the file with 9009 and a line in WINDOWS\KEXCMD.LOG. kextest [program names with a long path prefix].
 - Result: the Visual C++ 2015-2022 runtime went in by Steam itself, Half-Life then started without help.
 
-## After build 219 - IsWindow, the graphics surface of Chromium programs and Steam's freeze
+## Build 220 - IsWindow, the graphics surface of Chromium programs and Steam's freeze
 - Steam's window did not come up in 3 of 16 restarts of steamwebhelper.exe with its "GPU accelerated rendering in web views" on. Browser thread: WM_WINDOWPOSCHANGING ->
   Compositor::DisableSwapUntilResize, a synchronous call to the GPU process, wait without end; its event was really not signalled. The GPU process was idle.
 - In every start, also the good ones: "eglCreateWindowSurface failed with error EGL_BAD_NATIVE_WINDOW". ANGLE's Direct3D 9 renderer tests IsWindow(w) == TRUE; Windows 98
@@ -3333,4 +3333,5 @@ Open: the updater starts Edge through Explorer (IShellWindows, desktop window); 
 - But with Direct3D 9 (Mesa's driver in the test VM) Steam's main window stayed black in most places. So loader_ext.c angle_refused: libGLESv2.dll does not get D3D9.DLL.
   The GPU process then ends at its start and the program draws by software from the beginning: the same picture as in all builds before, without the change in between.
   KexNG\AngleD3D9 (DWORD) = 1 allows Direct3D 9; a D3D9Layer is always used. WebGL: none before, none now.
-- Left: ending steamwebhelper.exe by force can leave Steam without a window ("Failed mapping view for SteamChrome_MasterStream", once in 42); start Steam again.
+- Left: ending steamwebhelper.exe by force can leave Steam without a window (its connection to Steam stays dead: twice in about 190 forced
+  restarts, once with "Failed mapping view for SteamChrome_MasterStream"); start Steam again. Not seen without force. With the final build 91 of 92 restarts good.
