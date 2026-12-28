@@ -3313,3 +3313,5 @@ Open: the updater starts Edge through Explorer (IShellWindows, desktop window); 
   70 to 100 s, and there the file reads were slower (pipe_ext.c disk_rw came with 214), so when it began is not known. stubs.txt now has them and the rest of both sets.
 - Such a DLL stand-in must have every name a program may ask for: a missing one is worse than a missing DLL. kextest [names .NET 4.8's setup needs].
 - Its folder is deleted at the end and KEXCRASH_setup.LOG with it; found with a test build that keeps all notes in WINDOWS\KEXLOGS.
+- With 4.8 installed WPF stopped: DllNotFoundException for uxtheme.dll. It loads it with LOAD_LIBRARY_SEARCH_SYSTEM32; loader_ext.c searched SYSTEM only,
+  KernelEx's own UXTHEME, PSAPI, USERENV and WTSAPI32 are in WINDOWS\KERNELEX. That folder now comes after SYSTEM, for "<Windows>\system32\name" too.

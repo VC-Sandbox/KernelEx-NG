@@ -90,6 +90,14 @@ BOOL kex_bigdata_free(HMODULE h)
     return FALSE;
 }
 
+/* out (MAX_PATH + 1) = <Windows folder>\KERNELEX\name; FALSE when that file does not exist */
+static BOOL kex_dir_file(char *out, LPCSTR name)
+{
+    int n = (int)GetWindowsDirectoryA(out, MAX_PATH);
+    if (n <= 0 || n + 11 + lstrlenA(name) >= MAX_PATH) return FALSE;
+    lstrcatA(out, out[n - 1] == '\\' ? "KERNELEX\\" : "\\KERNELEX\\"); lstrcatA(out, name);
+    return GetFileAttributesA(out) != INVALID_FILE_ATTRIBUTES;
+}
 static HMODULE load_ex_a(LPCSTR name, HANDLE file, DWORD flags)
 {
     DWORD native = flags & LL_NATIVE_MASK;
@@ -121,9 +129,9 @@ static HMODULE load_ex_a(LPCSTR name, HANDLE file, DWORD flags)
                 int sl = (int)GetSystemDirectoryA(sys, MAX_PATH);
                 if (sl > 0 && sl + 1 + lstrlenA(rest) < MAX_PATH) {
                     lstrcatA(sys, "\\"); lstrcatA(sys, rest);
-                    if (GetFileAttributesA(sys) != 0xFFFFFFFF) {
+                    if (GetFileAttributesA(sys) != 0xFFFFFFFF || kex_dir_file(sys, rest)) {
                         void kex_crashnote(const char *w, DWORD a, DWORD b, DWORD c, DWORD d); void kex_crashnote_text(const char *t);
-                        kex_crashnote("LoadLibrary: \"system32\" path loaded from the Windows 98 system folder (flags, -, -, -)", flags, 0, 0, 0);
+                        kex_crashnote("LoadLibrary: \"system32\" path loaded from the Windows 98 system folder or KernelEx's (flags, -, -, -)", flags, 0, 0, 0);
                         kex_crashnote_text(sys);
                         return load_ex_a(sys, file, flags);
                     }
@@ -166,6 +174,9 @@ static HMODULE load_ex_a(LPCSTR name, HANDLE file, DWORD flags)
                 lstrcatA(path, "\\"); lstrcatA(path, name);
                 h = try_dir(path, file, native);
             }
+            /* after build 219: system DLLs Windows 98 does not have (UXTHEME, PSAPI, USERENV, WTSAPI32) are in KernelEx's folder. .NET 4.8's
+             * WPF asks for uxtheme.dll this way: DllNotFoundException, no WPF window */
+            if (!h && kex_dir_file(path, name)) h = try_dir(path, file, native);
         }
         if (h) return h;
         /* Only SYSTEM32 and/or APPLICATION_DIR were allowed (no DEFAULT_DIRS 0x1000, DLL_LOAD_DIR 0x100,

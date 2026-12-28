@@ -8452,6 +8452,15 @@ static void test_net48names(void)
         for (i++; nm[i]; i++) if (m) CHECK(GetProcAddress(m, nm[i]) != NULL, "%s missing", nm[i]);
         if (m) FreeLibrary(m); i++;
     }
+    {   /* WPF of 4.8: LOAD_LIBRARY_SEARCH_SYSTEM32 for a system DLL that lies in KernelEx's folder */
+        typedef HMODULE (WINAPI *T_LX)(LPCSTR, HANDLE, DWORD); T_LX lx = (T_LX)(void *)GetProcAddress(GetModuleHandleA("kexnt.dll"), "LoadLibraryExA");
+        char w[MAX_PATH + 40]; int n = (int)GetWindowsDirectoryA(w, MAX_PATH);
+        lstrcpyA(w + n, "\\system32\\uxtheme.dll");
+        CHECK(lx != NULL, "LoadLibraryExA not exported");
+        if (lx) { m = lx(w, NULL, 0); CHECK(m != NULL, "%s: error %lu", w, GetLastError()); if (m) FreeLibrary(m);
+                  m = lx("uxtheme.dll", NULL, 0x800); CHECK(m != NULL, "uxtheme.dll from the system folder only: error %lu", GetLastError()); if (m) FreeLibrary(m);
+                  m = lx("nosuch99.dll", NULL, 0x800); CHECK(m == NULL, "a DLL that does not exist was loaded"); }
+    }
 }
 static void test_growmap(void)
 {
