@@ -100,7 +100,9 @@ Build history (most recent first)
     - Games made for Windows 98 that Steam starts keep running on Windows 98's own functions; only Steam's DLLs inside
       them use KernelEx-NG.
     - Steam installs the Visual C++ runtimes a game needs. New: KEXCMD.EXE runs the .cmd files of modern programs.
-    - Known: Steam can freeze before its window appears while "GPU accelerated rendering in web views" is on.
+    - Fixed: Steam could hang before its window appeared. Chromium programs (Chrome, Edge, Steam) now draw by software
+      from the start; before, they tried Direct3D 9 first, which never worked. To try it with a good DirectX 9 driver:
+      AngleD3D9 = 1 (DWORD) in HKEY_LOCAL_MACHINE\Software\KernelEx\KexNG.
     - New for all modern programs: ConnectEx and sockets on completion ports, ReadFileEx / WriteFileEx on files, the owner
       process of TCP connections, programs that replace their own files while they run, and several smaller repairs.
     - Fixed: the Visual C++ 2008 runtime setup stopped with "R6009 - not enough space for environment".
@@ -108,7 +110,7 @@ Build history (most recent first)
       thread before it had been started itself).
     - New: modern programs get cleared memory for blocks up to 64 KB. Some programs read values they never set;
       Geometry Dash 2.204 crashed at start because of that and now reaches its main menu.
-    - New: Half-Life from Steam (the current version) starts and plays; it needs the Visual C++ 2015-2022 x86 runtime.
+    - New: Half-Life from Steam (the current version) starts and plays. See docs/wiki/12-Steam.md for games.
     - New: programs with older Chromium code inside (libcef.dll) can read their thread data the NT way.
     - Fixed: the .NET Framework 4.8 offline setup ended without a message (exit code 3).
     - Fixed: WPF programs did not start with .NET Framework 4.8 (uxtheme.dll not found).

@@ -386,6 +386,30 @@ static LPCSTR opengl_pick(LPCSTR name, char *out, void *ra)
     return layer_pick(name, out, "d3d9.dll", "d3d9", "D3D9Layer", "d3d9.dll: the Direct3D 9 layer from KexNG\\D3D9Layer instead of Windows 98's (-, -, -, -)", ra);
 }
 
+/* After build 219: ANGLE (libGLESv2.dll of Chromium programs) does not get Windows 98's Direct3D 9. It never could draw into a window
+ * with it (see kex_IsWindow), so every Chromium program changed to software drawing after its first window - and Steam could hang when
+ * that happened while a window came up. With IsWindow corrected and Mesa's driver, Steam's main window stayed black in most places.
+ * Without Direct3D 9 these programs draw by software from the start. KexNG\AngleD3D9=1 allows it (a card with a good DirectX 9
+ * driver); a Direct3D 9 layer (D3D9Layer) is always used. */
+static BOOL angle_refused(LPCSTR name, void *ra)
+{
+    MEMORY_BASIC_INFORMATION m; char own[MAX_PATH]; const char *b, *p; HKEY k; DWORD v = 0, cb = sizeof(v);
+    if (!name) return FALSE;
+    for (b = p = name; *p; p++) if (*p == '\\' || *p == '/') b = p + 1;
+    if (lstrcmpiA(b, "d3d9.dll") && lstrcmpiA(b, "d3d9")) return FALSE;
+    if (!ra || !VirtualQuery(ra, &m, sizeof(m)) || !m.AllocationBase || !GetModuleFileNameA((HMODULE)m.AllocationBase, own, MAX_PATH)) return FALSE;
+    for (b = p = own; *p; p++) if (*p == '\\') b = p + 1;
+    if (lstrcmpiA(b, "libGLESv2.dll")) return FALSE;
+    if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\KexNG", 0, KEY_QUERY_VALUE, &k) == ERROR_SUCCESS) {
+        if (RegQueryValueExA(k, "AngleD3D9", NULL, NULL, (LPBYTE)&v, &cb) != ERROR_SUCCESS) v = 0;
+        RegCloseKey(k);
+    }
+    if (v) return FALSE;
+    {   static LONG once; void kex_crashnote(const char *what, DWORD a, DWORD b, DWORD c, DWORD d);
+        if (!InterlockedExchange(&once, 1)) kex_crashnote("ANGLE does not get Direct3D 9: software drawing (KexNG\\AngleD3D9=1 allows it) (-, -, -, -)", 0, 0, 0, 0); }
+    SetLastError(ERROR_MOD_NOT_FOUND); return TRUE;
+}
+
 /* M5 S6: ProcessSignaturePolicy as a location rule (mitig_ext.c) */
 int kex_mitig_sig_load(const char *name, DWORD flags, HMODULE *already);
 int kex_mitig_sig_after(HMODULE h, HMODULE already, DWORD flags);
@@ -400,7 +424,7 @@ static HMODULE load_ex_a_from(LPCSTR name, HANDLE file, DWORD flags, void *ra)
     HMODULE h, pre; char lk[MAX_PATH], gp[MAX_PATH], og[MAX_PATH];
     {   LPCSTR kex_link_path_if_dir(LPCSTR in, char *buf); name = kex_link_path_if_dir(name, lk); }   /* build 149: link_ext.c */
     name = gdiplus_pick(name, gp, ra);                                /* build 153 */
-    if (!(flags & 0x62)) name = opengl_pick(name, og, ra);        /* build 208 (not for data/image-resource loads) */
+    if (!(flags & 0x62)) { LPCSTR n0 = name; name = opengl_pick(name, og, ra); if (name == n0 && angle_refused(name, ra)) return NULL; }   /* build 208 (not for data/image-resource loads) */
     kex_trace(name ? name : "LoadLibraryExA(null)", flags, 0, 0, 0);
     if (kex_mitig_sig_load(name, flags, &pre)) return NULL;
     {   DWORD e0 = GetLastError();
@@ -431,7 +455,8 @@ HMODULE KEXAPI kex_LoadLibraryA(LPCSTR name)
 {
     HMODULE h, pre; char gp[MAX_PATH], og[MAX_PATH];
     name = gdiplus_pick(name, gp, __builtin_return_address(0));                                /* build 153 */
-    name = opengl_pick(name, og, __builtin_return_address(0));    /* build 208 */
+    {   LPCSTR n0 = name; name = opengl_pick(name, og, __builtin_return_address(0));    /* build 208 */
+        if (name == n0 && angle_refused(name, __builtin_return_address(0))) return NULL; }
     kex_trace(name ? name : "LoadLibraryA(null)", 0, 0, 0, 0);
     if (kex_mitig_sig_load(name, 0, &pre)) return NULL;
     note_runtime_load(name, 0);

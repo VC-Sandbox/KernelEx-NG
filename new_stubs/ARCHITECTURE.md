@@ -3323,3 +3323,14 @@ Open: the updater starts Edge through Explorer (IShellWindows, desktop window); 
   it. KEXCMD.EXE (tests/kexcmd.c, own work, a subset) runs it; CreateProcess and ShellExecuteExW hand .cmd files to it. .BAT files stay with
   COMMAND.COM. Anything it does not know ends the file with 9009 and a line in WINDOWS\KEXCMD.LOG. kextest [program names with a long path prefix].
 - Result: the Visual C++ 2015-2022 runtime went in by Steam itself, Half-Life then started without help.
+
+## After build 219 - IsWindow, the graphics surface of Chromium programs and Steam's freeze
+- Steam's window did not come up in 3 of 16 restarts of steamwebhelper.exe with its "GPU accelerated rendering in web views" on. Browser thread: WM_WINDOWPOSCHANGING ->
+  Compositor::DisableSwapUntilResize, a synchronous call to the GPU process, wait without end; its event was really not signalled. The GPU process was idle.
+- In every start, also the good ones: "eglCreateWindowSurface failed with error EGL_BAD_NATIVE_WINDOW". ANGLE's Direct3D 9 renderer tests IsWindow(w) == TRUE; Windows 98
+  answers with the address of its window record (probes/iswin.c). Chromium then changed to software drawing, just while the window appeared.
+- gdiguard_ext.c kex_IsWindow: 1 or 0. The other "is ..." functions already answer 1. With it 100 of 101 restarts were good (the one: last point), and ANGLE really drew.
+- But with Direct3D 9 (Mesa's driver in the test VM) Steam's main window stayed black in most places. So loader_ext.c angle_refused: libGLESv2.dll does not get D3D9.DLL.
+  The GPU process then ends at its start and the program draws by software from the beginning: the same picture as in all builds before, without the change in between.
+  KexNG\AngleD3D9 (DWORD) = 1 allows Direct3D 9; a D3D9Layer is always used. WebGL: none before, none now.
+- Left: ending steamwebhelper.exe by force can leave Steam without a window ("Failed mapping view for SteamChrome_MasterStream", once in 42); start Steam again.
