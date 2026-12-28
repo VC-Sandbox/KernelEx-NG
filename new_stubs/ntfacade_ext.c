@@ -152,6 +152,16 @@ static int caller_9x(void *ra)
     return r;
 }
 #define FACADE_FOR_CALLER (!caller_9x(__builtin_return_address(0)))
+/* After build 218: programs built for both Windows 98 and NT carry the same test in their own code (unicows.lib). Microsoft's Visual C++ 2008
+ * runtime setup (9.0.30729.5677, install.exe) walks the export table itself, found LdrUnloadDll in the facade and then took W functions straight from
+ * Windows 98's KERNEL32: GetEnvironmentStringsW returned NULL, "R6009 - not enough space for environment". Both copies of the test (UNICOWS.DLL
+ * and install.exe, compared 2026-12-28) ask with the same constant, "ntdll.dll" directly followed by "LdrUnloadDll": such a query gets Windows
+ * 98's NTDLL, and the layer goes on with UNICOWS.DLL as on a plain Windows 98. */
+static BOOL mslu_query(LPCSTR n)
+{
+    static const char k[25] = "ntdll.dll\0\0\0LdrUnloadDll";
+    return !IsBadReadPtr(n, sizeof(k)) && !memcmp(n, k, sizeof(k));
+}
 
 /* GetProcAddress (knowndll_ext.c) from a module built for Windows 9x on Windows 98's NTDLL: only what that NTDLL itself
  * exports. KernelEx's GetProcAddress applies the caller's API configuration, which includes kexnt's NTDLL functions -
@@ -238,7 +248,7 @@ static BOOL kbase_w(LPCWSTR n) { char a[16]; int i; for (i = 0; i < 15 && n[i]; 
 HMODULE KEXAPI kex_GetModuleHandleA(LPCSTR n)
 {
     PREV(T_GMHA, p, "GetModuleHandleA");
-    if (n && kex_peb_active() && ntdll_name(n) && FACADE_FOR_CALLER && facade()) return (HMODULE)g_fac;
+    if (n && kex_peb_active() && ntdll_name(n) && !mslu_query(n) && FACADE_FOR_CALLER && facade()) return (HMODULE)g_fac;
     {   HMODULE h = p ? p(n) : NULL; KBASE(h, kbase_a);
         if (!h && n && HIWORD(n) && (n[0] | 32) == 'k' && !lstrcmpiA(n, "KERNEL32.DLL")) {   /* never on NT; a program's C runtime can loop for ever on it */
             void kex_crashnote(const char *, DWORD, DWORD, DWORD, DWORD); static LONG k; DWORD e = GetLastError();

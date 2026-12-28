@@ -102,6 +102,9 @@ Build history (most recent first)
     - Known: Steam can freeze before its window appears while "GPU accelerated rendering in web views" is on.
     - New for all modern programs: ConnectEx and sockets on completion ports, ReadFileEx / WriteFileEx on files, the owner
       process of TCP connections, programs that replace their own files while they run, and several smaller repairs.
+    - Fixed: the Visual C++ 2008 runtime setup stopped with "R6009 - not enough space for environment".
+    - Fixed: games started from Steam could show an "illegal operation" message at start (a DLL was told about a new
+      thread before it had been started itself).
     - Fixed: KEXTEST could end in a blue screen (exception 0E in VWIN32) during its DirectWrite test. Seen only in KEXTEST.
   Build 218 (2026-12-24): repairs for build 217. Install this build over the old one and restart Windows.
     - Fixed: PowerPoint 2010 crashed in many starts after it had been ended by force (builds 216 and 217).

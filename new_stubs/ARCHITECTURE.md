@@ -3262,3 +3262,16 @@ Results: WPFSTEP 14/14 (RenderTargetBitmap pixel FFFF0000), WPF 5/5 (PNG), XPS 3
 - Now: kex_tls_native_alloc (KERNEL32's own TlsAlloc, then kexnt's reserve), TlsAlloc only if both have none; nothing is ever written for a slot
   behind the array. kextest [DirectWrite] keeps another thread waiting and compares its record before and after the load: build 218 fails there in the
   first run tried (offset 208h). The slot number alone shows nothing: the second kexnt.dll sets the DLL up again with a proper one. probes/tlsrace.c.
+
+## After build 218 - two faults behind Steam's games
+- Visual C++ 2008 runtime setup (9.0.30729.5677), "R6009 - not enough space for environment": its install.exe has Microsoft's Layer for Unicode
+  linked in. That asks for "ntdll.dll", reads the export table itself and takes LdrUnloadDll as "this is NT"; the facade of build 131 has it. Then W
+  functions came straight from Windows 98's KERNEL32 (GetEnvironmentStringsW = NULL). ntfacade_ext.c mslu_query: the query is recognised by its
+  constant ("ntdll.dll" directly followed by "LdrUnloadDll", the same bytes in UNICOWS.DLL) and gets Windows 98's NTDLL. kextest [NT service stubs].
+- Stack overflow in glew32.dll (Geometry Dash 2.204) and steam_api.dll (Plants vs. Zombies), 13676 times the same return address: Steam loads its
+  overlay into a game before the game's own DLLs are started, the overlay starts a thread, and Windows 98 sends DLL_THREAD_ATTACH to every DLL, also to
+  those that have not had DLL_PROCESS_ATTACH. Visual C++ 2005's C runtime then calls itself for ever. NT never sends it. veh_ext.c not_ready holds the
+  notice back while flag 8 of the module's record (+14h) is not set; the DLL entry stub (magic KXE2) now passes all reasons on, not only
+  DLL_PROCESS_ATTACH. Seen with a debugger: glew32's first notice was reason 2. Both games start without a crash note now.
+- Open: Geometry Dash 2.204 reads two fields of its audio object it never set (GeometryDash.exe+12cf53: +18Ch, +19Ch). Old heap contents there = crash in
+  fmod.dll. With the fields set to 0 in the debugger the game runs to its main menu.

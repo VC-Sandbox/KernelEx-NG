@@ -933,13 +933,13 @@ static LONG big_activate(void)
  * entry point; Windows 98 does neither for DLLs loaded with LoadLibrary. tls_ext.c used to do it after
  * LoadLibrary returned - too late for chrome.dll, whose CRT start-up already uses thread_local.
  * Hook: prologue `64 A1 00 00 00 00` (mov eax,fs:[0]) -> stub:
- *       cmp dword [esp+8],1 / jne orig                         ; DLL_PROCESS_ATTACH only
+ *       (up to build 218 only DLL_PROCESS_ATTACH went on from here; the thread notices are needed too, see not_ready)
  *       per-process slot lookup as above / jmp eax              ; kex_dllentry_entry
  *   orig: mov eax,fs:[0] / jmp routine+6
  * kex_dllentry_entry sets up TLS (tls_ext.c kex_tls_early) when the load came through kexnt's LoadLibrary on
  * this thread, then continues into the original routine. Modules Windows loads at process start (TLS already
  * set up by Windows) are never touched. */
-#define ENT_MAGIC 0x3145584BUL      /* "KXE1" */
+#define ENT_MAGIC 0x3245584BUL      /* "KXE2" (KXE1: DLL_PROCESS_ATTACH only) */
 static BYTE *g_ent_fn;
 static void *g_ent_orig;
 static LONG  g_ent_state;
@@ -980,8 +980,6 @@ static BYTE *find_dllentry(void)
 static int emit_ent(big_stub *s, BYTE *fn)
 {
     BYTE *c = s->code, *j[4]; int n = 0, i, off;
-    *c++ = 0x83; *c++ = 0x7C; *c++ = 0x24; *c++ = 0x08; *c++ = 0x01;   /* cmp dword [esp+8],1 */
-    *c++ = 0x75; j[n++] = c++;                                          /* jne orig */
     *c++ = 0xA1; *(DWORD *)c = s->ppdb; c += 4;                         /* mov eax,[ppdbCur] */
     *c++ = 0x8B; *c++ = 0x00;                                           /* mov eax,[eax] */
     *c++ = 0x8B; *c++ = 0x80; *(DWORD *)c = s->pdb_off; c += 4;         /* mov eax,[eax+pdb_off] */
@@ -1282,9 +1280,27 @@ static BOOL noentry(void *mr, DWORD reason)
     if (g_noent_n) for (i = 0; i < 32; i++) if (g_noent[i].mr == mr) { if (reason == DLL_PROCESS_DETACH) { g_noent[i].mr = NULL; InterlockedDecrement((LONG *)&g_noent_n); } return TRUE; }
     return FALSE;
 }
+/* A thread that starts while the program's own DLLs are still being set up: Windows 98 tells ALL of them "new thread", also those whose DllMain has not
+ * had DLL_PROCESS_ATTACH yet. NT never does. Their C runtime is not ready then: Visual C++ 2005's looks for DecodePointer, finds its version variables
+ * empty, reports that through a pointer it has to decode first, and so on until the stack is gone (glew32.dll in Geometry Dash 2.204, steam_api.dll
+ * in Plants vs. Zombies: Steam's overlay is loaded before the game's DLLs are ready, and starts a thread). Flag 8 in the module's record = has had
+ * DLL_PROCESS_ATTACH (all 60 modules of the game compared at that moment, 2026-12-28). The program file itself is not a DLL and is left alone. */
+static BOOL not_ready(void *mr, DWORD reason)
+{
+    BYTE **tab, *imte; IMAGE_NT_HEADERS32 *nt; DWORD le; BOOL r;
+    if ((reason != DLL_THREAD_ATTACH && reason != DLL_THREAD_DETACH) || !mr || !g_big_modtab || (*(WORD *)((BYTE *)mr + 0x14) & 8)) return FALSE;
+    le = GetLastError();
+    tab = *(BYTE ***)(ULONG_PTR)g_big_modtab; imte = tab ? tab[*(SHORT *)((BYTE *)mr + 0x10)] : NULL;
+    nt = imte && !IsBadReadPtr(imte + 4, 4) ? *(IMAGE_NT_HEADERS32 **)(imte + 4) : NULL;
+    r = nt && !IsBadReadPtr(nt, sizeof(*nt)) && (nt->FileHeader.Characteristics & IMAGE_FILE_DLL);
+    if (r) { static LONG n; if (InterlockedIncrement(&n) <= 60) { const char *q = entry_path(mr); kex_trace("thread notice held back: the DLL has not been started yet (reason)", reason, 0, 0, 0); if (q) kex_trace(q, 0, 0, 0, 0); } }
+    SetLastError(le);
+    return r;
+}
 static BOOL WINAPI kex_dllentry_entry(void *mr, DWORD reason, LPVOID reserved)
 {
     BOOL r, rel = FALSE;
+    if (not_ready(mr, reason)) return 0;                                   /* this routine of KERNEL32 answers 0 for success */
     if ((reason == DLL_PROCESS_ATTACH || reason == DLL_PROCESS_DETACH) && !kex_gate_modern() && g_big_modtab && mr) {   /* gate_ext.c: a modern DLL in a Windows 98 program */
         void kex_gate_dll(BYTE *, const IMAGE_NT_HEADERS32 *, BOOL); BYTE **tab = *(BYTE ***)(ULONG_PTR)g_big_modtab, *imte = tab ? tab[*(SHORT *)((BYTE *)mr + 0x10)] : NULL; DWORD le = GetLastError();
         IMAGE_NT_HEADERS32 *nt = imte && !IsBadReadPtr(imte + 4, 4) ? *(IMAGE_NT_HEADERS32 **)(imte + 4) : NULL;

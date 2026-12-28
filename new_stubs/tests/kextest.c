@@ -6367,6 +6367,10 @@ static void test_svcshape(void)
         CHECK(f && GetProcAddress(f, "RtlNtStatusToDosError"), "GetProcAddress(GetModuleHandle(ntdll.dll), RtlNtStatusToDosError)");
         if (f) GetModuleFileNameA(f, fn, sizeof(fn));
         CHECK(strstr(fn, "NTDLL") || strstr(fn, "ntdll"), "GetModuleFileName(GetModuleHandle(ntdll.dll)) = %s", fn);
+        if (__readfsdword(0x18) & 0x80000000UL) {   /* Windows 9x. The "NT or 9x" test of Microsoft's Layer for Unicode, as linked into programs: these two literals in a row */
+            static const char q[25] = "ntdll.dll\0\0\0LdrUnloadDll"; HMODULE u = GetModuleHandleA(q);
+            CHECK(u && u != f, "the Unicode layer's own query gets Windows 98's NTDLL (%p), not the one for modern programs (%p)", (void *)u, (void *)f);
+        }
         nt = f ? f : nt;
         {   /* every NTDLL function Chromium's sandbox resolves by reading the export table (policy_broker.cc InitGlobalNt) */
             static const char *gnt[] = { "NtAllocateVirtualMemory", "NtClose", "NtDuplicateObject", "NtFreeVirtualMemory",
