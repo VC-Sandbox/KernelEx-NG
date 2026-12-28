@@ -99,6 +99,7 @@ Build history (most recent first)
       force: use DEFAULTS.REG once. Windows 98 programs are not affected.
     - Games made for Windows 98 that Steam starts keep running on Windows 98's own functions; only Steam's DLLs inside
       them use KernelEx-NG.
+    - Steam installs the Visual C++ runtimes a game needs. New: KEXCMD.EXE runs the .cmd files of modern programs.
     - Known: Steam can freeze before its window appears while "GPU accelerated rendering in web views" is on.
     - New for all modern programs: ConnectEx and sockets on completion ports, ReadFileEx / WriteFileEx on files, the owner
       process of TCP connections, programs that replace their own files while they run, and several smaller repairs.

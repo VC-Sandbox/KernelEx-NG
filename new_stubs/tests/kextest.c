@@ -8462,6 +8462,41 @@ static void test_net48names(void)
                   m = lx("nosuch99.dll", NULL, 0x800); CHECK(m == NULL, "a DLL that does not exist was loaded"); }
     }
 }
+/* "\\?\C:\..." as the program to start (Steam and its SteamService.exe) */
+static void test_longpathstart(void)
+{
+    typedef BOOL (WINAPI *T_PA)(LPCSTR, LPSTR, LPSECURITY_ATTRIBUTES, LPSECURITY_ATTRIBUTES, BOOL, DWORD, LPVOID, LPCSTR, LPSTARTUPINFOA, LPPROCESS_INFORMATION);
+    typedef BOOL (WINAPI *T_PW)(LPCWSTR, LPWSTR, LPSECURITY_ATTRIBUTES, LPSECURITY_ATTRIBUTES, BOOL, DWORD, LPVOID, LPCWSTR, LPSTARTUPINFOW, LPPROCESS_INFORMATION);
+    HMODULE kx = GetModuleHandleA("kexnt.dll"); T_PA pa = (T_PA)(void *)GetProcAddress(kx, "CreateProcessA"); T_PW pw = (T_PW)(void *)GetProcAddress(kx, "CreateProcessW");
+    char m[MAX_PATH + 40], c[MAX_PATH + 40]; WCHAR w[MAX_PATH + 40], d[MAX_PATH + 40]; STARTUPINFOA sa; STARTUPINFOW sw; PROCESS_INFORMATION pi; int k; BOOL r;
+    LOG("[program names with a long path prefix]\n");
+    if (!pa || !pw) { CHECK(0, "exports missing"); return; }
+    lstrcpyA(m, "\\\\?\\"); GetModuleFileNameA(NULL, m + 4, MAX_PATH);
+    if (m[5] != ':') return;
+    for (k = 0; k < 6; k++) {
+        memset(&sa, 0, sizeof sa); sa.cb = sizeof sa; memset(&sw, 0, sizeof sw); sw.cb = sizeof sw; memset(&pi, 0, sizeof pi);
+        wsprintfA(c, k % 3 == 1 ? "%s sleeper" : "\"%s\" sleeper", m); MultiByteToWideChar(CP_ACP, 0, c, -1, w, MAX_PATH + 40); MultiByteToWideChar(CP_ACP, 0, m, -1, d, MAX_PATH + 40);
+        if (k % 3 == 1 && strchr(m, ' ')) continue;
+        if (k < 3) r = pa(k == 2 ? m : NULL, c, NULL, NULL, FALSE, CREATE_SUSPENDED, NULL, NULL, &sa, &pi);
+        else r = pw(k == 5 ? d : NULL, w, NULL, NULL, FALSE, CREATE_SUSPENDED, NULL, NULL, &sw, &pi);
+        CHECK(r, "start %d: error %lu", k, GetLastError());
+        CHECK(c[1 - (k % 3 == 1)] == '\\', "the caller's command line was changed");
+        if (r) { TerminateProcess(pi.hProcess, 0); WaitForSingleObject(pi.hProcess, 5000); CloseHandle(pi.hThread); CloseHandle(pi.hProcess); }
+    }
+    {   /* a .cmd file as program: KEXCMD.EXE runs it, the exit code is the file's */
+        char f[MAX_PATH], q[MAX_PATH + 40]; static const char t[] = "@ECHO OFF\r\nIF NOT \"%~1\" == \"a b\" EXIT /B 5\r\nset K=x\r\nIF %K%==x exit /b 37\r\n"; HANDLE h; DWORD n, x = 0;
+        GetTempPathA(MAX_PATH - 16, f); lstrcatA(f, "kx cmd.cmd");
+        h = CreateFileA(f, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL); if (h != INVALID_HANDLE_VALUE) { WriteFile(h, t, sizeof t - 1, &n, NULL); CloseHandle(h); }
+        for (k = 0; k < 2; k++) {
+            memset(&sa, 0, sizeof sa); sa.cb = sizeof sa; memset(&sw, 0, sizeof sw); sw.cb = sizeof sw; memset(&pi, 0, sizeof pi); x = 0;
+            wsprintfA(q, "\"%s\" \"a b\"", f); MultiByteToWideChar(CP_ACP, 0, q, -1, w, MAX_PATH + 40);
+            r = k ? pw(NULL, w, NULL, NULL, FALSE, 0, NULL, NULL, &sw, &pi) : pa(NULL, q, NULL, NULL, FALSE, 0, NULL, NULL, &sa, &pi);
+            CHECK(r, "start of a .cmd file %d: error %lu", k, GetLastError());
+            if (r) { WaitForSingleObject(pi.hProcess, 15000); GetExitCodeProcess(pi.hProcess, &x); CloseHandle(pi.hThread); CloseHandle(pi.hProcess); CHECK(x == 37, "its exit code: %lu", x); }
+        }
+        DeleteFileA(f);
+    }
+}
 static void test_growmap(void)
 {
     char d[MAX_PATH], n[MAX_PATH], b[4] = { 0 }; HANDLE f, m[3] = { 0 }; BYTE *v[3] = { 0 }; DWORD g; int i, ok = 0; BOOL r;
@@ -8923,7 +8958,7 @@ int main(int argc, char **argv)
     test_alias_end();
     test_ended_process(); test_bad_oldprot(); test_osd_table();
     test_installer();
-    test_net48names(); test_growmap(); test_asyncpos();
+    test_net48names(); test_longpathstart(); test_growmap(); test_asyncpos();
     LOG("\n%d passed, %d failed\n", g_pass, g_fail);
     return finish(g_fail);
 }

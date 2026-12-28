@@ -99,6 +99,8 @@ static BOOL open_verb_w(LPCWSTR v) { return !v || IsBadStringPtrW(v, 8) || !v[0]
 static BOOL open_verb_a(LPCSTR v) { return !v || IsBadStringPtrA(v, 8) || !v[0] || !lstrcmpiA(v, "open"); }
 static BOOL is_exe_w(LPCWSTR f) { int n; if (!f || IsBadStringPtrW(f, 4096)) return TRUE; n = lstrlenW(f); while (n && (f[n - 1] == '"' || f[n - 1] == ' ')) n--;
     return n >= 4 && f[n - 4] == '.' && (f[n - 3] | 32) == 'e' && (f[n - 2] | 32) == 'x' && (f[n - 1] | 32) == 'e'; }
+static BOOL is_cmd_w(LPCWSTR f) { int n; if (!f || IsBadStringPtrW(f, 4096)) return FALSE; n = lstrlenW(f); while (n && (f[n - 1] == '"' || f[n - 1] == ' ')) n--;
+    return n >= 4 && f[n - 4] == '.' && (f[n - 3] | 32) == 'c' && (f[n - 2] | 32) == 'm' && (f[n - 1] | 32) == 'd'; }
 static BOOL is_exe_a(LPCSTR f) { int n; if (!f || IsBadStringPtrA(f, 4096)) return TRUE; n = lstrlenA(f); while (n && (f[n - 1] == '"' || f[n - 1] == ' ')) n--;
     return n >= 4 && f[n - 4] == '.' && (f[n - 3] | 32) == 'e' && (f[n - 2] | 32) == 'x' && (f[n - 1] | 32) == 'e'; }
 /* build 206: URLs. Windows 98's shell opens a URL by starting the browser and talking to it by DDE (IE: WWW_OpenURL).
@@ -177,7 +179,7 @@ static int shx_create_w(void *info)
             par = *(LPCWSTR *)((BYTE *)info + 20), dir = *(LPCWSTR *)((BYTE *)info + 24);
     int show = *(int *)((BYTE *)info + 28), fl, pl; WCHAR *cmd; STARTUPINFOW si; PROCESS_INFORMATION pi; BOOL r; DWORD e;
     if (cb < 60 || shx_create_off() || (mask & 0x0F) || !file || IsBadStringPtrW(file, MAX_PATH) || !file[0] ||
-        !(open_verb_w(verb) || is_runas_w(verb)) || !is_exe_w(file)) return -1;
+        !(open_verb_w(verb) || is_runas_w(verb)) || !(is_exe_w(file) || is_cmd_w(file))) return -1;   /* .cmd: KEXCMD.EXE (procspawn_ext.c) */
     if (par && IsBadStringPtrW(par, 32768)) par = NULL;
     if (dir && (IsBadStringPtrW(dir, MAX_PATH) || !dir[0])) dir = NULL;
     fl = lstrlenW(file); pl = par ? lstrlenW(par) : 0;

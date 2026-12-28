@@ -2021,6 +2021,9 @@ int main(int argc, char **argv)
         srcfile(src, "kexswap.exe");                /* programs that replace their own files (Steam's updater; fpath_ext.c) */
         join(path, g_kexdir, "KEXSWAP.EXE");
         if (GetFileAttributesA(src) != 0xFFFFFFFF) install_file(src, path);
+        srcfile(src, "kexcmd.exe");                 /* .cmd files a modern program starts (Steam: a game's runtimes) */
+        join(path, g_kexdir, "KEXCMD.EXE");
+        if (GetFileAttributesA(src) != 0xFFFFFFFF) install_file(src, path);
         /* build 58: KernelEx tab (sheet.dll) with "Report real OS version to websites" for browsers. The
          * KernelEx 4.5.2 original is kept as SHEET.ORG (put back by /u). Explorer holds sheet.dll -> WININIT. */
         srcfile(src, "sheet.dll");

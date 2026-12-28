@@ -46,7 +46,7 @@ HDRS := $(wildcard *.h)
 # Win98 SE reference DLLs (extracted from the CD CABs) used by "make verify".
 WIN98_DLLS ?= $(HOME)/cd98
 
-all: $(B)/kexnt.dll $(B)/kexver.dll $(APISET_DLLS) $(STUB_DLLS) $(B)/kextest.exe $(B)/vertest.exe $(B)/kexcfg.exe $(B)/kexroute.exe $(B)/kexsetup.exe $(B)/kexmsi.exe $(B)/kexswap.exe $(B)/ucrtload.exe $(B)/kexdbg.exe $(B)/sbxvxd.exe $(B)/keximp.exe $(B)/kxlegacy.exe $(B)/kxtlsole.exe $(B)/kexdump.exe $(B)/thunktst.exe $(B)/sheet.dll $(B)/psapi.dll $(B)/userenv.dll $(B)/pidgen.dll $(B)/hal.dll $(B)/uxtheme.dll $(B)/wtsapi32.dll $(B)/msftedit.dll $(B)/mofcomp.exe $(B)/kexcpp60.dll $(B)/kextls.dll $(B)/kexnotls.dll $(B)/sqltest.exe $(B)/kexaudio.dll $(B)/kexoledb.dll $(B)/kexwbrk.dll $(B)/kexschan.dll $(UCRTTEST)
+all: $(B)/kexnt.dll $(B)/kexver.dll $(APISET_DLLS) $(STUB_DLLS) $(B)/kextest.exe $(B)/vertest.exe $(B)/kexcfg.exe $(B)/kexroute.exe $(B)/kexsetup.exe $(B)/kexmsi.exe $(B)/kexswap.exe $(B)/kexcmd.exe $(B)/ucrtload.exe $(B)/kexdbg.exe $(B)/sbxvxd.exe $(B)/keximp.exe $(B)/kxlegacy.exe $(B)/kxtlsole.exe $(B)/kexdump.exe $(B)/thunktst.exe $(B)/sheet.dll $(B)/psapi.dll $(B)/userenv.dll $(B)/pidgen.dll $(B)/hal.dll $(B)/uxtheme.dll $(B)/wtsapi32.dll $(B)/msftedit.dll $(B)/mofcomp.exe $(B)/kexcpp60.dll $(B)/kextls.dll $(B)/kexnotls.dll $(B)/sqltest.exe $(B)/kexaudio.dll $(B)/kexoledb.dll $(B)/kexwbrk.dll $(B)/kexschan.dll $(UCRTTEST)
 
 $(B):
 	mkdir -p $@
@@ -117,6 +117,11 @@ $(B)/kexmsi.exe: tests/kexmsi.c | $(B)
 
 # KEXSWAP.EXE: puts the new files of a program that updates itself in place once it has ended (fpath_ext.c). A plain Windows 9x program.
 $(B)/kexswap.exe: tests/kexswap.c | $(B)
+	$(CC) -Os -march=i486 -Wall -std=gnu99 -fno-stack-protector -fno-asynchronous-unwind-tables -s \
+	  -Wl,--subsystem,windows:4.0 -Wl,--major-os-version,4 -Wl,--minor-os-version,0 -o $@ $< -luser32 -lkernel32
+
+# KEXCMD.EXE: runs .cmd files (Windows NT's batch language) for modern programs (procspawn_ext.c). A plain Windows 9x program.
+$(B)/kexcmd.exe: tests/kexcmd.c | $(B)
 	$(CC) -Os -march=i486 -Wall -std=gnu99 -fno-stack-protector -fno-asynchronous-unwind-tables -s \
 	  -Wl,--subsystem,windows:4.0 -Wl,--major-os-version,4 -Wl,--minor-os-version,0 -o $@ $< -luser32 -lkernel32
 
@@ -412,7 +417,7 @@ iso: all stubs
 	# build 150: one folder per kind of file; KEXSETUP.EXE and README.TXT stay in the root
 	rm -rf $(B)/iso && mkdir -p $(B)/iso/SYSTEM $(B)/iso/APISETS $(B)/iso/STUBS $(B)/iso/TOOLS $(B)/iso/TESTS
 	cp $(B)/kexsetup.exe $(B)/iso/KEXSETUP.EXE
-	cp $(B)/kexnt.dll $(B)/kexver.dll $(B)/kexaudio.dll $(B)/kexoledb.dll $(B)/kexwbrk.dll $(B)/kexschan.dll $(B)/kexmsi.exe $(B)/kexswap.exe $(B)/sheet.dll $(B)/psapi.dll $(B)/uxtheme.dll $(B)/wtsapi32.dll $(B)/userenv.dll $(B)/pidgen.dll $(B)/hal.dll $(B)/msftedit.dll $(B)/mofcomp.exe $(B)/kexcpp60.dll $(B)/iso/SYSTEM/
+	cp $(B)/kexnt.dll $(B)/kexver.dll $(B)/kexaudio.dll $(B)/kexoledb.dll $(B)/kexwbrk.dll $(B)/kexschan.dll $(B)/kexmsi.exe $(B)/kexswap.exe $(B)/kexcmd.exe $(B)/sheet.dll $(B)/psapi.dll $(B)/uxtheme.dll $(B)/wtsapi32.dll $(B)/userenv.dll $(B)/pidgen.dll $(B)/hal.dll $(B)/msftedit.dll $(B)/mofcomp.exe $(B)/kexcpp60.dll $(B)/iso/SYSTEM/
 	cp vxd_alias/kexalias.vxd $(B)/iso/SYSTEM/KEXALIAS.VXD
 	cp vxd_sbx/kxsbx.vxd $(B)/iso/SYSTEM/KXSBX.VXD
 	python3 -I gen_l_intl.py $(B)/iso/SYSTEM/L_INTL.NLS   # NT casing table from Unicode data (.NET 2.0-3.5 runtime)

@@ -267,6 +267,56 @@ BOOL kex_std_pipes(BOOL inherit, DWORD flags_si, HANDLE in, HANDLE out, HANDLE e
 void kex_std_pass(HANDLE proc, DWORD pid, HANDLE in, HANDLE out, HANDLE err);
 int kex_tok_on(void); int kex_tok_spawn_begin(void); void kex_tok_spawn_end(BOOL ok, DWORD child_pid); BOOL kex_tok_spawn_as(HANDLE tok);   /* token_ext.c (M5 S1) */
 void kex_uo_spawn_desktop(const WCHAR *name); int kex_uo_spawn_pending(void); void kex_uo_spawn_end(BOOL ok, DWORD child_pid);   /* token_ext.c (M5 S5a) */
+/* After build 219: "\\?\C:\..." as program, first word of the command line or working folder. Windows 98 does not know the
+ * prefix (error 2): Steam starts its SteamService.exe that way, which installs the runtimes a game needs. */
+static LPCWSTR no_prefix_w(LPCWSTR p)
+{ return p && !IsBadReadPtr(p, 14) && p[0] == '\\' && p[1] == '\\' && p[2] == '?' && p[3] == '\\' && p[4] && p[5] == ':' ? p + 4 : NULL; }
+static LPCSTR no_prefix_a(LPCSTR p)
+{ return p && !IsBadReadPtr(p, 7) && p[0] == '\\' && p[1] == '\\' && p[2] == '?' && p[3] == '\\' && p[4] && p[5] == ':' ? p + 4 : NULL; }
+void kex_crashnote_text(const char *t);
+/* A .cmd file as program: Windows NT runs it with its command interpreter, Windows 98 has none. "<Windows>\KERNELEX\KEXCMD.EXE" (kexcmd.c)
+ * runs it. A new command line (heap), NULL = not a .cmd file or no KEXCMD.EXE. */
+static char *cmdfile_a(LPCSTR app, LPCSTR cmd)
+{
+    const char *f = app, *e = NULL, *rest = ""; char k[MAX_PATH + 16], *o; int n, i;
+    if (!f) {
+        if (!cmd || IsBadStringPtrA(cmd, 32768)) return NULL;
+        if (*cmd == '"') { f = cmd + 1; for (e = f; *e && *e != '"'; e++) ; rest = *e ? e + 1 : e; }
+        else {   /* unquoted: up to ".cmd" before a blank or the end */
+            f = cmd; for (i = 0; cmd[i]; i++) if (cmd[i] == '.' && (cmd[i + 1] | 32) == 'c' && (cmd[i + 2] | 32) == 'm' && (cmd[i + 3] | 32) == 'd' && (!cmd[i + 4] || cmd[i + 4] == ' ')) { e = cmd + i + 4; break; }
+            if (!e) return NULL;
+            rest = e;
+        }
+    } else {
+        if (IsBadStringPtrA(app, 32768)) return NULL;
+        e = f + lstrlenA(f);
+        if (cmd && !IsBadStringPtrA(cmd, 32768)) { int q = 0; for (rest = cmd; *rest && (q || *rest != ' '); rest++) if (*rest == '"') q = !q; }
+    }
+    if (e - f < 5 || e - f >= MAX_PATH || e[-4] != '.' || (e[-3] | 32) != 'c' || (e[-2] | 32) != 'm' || (e[-1] | 32) != 'd') return NULL;
+    lstrcpynA(k, f, (int)(e - f) + 1); if (GetFileAttributesA(k) == INVALID_FILE_ATTRIBUTES) return NULL;
+    n = (int)GetWindowsDirectoryA(k, MAX_PATH - 24); if (n <= 0 || n >= MAX_PATH - 24) return NULL;
+    lstrcatA(k, k[n - 1] == '\\' ? "KERNELEX\\KEXCMD.EXE" : "\\KERNELEX\\KEXCMD.EXE");
+    if (GetFileAttributesA(k) == INVALID_FILE_ATTRIBUTES) return NULL;
+    if (!(o = (char *)HeapAlloc(GetProcessHeap(), 0, lstrlenA(k) + (e - f) + lstrlenA(rest) + 8))) return NULL;
+    lstrcpyA(o, "\""); lstrcatA(o, k); lstrcatA(o, "\" \""); n = lstrlenA(o); lstrcpynA(o + n, f, (int)(e - f) + 1); lstrcatA(o, "\""); lstrcatA(o, rest);
+    {   static LONG c; if (InterlockedIncrement(&c) <= 5) { kex_crashnote("CreateProcess of a .cmd file: run by KEXCMD.EXE (-, -, -, -)", 0, 0, 0, 0); kex_crashnote_text(o); } }
+    return o;
+}
+static WCHAR *cmdfile_w(LPCWSTR app, LPCWSTR cmd)
+{
+    char *a = NULL, *c = NULL, *o = NULL; WCHAR *w = NULL; int n; LPCWSTR p = app ? app : cmd;
+    if (!p || IsBadStringPtrW(p, 32768)) return NULL;
+    for (; *p; p++) if (p[0] == '.' && (p[1] | 32) == 'c' && (p[2] | 32) == 'm' && (p[3] | 32) == 'd') break;
+    if (!*p) return NULL;
+    if (app && (n = WideCharToMultiByte(CP_ACP, 0, app, -1, NULL, 0, NULL, NULL)) > 0 && (a = (char *)HeapAlloc(GetProcessHeap(), 0, n))) WideCharToMultiByte(CP_ACP, 0, app, -1, a, n, NULL, NULL);
+    if (cmd && !IsBadStringPtrW(cmd, 32768) && (n = WideCharToMultiByte(CP_ACP, 0, cmd, -1, NULL, 0, NULL, NULL)) > 0 && (c = (char *)HeapAlloc(GetProcessHeap(), 0, n))) WideCharToMultiByte(CP_ACP, 0, cmd, -1, c, n, NULL, NULL);
+    if ((app ? a : c) != NULL) o = cmdfile_a(a, c);
+    if (o && (n = MultiByteToWideChar(CP_ACP, 0, o, -1, NULL, 0)) > 0 && (w = (WCHAR *)HeapAlloc(GetProcessHeap(), 0, n * sizeof(WCHAR)))) MultiByteToWideChar(CP_ACP, 0, o, -1, w, n);
+    if (a) HeapFree(GetProcessHeap(), 0, a);
+    if (c) HeapFree(GetProcessHeap(), 0, c);
+    if (o) HeapFree(GetProcessHeap(), 0, o);
+    return w;
+}
 BOOL KEXAPI kex_CreateProcessW(LPCWSTR app, LPWSTR cmd, LPSECURITY_ATTRIBUTES pa, LPSECURITY_ATTRIBUTES ta,
                                BOOL inherit, DWORD flags, LPVOID env, LPCWSTR dir, LPSTARTUPINFOW si,
                                LPPROCESS_INFORMATION pi)
@@ -279,6 +329,18 @@ BOOL KEXAPI kex_CreateProcessW(LPCWSTR app, LPWSTR cmd, LPSECURITY_ATTRIBUTES pa
     if (!cp) { SetLastError(ERROR_PROC_NOT_FOUND); return FALSE; }
     if (!kex_is_win9x()) return cp(app, cmd, pa, ta, inherit, flags, env, dir, si, pi);
     if (!si) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    {   LPCWSTR na = no_prefix_w(app), nd = no_prefix_w(dir), nc = !app && cmd ? no_prefix_w(cmd + (*cmd == '"')) : NULL;
+        if (na) app = na;
+        if (nd) dir = nd;
+        if (nc) {                                         /* a copy: the caller's buffer stays as it is */
+            WCHAR *c = (WCHAR *)HeapAlloc(GetProcessHeap(), 0, (lstrlenW(cmd) + 1) * sizeof(WCHAR)); int q = *cmd == '"';
+            if (!c) { SetLastError(ERROR_NOT_ENOUGH_MEMORY); return FALSE; }
+            c[0] = '"'; lstrcpyW(c + q, nc);
+            r = kex_CreateProcessW(NULL, c, pa, ta, inherit, flags, env, dir, si, pi); e = GetLastError();
+            HeapFree(GetProcessHeap(), 0, c); SetLastError(e); return r;
+        } }
+    {   WCHAR *c = cmdfile_w(app, cmd);                    /* the interpreter in place of the .cmd file */
+        if (c) { r = kex_CreateProcessW(NULL, c, pa, ta, inherit, flags, env, dir, si, pi); e = GetLastError(); HeapFree(GetProcessHeap(), 0, c); SetLastError(e); return r; } }
     if (child_blocked()) return FALSE;                    /* M5: child process policy */
     { DWORD je = kex_job_spawn_check(flags, &jn); if (je) { SetLastError(je); return FALSE; } }   /* M5: the caller's job */
     {   BOOL kex_mv_relaunch_w(LPCWSTR, LPCWSTR, LPCWSTR, DWORD, LPPROCESS_INFORMATION); if (kex_mv_relaunch_w(app, cmd, dir, flags, pi)) return TRUE; }   /* fpath_ext.c: a program that replaced its own file */
@@ -395,6 +457,18 @@ BOOL KEXAPI kex_CreateProcessA(LPCSTR app, LPSTR cmd, LPSECURITY_ATTRIBUTES pa, 
     if (!cp) { SetLastError(ERROR_PROC_NOT_FOUND); return FALSE; }
     if (!kex_is_win9x()) return cp(app, cmd, pa, ta, inherit, flags, env, dir, si, pi);
     if (!si) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    {   LPCSTR na = no_prefix_a(app), nd = no_prefix_a(dir), nc = !app && cmd ? no_prefix_a(cmd + (*cmd == '"')) : NULL;
+        if (na) app = na;
+        if (nd) dir = nd;
+        if (nc) {                                         /* a copy: the caller's buffer stays as it is */
+            char *c = (char *)HeapAlloc(GetProcessHeap(), 0, (lstrlenA(cmd) + 1) * sizeof(char)); int q = *cmd == '"';
+            if (!c) { SetLastError(ERROR_NOT_ENOUGH_MEMORY); return FALSE; }
+            c[0] = '"'; lstrcpyA(c + q, nc);
+            r = kex_CreateProcessA(NULL, c, pa, ta, inherit, flags, env, dir, si, pi); e = GetLastError();
+            HeapFree(GetProcessHeap(), 0, c); SetLastError(e); return r;
+        } }
+    {   char *c = cmdfile_a(app, cmd);                    /* the interpreter in place of the .cmd file */
+        if (c) { r = kex_CreateProcessA(NULL, c, pa, ta, inherit, flags, env, dir, si, pi); e = GetLastError(); HeapFree(GetProcessHeap(), 0, c); SetLastError(e); return r; } }
     if (child_blocked()) return FALSE;                    /* M5: child process policy */
     { DWORD je = kex_job_spawn_check(flags, &jn); if (je) { SetLastError(je); return FALSE; } }   /* M5: the caller's job */
     {   BOOL kex_mv_relaunch(LPCSTR, LPCSTR, LPCSTR, DWORD, LPPROCESS_INFORMATION); if (kex_mv_relaunch(app, cmd, dir, flags, pi)) return TRUE; }   /* fpath_ext.c: a program that replaced its own file */

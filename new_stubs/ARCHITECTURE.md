@@ -3315,3 +3315,11 @@ Open: the updater starts Edge through Explorer (IShellWindows, desktop window); 
 - Its folder is deleted at the end and KEXCRASH_setup.LOG with it; found with a test build that keeps all notes in WINDOWS\KEXLOGS.
 - With 4.8 installed WPF stopped: DllNotFoundException for uxtheme.dll. It loads it with LOAD_LIBRARY_SEARCH_SYSTEM32; loader_ext.c searched SYSTEM only,
   KernelEx's own UXTHEME, PSAPI, USERENV and WTSAPI32 are in WINDOWS\KERNELEX. That folder now comes after SYSTEM, for "<Windows>\system32\name" too.
+
+## After build 219 - Steam installs the runtimes of a game (installscript_log.txt: "Failed to start SteamService.exe ... GLE 2")
+- Steam starts "\\?\C:\Program Files\Common Files\Steam\SteamService.exe" /installscript ...: Windows 98's CreateProcess does not know the long path
+  prefix. procspawn_ext.c takes it off the program, the first word of the command line and the folder.
+- The script's process is a .cmd file (start /w "" "%~dp0\VC_redist.x86.exe" /q ..., IF %ERRORLEVEL% == 3010 EXIT /B 0). Windows 98 has no interpreter for
+  it. KEXCMD.EXE (tests/kexcmd.c, own work, a subset) runs it; CreateProcess and ShellExecuteExW hand .cmd files to it. .BAT files stay with
+  COMMAND.COM. Anything it does not know ends the file with 9009 and a line in WINDOWS\KEXCMD.LOG. kextest [program names with a long path prefix].
+- Result: the Visual C++ 2015-2022 runtime went in by Steam itself, Half-Life then started without help.
