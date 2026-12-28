@@ -403,7 +403,10 @@ static HMODULE load_ex_a_from(LPCSTR name, HANDLE file, DWORD flags, void *ra)
     if (!(flags & 0x62)) kex_bigsec_prepare(name);
     kex_k32_clear_load_message();
     kex_tls_enter();
-    h = load_ex_a(name, file, flags);
+    {   void kex_noentry_load(const char *); BOOL ne = (flags & DONT_RESOLVE_DLL_REFERENCES) && !(flags & 0x62) && name;   /* veh_ext.c */
+        if (ne) kex_noentry_load(name);
+        h = load_ex_a(name, file, flags);
+        if (ne) { DWORD e = GetLastError(); kex_noentry_load(NULL); SetLastError(e); } }
     kex_tls_leave();
     kex_trace(h ? "  -> loaded" : "  -> failed", (DWORD)(ULONG_PTR)h, GetLastError(), 0, 0);
     return after_load(sig_after(h, pre, flags), flags, name);

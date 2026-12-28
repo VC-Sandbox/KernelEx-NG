@@ -1254,9 +1254,39 @@ static void big_check_iat(BYTE *base)
 }
 
 static BOOL WINAPI entry_inner(void *mr, DWORD reason, LPVOID reserved);
+static void ent_prepare(void);
+/* LoadLibraryEx(DONT_RESOLVE_DLL_REFERENCES): NT never calls the entry point of such a DLL, Windows 98 does (probes/noresolve.c, also in a
+ * Windows 98 program). Steam looks up an address in GameOverlayRenderer.dll that way when it starts a game: the DLL hooked Steam's own calls in
+ * its DllMain, was freed, and Steam ended in the memory it had left. The module itself stays Windows 98's (GetProcAddress, resources, names). */
+static struct { void *mr; } g_noent[32]; static volatile LONG g_noent_n;
+static DWORD g_noent_tid; static char g_noent_name[MAX_PATH];                /* set by loader_ext.c around the load, under Windows' loader lock from then on */
+static const char *base_of(const char *p) { const char *b = p; for (; *p; p++) if (*p == '\\' || *p == '/' || *p == ':') b = p + 1; return b; }
+void kex_noentry_load(const char *name)                                     /* NULL: the load is over */
+{
+    if (!name) { if (g_noent_tid == GetCurrentThreadId()) g_noent_tid = 0; return; }
+    if (g_ent_state == 0) ent_prepare();
+    while (InterlockedCompareExchange((LONG *)&g_noent_tid, (LONG)GetCurrentThreadId(), 0) != 0) Sleep(1);
+    lstrcpynA(g_noent_name, base_of(name), MAX_PATH - 4);
+    { const char *d = g_noent_name, *q = NULL; for (; *d; d++) if (*d == '.') q = d; if (!q) lstrcatA(g_noent_name, ".dll"); }
+}
+static BOOL noentry(void *mr, DWORD reason)
+{
+    int i;
+    if (reason == DLL_PROCESS_ATTACH && g_noent_n) for (i = 0; i < 32; i++) if (g_noent[i].mr == mr) { g_noent[i].mr = NULL; InterlockedDecrement((LONG *)&g_noent_n); }   /* the place of a module that is gone */
+    if (reason == DLL_PROCESS_ATTACH && g_noent_tid && g_noent_tid == GetCurrentThreadId()) {
+        const char *path = entry_path(mr); char l[MAX_PATH]; DWORD le = GetLastError(); BOOL hit = path && !lstrcmpiA(base_of(path), g_noent_name);
+        if (path && !hit && GetLongPathNameA(path, l, MAX_PATH) && !lstrcmpiA(base_of(l), g_noent_name)) hit = TRUE;
+        SetLastError(le);
+        if (hit) for (i = 0; i < 32; i++) if (!g_noent[i].mr) { g_noent[i].mr = mr; InterlockedIncrement((LONG *)&g_noent_n); kex_trace("DONT_RESOLVE_DLL_REFERENCES: entry point not called", (DWORD)(ULONG_PTR)mr, 0, 0, 0); return TRUE; }
+        return FALSE;
+    }
+    if (g_noent_n) for (i = 0; i < 32; i++) if (g_noent[i].mr == mr) { if (reason == DLL_PROCESS_DETACH) { g_noent[i].mr = NULL; InterlockedDecrement((LONG *)&g_noent_n); } return TRUE; }
+    return FALSE;
+}
 static BOOL WINAPI kex_dllentry_entry(void *mr, DWORD reason, LPVOID reserved)
 {
     BOOL r, rel = FALSE;
+    if ((g_noent_tid || g_noent_n) && noentry(mr, reason)) return 0;       /* this routine of KERNEL32 answers 0 for success */
     if (reason == DLL_PROCESS_ATTACH && g_res_n >= 0) {
         DWORD le = GetLastError(); const char *path = entry_path(mr);
         if (is_sysdir_dll(path) && InterlockedIncrement(&g_res_depth) == 1) {
