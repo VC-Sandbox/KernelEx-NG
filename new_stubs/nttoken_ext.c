@@ -94,6 +94,9 @@ NTSTATUS KEXAPI kex_NtOpenThreadTokenEx(HANDLE thread, ACCESS_MASK access, BOOLE
 }
 NTSTATUS KEXAPI kex_NtOpenThreadToken(HANDLE thread, ACCESS_MASK access, BOOLEAN self, PHANDLE token)
 { return kex_NtOpenThreadTokenEx(thread, access, self, 0, token); }
+/* Firefox 162's sandbox hooks this one in every child process and stops the browser when NTDLL does not have it (service_resolver.cc NOTREACHED). There is
+ * no anonymous token here: refused, like ADVAPI32's ImpersonateAnonymousToken (sysdll_ext.c). */
+NTSTATUS KEXAPI kex_NtImpersonateAnonymousToken(HANDLE thread) { (void)thread; return (NTSTATUS)0xC0000002L; /* STATUS_NOT_IMPLEMENTED */ }
 
 static NTSTATUS put(PVOID buf, ULONG len, PULONG ret, const void *src, ULONG n)
 {

@@ -645,7 +645,9 @@ BOOL KEXAPI kex_SHGetSpecialFolderPathW(HWND w, LPWSTR path, int csidl, BOOL cre
         return TRUE;
     }
     if (!f) f = (T_SGSPW)(void *)kex_sysproc("SHELL32.DLL", "SHGetSpecialFolderPathW");
-    return f ? f(w, path, csidl, create) : FALSE;
+    if (f && f(w, path, csidl, create)) return TRUE;
+    /* folders Windows 98's shell does not know (CSIDL_LOCAL_APPDATA, the common ones) but SHGetFolderPath answers (SHFOLDER.DLL): Mozilla's setup */
+    return path && kex_gate_modern() && kex_SHGetFolderPathW(w, create ? csidl | 0x8000 : csidl, NULL, 0, path) == S_OK && path[0];
 }
 BOOL KEXAPI kex_SHGetSpecialFolderPathA(HWND w, LPSTR path, int csidl, BOOL create)
 {
@@ -654,7 +656,57 @@ BOOL KEXAPI kex_SHGetSpecialFolderPathA(HWND w, LPSTR path, int csidl, BOOL crea
         if (create && GetFileAttributesA(path) == 0xFFFFFFFF) CreateDirectoryA(path, NULL);
         return TRUE;
     }
-    return f ? f(w, path, csidl, create) : FALSE;
+    if (f && f(w, path, csidl, create)) return TRUE;
+    return path && kex_gate_modern() && kex_SHGetFolderPathA(w, create ? csidl | 0x8000 : csidl, NULL, 0, path) == S_OK && path[0];
+}
+
+/* SHFileOperation: "folder\\*" (or several files) copied or moved into a folder that does not exist yet, with FOF_NOCONFIRMMKDIR. NT makes the folder; Windows 98
+ * answers 0x75 (cancelled) and copies nothing (probes/shfileop.c) - Supermium's setup: "Error. Win32 error code is 0". The folder is made first. Packed as in shellapi.h. */
+typedef struct { HWND w; UINT func; LPCVOID from, to; WORD flags; BOOL aborted; LPVOID maps; LPCVOID title; } __attribute__((packed)) K_FILEOP;
+#define FO_MOVE_ 1
+#define FO_COPY_ 2
+static void make_dirs(const char *dir)
+{
+    char p[MAX_PATH]; int i;
+    if (lstrlenA(dir) >= MAX_PATH) return;
+    lstrcpyA(p, dir);
+    for (i = p[1] == ':' ? 3 : 1; i > 0; i++) {
+        char c = p[i];
+        if (c && c != '\\' && c != '/') { if (IsDBCSLeadByte((BYTE)c) && p[i + 1]) i++; continue; }
+        p[i] = 0;
+        if (GetFileAttributesA(p) == 0xFFFFFFFF) CreateDirectoryA(p, NULL);
+        if (!c || !dir[i + 1]) break;
+        p[i] = c;
+    }
+}
+static void fileop_target(const K_FILEOP *o, int wide)
+{
+    char from[MAX_PATH], to[MAX_PATH]; const char *q; int many;
+    if (!kex_gate_modern() || !o || IsBadReadPtr(o, sizeof(*o)) || (o->func != FO_COPY_ && o->func != FO_MOVE_) || !(o->flags & 0x200 /* NOCONFIRMMKDIR */) || (o->flags & 1 /* MULTIDESTFILES */) || !o->from || !o->to) return;
+    if (wide) {
+        LPCWSTR f = (LPCWSTR)o->from;
+        if (IsBadStringPtrW(f, MAX_PATH) || IsBadStringPtrW((LPCWSTR)o->to, MAX_PATH)) return;
+        if (!WideCharToMultiByte(CP_ACP, 0, f, -1, from, MAX_PATH, NULL, NULL) || !WideCharToMultiByte(CP_ACP, 0, (LPCWSTR)o->to, -1, to, MAX_PATH, NULL, NULL)) return;
+        many = f[lstrlenW(f) + 1] != 0;
+    } else {
+        LPCSTR f = (LPCSTR)o->from;
+        if (IsBadStringPtrA(f, MAX_PATH) || IsBadStringPtrA((LPCSTR)o->to, MAX_PATH) || lstrlenA(f) >= MAX_PATH || lstrlenA((LPCSTR)o->to) >= MAX_PATH) return;
+        lstrcpyA(from, f); lstrcpyA(to, (LPCSTR)o->to); many = f[lstrlenA(f) + 1] != 0;
+    }
+    for (q = from; *q && !many; q++) if (*q == '*' || *q == '?') many = 1;
+    if (many && ((to[0] && to[1] == ':' && to[2]) || (to[0] == '\\' && to[1] == '\\')) && GetFileAttributesA(to) == 0xFFFFFFFF) make_dirs(to);
+}
+int KEXAPI kex_SHFileOperationW(LPVOID op)
+{
+    static int (WINAPI *p)(LPVOID); if (!p) p = (int (WINAPI *)(LPVOID))(void *)kex_prev_impl("SHELL32.DLL", "SHFileOperationW");
+    if (!p) return ERROR_CALL_NOT_IMPLEMENTED;
+    fileop_target((const K_FILEOP *)op, 1); return p(op);
+}
+int KEXAPI kex_SHFileOperationA(LPVOID op)
+{
+    static int (WINAPI *p)(LPVOID); if (!p) p = (int (WINAPI *)(LPVOID))(void *)kex_prev_impl("SHELL32.DLL", "SHFileOperationA");
+    if (!p) return ERROR_CALL_NOT_IMPLEMENTED;
+    fileop_target((const K_FILEOP *)op, 0); return p(op);
 }
 
 HRESULT KEXAPI kex_SHCreateAssociationRegistration(REFIID riid, void **out) { if (out) *out = NULL; return HR_NOTIMPL; }

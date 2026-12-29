@@ -57,6 +57,7 @@ typedef struct {
 static CRITICAL_SECTION g_cs;
 static LONG    g_cs_init;
 static TLSMOD  g_mods[TLS_MAX_MODS];
+void kex_crashnote(const char *what, DWORD a, DWORD b, DWORD c, DWORD d);
 static int     g_nmods;
 static HMODULE g_known[KNOWN_MAX];
 static int     g_nknown;
@@ -383,10 +384,11 @@ void kex_tls_thread_attach(void)
 {
     TLSMOD *l; int n, i;
     if (!g_nmods) return;
-    if (!(l = (TLSMOD *)HeapAlloc(GetProcessHeap(), 0, sizeof(TLSMOD) * TLS_MAX_MODS))) return;
+    if (!(l = (TLSMOD *)HeapAlloc(GetProcessHeap(), 0, sizeof(TLSMOD) * TLS_MAX_MODS))) { kex_crashnote("DBG tls attach: no memory", g_nmods, 0, 0, 0); return; }
     n = copy_alive(l);
+    if (n != g_nmods) kex_crashnote("DBG tls attach: modules skipped (alive, all, pending0, idx0)", n, g_nmods, g_mods[0].pending, g_mods[0].index);
     for (i = 0; i < n; i++) {
-        if (!TlsGetValue(l[i].index)) { void *b = new_block(&l[i]); if (b) TlsSetValue(l[i].index, b); }
+        if (!TlsGetValue(l[i].index)) { void *b = new_block(&l[i]); if (b) TlsSetValue(l[i].index, b); else kex_crashnote("DBG tls attach: no block", l[i].index, 0, 0, 0); }
         run_callbacks(&l[i], DLL_THREAD_ATTACH);
     }
     HeapFree(GetProcessHeap(), 0, l);

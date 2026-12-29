@@ -23,7 +23,7 @@ SVC_SHAPED = {'NtMapViewOfSection', 'NtUnmapViewOfSection', 'NtSetInformationThr
               'NtOpenThreadTokenEx', 'NtOpenThread', 'NtOpenProcess', 'NtOpenProcessToken', 'NtOpenProcessTokenEx',
               'NtCreateFile', 'NtOpenFile', 'NtQueryAttributesFile', 'NtQueryFullAttributesFile',
               'NtSetInformationFile', 'NtCreateKey', 'NtOpenKey', 'NtOpenKeyEx', 'NtCreateEvent', 'NtOpenEvent',
-              'NtCreateSection'}
+              'NtCreateSection', 'NtImpersonateAnonymousToken'}
 
 def main(def_path, targets_path, cdecl_path=None):
     exports = {}                                    # export name -> stdcall symbol (kex_X@N)

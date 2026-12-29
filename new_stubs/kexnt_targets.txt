@@ -2857,3 +2857,8 @@ OpenTraceW ADVAPI32
 ProcessTrace ADVAPI32
 CloseTrace ADVAPI32
 CommandLineToArgvW SHELL32
+GetFullPathNameA KERNEL32
+GetFullPathNameW KERNEL32
+NtImpersonateAnonymousToken NTDLL
+SHFileOperationA SHELL32
+SHFileOperationW SHELL32

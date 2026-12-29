@@ -424,7 +424,9 @@ BOOL KEXAPI kex_MoveFileW_0(LPCWSTR from, LPCWSTR to)
 }
 BOOL KEXAPI kex_DeleteFileW_0(LPCWSTR name)
 {
+    LPCWSTR kex_sep_w(LPCWSTR in, LPWSTR buf, int cap); WCHAR sp[MAX_PATH * 2];   /* link_ext.c: doubled separators */
     typedef BOOL (WINAPI *T)(LPCWSTR); static T p; BOOL r; DWORD le;
+    name = kex_sep_w(name, sp, MAX_PATH * 2);
     if (!p) p = (T)(void *)kex_prev_impl("KERNEL32.DLL", "DeleteFileW");
     if (!p) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
     if (!kex_tok_check_path_w(name, DELETE)) return FALSE;   /* M5 S1 */
@@ -445,7 +447,9 @@ BOOL KEXAPI kex_DeleteFileW_0(LPCWSTR name)
 }
 BOOL KEXAPI kex_CreateDirectoryW(LPCWSTR name, LPSECURITY_ATTRIBUTES sa)
 {
+    LPCWSTR kex_sep_w(LPCWSTR in, LPWSTR buf, int cap); WCHAR sp[MAX_PATH * 2];   /* link_ext.c: doubled separators */
     typedef BOOL (WINAPI *T)(LPCWSTR, LPSECURITY_ATTRIBUTES); static T p; BOOL r; DWORD le;
+    name = kex_sep_w(name, sp, MAX_PATH * 2);
     if (!p) p = (T)(void *)kex_prev_impl("KERNEL32.DLL", "CreateDirectoryW");
     if (!p) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
     if (!kex_tok_check_path_w(name, FILE_GENERIC_WRITE)) return FALSE;   /* M5 S1 */

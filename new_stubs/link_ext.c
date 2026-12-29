@@ -291,6 +291,41 @@ static FARPROC prev(const char *name, FARPROC *cache)
     return *cache;
 }
 #define PREVF(T, name) static FARPROC c_; T p = (T)(void *)prev(name, &c_)
+/* Doubled separators inside a path ("C:\\\\Program Files\\x", "C:\\dir\\\\"): Windows NT collapses them in every path function. Windows 98 answers
+ * error 53 (it reads "\\\\Program Files" as a server name) or 3, and its GetFullPathName hands them back. Mozilla's setup builds such paths
+ * (common.nsh GetLongPath) and lost its install folder. A leading "\\\\server", "\\\\?\\" or "\\\\.\\" stays; Windows 9x programs are not touched.
+ * Returns the caller's string when there is nothing to do. probes/nsispath.c, probes/dblslash.c. */
+BOOL kex_gate_modern(void);
+#define SEP(c) ((c) == '\\' || (c) == '/')
+#define SEPFN(fn, CH, BADP) \
+const CH *fn(const CH *in, CH *buf, int cap) \
+{ \
+    int i, o, st = 0; \
+    if (!HIWORD((ULONG_PTR)in) || BADP(in, 0x7FFF)) return in; \
+    if (SEP(in[0]) && SEP(in[1])) { if ((in[2] == '?' || in[2] == '.') && SEP(in[3])) return in; st = 2; } \
+    for (i = st; in[i] && !(SEP(in[i]) && SEP(in[i + 1])); i++) ; \
+    if (!in[i] || !kex_gate_modern()) return in; \
+    for (i = o = 0; in[i]; i++) { \
+        if (i > st && SEP(in[i]) && SEP(in[i - 1])) continue; \
+        if (o >= cap - 1) return in; \
+        buf[o++] = in[i]; \
+    } \
+    buf[o] = 0; return buf; \
+}
+SEPFN(kex_sep_a, char, IsBadStringPtrA)
+SEPFN(kex_sep_w, WCHAR, IsBadStringPtrW)
+#define FIXA(n) char sp_##n[MAX_PATH * 2]; n = kex_sep_a(n, sp_##n, MAX_PATH * 2)
+#define FIXW(n) WCHAR sp_##n[MAX_PATH * 2]; n = kex_sep_w(n, sp_##n, MAX_PATH * 2)
+DWORD KEXAPI kex_GetFullPathNameA(LPCSTR name, DWORD cb, LPSTR out, LPSTR *part)
+{
+    typedef DWORD (WINAPI *T)(LPCSTR, DWORD, LPSTR, LPSTR *); PREVF(T, "GetFullPathNameA"); FIXA(name);
+    return p(name, cb, out, part);
+}
+DWORD KEXAPI kex_GetFullPathNameW(LPCWSTR name, DWORD cb, LPWSTR out, LPWSTR *part)
+{
+    typedef DWORD (WINAPI *T)(LPCWSTR, DWORD, LPWSTR, LPWSTR *); PREVF(T, "GetFullPathNameW"); FIXW(name);
+    return p(name, cb, out, part);
+}
 
 static UINT fcp(void) { return AreFileApisANSI() ? CP_ACP : CP_OEMCP; }
 static int w2a(LPCWSTR w, char *a) { if (!w) return 0; return WideCharToMultiByte(fcp(), 0, w, -1, a, MAX_PATH, NULL, NULL) > 0; }
@@ -300,6 +335,7 @@ static void a2w(LPCSTR a, WCHAR *w, int n) { if (!MultiByteToWideChar(fcp(), 0, 
 BOOL kex_mv_gone(const char *path); BOOL kex_mv_gone_w(LPCWSTR w); void kex_mv_target_written(const char *path);   /* build 216 (fpath_ext.c) */
 DWORD KEXAPI kex_GetFileAttributesA(LPCSTR name)
 {
+    FIXA(name);
     typedef DWORD (WINAPI *T)(LPCSTR); PREVF(T, "GetFileAttributesA");
     char ph[MAX_PATH], t[MAX_PATH]; DWORD a;
     if (kex_mv_gone(name)) { SetLastError(ERROR_FILE_NOT_FOUND); return 0xFFFFFFFF; }
@@ -309,6 +345,7 @@ DWORD KEXAPI kex_GetFileAttributesA(LPCSTR name)
 }
 DWORD KEXAPI kex_GetFileAttributesW_0(LPCWSTR name)
 {
+    FIXW(name);
     typedef DWORD (WINAPI *T)(LPCWSTR); PREVF(T, "GetFileAttributesW");
     char a[MAX_PATH];
     if (kex_mv_gone_w(name)) { SetLastError(ERROR_FILE_NOT_FOUND); return 0xFFFFFFFF; }
@@ -323,6 +360,7 @@ DWORD KEXAPI kex_GetFileAttributesW_0(LPCWSTR name)
 }
 BOOL KEXAPI kex_GetFileAttributesExA(LPCSTR name, GET_FILEEX_INFO_LEVELS lv, LPVOID info)
 {
+    FIXA(name);
     typedef BOOL (WINAPI *T)(LPCSTR, GET_FILEEX_INFO_LEVELS, LPVOID); PREVF(T, "GetFileAttributesExA");
     char ph[MAX_PATH], t[MAX_PATH]; BOOL r;
     if (kex_mv_gone(name)) { SetLastError(ERROR_FILE_NOT_FOUND); return FALSE; }
@@ -339,6 +377,7 @@ BOOL kex_tok_check_fixed(int kind, DWORD desired);
 BOOL kex_tok_check_path(const char *path, DWORD desired);
 BOOL KEXAPI kex_GetFileAttributesExW_0(LPCWSTR name, GET_FILEEX_INFO_LEVELS lv, LPVOID info)
 {
+    FIXW(name);
     typedef BOOL (WINAPI *T)(LPCWSTR, GET_FILEEX_INFO_LEVELS, LPVOID); PREVF(T, "GetFileAttributesExW");
     char a[MAX_PATH];
     if (kex_mv_gone_w(name)) { SetLastError(ERROR_FILE_NOT_FOUND); return FALSE; }
@@ -350,6 +389,7 @@ BOOL KEXAPI kex_GetFileAttributesExW_0(LPCWSTR name, GET_FILEEX_INFO_LEVELS lv, 
 }
 BOOL KEXAPI kex_SetFileAttributesA(LPCSTR name, DWORD attr)
 {
+    FIXA(name);
     typedef BOOL (WINAPI *T)(LPCSTR, DWORD); PREVF(T, "SetFileAttributesA");
     char t[MAX_PATH];
     if (!kex_link_any()) return p(name, attr);
@@ -357,6 +397,7 @@ BOOL KEXAPI kex_SetFileAttributesA(LPCSTR name, DWORD attr)
 }
 BOOL KEXAPI kex_SetFileAttributesW_0(LPCWSTR name, DWORD attr)
 {
+    FIXW(name);
     typedef BOOL (WINAPI *T)(LPCWSTR, DWORD); PREVF(T, "SetFileAttributesW");
     char a[MAX_PATH];
     if (!kex_link_any() || !w2a(name, a)) return p(name, attr);
@@ -442,12 +483,14 @@ static HANDLE find_first_a(LPCSTR pat, LPVOID data, int wide, FINDEX_INFO_LEVELS
 }
 HANDLE KEXAPI kex_FindFirstFileA(LPCSTR pat, LPWIN32_FIND_DATAA d)
 {
+    FIXA(pat);
     typedef HANDLE (WINAPI *T)(LPCSTR, LPWIN32_FIND_DATAA); PREVF(T, "FindFirstFileA");
     if (!kex_link_any() || !pat) return p(pat, d);
     return find_first_a(pat, d, 0, FindExInfoStandard, FindExSearchNameMatch, NULL, 0, 0);
 }
 HANDLE KEXAPI kex_FindFirstFileW(LPCWSTR pat, LPWIN32_FIND_DATAW d)
 {
+    FIXW(pat);
     typedef HANDLE (WINAPI *T)(LPCWSTR, LPWIN32_FIND_DATAW); PREVF(T, "FindFirstFileW");
     char a[MAX_PATH];
     if (!kex_link_any() || !w2a(pat, a)) return p(pat, d);
@@ -455,6 +498,7 @@ HANDLE KEXAPI kex_FindFirstFileW(LPCWSTR pat, LPWIN32_FIND_DATAW d)
 }
 HANDLE KEXAPI kex_FindFirstFileExA(LPCSTR pat, FINDEX_INFO_LEVELS lv, LPVOID d, FINDEX_SEARCH_OPS op, LPVOID f, DWORD fl)
 {
+    FIXA(pat);
     typedef HANDLE (WINAPI *T)(LPCSTR, FINDEX_INFO_LEVELS, LPVOID, FINDEX_SEARCH_OPS, LPVOID, DWORD); PREVF(T, "FindFirstFileExA");
     if (!kex_tok_check_fixed(6, FILE_LIST_DIRECTORY | SYNCHRONIZE)) return INVALID_HANDLE_VALUE;   /* M5 S1 */
     if (!kex_link_any() || !pat) return p(pat, lv, d, op, f, fl);
@@ -462,6 +506,7 @@ HANDLE KEXAPI kex_FindFirstFileExA(LPCSTR pat, FINDEX_INFO_LEVELS lv, LPVOID d, 
 }
 HANDLE KEXAPI kex_FindFirstFileExW(LPCWSTR pat, FINDEX_INFO_LEVELS lv, LPVOID d, FINDEX_SEARCH_OPS op, LPVOID f, DWORD fl)
 {
+    FIXW(pat);
     typedef HANDLE (WINAPI *T)(LPCWSTR, FINDEX_INFO_LEVELS, LPVOID, FINDEX_SEARCH_OPS, LPVOID, DWORD); PREVF(T, "FindFirstFileExW");
     char a[MAX_PATH];
     if (!kex_tok_check_fixed(6, FILE_LIST_DIRECTORY | SYNCHRONIZE)) return INVALID_HANDLE_VALUE;   /* M5 S1 */
@@ -492,6 +537,7 @@ BOOL KEXAPI kex_FindClose(HANDLE h)
 /* ---------------------------------------------------------------- folders, files */
 BOOL KEXAPI kex_CreateDirectoryA(LPCSTR name, LPSECURITY_ATTRIBUTES sa)
 {
+    FIXA(name);
     typedef BOOL (WINAPI *T)(LPCSTR, LPSECURITY_ATTRIBUTES); PREVF(T, "CreateDirectoryA");
     char t[MAX_PATH];
     if (!kex_tok_check_path(name, FILE_GENERIC_WRITE)) return FALSE;   /* M5 S1 */
@@ -520,6 +566,7 @@ BOOL KEXAPI kex_CreateDirectoryExW(LPCWSTR tmpl, LPCWSTR name, LPSECURITY_ATTRIB
 }
 BOOL KEXAPI kex_RemoveDirectoryA(LPCSTR name)
 {
+    FIXA(name);
     typedef BOOL (WINAPI *T)(LPCSTR); PREVF(T, "RemoveDirectoryA");
     char ph[MAX_PATH], t[MAX_PATH]; int k;
     if (!kex_link_any()) return p(name);
@@ -534,6 +581,7 @@ BOOL KEXAPI kex_RemoveDirectoryA(LPCSTR name)
 }
 BOOL KEXAPI kex_RemoveDirectoryW(LPCWSTR name)
 {
+    FIXW(name);
     typedef BOOL (WINAPI *T)(LPCWSTR); PREVF(T, "RemoveDirectoryW");
     char a[MAX_PATH];
     if (!kex_link_any() || !w2a(name, a)) return p(name);
@@ -558,6 +606,7 @@ int kex_link_delete(LPCSTR name, char *t, LPCSTR *use)
 }
 BOOL KEXAPI kex_DeleteFileA_0(LPCSTR name)
 {
+    FIXA(name);
     typedef BOOL (WINAPI *T)(LPCSTR); PREVF(T, "DeleteFileA");
     char t[MAX_PATH]; LPCSTR use; int r;
     if (!kex_tok_check_path(name, DELETE)) return FALSE;   /* M5 S1 */

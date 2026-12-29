@@ -591,6 +591,9 @@ static const char *g_gecko_exes[] = { "*\\MYPAL.EXE", "*\\PALEMOON.EXE", "*\\BAS
                                       "*\\MICROSOFT\\EDGE\\APPLICATION\\*\\INSTALLER\\SETUP.EXE",
                                       "*\\MICROSOFT\\EDGEUPDATE\\MICROSOFTEDGEUPDATE.EXE", "*\\MICROSOFTEDGESETUP*.EXE",
                                       "*\\MICROSOFTEDGE_X86_*.EXE",
+                                      /* Supermium (Chromium for older Windows): its setup is a 7-Zip package that stops with "Unsupported Windows version" on
+                                       * Windows 98, then the browser and uninstaller in the folder the setup offers. Like Google Chrome */
+                                      "*\\SUPERMIUM_*SETUP*.EXE", "*\\SUPERMIUM\\CHROME.EXE", "*\\SUPERMIUM\\CHROME_PROXY.EXE", "*\\SUPERMIUM\\UNINSTALL.EXE",
                                       /* Steam (Valve's last client for 32-bit Windows): in Default mode it has no completion ports and stops
                                        * with "no longer supported on your operating system version". Its own programs only - see g_noinherit */
                                       "*\\STEAMSETUP*.EXE", "*\\STEAM.EXE", "*\\STEAMSERVICE.EXE", "*\\STEAMWEBHELPER.EXE",
@@ -766,7 +769,7 @@ static const char *default_profile(const char *exe)
     if (!strcmp(exe, "*\\MICROSOFT\\EDGE\\APPLICATION\\*\\INSTALLER\\SETUP.EXE")) return "WIN10_1607";
     if (!strcmp(exe, "*\\VC_REDIST.X86.EXE") || !strncmp(exe, "*\\FIREFOX?", 10) || !strncmp(exe, "*\\K-LITE", 9) || !strncmp(exe, "*\\CHROME", 8) ||
         !strncmp(exe, "*\\GOOGLE\\CHROME\\", 16) || !strncmp(exe, "*\\GOOGLE\\GOOGLEUPDATER\\", 22) ||
-        !strncmp(exe, "*\\MICROSOFT\\EDGE", 16) || !strncmp(exe, "*\\MICROSOFTEDGE", 15)) return "WIN10_21H2";   /* build 216: Edge */
+        !strncmp(exe, "*\\MICROSOFT\\EDGE", 16) || !strncmp(exe, "*\\MICROSOFTEDGE", 15) || !strncmp(exe, "*\\SUPERMIUM", 11)) return "WIN10_21H2";   /* build 216: Edge */
     if (!strcmp(exe, "*\\PALEMOON-*.EXE") || !strcmp(exe, "*\\BASILISK-*.EXE")) return "WIN7";
     if (!strcmp(exe, "*\\NDP48*.EXE")) return "WIN7";   /* build 144: 6.1.7601 Service Pack 1 */
     if (!strcmp(exe, "*\\DOTNETFX40*.EXE") || !strcmp(exe, "*\\DOTNETFX35*.EXE") || !strcmp(exe, "*\\WIC_X86*.EXE") ||
