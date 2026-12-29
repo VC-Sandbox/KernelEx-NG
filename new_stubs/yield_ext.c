@@ -68,6 +68,7 @@ HANDLE KEXAPI kex_CreateThread(LPSECURITY_ATTRIBUTES sa, SIZE_T stack, LPTHREAD_
             if (on) { if (tid) *tid = 0; SetLastError(ERROR_ACCESS_DENIED); return NULL; }
         }
     }
+    { void kex_thread_room(void); kex_thread_room(); }   /* shm_ext.c: Windows' driver heap grows now, not while pages are read in */
     {   int kex_ct_enter(void); void kex_ct_leave(void);   /* threadterm_ext.c: not while the process is being ended */
         if (kex_ct_enter() < 0) { if (tid) *tid = 0; SetLastError(ERROR_ACCESS_DENIED); return NULL; }
         if (kex_tebole_active()) {                /* 2026-12-12: arm kexnt's breakpoints before it runs */

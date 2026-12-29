@@ -21,6 +21,8 @@
  *                     (system arena: tells WHICH driver keeps a pointer to a block; version 6, read only)
  *   IOCTL 7  STATS    out: {aliases alive, removed at the end of their owner, of them with the section still there}
  *                     (version 7)
+ *   IOCTL 8  ROOM     in: {KB}  out: {KB got at the first call since the VxD was loaded} (version 8): VMM's driver heap grows
+ *                     now instead of later, see make_room()
  *
  * Only documented VMM services (_LinPageLock, _CopyPageTable, _PageReserve, _PageCommitPhys, _PageDecommit,
  * _PageFree, _LinPageUnLock). Built with Open Watcom like JHRobotics' vmdisp9x VxDs (MIT), whose vmm.h is used.
@@ -28,7 +30,7 @@
 #include "winhack.h"
 #include "vmm.h"
 
-#define KEXALIAS_VERSION 7
+#define KEXALIAS_VERSION 8
 #define KEXALIAS_MAX_PAGES 65536         /* 256 MB per alias (Chromium mapped 24 MB, build 19) */
 
 void KEXALIAS_control(void);
@@ -113,6 +115,25 @@ static void put(ALIAS *a)
 	DWORD f = irq_off();
 	a->next = g_list; g_list = a; g_alive++;
 	irq_back(f);
+}
+
+/* Version 8: a rare standstill of Windows 98 with browsers (memory image, 2026-12-24). For each new Win32 thread NTKERN takes a
+ * small block from VMM's heap (heap flag 1000h: contiguous pages). When that heap has no room it grows: VMM then holds its lock
+ * for the system arena and waits until no page is being read in. A thread that reads a page of a DLL just then needs the same
+ * lock for the buffer (_LinPageLock in VFAT): both wait for ever, and soon everything else does. Firefox and Supermium let the
+ * heap grow once or twice in the first two minutes. So it grows here, once, before a program makes its first thread: blocks are
+ * taken from the same heap and given back, VMM keeps the pages for the next ones. */
+#define ROOM_BLOCK 4000
+#define ROOM_FLAGS 0x1000
+static DWORD g_room;
+static DWORD make_room(DWORD kb)
+{
+	DWORD list = 0, q, n = (kb > 1024 ? 1024 : kb) * 1024 / ROOM_BLOCK, got = 0;
+	if (g_room) return g_room;
+	g_room = 1;                                                      /* once, also when another thread comes in meanwhile */
+	while (n-- && (q = (DWORD)k_HeapAllocate(ROOM_BLOCK, ROOM_FLAGS)) != 0) { *(DWORD *)q = list; list = q; got++; }
+	while (list) { q = *(DWORD *)list; k_HeapFree((PVOID)list, 0); list = q; }
+	return g_room = got * ROOM_BLOCK / 1024 + 1;
 }
 
 /* Version 2: the alias starts on a 64 KB boundary. Chromium assumes NT's allocation granularity for views and
@@ -312,6 +333,11 @@ DWORD __stdcall KEXALIAS_ioctl(DWORD vm, struct DIOCParams *p)
 		if (!out || p->cbOutBuffer < 12) return 87;
 		out[0] = g_alive; out[1] = g_ended; out[2] = g_ended_src;
 		if (p->lpcbBytesReturned) *(DWORD *)p->lpcbBytesReturned = 12;
+		return 0;
+	case 8:
+		if (!in || p->cbInBuffer < 4 || !out || p->cbOutBuffer < 4) return 87;
+		out[0] = make_room(in[0]);
+		if (p->lpcbBytesReturned) *(DWORD *)p->lpcbBytesReturned = 4;
 		return 0;
 	case 3:
 		if (!out || p->cbOutBuffer < 4) return 87;

@@ -761,6 +761,23 @@ static DWORD alias_version(void)
     }
     return (DWORD)v;
 }
+/* yield_ext.c kex_CreateThread, before a program's first thread: KEXALIAS.VXD lets VMM's driver heap grow now (version 8, IOCTL 8;
+ * the reason stands at make_room() in kexalias.c). Windows 98/Me only: Windows 95 has no NTKERN. KexNG\ThreadRoom = KB, 0: off. */
+void kex_thread_room(void)
+{
+    static LONG done; DWORD kb = 256, v, n = sizeof(v), o = 0, got = 0, le; HKEY hk; HANDLE d; MEMORYSTATUS m;
+    if (done || InterlockedExchange(&done, 1)) return;
+    le = GetLastError(); v = GetVersion();
+    if (!(v & 0x80000000UL) || LOBYTE(v) != 4 || HIBYTE(LOWORD(v)) < 10) return;
+    m.dwLength = sizeof(m); GlobalMemoryStatus(&m); if (m.dwTotalPhys < 96UL << 20) kb = 64;
+    if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\KexNG", 0, KEY_QUERY_VALUE, &hk) == ERROR_SUCCESS) {
+        if (RegQueryValueExA(hk, "ThreadRoom", NULL, NULL, (BYTE *)&v, &n) == ERROR_SUCCESS && n == sizeof(v)) kb = v;
+        RegCloseKey(hk);
+    }
+    if (kb && alias_version() >= 8 && (d = alias_dev()) != INVALID_HANDLE_VALUE && DeviceIoControl(d, 8, &kb, sizeof(kb), &o, sizeof(o), &got, NULL))
+        kex_trace("KEXALIAS.VXD room for thread objects (KB asked, KB got at the first call)", kb, o, 0, 0);
+    SetLastError(le);
+}
 /* A new address for the view `r` (already counted in g_views), or NULL. */
 static void *alias_view(void *r, SIZE_T want)
 {
