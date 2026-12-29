@@ -984,7 +984,6 @@ static void log_exit(const char *what, DWORD code, DWORD ebp)
 VOID KEXAPI kex_ExitProcess(UINT code)
 {
     { void kex_ct_exit_begins(void); kex_ct_exit_begins(); }     /* threadterm_ext.c: first of all, what follows takes its time */
-    { void kex_tebole_stop(void); kex_tebole_stop(); }           /* tebole_ext.c: kexnt's own scan ends by itself */
     BYTE *pdb; __asm__ volatile("movl %%fs:0x30, %0" : "=r"(pdb));
     { void kex_laa_exit_note(void); kex_laa_exit_note(); }          /* build 123 */
     { void kex_msicompat_exit(void); kex_msicompat_exit(); }        /* build 125 */
@@ -1019,7 +1018,6 @@ BOOL KEXAPI kex_TerminateProcess(HANDLE h, UINT code)
 {
     BYTE *pdb; __asm__ volatile("movl %%fs:0x30, %0" : "=r"(pdb));
     if (h == GetCurrentProcess() || (pdb && kex_k32_object(h, 6) == pdb)) {
-        { void kex_tebole_stop(void); kex_tebole_stop(); }
         { void kex_laa_exit_note(void); kex_laa_exit_note(); }      /* build 123 */
         { void kex_msicompat_exit(void); kex_msicompat_exit(); }    /* build 125 */
         log_exit("TerminateProcess(self)", code, (DWORD)__builtin_frame_address(0));

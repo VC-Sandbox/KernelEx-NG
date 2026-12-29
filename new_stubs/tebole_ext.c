@@ -10,39 +10,22 @@
  * pointers, small numbers, uncommitted pages; never changed by COM). Chromium's component updater then fails
  * CHECK_EQ(GetComApartmentTypeForThread(), MTA) (delivery_optimization_downloader_win.cc:489, ~80 s after start) or
  * faults reading [small value + 0Ch] (the user's VM, CHROME.DLL+ad55be3 reading 00000010) - the whole browser dies.
- * No API call is involved and the memory is not kexnt's, so calls of the function are answered by kexnt instead -
- * without writing any program code (chrome.dll's code pages cannot be made writable on Windows 98: its VirtualProtect
- * blue-screens on this image, and VMM page bits do not stick on module pages). An execute breakpoint in DR3 of every
- * thread of the process stops each call at the function's first byte; the vectored handler answers with
- * kex_com_apartment - NT's answer from COM: 1 STA, 2 MTA, 0 none (Chromium's ComApartmentType; a thread without COM in
- * a process with an MTA is "none" there, as OleTlsData is NULL on NT) - and returns to the caller. Threads that exist
- * when the site is known are armed once (suspend, set DR3/DR7, resume); new threads are armed by kex_CreateThread
- * (yield_ext.c) before they run.
+ * A zero there is as bad and faults nowhere: Chrome 158 has the check built into 39 places (chrome.dll+c99d6cd, BeginDownload: "je" to an int3 when the
+ * value is 0) and stopped some two minutes after its start on a real Windows 98; Edge 159 has nine places, Chromium 159 and Supermium 150 one function.
  *
- * Finding it costs nothing at load time: the function's RVA is kept in HKLM\Software\KernelEx\KexNG\TebOle under
- * "<TimeDateStamp>_<SizeOfImage>" of the module. The first time a module (32 MB or bigger, loaded through kexnt's
- * LoadLibrary) is seen, a below-normal-priority thread reads its FILE (not the mapped image: chrome.dll's code is 246 MB and
- * touching it would page all of it in) and stores the RVAs found (0 = none); that process is armed as soon as the
- * scan ends, later processes when the module loads. The bytes at the RVA are compared before a site is used.
+ * No API call is involved and the memory is not kexnt's, so the READ is answered: every thread of a program with such a module has a data breakpoint (DR3, read or
+ * write, 4 bytes) on its own TIB+0F80h. The processor reports it right after "mov r,[r+0F80h]", in whichever copy; the vectored handler puts into r what NT has
+ * there: 0 for a thread without COM, otherwise the address of a block with NT's apartment flags at +0Ch (kex_com_apartment). No program code is changed and what lies there does not matter.
+ * KERNEL32 may touch that memory too (it is a record of its own): such reports are passed over; ring 0 causes none (probes/databp.c). Execute breakpoints
+ * on the places, as before, end at four. peb_ext.c finds the modules while it visits their fs:[18h] loads (find_teb_use), so the one-time search through the module's
+ * file (KexNG\TebOle, builds 192 to 220) is gone. Threads that exist then are armed by a helper thread, new ones by kex_CreateThread (yield_ext.c) before they run.
  */
 #include "kexnt_common.h"
 
 void kex_crashnote(const char *what, DWORD a, DWORD b, DWORD c, DWORD d);   /* crashlog_ext.c */
 HRESULT KEXAPI kex_CoGetApartmentType(int *type, int *qual);              /* sysdll_ext.c */
 
-#define TO_KEY "Software\\KernelEx\\KexNG\\TebOle"
-#define TO_MAXSITES 4
 #define TO_MINIMAGE 0x02000000UL
-
-static const BYTE g_pat[] = { 0x55, 0x89, 0xE5, 0x64, 0xA1, 0x18, 0x00, 0x00, 0x00, 0x8B, 0x80, 0x80, 0x0F, 0x00, 0x00,
-                              0x85, 0xC0, 0x74, 0x00 /* any */, 0x8B, 0x48, 0x0C };
-#define PAT_ANY 18
-static BOOL pat_at(const BYTE *p)
-{
-    int i;
-    for (i = 0; i < (int)sizeof(g_pat); i++) if (i != PAT_ANY && p[i] != g_pat[i]) return FALSE;
-    return TRUE;
-}
 
 /* The replacement: Chromium's ComApartmentType for the calling thread. cdecl, no arguments, like the original. */
 static int __cdecl kex_com_apartment(void)
@@ -70,34 +53,53 @@ static int switch_on(void)
     return (int)on;
 }
 
-static void value_name(IMAGE_NT_HEADERS32 *nt, char *out)
-{
-    static const char hx[] = "0123456789abcdef"; DWORD a = nt->FileHeader.TimeDateStamp, b = nt->OptionalHeader.SizeOfImage; int i;
-    for (i = 0; i < 8; i++) { out[i] = hx[(a >> (28 - 4 * i)) & 15]; out[9 + i] = hx[(b >> (28 - 4 * i)) & 15]; }
-    out[8] = '_'; out[17] = 0;
-}
-
 /* ---- the breakpoint ---- */
 #include <tlhelp32.h>
 PVOID KEXAPI kex_AddVectoredExceptionHandler(ULONG first, PVECTORED_EXCEPTION_HANDLER fn);   /* veh_ext.c */
 FARPROC kex_prev_impl(const char *dll, const char *name);                                    /* gdiguard_ext.c */
-static volatile DWORD g_site;                      /* address of the function in this process, 0 = none */
-static volatile LONG g_hits;
-
-static LONG CALLBACK tebole_veh(PEXCEPTION_POINTERS ep)
+static volatile LONG g_ole;                        /* 1: this program has the check */
+#define OLE_OFF 0x0F80UL
+static DWORD g_blk[3][8] = { { 0 }, { 0, 0, 0, 0x80 }, { 0, 0, 0, 0x140 } };   /* NT's OleTlsData flags (+0Ch): none, STA, MTA */
+static DWORD ole_value(void) { int t = kex_com_apartment(); return t ? (DWORD)(ULONG_PTR)g_blk[t] : 0; }
+/* "mov r2, [r+disp32]" at ip: gives r2 the value */
+static BOOL load_answer(PCONTEXT c, const BYTE *ip, DWORD disp, DWORD v)
 {
-    PCONTEXT c = ep->ContextRecord;
-    if (ep->ExceptionRecord->ExceptionCode != EXCEPTION_SINGLE_STEP || !g_site || c->Eip != g_site) return EXCEPTION_CONTINUE_SEARCH;
-    c->Eax = (DWORD)kex_com_apartment();
-    c->Eip = *(DWORD *)c->Esp;                     /* return to the caller (cdecl, no arguments) */
-    c->Esp += 4;
-    c->Dr6 = 0;
-    if (InterlockedIncrement(&g_hits) <= 3)
-        kex_crashnote("Chromium's COM apartment check answered by kexnt (answer, caller, thread, hit)", c->Eax, c->Eip, GetCurrentThreadId(), (DWORD)g_hits);
+    if (ip[0] != 0x8B || (ip[1] >> 6) != 2 || (ip[1] & 7) == 4 || *(const DWORD *)(ip + 2) != disp) return FALSE;
+    switch ((ip[1] >> 3) & 7) {
+    case 0: c->Eax = v; break; case 1: c->Ecx = v; break; case 2: c->Edx = v; break; case 3: c->Ebx = v; break;
+    case 5: c->Ebp = v; break; case 6: c->Esi = v; break; case 7: c->Edi = v; break; default: return FALSE;
+    }
+    return TRUE;
+}
+static DWORD my_tib(void) { DWORD t; __asm__ volatile("movl %%fs:0x18, %0" : "=r"(t)); return t; }
+static LONG CALLBACK ole_veh(PEXCEPTION_POINTERS ep)
+{
+    PCONTEXT c = ep->ContextRecord; DWORD code = ep->ExceptionRecord->ExceptionCode, v; const BYTE *ip = (const BYTE *)c->Eip; static LONG hits, other;
+    if (code == EXCEPTION_SINGLE_STEP) {
+        if (!g_ole || !(c->Dr6 & 8)) return EXCEPTION_CONTINUE_SEARCH;
+        c->Dr6 = 0;
+        if (c->Eip < 0x80000000UL && !IsBadReadPtr(ip - 6, 6) && ip[-6] == 0x8B && *(const DWORD *)(ip - 4) == OLE_OFF) {
+            v = ole_value();
+            if (load_answer(c, ip - 6, OLE_OFF, v) && InterlockedIncrement(&hits) <= 5)
+                kex_crashnote("COM apartment read from the NT thread block answered by kexnt (0 none, else flags; address; thread; count)", v ? ((DWORD *)(ULONG_PTR)v)[3] : 0, c->Eip, GetCurrentThreadId(), (DWORD)hits);
+        } else if (InterlockedIncrement(&other) == 1 || other == 1000 || other == 100000)
+            kex_crashnote("COM apartment breakpoint: Windows itself used that memory (address, count)", c->Eip, (DWORD)other, 0, 0);
+        return EXCEPTION_CONTINUE_EXECUTION;
+    }
+    /* no memory behind the thread block: the load itself faults */
+    if (code != EXCEPTION_ACCESS_VIOLATION || !g_ole || ep->ExceptionRecord->NumberParameters < 2 || ep->ExceptionRecord->ExceptionInformation[0] != 0 ||
+        ep->ExceptionRecord->ExceptionInformation[1] != my_tib() + OLE_OFF || !load_answer(c, ip, OLE_OFF, ole_value())) return EXCEPTION_CONTINUE_SEARCH;
+    c->Eip += 6;
     return EXCEPTION_CONTINUE_EXECUTION;
 }
+/* another thread's TIB: thread id = thread record ^ a constant of this start of Windows, TIB = record + 8 */
+static DWORD tib_of(DWORD tid)
+{
+    DWORD me = my_tib(), t = (tid ^ ((me - 8) ^ GetCurrentThreadId())) + 8;
+    return t >= 0x80000000UL && !(t & 3) && !IsBadReadPtr((void *)(ULONG_PTR)(t - 8), 0x40) && *(WORD *)(ULONG_PTR)(t - 8) == 7 && *(DWORD *)(ULONG_PTR)(t + 0x18) == t ? t : 0;
+}
 
-/* ---- NT's TEB->LastStatusValue written directly (peb_ext.c find_status_store) ----
+/* ---- NT's TEB->LastStatusValue written directly (peb_ext.c find_teb_use) ----
  * Firefox (since about 160; mozglue/misc/WindowsDiagnostics.h WinErrorState) sets the last NT status itself: mov [TEB+0BF4h],reg - at every start, on the main thread.
  * Windows 98's thread block is far smaller; the zero hit whatever record of KERNEL32's shared memory was there. Seen (2026-12-28, 162.0.2): a program's list of
  * DLLs cut in the middle, so DLL records freed while in use or never given back, new threads without static TLS, faults in KERNEL32 and KRNL386 of other
@@ -107,7 +109,7 @@ static LONG CALLBACK tebole_veh(PEXCEPTION_POINTERS ep)
 static volatile DWORD g_st[2]; static int g_stlen[2]; static volatile LONG g_nst;
 static LONG CALLBACK tebstat_veh(PEXCEPTION_POINTERS ep)
 {
-    PCONTEXT c = ep->ContextRecord; DWORD code = ep->ExceptionRecord->ExceptionCode, tib; const BYTE *ip = (const BYTE *)c->Eip; int i;
+    PCONTEXT c = ep->ContextRecord; DWORD code = ep->ExceptionRecord->ExceptionCode; const BYTE *ip = (const BYTE *)c->Eip; int i;
     if (code == EXCEPTION_SINGLE_STEP) {
         for (i = 0; i < 2; i++) if (g_st[i] && c->Eip == g_st[i]) {
             static LONG n; if (InterlockedIncrement(&n) <= 2) kex_crashnote("store to NT's TEB->LastStatusValue left out (address, thread)", c->Eip, GetCurrentThreadId(), 0, 0);
@@ -117,36 +119,32 @@ static LONG CALLBACK tebstat_veh(PEXCEPTION_POINTERS ep)
         return EXCEPTION_CONTINUE_SEARCH;
     }
     if (code != EXCEPTION_ACCESS_VIOLATION || ep->ExceptionRecord->NumberParameters < 2 || ep->ExceptionRecord->ExceptionInformation[0] != 0) return EXCEPTION_CONTINUE_SEARCH;
-    __asm__ volatile("movl %%fs:0x18, %0" : "=r"(tib));                    /* the same field read, with nothing behind the thread block: 0 */
-    if (ep->ExceptionRecord->ExceptionInformation[1] != tib + ST_OFF || ip[0] != 0x8B || (ip[1] >> 6) != 2 || (ip[1] & 7) == 4 || *(const DWORD *)(ip + 2) != ST_OFF) return EXCEPTION_CONTINUE_SEARCH;
-    switch ((ip[1] >> 3) & 7) {
-    case 0: c->Eax = 0; break; case 1: c->Ecx = 0; break; case 2: c->Edx = 0; break; case 3: c->Ebx = 0; break;
-    case 5: c->Ebp = 0; break; case 6: c->Esi = 0; break; case 7: c->Edi = 0; break; default: return EXCEPTION_CONTINUE_SEARCH;
-    }
+    /* the same field read, with nothing behind the thread block: 0 */
+    if (ep->ExceptionRecord->ExceptionInformation[1] != my_tib() + ST_OFF || !load_answer(c, ip, ST_OFF, 0)) return EXCEPTION_CONTINUE_SEARCH;
     c->Eip += 6;
     return EXCEPTION_CONTINUE_EXECUTION;
 }
 
-static BOOL arm(HANDLE h)
+static BOOL arm(HANDLE h, DWORD tid)
 {
-    CONTEXT c; DWORD site = g_site, s1 = g_st[0], s2 = g_st[1];
-    if (!site && !s1) return FALSE;
+    CONTEXT c; DWORD t = g_ole ? tib_of(tid) : 0, s1 = g_st[0], s2 = g_st[1];
+    if (g_ole && !t) return FALSE;
     c.ContextFlags = CONTEXT_DEBUG_REGISTERS;
     if (!GetThreadContext(h, &c)) return FALSE;
-    if (site) { c.Dr3 = site; c.Dr7 = (c.Dr7 & ~(0xFUL << 28)) | (1UL << 6); }  /* L3 on; R/W3 = 00 (execute), LEN3 = 00 */
-    if (s1) { c.Dr2 = s1; c.Dr7 = (c.Dr7 & ~(0xFUL << 24)) | (1UL << 4); }
+    if (t) { c.Dr3 = t + OLE_OFF; c.Dr7 = c.Dr7 | (0xFUL << 28) | (1UL << 6); }  /* L3; R/W3 = 11 read or write, LEN3 = 11 four bytes */
+    if (s1) { c.Dr2 = s1; c.Dr7 = (c.Dr7 & ~(0xFUL << 24)) | (1UL << 4); }        /* execute */
     if (s2) { c.Dr1 = s2; c.Dr7 = (c.Dr7 & ~(0xFUL << 20)) | (1UL << 2); }
     c.Dr6 = 0;
     return SetThreadContext(h, &c);
 }
 
 /* yield_ext.c kex_CreateThread: the thread was created suspended; arm it before it runs. */
-BOOL kex_tebole_active(void) { return g_site != 0 || g_st[0] != 0; }
-void kex_tebole_new_thread(HANDLE h)
+BOOL kex_tebole_active(void) { return g_ole != 0 || g_st[0] != 0; }
+void kex_tebole_new_thread(HANDLE h, DWORD tid)
 {
     static LONG n, bad;
-    if (!arm(h)) { if (InterlockedIncrement(&bad) <= 5) kex_crashnote("breakpoints of kexnt: a new thread could not be armed (error, COM check, status store, -)", GetLastError(), g_site, g_st[0], 0); }
-    else if (InterlockedIncrement(&n) == 1 || n == 20 || n == 100) kex_crashnote("breakpoints of kexnt: new threads armed so far (count, COM check, status store, -)", (DWORD)n, g_site, g_st[0], 0);
+    if (!arm(h, tid)) { if (InterlockedIncrement(&bad) <= 5) kex_crashnote("breakpoints of kexnt: a new thread could not be armed (error, COM check, status store, thread)", GetLastError(), (DWORD)g_ole, g_st[0], tid); }
+    else if (InterlockedIncrement(&n) == 1 || n == 20 || n == 100) kex_crashnote("breakpoints of kexnt: new threads armed so far (count, COM check, status store, -)", (DWORD)n, (DWORD)g_ole, g_st[0], 0);
 }
 
 typedef HANDLE (WINAPI *T_OT)(DWORD, BOOL, DWORD);
@@ -162,11 +160,11 @@ static DWORD WINAPI arm_existing(LPVOID p)
         if (te.th32OwnerProcessID != pid || te.th32ThreadID == me) continue;
         if (!(h = ot(THREAD_ALL_ACCESS, FALSE, te.th32ThreadID))) continue;
         n++;
-        if (SuspendThread(h) != (DWORD)-1) { ok += arm(h) ? 1 : 0; ResumeThread(h); }
+        if (SuspendThread(h) != (DWORD)-1) { ok += arm(h, te.th32ThreadID) ? 1 : 0; ResumeThread(h); }
         CloseHandle(h);
     } while (Thread32Next(s, &te));
     CloseHandle(s);
-    kex_crashnote("breakpoints of kexnt: threads armed (COM check, threads, armed, status store)", g_site, (DWORD)n, (DWORD)ok, g_st[0]);
+    kex_crashnote("breakpoints of kexnt: threads armed (COM check, threads, armed, status store)", (DWORD)g_ole, (DWORD)n, (DWORD)ok, g_st[0]);
     return 0;
 }
 
@@ -183,6 +181,16 @@ void kex_tebstat_site(BYTE *store, int len)
     kex_crashnote("store to NT's TEB->LastStatusValue found (address, length)", (DWORD)(ULONG_PTR)store, (DWORD)len, 0, 0);
     if (!g_st_arm) g_st_arm = CreateThread(NULL, 0, arm_existing, NULL, CREATE_SUSPENDED, &tid);   /* runs when all places are known */
 }
+/* the same moment: a load of [TEB+0F80h] was seen in a module */
+void kex_tebole_site(BYTE *load)
+{
+    static LONG veh_added; DWORD tid;
+    if (g_ole || !switch_on()) return;
+    if (InterlockedExchange(&veh_added, 1) == 0) kex_AddVectoredExceptionHandler(1, ole_veh);
+    g_ole = 1;
+    kex_crashnote("COM apartment check that reads the NT thread block found (first place)", (DWORD)(ULONG_PTR)load, 0, 0, 0);
+    if (!g_st_arm) g_st_arm = CreateThread(NULL, 0, arm_existing, NULL, CREATE_SUSPENDED, &tid);
+}
 void kex_tebstat_wait(void)
 {
     HANDLE h = (HANDLE)InterlockedExchange((LONG *)&g_st_arm, 0); DWORD e;
@@ -192,112 +200,7 @@ void kex_tebstat_wait(void)
     CloseHandle(h); SetLastError(e);
 }
 
-static void use_sites(BYTE *base, const DWORD *rva, int n, int cached)
-{
-    static LONG veh_added; int i; DWORD tid; HANDLE t;
-    for (i = 0; i < n; i++) {
-        BYTE *f = base + rva[i];
-        if (!rva[i] || IsBadReadPtr(f, sizeof(g_pat)) || !pat_at(f)) {
-            kex_crashnote("Chromium's COM apartment check: bytes at the cached place differ - not used (address, rva, from cache, -)",
-                          (DWORD)(ULONG_PTR)f, rva[i], (DWORD)cached, 0);
-            continue;
-        }
-        if (InterlockedExchange(&veh_added, 1) == 0) kex_AddVectoredExceptionHandler(1, tebole_veh);
-        g_site = (DWORD)(ULONG_PTR)f;               /* one site (Chromium has one); DR3 */
-        kex_crashnote("Chromium's COM apartment check will be answered by kexnt (address, rva, from cache, -)", g_site, rva[i], (DWORD)cached, 0);
-        /* the current thread cannot set its own debug registers: a helper arms every thread, this one included */
-        t = CreateThread(NULL, 0, arm_existing, NULL, 0, &tid);
-        if (t) CloseHandle(t);
-        return;
-    }
-}
-
-/* ---- the one-time file scan ---- */
-typedef struct { BYTE *base; char path[MAX_PATH]; char name[24]; } SCANJOB;
-/* The scan must not outlive its process: a program that runs only for a moment (Firefox's background tasks at the end of its setup) called ExitProcess in the middle
- * of it, could not end the thread (see the lock below), waited its two seconds and was taken apart with the thread still reading (log, 2026-12-28). The end of
- * the process asks it to stop and waits for it; the next start begins the scan again. */
-static HANDLE g_scan; static volatile LONG g_stop, g_busy;
-void kex_tebole_stop(void)                                                /* crashlog_ext.c: ExitProcess, TerminateProcess(self) */
-{
-    HANDLE h = g_scan; DWORD t0 = GetTickCount();
-    if (!h) return;
-    InterlockedExchange(&g_stop, 1);
-    while (g_busy && GetTickCount() - t0 < 5000) Sleep(5);
-    if (g_busy) { kex_crashnote("TebOle scan: did not stop for the end of the process (ms)", GetTickCount() - t0, 0, 0, 0); return; }
-    WaitForSingleObject(h, 500);                                          /* its thread detach needs the loader lock, which the caller may own */
-}
-
-static DWORD off_to_rva(IMAGE_NT_HEADERS32 *nt, DWORD off)
-{
-    IMAGE_SECTION_HEADER *s = IMAGE_FIRST_SECTION(nt); int i;
-    for (i = 0; i < nt->FileHeader.NumberOfSections; i++)
-        if (off >= s[i].PointerToRawData && off < s[i].PointerToRawData + s[i].SizeOfRawData &&
-            (s[i].Characteristics & IMAGE_SCN_MEM_EXECUTE))
-            return s[i].VirtualAddress + (off - s[i].PointerToRawData);
-    return 0;
-}
-
-static DWORD WINAPI scan_thread(LPVOID p)
-{
-    SCANJOB *j = (SCANJOB *)p; HANDLE f, mx; DWORD w = WAIT_FAILED, rva[TO_MAXSITES], got, pos = 0, t0 = GetTickCount(); int n = 0, k;
-    IMAGE_NT_HEADERS32 *nt = (IMAGE_NT_HEADERS32 *)(j->base + ((IMAGE_DOS_HEADER *)j->base)->e_lfanew);
-    enum { CH = 1 << 16, OV = sizeof(g_pat) - 1 };
-    BYTE *buf;
-    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);   /* idle never ran while Chrome was busy */
-    kex_crashnote("TebOle scan started (image base, image size)", (DWORD)(ULONG_PTR)j->base, nt->OptionalHeader.SizeOfImage, 0, 0);
-    mx = CreateMutexA(NULL, FALSE, "KexNG_TebOleScan");                   /* one scan at a time, machine-wide */
-    /* a plain wait, not kex_xlock: that one keeps the thread's "must complete" count up while the lock is held (ntproc_ext.c), here for seconds, and Windows 98
-     * does not end such a thread. The others only look now and then, nobody queues for the mutex. */
-    while (mx && (w = WaitForSingleObject(mx, 0)) == WAIT_TIMEOUT && !g_stop) Sleep(100);
-    if (mx && w != WAIT_OBJECT_0 && w != WAIT_ABANDONED) { CloseHandle(mx); mx = NULL; }
-    if (g_stop) goto done;
-    {   HKEY hk; DWORD tp, sz = sizeof(rva);                                /* another process finished it meanwhile? */
-        if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, TO_KEY, 0, KEY_QUERY_VALUE, &hk) == ERROR_SUCCESS) {
-            LONG r = RegQueryValueExA(hk, j->name, NULL, &tp, (BYTE *)rva, &sz);
-            RegCloseKey(hk);
-            if (r == ERROR_SUCCESS && tp == REG_BINARY && sz >= 4) { use_sites(j->base, rva, (int)(sz / 4), 1); goto done; }
-        }
-    }
-    buf = (BYTE *)VirtualAlloc(NULL, CH + OV, MEM_COMMIT, PAGE_READWRITE);
-    f = CreateFileA(j->path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, NULL);
-    if (!buf || f == INVALID_HANDLE_VALUE) {
-        kex_crashnote("TebOle scan: cannot read the module file (error)", GetLastError(), 0, 0, 0);
-        if (f != INVALID_HANDLE_VALUE) CloseHandle(f);
-        if (buf) VirtualFree(buf, 0, MEM_RELEASE);
-        goto done;
-    }
-    {   DWORD keep = 0;
-        while (!g_stop && ReadFile(f, buf + keep, CH, &got, NULL) && got) {
-            DWORD avail = keep + got, i;
-            for (i = 0; i + sizeof(g_pat) <= avail; i++) {
-                if (buf[i] != 0x55 || buf[i + 3] != 0x64 || !pat_at(buf + i)) continue;
-                if (n < TO_MAXSITES) { DWORD r = off_to_rva(nt, pos - keep + i); if (r) rva[n++] = r; }
-            }
-            keep = avail < OV ? avail : OV;
-            memmove(buf, buf + avail - keep, keep);
-            pos += got;
-        }
-    }
-    CloseHandle(f); VirtualFree(buf, 0, MEM_RELEASE);
-    if (g_stop) { kex_crashnote("TebOle scan stopped: the process ends (bytes read)", pos, 0, 0, 0); goto done; }
-    if (!n) rva[n++] = 0;                                                    /* scanned, nothing: remember that too */
-    {   HKEY hk; DWORD disp;
-        if (RegCreateKeyExA(HKEY_LOCAL_MACHINE, TO_KEY, 0, NULL, 0, KEY_SET_VALUE, NULL, &hk, &disp) == ERROR_SUCCESS) {
-            RegSetValueExA(hk, j->name, 0, REG_BINARY, (const BYTE *)rva, (DWORD)(n * 4));
-            RegCloseKey(hk);
-        }
-    }
-    kex_crashnote("TebOle scan done (module bytes read, sites, first rva, ms)", pos, (DWORD)(rva[0] ? n : 0), rva[0], GetTickCount() - t0);
-    for (k = 0; k < n; k++) if (rva[k]) { use_sites(j->base, rva, n, 0); break; }
-done:
-    if (mx) { ReleaseMutex(mx); CloseHandle(mx); }
-    HeapFree(GetProcessHeap(), 0, j);
-    InterlockedExchange(&g_busy, 0);
-    return 0;
-}
-
-/* ---- build 216: the same check built into other functions ----
+/* ---- build 216, now for threads kexnt did not arm (made by Windows' own DLLs): the check built into other functions ----
  * Microsoft Edge 159's msedge.dll has nine copies inside larger functions (msedge.dll+75568f5 read 0000100c on a pool
  * thread and the browser ended), all of the form
  *     mov eax,fs:[18h] / mov eax,[eax+0F80h] / test eax,eax / jz none / <read of [eax+0Ch]>
@@ -308,7 +211,6 @@ done:
 static volatile BYTE *g_big[4]; static DWORD g_bigsize[4]; static volatile LONG g_nbig;
 static LONG CALLBACK teboleread_veh(PEXCEPTION_POINTERS ep)
 {
-    static DWORD blk[3][8] = { { 0 }, { 0, 0, 0, 0x80 }, { 0, 0, 0, 0x140 } };   /* none, STA, MTA */
     static const BYTE load[] = { 0x8B, 0x80, 0x80, 0x0F, 0x00, 0x00, 0x85, 0xC0 };
     static LONG hits;
     PCONTEXT c = ep->ContextRecord; const BYTE *ip = (const BYTE *)c->Eip, *q; int i, k, back, type;
@@ -327,7 +229,7 @@ static LONG CALLBACK teboleread_veh(PEXCEPTION_POINTERS ep)
     type = kex_com_apartment();
     if (InterlockedIncrement(&hits) <= 5)
         kex_crashnote("COM apartment read from the NT thread block answered by kexnt (0 none 1 STA 2 MTA, address, value there, thread)", (DWORD)type, c->Eip, c->Eax, GetCurrentThreadId());
-    c->Eax = (DWORD)(ULONG_PTR)blk[type];
+    c->Eax = (DWORD)(ULONG_PTR)g_blk[type];
     return EXCEPTION_CONTINUE_EXECUTION;
 }
 static void watch_reads(BYTE *base, DWORD size)
@@ -342,25 +244,8 @@ static void watch_reads(BYTE *base, DWORD size)
 /* veh_ext.c, DLL-entry hook: before Windows runs the module's DllMain(PROCESS_ATTACH). */
 void kex_tebole_module(BYTE *base, IMAGE_NT_HEADERS32 *nt, const char *path)
 {
-    char name[24]; DWORD rva[TO_MAXSITES], tp, sz = sizeof(rva); HKEY hk; LONG r = ERROR_FILE_NOT_FOUND;
-    if (!base || !nt || nt->OptionalHeader.SizeOfImage < TO_MINIMAGE || !path) return;
+    (void)path;
+    if (!base || !nt || nt->OptionalHeader.SizeOfImage < TO_MINIMAGE) return;
     if (!switch_on()) return;
     watch_reads(base, nt->OptionalHeader.SizeOfImage);
-    value_name(nt, name);
-    if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, TO_KEY, 0, KEY_QUERY_VALUE, &hk) == ERROR_SUCCESS) {
-        r = RegQueryValueExA(hk, name, NULL, &tp, (BYTE *)rva, &sz);
-        RegCloseKey(hk);
-    }
-    if (r == ERROR_SUCCESS && tp == REG_BINARY && sz >= 4) {
-        if (rva[0]) use_sites(base, rva, (int)(sz / 4), 1);
-        return;
-    }
-    {   SCANJOB *j = (SCANJOB *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(SCANJOB)); HANDLE t; DWORD tid;
-        if (!j) return;
-        j->base = base; lstrcpynA(j->path, path, MAX_PATH); lstrcpyA(j->name, name);
-        if (g_stop || InterlockedExchange(&g_busy, 1)) { HeapFree(GetProcessHeap(), 0, j); return; }   /* one at a time; the next start does the other module */
-        t = CreateThread(NULL, 0, scan_thread, j, 0, &tid);               /* Windows 98 refuses a NULL thread id (87) */
-        if (t) { if (g_scan) CloseHandle(g_scan); g_scan = t; }
-        else { g_busy = 0;  kex_crashnote("TebOle scan thread not started (error)", GetLastError(), 0, 0, 0); HeapFree(GetProcessHeap(), 0, j); }
-    }
 }

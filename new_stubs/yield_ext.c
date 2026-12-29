@@ -40,7 +40,7 @@ FARPROC kex_prev_impl(const char *dll, const char *name);   /* gdiguard_ext.c */
 void kex_crashnote(const char *what, DWORD a, DWORD b, DWORD c, DWORD d);
 BOOL kex_peb_active(void);
 typedef HANDLE (WINAPI *T_CT)(LPSECURITY_ATTRIBUTES, SIZE_T, LPTHREAD_START_ROUTINE, LPVOID, DWORD, LPDWORD);
-BOOL kex_tebole_active(void); void kex_tebole_new_thread(HANDLE h);   /* tebole_ext.c */
+BOOL kex_tebole_active(void); void kex_tebole_new_thread(HANDLE h, DWORD tid);   /* tebole_ext.c */
 HANDLE KEXAPI kex_CreateThread(LPSECURITY_ATTRIBUTES sa, SIZE_T stack, LPTHREAD_START_ROUTINE fn, LPVOID arg, DWORD flags, LPDWORD tid)
 {
     static T_CT prev; HANDLE h;
@@ -70,9 +70,10 @@ HANDLE KEXAPI kex_CreateThread(LPSECURITY_ATTRIBUTES sa, SIZE_T stack, LPTHREAD_
     }
     {   int kex_ct_enter(void); void kex_ct_leave(void);   /* threadterm_ext.c: not while the process is being ended */
         if (kex_ct_enter() < 0) { if (tid) *tid = 0; SetLastError(ERROR_ACCESS_DENIED); return NULL; }
-        if (kex_tebole_active()) {                /* 2026-12-12: arm the COM apartment breakpoint before it runs */
-            h = prev(sa, stack, fn, arg, flags | CREATE_SUSPENDED, tid);
-            if (h) { kex_tebole_new_thread(h); if (!(flags & CREATE_SUSPENDED)) ResumeThread(h); }
+        if (kex_tebole_active()) {                /* 2026-12-12: arm kexnt's breakpoints before it runs */
+            DWORD id = 0;
+            h = prev(sa, stack, fn, arg, flags | CREATE_SUSPENDED, &id); if (tid) *tid = id;
+            if (h) { kex_tebole_new_thread(h, id); if (!(flags & CREATE_SUSPENDED)) ResumeThread(h); }
         } else
             h = prev(sa, stack, fn, arg, flags, tid);
         { DWORD le = GetLastError(); kex_ct_leave(); SetLastError(le); }
