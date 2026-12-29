@@ -3293,6 +3293,11 @@ DHCP driver at that moment, Windows cannot take the process apart until the driv
   keeps a thread waiting for the event `KXGL_<Windows 98 process id>`; `kex_term_other_ms` calls `kex_gl_ask`, which sets it before TerminateProcess and
   waits for `KXGD_<id>` or the end of the process, 1.5 s at most. The thread never ends: Windows would call the driver's DllMain once more after it has
   cleaned up, and ATI's faults then. Only for programs KernelEx-NG serves on both sides; Ctrl+Alt+Del does not ask. Test: `probes/glask.c`.
+- After build 221: `kex_SwapBuffers` tells the layer. `GfxExShowing(HDC)` first; after the glass shape is made, `GfxExShow(HDC)`, and if that returns TRUE the layer has
+  put the picture on the screen itself and SwapBuffers is not called. ANGLE shows its windows through GDI, past the layer; GfxEx draws menus and bubbles without
+  buffers of their own, because ATI's Windows 98 driver has room for ten windows in a process. Only when the layer exports both.
+- After build 221: `layered_ext.c coarser`: the round corners of glass windows (menus, bubbles drawn with the card) have about half as many steps, cut in by at most
+  2 pixels. ATI's driver shows a film under such a window once for every rectangle of the visible part.
 - `loader_ext.c layer_pick`: the environment variables `KEXNG_OPENGLLAYER` / `KEXNG_D3D9LAYER` (full path of the layer DLL) go before the registry
   values. A starter can so give a layer to one program without a machine-wide value that has to be taken back at the right moment.
 

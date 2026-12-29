@@ -186,6 +186,25 @@ static void shape(HWND hwnd, HDC src, const POINT *ps, const SIZE *sz)
     if (w <= 0 || h <= 0) return;
     shape_px(hwnd, (const BYTE *)ds.dsBm.bmBits, ds.dsBm.bmWidthBytes, ds.dsBm.bmHeight, ps->x, ps->y, w, h, ds.dsBmih.biHeight > 0, FALSE);
 }
+/* Coarser round corners for the windows of a program that draws with the card. Every row of a corner has another width: 8 rectangles for each corner of a bubble,
+ * and ATI's driver shows a film that lies under the window once for each of them (32: 56 ms a picture). Neighbouring steps of at most 3 rows whose edges differ by
+ * at most 2 pixels become one, as wide as the narrower: cut in a little, never out over what is behind. The straight sides (many rows) stay as they are. */
+static int coarser(RECT *r, int n)
+{
+    int i, k = 0, l0, r0;
+    for (i = 1; i < n; i++) if (r[i].top != r[i - 1].bottom) return n;      /* not one run in every row */
+    if (n < 4) return n;
+    l0 = r[0].left; r0 = r[0].right;
+    for (i = 1; i < n; i++) {
+        int a = r[i].left - l0, b = r[i].right - r0; if (a < 0) a = -a; if (b < 0) b = -b;
+        if (r[i].bottom - r[i].top <= 3 && r[k].bottom - r[k].top <= 5 && r[i - 1 > k ? i - 1 : k].bottom - r[i - 1 > k ? i - 1 : k].top <= 5 && a <= 2 && b <= 2) {
+            if (r[i].left > r[k].left) r[k].left = r[i].left;
+            if (r[i].right < r[k].right) r[k].right = r[i].right;
+            r[k].bottom = r[i].bottom;
+        } else { r[++k] = r[i]; l0 = r[k].left; r0 = r[k].right; }
+    }
+    return k + 1;
+}
 static void shape_px(HWND hwnd, const BYTE *bits, LONG stride, int bmh, int px0, int py0, int w, int h, BOOL bottomup, BOOL recheck)
 {
     int y, i, prevn = -1, nrect = 0, open0 = 0, slot;
@@ -239,6 +258,7 @@ static void shape_px(HWND hwnd, const BYTE *bits, LONG stride, int bmh, int px0,
         HRGN rgn;
         g_c[slot].sig = sig; g_c[slot].shaped = TRUE;
         InterlockedExchange((LONG *)&g_lk, 0);
+        if (recheck && w > 64 && h > 64) nrect = coarser(rb->r, nrect);
         rb->h.dwSize = sizeof(RGNDATAHEADER); rb->h.iType = RDH_RECTANGLES; rb->h.nCount = (DWORD)nrect;
         rb->h.nRgnSize = (DWORD)nrect * sizeof(RECT);
         rb->h.rcBound.left = 0; rb->h.rcBound.top = 0; rb->h.rcBound.right = w; rb->h.rcBound.bottom = h;
