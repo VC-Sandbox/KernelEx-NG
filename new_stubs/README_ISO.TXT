@@ -92,6 +92,14 @@ Explorer crash diagnosis (EXPLDBG) - independent of KernelEx-NG
   c) The log is appended after each crash. Run EXPLDBG.BAT again after each Windows start.
 
 Build history (most recent first)
+  Build NEXT: Firefox 162 and Supermium 150. Install this build over the old one and restart Windows.
+    - Firefox 162 (the current release, 32-bit) installs with Mozilla's own setup, starts and browses. Keep the file name
+      Mozilla gives it ("Firefox Setup 162.0.2.exe"): the setup needs its Windows version rule, which goes by the name.
+    - Fixed: Firefox wrote into memory of Windows itself at every start (a part of the thread block that only Windows NT
+      has). Windows could crash or stop, also in other programs, after a few starts.
+    - Supermium 150 (32-bit) installs with its own setup and starts from its shortcut without extra options.
+    - Fixed for all modern programs: folder names with a doubled backslash, copying a folder's contents into a folder that
+      does not exist yet, the question for the local application data folder.
   Build 220 (2026-12-28): Steam. Install this build over the old one and restart Windows.
     - Valve's last client for 32-bit Windows (January 2026) installs, updates itself, signs in, shows store and library
       and installs and starts games. Valve no longer supports it and can switch it off at any time.
