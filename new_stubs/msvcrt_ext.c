@@ -350,6 +350,36 @@ __int64 __cdecl kex_c_wcstoi64(const wchar_t *s, wchar_t **end, int base)
     if (neg && v > 0x8000000000000000ULL) return (__int64)0x8000000000000000ULL;
     return neg ? -(__int64)v : (__int64)v;
 }
+/* After build 220: _strtoi64 (msvcrt 7+). Half-Life 2's font libraries (libxml2-2.dll, libfontconfig-1.dll) import it from the
+ * system msvcrt.dll; without it Windows 98 refuses vguimatsurface.dll and the game ends at once. Same rules as above;
+ * overflow also sets errno = ERANGE, as documented. */
+__int64 __cdecl kex_c_strtoi64(const char *s, char **end, int base)
+{
+    const unsigned char *p = (const unsigned char *)s; unsigned __int64 v = 0, lim, max; int d, neg = 0, any = 0, ovf = 0;
+    if (!s || base < 0 || base == 1 || base > 36) { if (end) *end = (char *)s; return 0; }
+    while (*p == ' ' || (*p >= 9 && *p <= 13)) p++;
+    if (*p == '-') { neg = 1; p++; } else if (*p == '+') p++;
+    if ((base == 0 || base == 16) && p[0] == '0' && (p[1] == 'x' || p[1] == 'X')) { p += 2; base = 16; }
+    else if (base == 0) base = (p[0] == '0') ? 8 : 10;
+    lim = (~(unsigned __int64)0) / (unsigned)base; max = neg ? 0x8000000000000000ULL : 0x7FFFFFFFFFFFFFFFULL;
+    for (;; p++) {
+        if (*p >= '0' && *p <= '9') d = *p - '0';
+        else if (*p >= 'a' && *p <= 'z') d = *p - 'a' + 10;
+        else if (*p >= 'A' && *p <= 'Z') d = *p - 'A' + 10;
+        else break;
+        if (d >= base) break;
+        any = 1;
+        if (v > lim || v * base > ~(unsigned __int64)0 - (unsigned)d) ovf = 1; else v = v * base + d;
+    }
+    if (end) *end = (char *)(any ? (const char *)p : s);
+    if (ovf || v > max) {
+        typedef int *(__cdecl *T_ERRNO)(void); HMODULE m = GetModuleHandleA("msvcrt.dll");
+        T_ERRNO f = m ? (T_ERRNO)(void *)GetProcAddress(m, "_errno") : NULL;
+        if (f) *f() = 34;   /* ERANGE */
+        return (__int64)max;
+    }
+    return neg ? (__int64)(0 - v) : (__int64)v;
+}
 unsigned __int64 __cdecl kex_c_wcstoui64(const wchar_t *s, wchar_t **end, int base)
 {
     int neg, ovf, any; unsigned __int64 v = wcsto64(s, end, base, &neg, &ovf, &any);

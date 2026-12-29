@@ -2857,3 +2857,6 @@ OpenTraceW ADVAPI32
 ProcessTrace ADVAPI32
 CloseTrace ADVAPI32
 CommandLineToArgvW SHELL32
+DeleteVolumeMountPointW KERNEL32
+DeleteVolumeMountPointA KERNEL32
+_strtoi64 MSVCRT

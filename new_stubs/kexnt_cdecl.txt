@@ -157,3 +157,4 @@ _strtoui64 kex_c__strtoui64
 _stat64 kex_c__stat64
 _wcstoi64 kex_c_wcstoi64
 _wcstoui64 kex_c_wcstoui64
+_strtoi64 kex_c_strtoi64

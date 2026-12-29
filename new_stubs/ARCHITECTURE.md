@@ -3335,3 +3335,12 @@ Open: the updater starts Edge through Explorer (IShellWindows, desktop window); 
   KexNG\AngleD3D9 (DWORD) = 1 allows Direct3D 9; a D3D9Layer is always used. WebGL: none before, none now.
 - Left: ending steamwebhelper.exe by force can leave Steam without a window (its connection to Steam stays dead: twice in about 190 forced
   restarts, once with "Failed mapping view for SteamChrome_MasterStream"); start Steam again. Not seen without force. With the final build 91 of 92 restarts good.
+
+## After build 220 - Half-Life 2 and Among Us from Steam: two missing functions
+- Half-Life 2 ended about one second after its start: "LIBXML2-2.DLL file is linked to missing export MSVCRT.DLL:_strtoi64" (needed by libfontconfig-1.dll too, both
+  by vguimatsurface.dll). msvcrt_ext.c kex_c_strtoi64. Then menu, d1_trainstation_01/02, walking, saving and loading work on Direct3D 9 (Mesa's software driver).
+- Among Us (Unity 2022.3, il2cpp): GameAssembly.dll imports DeleteVolumeMountPointW, error 31. chrome_ext.c: FALSE, ERROR_NOT_A_REPARSE_POINT (FAT has no
+  mounted folders). The engine then stops at "d3d11: failed to create factory (887a0004)": the game has Direct3D 11 shaders only. Open: a Direct3D 11 layer.
+- Steam's console command download_depot over an older download does not shorten files that got smaller (old bytes stay at the end); use an empty folder.
+- Without internet Steam needs about 4 minutes after Windows' start until it goes to offline mode; games cannot be started before.
+- kextest: _strtoi64, DeleteVolumeMountPointW. 1489 passed; one of two runs failed 1 check (connect time-out 29.9 s instead of 21 s on a busy host).
