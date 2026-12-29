@@ -598,7 +598,9 @@ int __cdecl kex_veh_dispatch(PCONTEXT ctx, PEXCEPTION_RECORD rec)
     EXCEPTION_POINTERS ep;
     int n, i, r = 0, bp_fix = 0;
     PVOID bp_addr = NULL;
-    DWORD le = GetLastError();
+    BOOL kex_tebole_pass(PCONTEXT c, PEXCEPTION_RECORD r); DWORD le;
+    if (kex_tebole_pass(ctx, rec)) return 1;                  /* tebole_ext.c; first, and without any call into Windows */
+    le = GetLastError();
     if (teb_slots_read(ctx, rec)) { SetLastError(le); return 1; }
     if (teb_tls_fix(ctx, rec)) { SetLastError(le); return 1; }   /* build 132: kexnt's own fix, before any handler */
     leftover_loop(ctx);

@@ -3361,7 +3361,10 @@ Open: the updater starts Edge through Explorer (IShellWindows, desktop window); 
   (TEB->ReservedForOle); test eax,eax; jz int3 is built into 39 places there (Edge 159: 9, Chromium 159 and Supermium 150: one function). kexnt had one execute breakpoint for the
   separate function and answered other places only when the stray value at that address faulted. A zero faults nowhere, readable junk gives wrong flags.
 - tebole_ext.c now has one data breakpoint (DR3, 4 bytes, read or write) per thread on the thread's own TIB+0F80h. The processor reports it right behind the load, in every copy;
-  the handler puts NT's value into the register the load named: 0 or a block with the flags at +0Ch (80h STA, 140h MTA). KERNEL32's own use of that memory is passed over.
+  the handler puts NT's value into the register the load named: 0 or a block with the flags at +0Ch (80h STA, 140h MTA). KERNEL32 uses that memory itself (4667 times in one
+  Chrome start): veh_ext.c kex_veh_dispatch passes those reports over in its first line, without any call - Windows may be changing its lists at that moment. A first version wrote a log
+  line there; in that session (the probe olechk.c had also run) Windows ended with a blue screen in KERNEL32 at the shutdown.
   Ring 0 does not raise it (probes/databp.c: WriteFile / ReadFile with the place in the buffer, 2000 times). The one-time search through the module's file is gone (KexNG\TebOle is no
   longer used): peb_ext.c find_teb_use recognizes such a module while it visits the fs:[18h] loads. TebOleRedirect=0 still turns it off.
 - Probe olechk.c (the same code; 0, readable and unreadable junk put there; no COM, STA, MTA): 30 of 32 wrong with build 220, 0 now.
+- Chrome 158.0.8127.37 on fresh disks: build 220 ended after 86 s at chrome.dll+c99d83c, EAX=0, as on the real machine; now 3 runs of 260 s, the answers at 1c99d6d9 (BeginDownload) were 140h.
