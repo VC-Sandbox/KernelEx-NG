@@ -139,7 +139,8 @@ Beside a program that takes most of the processor, Chromium, Google Chrome and E
 
 In long tests that open and close Google Chrome, Edge and Chromium all the time, Windows stood still once in about 90 rounds (build 217, 2026-12-24). Edge was making a
 thread, Windows needed the disk for it, and that disk access never ended; 31 threads waited for KERNEL32's lock behind it. The cause is not known, nor whether
-earlier builds do it too. Save your work before long browser sessions.
+earlier builds do it too. It was seen once more while build 222 was checked (2026-12-29), with only Firefox open, shortly after a restart of Windows. Save your work before long
+browser sessions.
 
 ## What a long session uses up
 
