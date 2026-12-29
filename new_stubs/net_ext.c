@@ -343,3 +343,108 @@ DWORD KEXAPI kex_ConvertInterfaceGuidToLuid(const GUID *g, NET_LUID *luid)      
     if ((r = kex_ConvertInterfaceIndexToLuid(g->Data1, luid)) == NO_ERROR && (kex_ConvertInterfaceLuidToGuid(luid, &t) || memcmp(&t, g, sizeof(t)))) { luid->Value = 0; r = ERROR_FILE_NOT_FOUND; }
     return r;
 }
+
+/* build 221: what IPCFGDLL.DLL asks VDHCP, answered from the registry.
+ * Why. Windows 98's IPHLPAPI imports IPCFGDLL.DLL, whose DllMain asks the driver VDHCP for the DHCP data of all adapters
+ * (DeviceIoControl code 1: size, then data). VDHCP answers in no time - unless it is looking for a DHCP server for an adapter that
+ * has none (a wireless or Bluetooth adapter that is not connected): then the question waits until the search ends. Measured on a real
+ * PC with two such adapters, with a plain Windows 98 program and nothing else: 65 s and 115 s, every 350 s or so, else 11 ms. A
+ * Chromium or Mypal started in that time showed an empty window or none (its main thread inside LoadLibrary).
+ * What. VDHCP keeps the same data in the registry (Services\VxD\DHCP\DhcpInfoNN). For modern programs the answer is made from there, in
+ * the driver's own layout, found by comparing its answers with the registry (probes/vdh.c): DWORD count; count entries of 11 DWORDs:
+ * offset and length of the hardware address, IP address, lease seconds, obtained, ends, server, length and offset of the DNS servers,
+ * length and offset of the domain (with its 0); then those strings in the order of the entries (the driver's order is
+ * that of the network bindings, here it is DhcpIndex; IPHLPAPI finds an adapter by its hardware address, the results are the same). The dial-up adapter comes first, with
+ * hardware address "DEST", no lease, and the DNS data of the other adapters. No DhcpInfo key: the driver is asked as before (nothing
+ * to search for, so nothing to wait for).
+ * How. IPCFGDLL.DLL is bound: its import table already holds KERNEL32's addresses, so KernelEx is never asked and a module rule has no
+ * effect (tried). kexnt's DLL entry hook (veh_ext.c, modern programs only) calls kex_dhcp_hook before its DllMain, which points that one
+ * import at the function below. Windows 98 programs always ask the driver. */
+typedef struct { DWORD idx, nhw, ip, lease, got, ends, srv, ndns, ndom; BYTE hw[16], dns[64]; char dom[256]; } DHI;
+static DWORD dh_bin(HKEY k, const char *n, void *p, DWORD cb) { DWORD t, c = cb; ZeroMemory(p, cb); return RegQueryValueExA(k, n, NULL, &t, (BYTE *)p, &c) == ERROR_SUCCESS ? c : 0; }
+static int dh_read(DHI *a, int max)
+{
+    HKEY r, k; char n[64]; DWORD i, c; int m = 0, j;
+    if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "System\\CurrentControlSet\\Services\\VxD\\DHCP", 0, KEY_READ, &r) != ERROR_SUCCESS) return 0;
+    for (i = 0; m < max && (c = sizeof(n), RegEnumKeyExA(r, i, n, &c, NULL, NULL, NULL, NULL)) == ERROR_SUCCESS; i++) {
+        DHI d; BYTE o[512]; DWORD type = 0, no, x; char ap[32];
+        n[8] = 0; if (lstrcmpiA(n, "DhcpInfo")) continue;
+        c = sizeof(n); if (RegEnumKeyExA(r, i, n, &c, NULL, NULL, NULL, NULL) != ERROR_SUCCESS || RegOpenKeyExA(r, n, 0, KEY_READ, &k) != ERROR_SUCCESS) continue;
+        ZeroMemory(&d, sizeof(d));
+        dh_bin(k, "DhcpIndex", &d.idx, 4); d.nhw = dh_bin(k, "HardwareAddress", d.hw, sizeof(d.hw)); dh_bin(k, "DhcpIPAddress", &d.ip, 4);
+        dh_bin(k, "Lease", &d.lease, 4); dh_bin(k, "LeaseObtainedTime", &d.got, 4); dh_bin(k, "LeaseTerminatesTime", &d.ends, 4); dh_bin(k, "DhcpServer", &d.srv, 4);
+        dh_bin(k, "AddressType", &type, 4);
+        if (type == 1 && dh_bin(k, "IPAutoconfigurationAddress", ap, sizeof(ap) - 1)) d.ip = a4(ap);
+        no = dh_bin(k, "OptionInfo", o, sizeof(o));                                    /* option, length, data ...; FF ends */
+        for (x = 0; x + 1 < no && o[x] != 0xFF && x + 2 + o[x + 1] <= no; x += 2 + o[x + 1]) {
+            if (o[x] == 6 && o[x + 1] <= sizeof(d.dns)) { d.ndns = o[x + 1]; CopyMemory(d.dns, o + x + 2, d.ndns); }
+            if (o[x] == 15) { d.ndom = o[x + 1]; CopyMemory(d.dom, o + x + 2, d.ndom); }
+        }
+        RegCloseKey(k);
+        if (!d.nhw) continue;
+        for (j = m++; j > 0 && a[j - 1].idx > d.idx; j--) a[j] = a[j - 1];
+        a[j] = d;
+    }
+    RegCloseKey(r);
+    return m;
+}
+static BOOL dh_dialup(void)                             /* is there a dial-up adapter (PPPMAC)? */
+{
+    HKEY r, k; char n[64], v[128]; DWORD i, c; BOOL y = FALSE;
+    if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "System\\CurrentControlSet\\Services\\Class\\Net", 0, KEY_READ, &r) != ERROR_SUCCESS) return FALSE;
+    for (i = 0; !y && (c = sizeof(n), RegEnumKeyExA(r, i, n, &c, NULL, NULL, NULL, NULL)) == ERROR_SUCCESS; i++)
+        if (RegOpenKeyExA(r, n, 0, KEY_READ, &k) == ERROR_SUCCESS) { if (dh_bin(k, "DeviceVxDs", v, sizeof(v) - 1)) { v[10] = 0; y = !lstrcmpiA(v, "pppmac.vxd"); } RegCloseKey(k); }
+    RegCloseKey(r);
+    return y;
+}
+static int dhcp_info(void *out, DWORD nout, DWORD *ret, BOOL *ok)       /* 1 = answered (*ok), 0 = ask the driver */
+{
+    BYTE *o = (BYTE *)out; DHI *a; DWORD need, at, *e; int n, i; static LONG noted;
+    if (!out || nout < 4) return 0;
+    if (!(a = (DHI *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, 17 * sizeof(DHI)))) return 0;
+    if (!(n = dh_read(a + 1, 16))) { HeapFree(GetProcessHeap(), 0, a); return 0; }
+    if (dh_dialup()) {
+        a[0].nhw = 6; CopyMemory(a[0].hw, "DEST", 4); a[0].ip = a[0].lease = a[0].srv = 0xFFFFFFFF;
+        for (i = 1; i <= n; i++) {
+            if (!a[0].ndns && a[i].ndns) { a[0].ndns = a[i].ndns; CopyMemory(a[0].dns, a[i].dns, a[i].ndns); }
+            if (!a[0].ndom && a[i].ndom) { a[0].ndom = a[i].ndom; CopyMemory(a[0].dom, a[i].dom, a[i].ndom); }
+        }
+        n++;
+    } else MoveMemory(a, a + 1, n * sizeof(DHI));
+    for (need = 4 + n * 44, i = 0; i < n; i++) need += a[i].nhw + a[i].ndns + a[i].ndom;
+    if (InterlockedIncrement(&noted) == 1) kex_crashnote("DHCP data for IPCFGDLL from the registry, VDHCP not asked (adapters, bytes, room)", n, need, nout, 0);
+    if (ret) *ret = 0;
+    if (nout < need) { *(DWORD *)out = need; *ok = FALSE; HeapFree(GetProcessHeap(), 0, a); SetLastError(ERROR_BUFFER_OVERFLOW); return 1; }
+    *(DWORD *)o = n; at = 4 + n * 44;
+    for (i = 0; i < n; i++) {
+        e = (DWORD *)(o + 4 + i * 44);
+        e[0] = at; e[1] = a[i].nhw; CopyMemory(o + at, a[i].hw, a[i].nhw); at += a[i].nhw;
+        e[2] = a[i].ip; e[3] = a[i].lease; e[4] = a[i].got; e[5] = a[i].ends; e[6] = a[i].srv;
+        e[7] = a[i].ndns; e[8] = a[i].ndns ? at : 0; CopyMemory(o + at, a[i].dns, a[i].ndns); at += a[i].ndns;
+        e[9] = a[i].ndom; e[10] = a[i].ndom ? at : 0; CopyMemory(o + at, a[i].dom, a[i].ndom); at += a[i].ndom;
+    }
+    HeapFree(GetProcessHeap(), 0, a);
+    *ok = TRUE;
+    return 1;
+}
+static BOOL WINAPI dhcp_ioctl(HANDLE h, DWORD code, LPVOID in, DWORD nin, LPVOID out, DWORD nout, LPDWORD ret, LPOVERLAPPED ov)
+{
+    BOOL ok;
+    if (code == 1 && dhcp_info(out, nout, ret, &ok)) return ok;
+    return DeviceIoControl(h, code, in, nin, out, nout, ret, ov);
+}
+void kex_dhcp_hook(HMODULE m)                           /* m = IPCFGDLL.DLL, its DllMain not called yet */
+{
+    BYTE *b = (BYTE *)m; IMAGE_NT_HEADERS *nt; IMAGE_IMPORT_DESCRIPTOR *d; DWORD rva, old, *slot, *name;
+    if (!b || IsBadReadPtr(b, 0x40) || ((IMAGE_DOS_HEADER *)b)->e_magic != IMAGE_DOS_SIGNATURE) return;
+    nt = (IMAGE_NT_HEADERS *)(b + ((IMAGE_DOS_HEADER *)b)->e_lfanew);
+    if (IsBadReadPtr(nt, sizeof(*nt)) || !(rva = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT].VirtualAddress)) return;
+    for (d = (IMAGE_IMPORT_DESCRIPTOR *)(b + rva); !IsBadReadPtr(d, sizeof(*d)) && d->Name; d++) {
+        if (lstrcmpiA((const char *)b + d->Name, "KERNEL32.dll") || !d->OriginalFirstThunk) continue;
+        for (name = (DWORD *)(b + d->OriginalFirstThunk), slot = (DWORD *)(b + d->FirstThunk); *name; name++, slot++) {
+            if ((*name & 0x80000000) || lstrcmpA((const char *)b + *name + 2, "DeviceIoControl")) continue;
+            if (*slot != (DWORD)(ULONG_PTR)dhcp_ioctl && VirtualProtect(slot, 4, PAGE_READWRITE, &old)) { *slot = (DWORD)(ULONG_PTR)dhcp_ioctl; VirtualProtect(slot, 4, old, &old); }
+            return;
+        }
+    }
+}

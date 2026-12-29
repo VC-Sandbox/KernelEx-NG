@@ -3262,6 +3262,36 @@ Build 218 crashed in msedgeupdate.dll at 1817ae06 (EAX=103h); build 216 had only
 - winhttp.c WinHttpCrackUrl(): without a request for the extra info "?..." stays with the path (probes/crackq.c).
 Open: the updater starts Edge through Explorer (IShellWindows, desktop window); Windows 98's answers "not found" (0x80070490).
 
+## Next build - programs no longer wait for Windows 98's DHCP driver
+- Symptom (real PC, Windows 98 SE): about one start in five of Chromium showed an empty window or none for one to two minutes; Mypal 78's
+  content processes the same once (see "Not this bug" in the pipe close section). Never in the VM - until it got a second network card.
+- Cause: IPHLPAPI.DLL imports IPCFGDLL.DLL, whose DllMain asks the driver VDHCP for the DHCP data (DeviceIoControl code 1). VDHCP does not
+  answer while it looks for a DHCP server for an adapter that has none (AddressType 1, address 169.254.x). Measured with a plain Windows 98
+  program and no browser (probes/gaistall.c 1 400): 65 s and 115 s, some 350 s apart, else 11 ms. New threads of the program wait as well
+  (loader lock). VM: the same with a second QEMU network card on a socket nobody answers.
+- Fix (net_ext.c): in modern programs the DLL entry hook (veh_ext.c) points IPCFGDLL's one import of DeviceIoControl at kexnt before its
+  DllMain; code 1 is answered from Services\\VxD\\DHCP\\DhcpInfoNN, where VDHCP keeps the same data, in the driver's layout. Everything else goes to the
+  driver, and so does code 1 when there is no DhcpInfo key. A KernelEx module rule cannot do it: IPCFGDLL is bound, its imports are never resolved.
+- Checked: probes/vdh.c as a Windows 98 and as a modern program: same bytes with one adapter; with two the order differs (driver: binding order,
+  registry: DhcpIndex), GetAdaptersInfo / GetNetworkParams the same. probes/vdhleak.c: a Windows 98 program running at the same time keeps
+  KERNEL32's address in that import slot. VM with the second card: Windows 98 program stuck, modern one not (gaistall side by side).
+
+### Next build - ending a job does not wait for a stuck process; the OpenGL layer is told before a hard end
+
+Two consequences of one situation. Chromium's network process ends itself when the browser closes; when one of its threads is inside Windows 98's
+DHCP driver at that moment, Windows cannot take the process apart until the driver returns (a minute and more).
+
+- `job_ext.c kill_members` waited 2 s in `kex_term_other` and 2 s more for every such process, one after the other. Chromium's sandbox broker ends all
+  its jobs at the close and is given 5 s in all; then the browser ends itself with TerminateProcess, exit code 7014 (SBOX_FATAL_BROKER_SHUTDOWN_HUNG).
+  Now all members are ended first and the waits share 1.5 s per job; a process that had already ended itself (process database +20h, bit 28, as in
+  `kex_proc_ending`) gets 0.1 s, and nobody waits for its thread creation mutex any more. NT does not wait at all.
+  Test: `probes/jobstuck.c` (needs an unconnected second network card): 4.0 s before.
+- TerminateProcess runs no DllMain on Windows 98. ATI's OpenGL driver gives video memory back only there, so it stayed lost until Windows was
+  restarted. `loader_ext.c kex_gl_ending` calls the export `GfxExEnding` of the DLL named by KexNG\OpenGLLayer, if that DLL was loaded and has it,
+  right before the process ends itself (`kex_TerminateProcess`, and `job_ext.c watch_owner`). A process ended by another one is not covered.
+- `loader_ext.c layer_pick`: the environment variables `KEXNG_OPENGLLAYER` / `KEXNG_D3D9LAYER` (full path of the layer DLL) go before the registry
+  values. A starter can so give a layer to one program without a machine-wide value that has to be taken back at the right moment.
+
 ## Build 220 - sandbox support on by default
 - token_ext.c kex_tok_on: SandboxEnforce not set = on for every modern program (216 to 218: Google Chrome and Microsoft Edge only). 0 = off.
   Every Chromium-based program needs it; found with Steam's steamwebhelper.exe (failed CHECK right after looking for --no-sandbox).

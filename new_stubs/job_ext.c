@@ -210,6 +210,7 @@ static DWORD WINAPI watch_owner(LPVOID hv)
     if (kill) {
         kex_crashnote("job: the process that owned this process's job has ended - ending too, as NT does (kill on job close) (owner)",
                       owner, 0, 0, 0);
+        { void kex_gl_ending(void); kex_gl_ending(); }           /* loader_ext.c */
         { void kex_ct_ending(void); kex_ct_ending(); }           /* threadterm_ext.c */
         TerminateProcess(GetCurrentProcess(), 0);
     }
@@ -277,22 +278,33 @@ static void adopt(JOB *j)
         { static LONG cn; if (InterlockedIncrement(&cn) <= 30) kex_crashnote("job: process a member started joins the job (job object, process, members, -)", id, c[i], (DWORD)j->n, 0); }
     }
 }
-static int kill_members(JOB *j, UINT code)    /* lock held */
+/* lock held. On NT this ends all members and waits for none. Here the waits (a new thread racing with the end, the token entries) share
+ * JOB_KILL_MS for the whole job: Chromium's sandbox gives its own closing 5 s in all and then ends the browser hard (exit code 7014). One member
+ * that could not disappear yet - a thread of it was inside Windows 98's DHCP driver - used to take 7 s alone. */
+#define JOB_KILL_MS 1500
+static int kill_members(JOB *j, UINT code)
 {
-    int k, n = 0;
+    BOOL kex_term_other_ms(HANDLE h, UINT code, DWORD ms), kex_target_ending(HANDLE h);  /* threadterm_ext.c */
+    BYTE was[NMEM];                                         /* it had ended itself before: no wait worth mentioning */
+    void kex_tok_process_ended(DWORD pid);
+    int k, n = 0, late = 0; DWORD t0 = GetTickCount(), d;
     adopt(j);
-    for (k = 0; k < j->n; k++) {
+    for (k = 0; k < j->n; k++)
+        if (j->mh[k] && WaitForSingleObject(j->mh[k], 0) != WAIT_OBJECT_0) {
+            was[k] = (BYTE)kex_target_ending(j->mh[k]); d = GetTickCount() - t0;
+            kex_term_other_ms(j->mh[k], code, d < JOB_KILL_MS ? JOB_KILL_MS - d : 0);
+            n++;
+        } else was[k] = 0;
+    for (k = 0; k < j->n; k++)
         if (j->mh[k]) {
-            if (WaitForSingleObject(j->mh[k], 0) != WAIT_OBJECT_0) {
-                DWORD kex_pid_of(HANDLE ph); void kex_tok_process_ended(DWORD pid); DWORD pid = kex_pid_of(j->mh[k]);
-                if (kex_term_other(j->mh[k], code)) { WaitForSingleObject(j->mh[k], 2000); kex_tok_process_ended(pid); }   /* M5: its token entries */
-                n++;
-            }
+            d = GetTickCount() - t0;
+            if (WaitForSingleObject(j->mh[k], d >= JOB_KILL_MS ? 0 : was[k] ? 100 : JOB_KILL_MS - d) != WAIT_OBJECT_0) late++;
+            kex_tok_process_ended(j->mpid[k]);               /* M5: its token entries */
             member_ended(j, k);
             CloseHandle(j->mh[k]); j->mh[k] = NULL;
         }
-    }
     j->n = 0;
+    if (late) { static LONG c; if (InterlockedIncrement(&c) <= 20) kex_crashnote("job: ended, but Windows has not taken them apart yet - not waited for (job object, processes ended, still there, ms)", (DWORD)(ULONG_PTR)j->obj, (DWORD)n, (DWORD)late, GetTickCount() - t0); }
     return n;
 }
 
