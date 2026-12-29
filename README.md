@@ -65,7 +65,8 @@ The full story of how each part works, and why it was built that way, is in the 
 | Mypal 78 | Starts, browses, plays H.264 and VP9 video in software, also with sound in real time (build 211); saves its settings and closes within seconds (build 211) |
 | Pale Moon 35 | Installs, starts, loads pages; address bar, bookmarks and history work |
 | Firefox 115 ESR | Starts, draws its UI, address bar works, loads HTTPS pages (slow under QEMU PIO disk) |
-| Firefox 160, Supermium | Partly / in progress |
+| Firefox 162 (current release, 32-bit) | Installs with Mozilla's own setup, starts, loads HTTPS pages, plays YouTube video, closes normally (from the build after 220 on) |
+| Supermium 150-r4 (32-bit) | Installs with its own setup, starts from its shortcut without extra options, loads HTTPS pages, plays YouTube video (from the build after 220 on) |
 | Basilisk | Starts and loads pages, also on a real Windows 98 SE PC (build 207); identifies the graphics card (build 208) |
 | Visual C++ 2010, 2013, 2015–2022 runtimes, VLC | Install and run |
 | DirectX 9.0c (December 2006 redistributable) | Installs completely, Managed DirectX included (build 209) |

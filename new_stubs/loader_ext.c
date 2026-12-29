@@ -405,6 +405,7 @@ static HMODULE load_ex_a_from(LPCSTR name, HANDLE file, DWORD flags, void *ra)
     kex_tls_enter();
     h = load_ex_a(name, file, flags);
     kex_tls_leave();
+    { BOOL kex_tls_in_load(void); void kex_tebstat_wait(void); if (!kex_tls_in_load()) kex_tebstat_wait(); }   /* tebole_ext.c */
     kex_trace(h ? "  -> loaded" : "  -> failed", (DWORD)(ULONG_PTR)h, GetLastError(), 0, 0);
     return after_load(sig_after(h, pre, flags), flags, name);
 }
@@ -427,6 +428,7 @@ HMODULE KEXAPI kex_LoadLibraryA(LPCSTR name)
     kex_tls_enter();
     h = LoadLibraryA(name);
     kex_tls_leave();
+    { BOOL kex_tls_in_load(void); void kex_tebstat_wait(void); if (!kex_tls_in_load()) kex_tebstat_wait(); }   /* tebole_ext.c */
     kex_trace(h ? "  -> loaded" : "  -> failed", (DWORD)(ULONG_PTR)h, GetLastError(), 0, 0);
     return after_load(sig_after(h, pre, 0), 0, name);
 }
