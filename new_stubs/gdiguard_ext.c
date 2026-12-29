@@ -3759,8 +3759,10 @@ static FARPROC c_swap;
 BOOL KEXAPI kex_SwapBuffers(HDC dc)
 {
     DWORD a[1]; void kex_glass_before_swap(HDC dc);   /* layered_ext.c */
+    { void kex_gl_showing(HDC); kex_gl_showing(dc); }          /* loader_ext.c */
     kex_glass_before_swap(dc);
     { void kex_stat_swap(HDC); kex_stat_swap(dc); }
+    { BOOL kex_gl_show(HDC); if (kex_gl_show(dc)) return TRUE; }          /* loader_ext.c */
     { BOOL kex_gl_present_gdi(HDC); if (kex_gl_present_gdi(dc)) return TRUE; }   /* build 57: GLPresent */
     a[0] = (DWORD)(ULONG_PTR)dc;
     {   BOOL r = (BOOL)guarded("SwapBuffers", &c_swap, 1, a);

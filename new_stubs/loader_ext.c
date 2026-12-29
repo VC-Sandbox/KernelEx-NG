@@ -393,6 +393,21 @@ void kex_gl_ending(void)
     if (!g_gl_layer[0] || InterlockedExchange(&once, 1)) return;
     if ((m = GetModuleHandleA(g_gl_layer)) && (f = (void (WINAPI *)(void))(void *)GetProcAddress(m, "GfxExEnding"))) f();
 }
+/* Around every SwapBuffers of the program (gdiguard_ext.c): ANGLE shows its windows through GDI, past the layer. GfxExShowing(HDC) before anything else;
+ * GfxExShow(HDC) instead of SwapBuffers: TRUE = the layer has put the picture on the screen itself (menus and bubbles, which ATI's driver cannot cope with). */
+static void (WINAPI *g_gl_showing)(HDC); static BOOL (WINAPI *g_gl_show)(HDC);
+void kex_gl_showing(HDC dc)
+{
+    static LONG st; HMODULE m;
+    if (!g_gl_layer[0]) return;
+    if (!st && (m = GetModuleHandleA(g_gl_layer))) {
+        g_gl_show = (BOOL (WINAPI *)(HDC))(void *)GetProcAddress(m, "GfxExShow");
+        if (g_gl_show) g_gl_showing = (void (WINAPI *)(HDC))(void *)GetProcAddress(m, "GfxExShowing");
+        st = 1;
+    }
+    if (g_gl_showing) g_gl_showing(dc);
+}
+BOOL kex_gl_show(HDC dc) { return g_gl_showing && g_gl_show && g_gl_show(dc); }
 /* The same when another process ends this one (Chromium's crash handler ends the crashed browser): that one asks first. A process that has the
  * layer waits for the event KXGL_<Windows 98 process id>, lets the layer release, answers with KXGD_<id>; kex_gl_ask is the other side
  * (threadterm_ext.c, right before TerminateProcess) and waits `ms` at most, or until the process is gone. */
