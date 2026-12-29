@@ -716,6 +716,7 @@ BOOL kex_veh_init(void)
 void kex_bigsec_detach(void);
 void kex_veh_detach(void)
 {
+    { void kex_tebole_off(void); kex_tebole_off(); }          /* tebole_ext.c: no breakpoint may be left when nobody takes its reports any more */
     kex_bigsec_detach();
     if (g_veh_state == 1 && p_psset && g_ps_index > 0) p_psset(g_ps_index, NULL);
     g_veh_state = 0;

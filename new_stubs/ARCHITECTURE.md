@@ -3366,5 +3366,8 @@ Open: the updater starts Edge through Explorer (IShellWindows, desktop window); 
   line there; in that session (the probe olechk.c had also run) Windows ended with a blue screen in KERNEL32 at the shutdown.
   Ring 0 does not raise it (probes/databp.c: WriteFile / ReadFile with the place in the buffer, 2000 times). The one-time search through the module's file is gone (KexNG\TebOle is no
   longer used): peb_ext.c find_teb_use recognizes such a module while it visits the fs:[18h] loads. TebOleRedirect=0 still turns it off.
+- The breakpoint goes before the program does (kex_tebole_off in kex_veh_detach and TerminateProcess on itself). KERNEL32 tidies up on the last thread after kexnt's
+  exception handler is unhooked; Supermium's last thread touched the watched record there (KERNEL32+18ece, a KERNEL32 lock held), the report ended in the program's
+  filter wrapper and Windows stood still. Probe dbexit.c puts the breakpoint on that list and ends programs in six ways: Windows froze at the first one before, 60 of 60 now.
 - Probe olechk.c (the same code; 0, readable and unreadable junk put there; no COM, STA, MTA): 30 of 32 wrong with build 220, 0 now.
 - Chrome 158.0.8127.37 on fresh disks: build 220 ended after 86 s at chrome.dll+c99d83c, EAX=0, as on the real machine; now 3 runs of 260 s, the answers at 1c99d6d9 (BeginDownload) were 140h.

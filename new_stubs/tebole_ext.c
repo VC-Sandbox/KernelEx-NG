@@ -57,6 +57,7 @@ static int switch_on(void)
 #include <tlhelp32.h>
 PVOID KEXAPI kex_AddVectoredExceptionHandler(ULONG first, PVECTORED_EXCEPTION_HANDLER fn);   /* veh_ext.c */
 FARPROC kex_prev_impl(const char *dll, const char *name);                                    /* gdiguard_ext.c */
+static volatile DWORD g_st[2];
 static volatile LONG g_ole;                        /* 1: this program has the check */
 #define OLE_OFF 0x0F80UL
 static DWORD g_blk[3][8] = { { 0 }, { 0, 0, 0, 0x80 }, { 0, 0, 0, 0x140 } };   /* NT's OleTlsData flags (+0Ch): none, STA, MTA */
@@ -85,6 +86,19 @@ BOOL kex_tebole_pass(PCONTEXT c, PEXCEPTION_RECORD r)
     if (c->Eip < 0x80000000UL && (c->Eip & 0xFFF) < 6) return FALSE;      /* the bytes are on the page before: ole_veh looks carefully */
     g_other++; c->Dr6 = 0;
     return TRUE;
+}
+/* The end of the program: once kexnt no longer sees the exceptions (veh_ext.c kex_veh_detach), Windows goes on tidying up on this very thread, and a report for its own
+ * access to the watched record found nobody: Supermium, 2026-12-29, KERNEL32+18ece (a list of its own, its lock held), Windows at a standstill. So the thread's breakpoint
+ * goes first. Windows 98 takes SetThreadContext for the calling thread itself (probes/databp.c); probes/dbexit.c has every way to end. No Windows call but these two. */
+void kex_tebole_off(void)
+{
+    CONTEXT c;
+    if (!g_ole && !g_st[0]) return;
+    c.ContextFlags = CONTEXT_DEBUG_REGISTERS;
+    if (!GetThreadContext(GetCurrentThread(), &c)) return;
+    if (g_ole) { c.Dr3 = 0; c.Dr7 &= ~((0xFUL << 28) | (3UL << 6)); }
+    c.Dr6 = 0;
+    SetThreadContext(GetCurrentThread(), &c);
 }
 static LONG CALLBACK ole_veh(PEXCEPTION_POINTERS ep)
 {
@@ -119,7 +133,7 @@ static DWORD tib_of(DWORD tid)
  * programs, Windows at a standstill - within some 8 starts. Proof: the link that had become 0 lay exactly at thread block + 0BF4h of Firefox's main thread.
  * As above no program code is changed: an execute breakpoint (DR1, DR2) on the store, and the handler goes on behind it. */
 #define ST_OFF 0x0BF4UL
-static volatile DWORD g_st[2]; static int g_stlen[2]; static volatile LONG g_nst;
+static int g_stlen[2]; static volatile LONG g_nst;
 static LONG CALLBACK tebstat_veh(PEXCEPTION_POINTERS ep)
 {
     PCONTEXT c = ep->ContextRecord; DWORD code = ep->ExceptionRecord->ExceptionCode; const BYTE *ip = (const BYTE *)c->Eip; int i;

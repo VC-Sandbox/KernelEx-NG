@@ -4,10 +4,12 @@
 #include <windows.h>
 #include <stdio.h>
 static volatile DWORD g_v[4]; static volatile LONG g_hit; static volatile DWORD g_eip[64], g_dr6; static HANDLE g_main; static FILE *o;
+static volatile LONG g_clear;                 /* 1: the filter itself takes the breakpoint out of the context it goes on with */
 static LONG WINAPI flt(PEXCEPTION_POINTERS p)
 {
     if (p->ExceptionRecord->ExceptionCode != EXCEPTION_SINGLE_STEP) return EXCEPTION_CONTINUE_SEARCH;
-    if (g_hit < 64) g_eip[g_hit] = p->ContextRecord->Eip; g_hit++; g_dr6 = p->ContextRecord->Dr6; p->ContextRecord->Dr6 = 0; return EXCEPTION_CONTINUE_EXECUTION;
+    if (g_hit < 64) g_eip[g_hit] = p->ContextRecord->Eip; g_hit++; g_dr6 = p->ContextRecord->Dr6; p->ContextRecord->Dr6 = 0;
+    if (g_clear) { p->ContextRecord->Dr1 = 0; p->ContextRecord->Dr7 &= ~0xF0000CUL; } return EXCEPTION_CONTINUE_EXECUTION;
 }
 static DWORD WINAPI arm(LPVOID on)
 {
@@ -25,5 +27,13 @@ int main(int c, char **v)
     WriteFile(f, b, 16, &n, 0); say("ring 0 reads it: WriteFile"); SetFilePointer(f, 0, 0, FILE_BEGIN); ReadFile(f, b, 16, &n, 0); say("ring 0 writes it: ReadFile");
     for (i = 0; i < 2000; i++) { SetFilePointer(f, 0, 0, FILE_BEGIN); WriteFile(f, b, 16, &n, 0); } say("2000 x WriteFile"); CloseHandle(f); DeleteFileA("C:\\DB.BIN");
     lstrcpyA(b, "0123456789"); say("KERNEL32 writes it: lstrcpyA"); GetLocalTime((SYSTEMTIME *)b); say("KERNEL32 writes it: GetLocalTime");
-    h = CreateThread(0, 0, arm, 0, 0, &id); WaitForSingleObject(h, 5000); Sleep(50); g_hit = 0; x = g_v[1]; say("off again (0 expected)"); fprintf(o, "end %lu\n", x); fclose(o); return 0;
+    h = CreateThread(0, 0, arm, 0, 0, &id); WaitForSingleObject(h, 5000); Sleep(50); g_hit = 0; x = g_v[1]; say("off again (0 expected)");
+    /* 4. can a thread switch its own breakpoint off, without a helper thread (needed while the process ends)? */
+    h = CreateThread(0, 0, arm, (LPVOID)1, 0, &id); WaitForSingleObject(h, 5000); Sleep(50); g_hit = 0; g_clear = 1; x = g_v[1]; g_clear = 0; say("on again, filter clears it (1 expected)");
+    x = g_v[1]; say("after the filter's change (0: it counts)"); Sleep(100); x = g_v[1]; say("same after a Sleep");
+    h = CreateThread(0, 0, arm, (LPVOID)1, 0, &id); WaitForSingleObject(h, 5000); Sleep(50); g_hit = 0; x = g_v[1]; say("on again (1 expected)");
+    {   CONTEXT k; BOOL a, b2; k.ContextFlags = CONTEXT_DEBUG_REGISTERS; a = GetThreadContext(GetCurrentThread(), &k); fprintf(o, "own context: get %d dr1 %lx dr7 %lx\n", a, k.Dr1, k.Dr7);
+        k.Dr1 = 0; k.Dr7 &= ~0xF0000CUL; k.Dr6 = 0; b2 = SetThreadContext(GetCurrentThread(), &k); fprintf(o, "own context: set %d error %lu\n", b2, GetLastError()); g_hit = 0; }
+    x = g_v[1]; say("after SetThreadContext on itself (0: it counts)"); Sleep(100); x = g_v[1]; say("same after a Sleep");
+    fprintf(o, "end %lu\n", x); fclose(o); return 0;
 }
