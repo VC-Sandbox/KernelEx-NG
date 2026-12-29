@@ -92,7 +92,7 @@ Explorer crash diagnosis (EXPLDBG) - independent of KernelEx-NG
   c) The log is appended after each crash. Run EXPLDBG.BAT again after each Windows start.
 
 Build history (most recent first)
-  Build NEXT: Firefox 162 and Supermium 150. Install this build over the old one and restart Windows.
+  Build 222 (2026-12-29): Firefox 162, Supermium 150, Chrome 158. Install this build over the old one and restart Windows.
     - Firefox 162 (the current release, 32-bit) installs with Mozilla's own setup, starts and browses. Keep the file name
       Mozilla gives it ("Firefox Setup 162.0.2.exe"): the setup needs its Windows version rule, which goes by the name.
     - Fixed: Firefox wrote into memory of Windows itself at every start (a part of the thread block that only Windows NT

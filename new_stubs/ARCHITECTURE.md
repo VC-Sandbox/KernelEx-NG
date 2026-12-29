@@ -3370,7 +3370,7 @@ DHCP driver at that moment, Windows cannot take the process apart until the driv
 - Left: ending steamwebhelper.exe by force can leave Steam without a window (its connection to Steam stays dead: twice in about 190 forced
   restarts, once with "Failed mapping view for SteamChrome_MasterStream"); start Steam again. Not seen without force. With the final build 91 of 92 restarts good.
 
-## Build NEXT - Firefox 162.0.2 and Supermium 150-r4, installed by their own setups
+## Build 222 - Firefox 162.0.2 and Supermium 150-r4, installed by their own setups
 - Firefox's setup offered "\Mozilla Firefox\" as its folder when an older Firefox was installed, and counted all files of drive C: for the size in Add/Remove Programs.
   Mozilla's GetLongPath (common.nsh) builds "C:\\Program Files": NT collapses doubled separators, Windows 98's GetFullPathName keeps them and FindFirstFile then takes
   "\\Program Files" for a server (error 53). link_ext.c kex_sep_a / kex_sep_w collapse them (leading "\\", "\\?\" and "\\.\" stay) in GetFullPathName, FindFirstFile(Ex),
@@ -3390,7 +3390,7 @@ DHCP driver at that moment, Windows cannot take the process apart until the driv
   Probe tebstat.c. How to look: IMTE+2Ah = number of users of a DLL, IMTE+2Ch = first MODREF (+8 next), process+4Ch = its MODREF list (+0 next).
 - The crash log names empty static TLS slots and says whether Windows had announced the thread to kexnt. 51000 threads of tlsburst.c: none empty.
 
-## Build NEXT - Chromium's COM apartment check, wherever it is built in (Chrome 158 stopped after some 90 seconds)
+## Build 222 - Chromium's COM apartment check, wherever it is built in (Chrome 158 stopped after some 90 seconds)
 - Chromium reads the thread's COM apartment from NT's TEB->ReservedForOle (+0F80h) without a call. Chrome 158 has the read in 39 places, Edge 159 in nine, Chrome 159 and
   Supermium 150 in one. Builds 192 to 221 put a breakpoint on the one function; Chrome 158.0.8127.37 ended at chrome.dll+c99d83c (BeginDownload), EAX=0.
 - All 39 places of Chrome 158 and three of Edge are CHECKs: both "no" jumps go to an int3 of their own. kexnt sees that exception, asks COM (outside the handler), and only if the

@@ -1,4 +1,5 @@
-/* dbexit.c - DBEXIT.EXE out: does a program with kexnt's data breakpoint (tebole_ext.c, DR3) end, when Windows itself touches the watched memory while it tidies up?
+/* Only for test builds with the data breakpoint that was dropped before build 222 (tebole_ext.c): with others it reports exit code 4e.
+ * dbexit.c - DBEXIT.EXE out: does a program with kexnt's data breakpoint (tebole_ext.c, DR3) end, when Windows itself touches the watched memory while it tidies up?
  * That happened by chance (2026-12-29: Supermium's last thread, KERNEL32+18ece, Windows stood still); here the breakpoint is put on the head of the
  * list that was being walked (BFFC9E1C in KERNEL32 4.10.2222; -m: the program's own list of DLLs, process record + 4Ch), and a program filter is set as Chromium does. Ways to end: 0 return from main, 1 ExitProcess, 2 TerminateProcess on itself, 3 ended by another
  * program, 4 ExitProcess from a second thread, 5 a second thread ends (ExitThread) and then the program. Needs OLECHKD.DLL (olechk.c), so that kexnt sets the breakpoint. */
