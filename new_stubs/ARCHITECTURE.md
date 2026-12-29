@@ -3397,6 +3397,8 @@ DHCP driver at that moment, Windows cannot take the process apart until the driv
   apartment is the one insisted on does the thread go on behind the check with the registers of the right answer; otherwise the program stops, as on NT (tebole_ext.c).
 - Places that use the answer (Chrome 159, Supermium 150, six in Edge) have an execute breakpoint on the load, four at most together with Firefox's stores. A fifth and further
   place only gets the answer when the read of [r+0Ch] faults. No program code is changed.
+- Where no memory lies behind the thread block at all, reads and stores of +0BF4h fault: the read gives 0, a store is left out (Firefox 162 reads the field first,
+  xul.dll+ff7850, and ended at its start when the main thread's block was the last of its page; probe tebstat.c, 300 threads).
 - Tried and dropped: a data breakpoint per thread on TEB+0F80h. Windows itself uses that memory. A freeze when a program ended (KERNEL32's own access after kexnt's detach),
   lost reports (about 1 in 20 000 under KVM, which loses them on Windows XP too) and a blue screen, "fatal exception 06 at 0008:00000093": interrupt 1 had reached the DOS side.
 - The answer must not be worked out inside an exception handler: it starts and stops COM, and threads waiting for OLE32's locks there got stuck for good.

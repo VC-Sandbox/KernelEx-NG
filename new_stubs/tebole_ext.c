@@ -210,6 +210,12 @@ static DWORD reg_of(PCONTEXT c, int r)
 {
     switch (r) { case 0: return c->Eax; case 1: return c->Ecx; case 2: return c->Edx; case 3: return c->Ebx; case 5: return c->Ebp; case 6: return c->Esi; default: return c->Edi; }
 }
+static BOOL set_reg(PCONTEXT c, int r, DWORD v)
+{
+    switch (r) { case 0: c->Eax = v; break; case 1: c->Ecx = v; break; case 2: c->Edx = v; break; case 3: c->Ebx = v; break; case 5: c->Ebp = v; break; case 6: c->Esi = v; break; case 7: c->Edi = v; break; default: return FALSE; }
+    return TRUE;
+}
+static DWORD my_tib(void) { DWORD t; __asm__ volatile("movl %%fs:0x18, %0" : "=r"(t)); return t; }
 static LONG CALLBACK teb_veh(PEXCEPTION_POINTERS ep)
 {
     PCONTEXT c = ep->ContextRecord; PEXCEPTION_RECORD x = ep->ExceptionRecord; int i, n = (int)g_nsite;
@@ -235,7 +241,15 @@ static LONG CALLBACK teb_veh(PEXCEPTION_POINTERS ep)
         }
         return EXCEPTION_CONTINUE_SEARCH;
     }
-    if (x->ExceptionCode != EXCEPTION_ACCESS_VIOLATION || x->NumberParameters < 2 || x->ExceptionInformation[0] != 0) return EXCEPTION_CONTINUE_SEARCH;
+    if (x->ExceptionCode != EXCEPTION_ACCESS_VIOLATION || x->NumberParameters < 2) return EXCEPTION_CONTINUE_SEARCH;
+    if (x->ExceptionInformation[1] == my_tib() + ST_OFF && c->Eip < 0x80000000UL && x->ExceptionInformation[0] <= 1) {
+        /* +0BF4h with no memory at all behind the thread block: a read gives 0 (Firefox saves the value first, xul.dll+ff7850; it ended at its start when the
+         * main thread's block was the last of its page), a store on a thread without the breakpoint is left out */
+        const BYTE *ip = (const BYTE *)(ULONG_PTR)c->Eip;
+        if (x->ExceptionInformation[0] == 0 && ip[0] == 0x8B && (ip[1] >> 6) == 2 && (ip[1] & 7) != 4 && *(const DWORD *)(ip + 2) == ST_OFF && set_reg(c, (ip[1] >> 3) & 7, 0)) { c->Eip += 6; return EXCEPTION_CONTINUE_EXECUTION; }
+        for (i = 0; i < 4; i++) if (g_bp[i].at == c->Eip && g_bp[i].len && x->ExceptionInformation[0] == 1) { c->Eip += (DWORD)g_bp[i].len; return EXCEPTION_CONTINUE_EXECUTION; }
+    }
+    if (x->ExceptionInformation[0] != 0) return EXCEPTION_CONTINUE_SEARCH;
     for (i = 0; i < n; i++) {
         DWORD d = c->Eip - g_site[i].load;
         if (d >= 48) continue;
