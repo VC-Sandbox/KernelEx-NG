@@ -72,18 +72,31 @@ static BOOL load_answer(PCONTEXT c, const BYTE *ip, DWORD disp, DWORD v)
     return TRUE;
 }
 static DWORD my_tib(void) { DWORD t; __asm__ volatile("movl %%fs:0x18, %0" : "=r"(t)); return t; }
+/* veh_ext.c kex_veh_dispatch, before anything else: the breakpoint was reported for somebody else's access - Windows' own use of its record. It may be in the middle of
+ * changing its lists with its locks held, and kexnt may be handling another exception: so no call of any kind here, just go on. */
+static volatile LONG g_other;
+static BOOL ours(DWORD eip)                        /* right behind a "mov r2,[r+0F80h]" of the program? The instruction has just run: its bytes are there */
+{
+    return eip < 0x80000000UL && eip > 0x10006UL && *(const DWORD *)(ULONG_PTR)(eip - 4) == OLE_OFF && *(const BYTE *)(ULONG_PTR)(eip - 6) == 0x8B;
+}
+BOOL kex_tebole_pass(PCONTEXT c, PEXCEPTION_RECORD r)
+{
+    if (r->ExceptionCode != EXCEPTION_SINGLE_STEP || !g_ole || !(c->Dr6 & 8) || (c->Eip < 0x80000000UL && (c->Eip & 0xFFF) >= 6 && ours(c->Eip))) return FALSE;
+    if (c->Eip < 0x80000000UL && (c->Eip & 0xFFF) < 6) return FALSE;      /* the bytes are on the page before: ole_veh looks carefully */
+    g_other++; c->Dr6 = 0;
+    return TRUE;
+}
 static LONG CALLBACK ole_veh(PEXCEPTION_POINTERS ep)
 {
-    PCONTEXT c = ep->ContextRecord; DWORD code = ep->ExceptionRecord->ExceptionCode, v; const BYTE *ip = (const BYTE *)c->Eip; static LONG hits, other;
+    PCONTEXT c = ep->ContextRecord; DWORD code = ep->ExceptionRecord->ExceptionCode, v; const BYTE *ip = (const BYTE *)c->Eip; static LONG hits;
     if (code == EXCEPTION_SINGLE_STEP) {
         if (!g_ole || !(c->Dr6 & 8)) return EXCEPTION_CONTINUE_SEARCH;
         c->Dr6 = 0;
-        if (c->Eip < 0x80000000UL && !IsBadReadPtr(ip - 6, 6) && ip[-6] == 0x8B && *(const DWORD *)(ip - 4) == OLE_OFF) {
+        if (!IsBadReadPtr(ip - 6, 6) && ours(c->Eip)) {
             v = ole_value();
             if (load_answer(c, ip - 6, OLE_OFF, v) && InterlockedIncrement(&hits) <= 5)
-                kex_crashnote("COM apartment read from the NT thread block answered by kexnt (0 none, else flags; address; thread; count)", v ? ((DWORD *)(ULONG_PTR)v)[3] : 0, c->Eip, GetCurrentThreadId(), (DWORD)hits);
-        } else if (InterlockedIncrement(&other) == 1 || other == 1000 || other == 100000)
-            kex_crashnote("COM apartment breakpoint: Windows itself used that memory (address, count)", c->Eip, (DWORD)other, 0, 0);
+                kex_crashnote("COM apartment read from the NT thread block answered by kexnt (0 none, else flags; address; thread; uses by Windows passed over)", v ? ((DWORD *)(ULONG_PTR)v)[3] : 0, c->Eip, GetCurrentThreadId(), (DWORD)g_other);
+        }
         return EXCEPTION_CONTINUE_EXECUTION;
     }
     /* no memory behind the thread block: the load itself faults */
