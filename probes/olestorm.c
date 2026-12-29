@@ -5,19 +5,20 @@
  * 128 registry calls instead of COM, 256 only the start and stop of COM, 512 the same load without any check and without
  * OLECHKD.DLL, so without breakpoints (does it end?). 1024 with 512: COM started and stopped once per round,
  * as kexnt does for each answer. 2048 breakpoints set but no check made, so only
- * Windows' own use of the watched memory. The last lines say which threads did not end and where they are. For a wrong answer: the value that lay there, the thread's debug registers. */
+ * Windows' own use of the watched memory.,
+ * 4096 the MTA and STA threads ask in the forms that end the program (insist_mta, insist_sta). The last lines say which threads did not end and where they are. For a wrong answer: the value that lay there, the thread's debug registers. */
 #include <windows.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <objbase.h>
-typedef DWORD (*F)(void); static F f1, f2; static volatile LONG stop; static HRESULT (WINAPI *ci)(LPVOID, DWORD); static void (WINAPI *cu)(void);
+typedef DWORD (*F)(void); static F f1, f2, f3, f4; static volatile LONG stop; static HRESULT (WINAPI *ci)(LPVOID, DWORD); static void (WINAPI *cu)(void);
 static int fl; static volatile LONG asked[3], wrong[3]; static struct { DWORD k, r, raw, dr3, dr6, dr7, want3, again, nth; } b[40]; static volatile LONG nb;
 static DWORD WINAPI th(LPVOID p)
 {
     int k = (int)(INT_PTR)p; DWORD tib, r, i = 0, e; char s[64]; __asm__ volatile("movl %%fs:0x18, %0" : "=r"(tib)); if (k) ci(0, k == 1 ? 2 : 0);
     while (!stop) {
         if (fl & (512 | 2048)) { i++; InterlockedIncrement(&asked[k]); if (fl & 1024) { HRESULT q = ci(0, 0); if (SUCCEEDED(q)) cu(); } goto load; }
-        r = (i & 1) ? f1() : f2(); i++; e = k == 0 ? r == 0 : k == 1 ? (r & 0x1C0) == 0x80 : (r & 0x1C0) == 0x140; InterlockedIncrement(&asked[k]);
+        if ((fl & 4096) && k) { r = k == 2 ? f3() : f4(); i++; r = r == 1 ? (k == 2 ? 0x140 : 0x80) : 0xBAD; } else { r = (i & 1) ? f1() : f2(); i++; } e = k == 0 ? r == 0 : k == 1 ? (r & 0x1C0) == 0x80 : (r & 0x1C0) == 0x140; InterlockedIncrement(&asked[k]);
         if (!e) { LONG n = InterlockedIncrement(&nb) - 1; CONTEXT c; InterlockedIncrement(&wrong[k]);
             if (n < 40) { c.ContextFlags = CONTEXT_DEBUG_REGISTERS; GetThreadContext(GetCurrentThread(), &c); b[n].k = k; b[n].r = r; b[n].dr3 = c.Dr3; b[n].dr6 = c.Dr6; b[n].dr7 = c.Dr7; b[n].want3 = tib + 0xF80; b[n].nth = i; b[n].again = f1(); } }
 load:   if (fl & 4) { HANDLE m = CreateMutexA(0, 0, 0); lstrcpyA(s, "x"); GetModuleHandleA("KERNEL32.DLL"); CloseHandle(m); }
@@ -38,7 +39,7 @@ static DWORD WINAPI sampler(LPVOID p) { int i = 0; while (!stop) { CONTEXT x; HA
 int main(int c, char **v)
 {
     static const int kinds[8] = { 2, 2, 2, 2, 1, 1, 0, 0 }; HMODULE d, ol = LoadLibraryA("ole32.dll"); HANDLE h[16]; DWORD id; int i, n = 0; FILE *o = fopen(c > 1 ? v[1] : "C:\\OS.TXT", "w"); fl = c > 3 ? atoi(v[3]) : 0;
-    ci = (void *)GetProcAddress(ol, "CoInitializeEx"); cu = (void *)GetProcAddress(ol, "CoUninitialize"); if (fl & 512) fl &= ~2; else { d = LoadLibraryA("OLECHKD.DLL"); if (!d) return 9; f1 = (F)GetProcAddress(d, "check"); f2 = (F)GetProcAddress(d, "check2"); }
+    ci = (void *)GetProcAddress(ol, "CoInitializeEx"); cu = (void *)GetProcAddress(ol, "CoUninitialize"); if (fl & 512) fl &= ~2; else { d = LoadLibraryA("OLECHKD.DLL"); if (!d) return 9; f1 = (F)GetProcAddress(d, "check"); f2 = (F)GetProcAddress(d, "check2"); f3 = (F)GetProcAddress(d, "insist_mta"); f4 = (F)GetProcAddress(d, "insist_sta"); }
     for (i = 0; i < 8; i++) g_h[i] = h[n++] = CreateThread(0, 0, th, (LPVOID)(INT_PTR)kinds[i], 0, &id);
     if (fl & 1) { h[n++] = CreateThread(0, 0, busy, 0, 0, &id); h[n++] = CreateThread(0, 0, busy, 0, 0, &id); } if (fl & 2) h[n++] = CreateThread(0, 0, maker, 0, 0, &id); if (fl & 8) h[n++] = CreateThread(0, 0, comer, 0, 0, &id);
     if (fl & 16) h[n++] = CreateThread(0, 0, sampler, 0, 0, &id);

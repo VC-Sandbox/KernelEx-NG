@@ -3390,24 +3390,17 @@ DHCP driver at that moment, Windows cannot take the process apart until the driv
   Probe tebstat.c. How to look: IMTE+2Ah = number of users of a DLL, IMTE+2Ch = first MODREF (+8 next), process+4Ch = its MODREF list (+0 next).
 - The crash log names empty static TLS slots and says whether Windows had announced the thread to kexnt. 51000 threads of tlsburst.c: none empty.
 
-## Build NEXT - Chromium's COM apartment check, wherever it is built in (Chrome 158 stopped after two minutes)
-- Chrome 158.0.8127.37 on a real Windows 98: int3 at chrome.dll+c99d83c, BeginDownload (background_downloader_win.cc). The check mov eax,fs:[18h]; mov eax,[eax+0F80h]
-  (TEB->ReservedForOle); test eax,eax; jz int3 is built into 39 places there (Edge 159: 9, Chromium 159 and Supermium 150: one function). kexnt had one execute breakpoint for the
-  separate function and answered other places only when the stray value at that address faulted. A zero faults nowhere, readable junk gives wrong flags.
-- tebole_ext.c now has one data breakpoint (DR3, 4 bytes, read or write) per thread on the thread's own TIB+0F80h. The processor reports it right behind the load, in every copy;
-  the handler puts NT's value into the register the load named: 0 or a block with the flags at +0Ch (80h STA, 140h MTA). KERNEL32 uses that memory itself (4667 times in one
-  Chrome start): veh_ext.c kex_veh_dispatch passes those reports over in its first line, without any call - Windows may be changing its lists at that moment. A first version wrote a log
-  line there; in that session (the probe olechk.c had also run) Windows ended with a blue screen in KERNEL32 at the shutdown.
-  Ring 0 does not raise it (probes/databp.c: WriteFile / ReadFile with the place in the buffer, 2000 times). The one-time search through the module's file is gone (KexNG\TebOle is no
-  longer used): peb_ext.c find_teb_use recognizes such a module while it visits the fs:[18h] loads. TebOleRedirect=0 still turns it off.
-- The breakpoint goes before the program does (kex_tebole_off in kex_veh_detach and TerminateProcess on itself). KERNEL32 tidies up on the last thread after kexnt's
-  exception handler is unhooked; Supermium's last thread touched the watched record there (KERNEL32+18ece, a KERNEL32 lock held), the report ended in the program's
-  filter wrapper and Windows stood still. Probe dbexit.c puts the breakpoint on that list and ends programs in six ways: Windows froze at the first one before, 60 of 60 now.
-- The answer is worked out outside the exception handler (answer_stub: the handler only changes the address the thread goes on at). It starts and stops COM, and threads
-  waiting for OLE32's and KERNEL32's locks inside a handler got stuck for good (probe olestorm.c 96: 3 of 3 runs before; none with breakpoints nobody asks about; none now).
-- Under KVM about 1 report in 20 000 never arrives (olestorm.c; kexnt sees no exception); 0 of 533 000 under QEMU's pure emulation. Real hardware: not known yet.
-- Probe olechk.c (the same code; 0, readable and unreadable junk put there; no COM, STA, MTA): 30 of 32 wrong with build 220, 0 now.
-- Chrome 158.0.8127.37 on fresh disks: build 220 ended after 86 s at chrome.dll+c99d83c, EAX=0, as on the real machine; now 3 runs of 260 s, the answers at 1c99d6d9 (BeginDownload) were 140h.
+## Build NEXT - Chromium's COM apartment check, wherever it is built in (Chrome 158 stopped after some 90 seconds)
+- Chromium reads the thread's COM apartment from NT's TEB->ReservedForOle (+0F80h) without a call. Chrome 158 has the read in 39 places, Edge 159 in nine, Chrome 159 and
+  Supermium 150 in one. Builds 192 to 221 put a breakpoint on the one function; Chrome 158.0.8127.37 ended at chrome.dll+c99d83c (BeginDownload), EAX=0.
+- All 39 places of Chrome 158 and three of Edge are CHECKs: both "no" jumps go to an int3 of their own. kexnt sees that exception, asks COM (outside the handler), and only if the
+  apartment is the one insisted on does the thread go on behind the check with the registers of the right answer; otherwise the program stops, as on NT (tebole_ext.c).
+- Places that use the answer (Chrome 159, Supermium 150, six in Edge) have an execute breakpoint on the load, four at most together with Firefox's stores. A fifth and further
+  place only gets the answer when the read of [r+0Ch] faults. No program code is changed.
+- Tried and dropped: a data breakpoint per thread on TEB+0F80h. Windows itself uses that memory. A freeze when a program ended (KERNEL32's own access after kexnt's detach),
+  lost reports (about 1 in 20 000 under KVM, which loses them on Windows XP too) and a blue screen, "fatal exception 06 at 0008:00000093": interrupt 1 had reached the DOS side.
+- The answer must not be worked out inside an exception handler: it starts and stops COM, and threads waiting for OLE32's locks there got stuck for good.
+- Probes: olechk.c (52 cases, among them "wrong apartment, must stop"), olestorm.c (14 million checks under load, 0 wrong; the data breakpoint lost dozens in far fewer).
 
 ## Build 221 - Half-Life 2 and Among Us from Steam: two missing functions
 - Half-Life 2 ended about one second after its start: "LIBXML2-2.DLL file is linked to missing export MSVCRT.DLL:_strtoi64" (needed by libfontconfig-1.dll too, both

@@ -98,8 +98,8 @@ Build history (most recent first)
     - Fixed: Firefox wrote into memory of Windows itself at every start (a part of the thread block that only Windows NT
       has). Windows could crash or stop, also in other programs, after a few starts.
     - Supermium 150 (32-bit) installs with its own setup and starts from its shortcut without extra options.
-    - Fixed: Chrome 158 closed one or two minutes after its start (a check of the thread block it has in 39 places). Other
-      Chromium programs with the same check are covered too.
+    - Fixed: Chrome 158 closed about a minute and a half after its start (a check of COM that it has in 39 places). Edge has
+      some of these checks too.
     - Fixed for all modern programs: folder names with a doubled backslash, copying a folder's contents into a folder that
       does not exist yet, the question for the local application data folder.
 

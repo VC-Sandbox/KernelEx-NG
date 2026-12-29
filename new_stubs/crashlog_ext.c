@@ -622,9 +622,6 @@ static LONG g_filter_wrapped;
  * process at the first one (probes/exitdet.c mode 8). */
 static LONG WINAPI unhandled_wrapper(PEXCEPTION_POINTERS ep)
 {
-    {   BOOL kex_tebole_pass(PCONTEXT c, PEXCEPTION_RECORD r);     /* tebole_ext.c: Windows' own access to the watched record; should one get here, go on, no report */
-        if (kex_tebole_pass(ep->ContextRecord, ep->ExceptionRecord)) return EXCEPTION_CONTINUE_EXECUTION;
-    }
     {   BOOL kex_ct_exiting(void);   /* threadterm_ext.c */
         if (kex_ct_exiting()) {
             if (g_armed) report(ep, "exception while the program ends, not given to its filter (as on NT)");
@@ -1042,7 +1039,6 @@ BOOL KEXAPI kex_TerminateProcess(HANDLE h, UINT code)
         }
         { void kex_gl_ending(void); kex_gl_ending(); }           /* loader_ext.c */
         { void kex_ct_ending(void); kex_ct_ending(); }           /* threadterm_ext.c */
-        { void kex_tebole_off(void); kex_tebole_off(); }
         return TerminateProcess(h, code);
     }
     {   /* build 121: the Web Store tabs that died with "out of memory" right after the browser closed their channel -
