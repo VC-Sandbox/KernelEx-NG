@@ -3276,7 +3276,7 @@ Open: the updater starts Edge through Explorer (IShellWindows, desktop window); 
   registry: DhcpIndex), GetAdaptersInfo / GetNetworkParams the same. probes/vdhleak.c: a Windows 98 program running at the same time keeps
   KERNEL32's address in that import slot. VM with the second card: Windows 98 program stuck, modern one not (gaistall side by side).
 
-### Next build - ending a job does not wait for a stuck process; the OpenGL layer is told before a hard end
+### Ending a job does not wait for a stuck process; the OpenGL layer is told before a hard end
 
 Two consequences of one situation. Chromium's network process ends itself when the browser closes; when one of its threads is inside Windows 98's
 DHCP driver at that moment, Windows cannot take the process apart until the driver returns (a minute and more).
@@ -3288,7 +3288,11 @@ DHCP driver at that moment, Windows cannot take the process apart until the driv
   Test: `probes/jobstuck.c` (needs an unconnected second network card): 4.0 s before.
 - TerminateProcess runs no DllMain on Windows 98. ATI's OpenGL driver gives video memory back only there, so it stayed lost until Windows was
   restarted. `loader_ext.c kex_gl_ending` calls the export `GfxExEnding` of the DLL named by KexNG\OpenGLLayer, if that DLL was loaded and has it,
-  right before the process ends itself (`kex_TerminateProcess`, and `job_ext.c watch_owner`). A process ended by another one is not covered.
+  right before the process ends itself (`kex_TerminateProcess`, and `job_ext.c watch_owner`).
+- After build 221: the same when another process ends it (Chromium's crash handler ends the crashed browser from outside, code 80000003). A process that got a layer
+  keeps a thread waiting for the event `KXGL_<Windows 98 process id>`; `kex_term_other_ms` calls `kex_gl_ask`, which sets it before TerminateProcess and
+  waits for `KXGD_<id>` or the end of the process, 1.5 s at most. The thread never ends: Windows would call the driver's DllMain once more after it has
+  cleaned up, and ATI's faults then. Only for programs KernelEx-NG serves on both sides; Ctrl+Alt+Del does not ask. Test: `probes/glask.c`.
 - `loader_ext.c layer_pick`: the environment variables `KEXNG_OPENGLLAYER` / `KEXNG_D3D9LAYER` (full path of the layer DLL) go before the registry
   values. A starter can so give a layer to one program without a machine-wide value that has to be taken back at the right moment.
 

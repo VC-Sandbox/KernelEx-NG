@@ -59,8 +59,9 @@ State at build 131–132. For the per-build details, see `new_stubs/ARCHITECTURE
   Windows 98 programs and programs with their own opengl32.dll are not affected.
   For one program only, whoever starts it can set the environment variable `KEXNG_OPENGLLAYER` (or `KEXNG_D3D9LAYER`) to the
   same path instead (since build 221). Such a layer can export `GfxExEnding`: KernelEx-NG calls it before a program ends
-  itself hard, because ATI's Windows 98 driver otherwise keeps the program's video memory until Windows is restarted. A
-  program that is ended from outside (Ctrl+Alt+Del) still loses it.
+  itself hard, and after build 221 also before another modern program ends it (a browser's crash handler), because ATI's
+  Windows 98 driver otherwise keeps the program's video memory until Windows is restarted. A program ended with
+  Ctrl+Alt+Del still loses it.
 - **Unconnected network cards.** Windows 98's DHCP driver blocks its callers for a minute and more while it looks for a server on
   a card without a cable. Modern programs no longer wait for it when they start or when a browser closes (since build 221);
   name lookups can still meet it, and Windows 98 programs are not changed.

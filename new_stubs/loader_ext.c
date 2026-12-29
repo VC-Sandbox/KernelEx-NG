@@ -393,10 +393,37 @@ void kex_gl_ending(void)
     if (!g_gl_layer[0] || InterlockedExchange(&once, 1)) return;
     if ((m = GetModuleHandleA(g_gl_layer)) && (f = (void (WINAPI *)(void))(void *)GetProcAddress(m, "GfxExEnding"))) f();
 }
+/* The same when another process ends this one (Chromium's crash handler ends the crashed browser): that one asks first. A process that has the
+ * layer waits for the event KXGL_<Windows 98 process id>, lets the layer release, answers with KXGD_<id>; kex_gl_ask is the other side
+ * (threadterm_ext.c, right before TerminateProcess) and waits `ms` at most, or until the process is gone. */
+static HANDLE g_glq[2];
+static void glq_name(char *b, char c, DWORD pid) { int i; lstrcpyA(b, "KXG?_"); b[3] = c; for (i = 0; i < 8; i++) b[5 + i] = "0123456789ABCDEF"[(pid >> (28 - 4 * i)) & 15]; b[13] = 0; }
+static DWORD WINAPI glq_watch(LPVOID p) { (void)p; if (WaitForSingleObject(g_glq[0], INFINITE) == WAIT_OBJECT_0) { kex_gl_ending(); SetEvent(g_glq[1]); Sleep(INFINITE); } return 0; }     /* no thread ends any more after that: Windows would call the driver again */
+static void glq_start(void)
+{
+    static LONG once; char n[16]; DWORD id; HANDLE t;
+    if (InterlockedExchange(&once, 1)) return;
+    glq_name(n, 'L', GetCurrentProcessId()); g_glq[0] = CreateEventA(NULL, TRUE, FALSE, n);
+    glq_name(n, 'D', GetCurrentProcessId()); g_glq[1] = CreateEventA(NULL, TRUE, FALSE, n);
+    if (g_glq[0] && g_glq[1] && (t = CreateThread(NULL, 0x10000, glq_watch, NULL, 0, &id))) CloseHandle(t);
+}
+void kex_gl_ask(HANDLE proc, DWORD real_pid, DWORD ms)
+{
+    char n[16]; HANDLE q, w[2]; DWORD t0 = GetTickCount(), r;
+    glq_name(n, 'L', real_pid); if (!(q = OpenEventA(EVENT_MODIFY_STATE, FALSE, n))) return;
+    glq_name(n, 'D', real_pid); w[0] = OpenEventA(SYNCHRONIZE, FALSE, n); w[1] = proc;
+    if (w[0]) {
+        void kex_crashnote(const char *what, DWORD a, DWORD b, DWORD c, DWORD d);
+        SetEvent(q); r = WaitForMultipleObjects(2, w, FALSE, ms);
+        kex_crashnote("TerminateProcess of another process: its OpenGL layer was asked to release first (process, answer 0 = done, ms, -)", real_pid, r, GetTickCount() - t0, 0);
+        CloseHandle(w[0]);
+    }
+    CloseHandle(q);
+}
 static LPCSTR opengl_pick(LPCSTR name, char *out, void *ra)
 {
     LPCSTR r = layer_pick(name, out, "opengl32.dll", "opengl32", "OpenGLLayer", "opengl32.dll: the OpenGL layer from KexNG\\OpenGLLayer instead of Windows 98's (-, -, -, -)", ra);
-    if (r != name) { lstrcpynA(g_gl_layer, r, MAX_PATH); return r; }
+    if (r != name) { lstrcpynA(g_gl_layer, r, MAX_PATH); glq_start(); return r; }
     return layer_pick(name, out, "d3d9.dll", "d3d9", "D3D9Layer", "d3d9.dll: the Direct3D 9 layer from KexNG\\D3D9Layer instead of Windows 98's (-, -, -, -)", ra);
 }
 

@@ -106,7 +106,8 @@ BOOL kex_term_other_ms(HANDLE h, UINT code, DWORD ms)
 {
     HANDLE m = NULL; BOOL r, gone = FALSE; DWORD le, w = WAIT_TIMEOUT, t0 = GetTickCount(), d;
     if (on() && !(gone = kex_target_ending(h))) {
-        char n[16]; DWORD pid = kex_pid_real(kex_pid_of(h));
+        char n[16]; DWORD pid = kex_pid_real(kex_pid_of(h)); void kex_gl_ask(HANDLE proc, DWORD real_pid, DWORD ms);   /* loader_ext.c */
+        if (pid) { kex_gl_ask(h, pid, ms < 1500 ? ms : 1500); d = GetTickCount() - t0; if (d >= ms) t0 += d - ms / 2; }   /* leave some for the lock */
         if (pid) { name_of(n, pid); m = OpenMutexA(MUTEX_ALL_ACCESS, FALSE, n); }
         while (m && (w = WaitForSingleObject(m, 20)) == WAIT_TIMEOUT && !(gone = kex_target_ending(h)) && GetTickCount() - t0 < ms) ;
     }
