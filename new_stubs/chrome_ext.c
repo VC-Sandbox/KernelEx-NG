@@ -343,6 +343,10 @@ BOOL KEXAPI kex_FindNextVolumeA(HANDLE h, LPSTR name, DWORD cch)  { SetLastError
 BOOL KEXAPI kex_FindVolumeClose(HANDLE h) { return TRUE; }
 BOOL KEXAPI kex_GetVolumeNameForVolumeMountPointW(LPCWSTR mp, LPWSTR name, DWORD cch) { SetLastError(ERROR_NOT_SUPPORTED); return FALSE; }
 BOOL KEXAPI kex_GetVolumeNameForVolumeMountPointA(LPCSTR mp, LPSTR name, DWORD cch)   { SetLastError(ERROR_NOT_SUPPORTED); return FALSE; }
+/* After build 220: Unity games built with il2cpp import it (Among Us 2026, GameAssembly.dll; Windows 98 then refuses the whole DLL, error 31).
+ * FAT has no mounted folders, so no path is one: NT's answer for an ordinary folder, ERROR_NOT_A_REPARSE_POINT. */
+BOOL KEXAPI kex_DeleteVolumeMountPointW(LPCWSTR mp) { SetLastError(mp && *mp ? 4390 /* ERROR_NOT_A_REPARSE_POINT */ : ERROR_INVALID_PARAMETER); return FALSE; }
+BOOL KEXAPI kex_DeleteVolumeMountPointA(LPCSTR mp)  { SetLastError(mp && *mp ? 4390 : ERROR_INVALID_PARAMETER); return FALSE; }
 BOOL KEXAPI kex_GetVolumePathNamesForVolumeNameW(LPCWSTR vol, LPWSTR names, DWORD cch, PDWORD ret)
 {
     if (ret) *ret = 0;

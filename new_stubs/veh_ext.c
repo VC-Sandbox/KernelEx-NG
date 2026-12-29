@@ -1354,6 +1354,7 @@ static BOOL WINAPI kex_dllentry_entry(void *mr, DWORD reason, LPVOID reserved)
             const char *s, *bn = path;
             for (s = path; *s; s++) if (*s == '\\') bn = s + 1;
             if ((bn[0] | 32) == 'o' || (bn[0] | 32) == 'g') kex_guard_imports_if_gl(GetModuleHandleA(path), path);
+            if ((bn[0] | 32) == 'i' && !lstrcmpiA(bn, "IPCFGDLL.DLL") && kex_gate_modern()) { void kex_dhcp_hook(HMODULE); kex_dhcp_hook(GetModuleHandleA(path)); }   /* net_ext.c */
         }
         SetLastError(le);
     }

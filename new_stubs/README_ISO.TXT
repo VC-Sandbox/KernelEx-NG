@@ -102,6 +102,17 @@ Build history (most recent first)
       Chromium programs with the same check are covered too.
     - Fixed for all modern programs: folder names with a doubled backslash, copying a folder's contents into a folder that
       does not exist yet, the question for the local application data folder.
+
+  Build 221 (2026-12-29): Half-Life 2, faster closing of browsers. Install this build over the old one and restart Windows.
+    - Half-Life 2 (Steam's current version) starts and plays. Before, it closed after a second: a library of its fonts
+      needs _strtoi64, which Windows 98's MSVCRT.DLL does not have.
+    - Unity games with IL2CPP load their program code (DeleteVolumeMountPointW). Those that draw only with Direct3D 11,
+      such as Among Us, still stop with "Failed to initialize graphics".
+    - Modern programs no longer hang at their start while Windows 98's DHCP driver looks for a server on a network card
+      without a cable. Windows 98 programs still ask the driver itself.
+    - Closing a browser no longer waits several seconds for each process that is stuck.
+    - An OpenGL or Direct3D 9 layer can be set for one program (environment variables KEXNG_OPENGLLAYER, KEXNG_D3D9LAYER),
+      and an OpenGL layer is told before a program ends itself, so that video memory is given back.
   Build 220 (2026-12-28): Steam. Install this build over the old one and restart Windows.
     - Valve's last client for 32-bit Windows (January 2026) installs, updates itself, signs in, shows store and library
       and installs and starts games. Valve no longer supports it and can switch it off at any time.

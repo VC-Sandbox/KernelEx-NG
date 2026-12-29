@@ -8447,6 +8447,13 @@ static void test_net48names(void)
         "EvtSetChannelConfigProperty", "EvtSubscribe", NULL, "rstrtmgr.dll", "RmAddFilter", "RmEndSession", "RmGetList", "RmRegisterResources", "RmRestart", "RmShutdown", "RmStartSession", NULL, NULL };
     int i = 0; HMODULE m;
     LOG("[names .NET 4.8's setup needs]\n");
+    {   /* after build 220: Among Us (GameAssembly.dll) and Half-Life 2 (libxml2-2.dll) import these */
+        typedef __int64 (__cdecl *T_SI)(const char *, char **, int); typedef BOOL (WINAPI *T_DV)(LPCWSTR); char *e = NULL;
+        T_SI si = (T_SI)(void *)GetProcAddress(LoadLibraryA("msvcrt.dll"), "_strtoi64"); T_DV dv = (T_DV)(void *)GetProcAddress(GetModuleHandleA("kernel32.dll"), "DeleteVolumeMountPointW");
+        CHECK(si && si(" -12345678901x", &e, 10) == -12345678901LL && e && *e == 'x' && si("0x7fffffffffffffff", NULL, 0) == 0x7FFFFFFFFFFFFFFFLL
+              && si("9223372036854775808", NULL, 10) == 0x7FFFFFFFFFFFFFFFLL && si("-99999999999999999999", NULL, 10) == (__int64)0x8000000000000000ULL
+              && si("zz", &e, 10) == 0 && *e == 'z', "_strtoi64 %08x", (DWORD)(ULONG_PTR)si);
+        CHECK(dv && !dv(L"C:\\WINDOWS\\"), "DeleteVolumeMountPointW %08x", (DWORD)(ULONG_PTR)dv); }
     {   typedef BOOL (WINAPI *T_IW)(HWND); T_IW iw = (T_IW)(void *)GetProcAddress(GetModuleHandleA("kexnt.dll"), "IsWindow");   /* 98: an address */
         CHECK(iw && iw(GetDesktopWindow()) == TRUE && !iw(NULL) && !iw((HWND)0x7777), "IsWindow: %08x", iw ? iw(GetDesktopWindow()) : 0); }
     while (nm[i]) {

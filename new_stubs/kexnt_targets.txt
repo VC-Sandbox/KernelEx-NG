@@ -2862,3 +2862,7 @@ GetFullPathNameW KERNEL32
 NtImpersonateAnonymousToken NTDLL
 SHFileOperationA SHELL32
 SHFileOperationW SHELL32
+
+DeleteVolumeMountPointW KERNEL32
+DeleteVolumeMountPointA KERNEL32
+_strtoi64 MSVCRT

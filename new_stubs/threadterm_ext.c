@@ -90,21 +90,35 @@ void kex_ct_exit_begins(void) { g_end_tid = GetCurrentThreadId(); }
 BOOL kex_ct_exiting(void) { return g_end_tid && g_end_tid == GetCurrentThreadId(); }
 BOOL kex_ct_leftover(void) { return g_end_tid && g_end_tid != GetCurrentThreadId(); }
 
-/* TerminateProcess of another process (crashlog_ext.c, job_ext.c): its creation lock held across the call */
-BOOL kex_term_other(HANDLE h, UINT code)
+/* TerminateProcess has been called for that process already (Windows' own mark in its process database, as kex_proc_ending) */
+BYTE *kex_k32_object(HANDLE h, int type);          /* chrome_ext.c */
+BOOL kex_target_ending(HANDLE h)
 {
-    HANDLE m = NULL; BOOL r; DWORD le, w = 0;
-    if (on()) {
-        char n[16]; DWORD pid = kex_pid_real(kex_pid_of(h));
+    BYTE *pdb = kex_k32_object(h, 6);
+    return pdb && (*(volatile DWORD *)(pdb + 0x20) & 0x10000000UL) != 0;
+}
+
+/* TerminateProcess of another process (crashlog_ext.c, job_ext.c): its creation lock held across the call.
+ * `ms`: the most time spent on waiting (NT's TerminateProcess does not wait at all). A process that is ending already keeps its lock until
+ * Windows has taken it apart, and that lasts as long as one of its threads is inside a driver (Windows 98's DHCP driver: a minute and more), so
+ * nobody waits for that one: the lock is only against new threads, and it makes none any more. */
+BOOL kex_term_other_ms(HANDLE h, UINT code, DWORD ms)
+{
+    HANDLE m = NULL; BOOL r, gone = FALSE; DWORD le, w = WAIT_TIMEOUT, t0 = GetTickCount(), d;
+    if (on() && !(gone = kex_target_ending(h))) {
+        char n[16]; DWORD pid = kex_pid_real(kex_pid_of(h)); void kex_gl_ask(HANDLE proc, DWORD real_pid, DWORD ms);   /* loader_ext.c */
+        if (pid) { kex_gl_ask(h, pid, ms < 1500 ? ms : 1500); d = GetTickCount() - t0; if (d >= ms) t0 += d - ms / 2; }   /* leave some for the lock */
         if (pid) { name_of(n, pid); m = OpenMutexA(MUTEX_ALL_ACCESS, FALSE, n); }
-        if (m) w = WaitForSingleObject(m, 3000);
+        while (m && (w = WaitForSingleObject(m, 20)) == WAIT_TIMEOUT && !(gone = kex_target_ending(h)) && GetTickCount() - t0 < ms) ;
     }
     r = TerminateProcess(h, code); le = GetLastError();
     if (m) {
-        if (r) WaitForSingleObject(h, 2000);             /* its threads are being ended - no new one meanwhile */
+        d = GetTickCount() - t0;
+        if (r && !gone) WaitForSingleObject(h, d < ms ? ms - d : 0);      /* its threads are being ended - no new one meanwhile */
         if (w == WAIT_OBJECT_0 || w == WAIT_ABANDONED) ReleaseMutex(m);
         CloseHandle(m);
     }
     SetLastError(le);
     return r;
 }
+BOOL kex_term_other(HANDLE h, UINT code) { return kex_term_other_ms(h, code, 2000); }

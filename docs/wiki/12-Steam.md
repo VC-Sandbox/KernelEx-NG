@@ -32,6 +32,9 @@ Tested in a virtual machine without a real graphics card, so speed, sound and Op
 | Half-Life | 32-bit, 2024 | runs; single player for more than 5 minutes through several level changes with the software renderer. OpenGL runs too, with wrong colours from the virtual machine's OpenGL driver |
 | Geometry Dash 2.2 (current) | 64-bit | cannot run |
 | Geometry Dash 2.204 (last 32-bit build) | 32-bit, for Windows XP | starts to its main menu; playing a level was not tested. Steam may offer an update to the 64-bit build: do not take it |
+| Half-Life 2 (with Episodes and Lost Coast) | 32-bit, Direct3D 9 | needs build 221. Menu, first levels, walking, saving and loading work; about one picture per second in the virtual machine, which has no graphics card. Without internet Steam asks about the cloud sync first |
+| Among Us (since 29 September 2026) | 64-bit | cannot run |
+| Among Us (July 2026, depot 945361, manifest 1397756378225229500) | 32-bit, Unity 2022.3 | the engine and the game's code start with build 221, then: "Failed to initialize graphics". This build has graphics for Direct3D 11 only, which Windows 98 does not have; Unity's `-force-glcore` does not help ("was not built from editor") |
 
 ## Good to know
 

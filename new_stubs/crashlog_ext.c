@@ -1040,6 +1040,7 @@ BOOL KEXAPI kex_TerminateProcess(HANDLE h, UINT code)
             SetLastError(0);
             return TRUE;
         }
+        { void kex_gl_ending(void); kex_gl_ending(); }           /* loader_ext.c */
         { void kex_ct_ending(void); kex_ct_ending(); }           /* threadterm_ext.c */
         { void kex_tebole_off(void); kex_tebole_off(); }
         return TerminateProcess(h, code);
@@ -1054,7 +1055,7 @@ BOOL KEXAPI kex_TerminateProcess(HANDLE h, UINT code)
         {   static LONG kc; void kex_crashlog_callers(const char *what, DWORD ebp, int max);   /* M5: who ends sandboxed children */
             if (InterlockedIncrement(&kc) <= 12) kex_crashlog_callers("  TerminateProcess of another process - callers:", (DWORD)(ULONG_PTR)__builtin_frame_address(0), 12); }
         if (r) { void kex_laa_process_ended(HANDLE ph, DWORD pid); kex_laa_process_ended(h, pid); }   /* build 123: its blocks above 2 GB */
-        if (r) { void kex_tok_process_ended(DWORD pid); WaitForSingleObject(h, 2000); kex_tok_process_ended(pid); }   /* M5: its token entries */
+        if (r) { void kex_tok_process_ended(DWORD pid); BOOL kex_target_ending(HANDLE h); WaitForSingleObject(h, kex_target_ending(h) ? 200 : 2000); kex_tok_process_ended(pid); }   /* M5: its token entries */
         SetLastError(le); return r;
     }
 }
