@@ -17,7 +17,8 @@ static DWORD WINAPI th(LPVOID p)
 {
     static const char *nm[] = { "no COM", "STA", "MTA" }, *vn[] = { "as it is", "0", "readable junk", "unreadable junk" }; int k = (int)(INT_PTR)p, i, j; BYTE *tib; DWORD *a, old, r, want; static const DWORD v[] = { 0, 0, (DWORD)g_junk, 0x6e756f66 };
     __asm__ volatile("movl %%fs:0x18, %0" : "=r"(tib)); a = (DWORD *)(tib + 0xF80); if (k) ci(0, k == 1 ? 2 : 0);
-    if (IsBadWritePtr(a, 4)) { fprintf(o, "%s: nothing behind the thread block\n", nm[k]); goto out; }
+    if (IsBadWritePtr(a, 4)) { fprintf(o, "%s: nothing behind the thread block, the read itself faults\n", nm[k]);
+        for (j = 0; j < 2; j++) { r = call(j ? f2 : f1); want = k == 0 ? r == 0 : k == 1 ? (r & 0x1C0) == 0x80 : (r & 0x1C0) == 0x140; bad += !want; fprintf(o, "%s %s, form %d: flags %lx\n", want ? "ok  " : "FAIL", nm[k], j + 1, r); } goto out; }
     for (i = 0; i < 4; i++) for (j = 0; j < 2; j++) {
         old = *a; if (i) *a = v[i];
         r = call(j ? f2 : f1);

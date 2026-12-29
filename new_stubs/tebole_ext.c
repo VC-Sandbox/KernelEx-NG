@@ -62,6 +62,35 @@ static volatile LONG g_ole;                        /* 1: this program has the ch
 #define OLE_OFF 0x0F80UL
 static DWORD g_blk[3][8] = { { 0 }, { 0, 0, 0, 0x80 }, { 0, 0, 0, 0x140 } };   /* NT's OleTlsData flags (+0Ch): none, STA, MTA */
 static DWORD ole_value(void) { int t = kex_com_apartment(); return t ? (DWORD)(ULONG_PTR)g_blk[t] : 0; }
+/* The answer is not worked out in the exception handler: it starts and stops COM once, that takes locks of OLE32 and KERNEL32, and threads that wait for locks inside
+ * a handler got stuck for good on Windows 98 (probes/olestorm.c, 2026-12-29: 3 of 3 runs of 30 s; none with breakpoints that nobody asks about). So the handler only
+ * sends the thread to answer_stub, as if the program had called it: registers and flags stay, the one the program loads gets the answer, and it goes on at `back`. */
+static volatile LONG g_other;
+static DWORD __cdecl answer(DWORD back)
+{
+    static LONG hits; DWORD le = GetLastError(), v = ole_value();
+    if (InterlockedIncrement(&hits) <= 5)
+        kex_crashnote("COM apartment read from the NT thread block answered by kexnt (0 none, else flags; address; thread; uses by Windows passed over)", v ? ((DWORD *)(ULONG_PTR)v)[3] : 0, back, GetCurrentThreadId(), (DWORD)g_other);
+    SetLastError(le);
+    return v;
+}
+void kex_ole_answer_stub(void); DWORD *kex_ole_none __asm__("_kex_ole_none") = g_blk[0];
+DWORD __cdecl kex_ole_answer(DWORD back) __asm__("_kex_ole_answer");
+DWORD __cdecl kex_ole_answer(DWORD back) { return answer(back); }
+/* stack: [place of the register in PUSHAL's block, bytes][back] */
+__asm__(".text\n.globl _kex_ole_answer_stub\n_kex_ole_answer_stub:\n\t"
+    "pushfl\n\tpushal\n\tcld\n\t"
+    "pushl 40(%esp)\n\tcall _kex_ole_answer\n\taddl $4, %esp\n\t"
+    "movl 36(%esp), %ecx\n\ttestl $0x100, %ecx\n\tjz 1f\n\tandl $0xff, %ecx\n\ttestl %eax, %eax\n\tjnz 1f\n\tmovl _kex_ole_none, %eax\n1:\tmovl %eax, (%esp,%ecx)\n\t"
+    "popal\n\tpopfl\n\tleal 4(%esp), %esp\n\tret\n");
+static BOOL send_to_answer(PCONTEXT c, int reg, DWORD back)
+{
+    DWORD *sp = (DWORD *)(ULONG_PTR)(c->Esp - 8);
+    if (reg == 4) return FALSE;
+    sp[0] = reg == 8 ? 28 | 0x100 : (DWORD)(7 - reg) * 4; sp[1] = back;           /* PUSHAL: EDI lowest ... EAX highest; 8: EAX for code that already read it, never 0 */
+    c->Esp -= 8; c->Eip = (DWORD)(ULONG_PTR)kex_ole_answer_stub;
+    return TRUE;
+}
 /* "mov r2, [r+disp32]" at ip: gives r2 the value */
 static BOOL load_answer(PCONTEXT c, const BYTE *ip, DWORD disp, DWORD v)
 {
@@ -75,7 +104,6 @@ static BOOL load_answer(PCONTEXT c, const BYTE *ip, DWORD disp, DWORD v)
 static DWORD my_tib(void) { DWORD t; __asm__ volatile("movl %%fs:0x18, %0" : "=r"(t)); return t; }
 /* veh_ext.c kex_veh_dispatch, before anything else: the breakpoint was reported for somebody else's access - Windows' own use of its record. It may be in the middle of
  * changing its lists with its locks held, and kexnt may be handling another exception: so no call of any kind here, just go on. */
-static volatile LONG g_other;
 static BOOL ours(DWORD eip)                        /* right behind a "mov r2,[r+0F80h]" of the program? The instruction has just run: its bytes are there */
 {
     return eip < 0x80000000UL && eip > 0x10006UL && *(const DWORD *)(ULONG_PTR)(eip - 4) == OLE_OFF && *(const BYTE *)(ULONG_PTR)(eip - 6) == 0x8B;
@@ -102,21 +130,17 @@ void kex_tebole_off(void)
 }
 static LONG CALLBACK ole_veh(PEXCEPTION_POINTERS ep)
 {
-    PCONTEXT c = ep->ContextRecord; DWORD code = ep->ExceptionRecord->ExceptionCode, v; const BYTE *ip = (const BYTE *)c->Eip; static LONG hits;
+    PCONTEXT c = ep->ContextRecord; DWORD code = ep->ExceptionRecord->ExceptionCode; const BYTE *ip = (const BYTE *)c->Eip;
     if (code == EXCEPTION_SINGLE_STEP) {
         if (!g_ole || !(c->Dr6 & 8)) return EXCEPTION_CONTINUE_SEARCH;
         c->Dr6 = 0;
-        if (!IsBadReadPtr(ip - 6, 6) && ours(c->Eip)) {
-            v = ole_value();
-            if (load_answer(c, ip - 6, OLE_OFF, v) && InterlockedIncrement(&hits) <= 5)
-                kex_crashnote("COM apartment read from the NT thread block answered by kexnt (0 none, else flags; address; thread; uses by Windows passed over)", v ? ((DWORD *)(ULONG_PTR)v)[3] : 0, c->Eip, GetCurrentThreadId(), (DWORD)g_other);
-        }
+        if (!IsBadReadPtr(ip - 6, 6) && ours(c->Eip) && (ip[-5] >> 6) == 2 && (ip[-5] & 7) != 4) send_to_answer(c, (ip[-5] >> 3) & 7, c->Eip);
         return EXCEPTION_CONTINUE_EXECUTION;
     }
     /* no memory behind the thread block: the load itself faults */
     if (code != EXCEPTION_ACCESS_VIOLATION || !g_ole || ep->ExceptionRecord->NumberParameters < 2 || ep->ExceptionRecord->ExceptionInformation[0] != 0 ||
-        ep->ExceptionRecord->ExceptionInformation[1] != my_tib() + OLE_OFF || !load_answer(c, ip, OLE_OFF, ole_value())) return EXCEPTION_CONTINUE_SEARCH;
-    c->Eip += 6;
+        ep->ExceptionRecord->ExceptionInformation[1] != my_tib() + OLE_OFF || IsBadReadPtr(ip, 6) || ip[0] != 0x8B || (ip[1] >> 6) != 2 || (ip[1] & 7) == 4 ||
+        *(const DWORD *)(ip + 2) != OLE_OFF || !send_to_answer(c, (ip[1] >> 3) & 7, c->Eip + 6)) return EXCEPTION_CONTINUE_SEARCH;
     return EXCEPTION_CONTINUE_EXECUTION;
 }
 /* another thread's TIB: thread id = thread record ^ a constant of this start of Windows, TIB = record + 8 */
@@ -239,8 +263,7 @@ static volatile BYTE *g_big[4]; static DWORD g_bigsize[4]; static volatile LONG 
 static LONG CALLBACK teboleread_veh(PEXCEPTION_POINTERS ep)
 {
     static const BYTE load[] = { 0x8B, 0x80, 0x80, 0x0F, 0x00, 0x00, 0x85, 0xC0 };
-    static LONG hits;
-    PCONTEXT c = ep->ContextRecord; const BYTE *ip = (const BYTE *)c->Eip, *q; int i, k, back, type;
+    PCONTEXT c = ep->ContextRecord; const BYTE *ip = (const BYTE *)c->Eip, *q; int i, k, back;
     if (ep->ExceptionRecord->ExceptionCode != EXCEPTION_ACCESS_VIOLATION || ep->ExceptionRecord->NumberParameters < 2 ||
         ep->ExceptionRecord->ExceptionInformation[0] != 0 || ep->ExceptionRecord->ExceptionInformation[1] != c->Eax + 0x0C) return EXCEPTION_CONTINUE_SEARCH;
     for (i = 0; i < g_nbig && i < 4; i++)
@@ -253,10 +276,7 @@ static LONG CALLBACK teboleread_veh(PEXCEPTION_POINTERS ep)
         if (k == (int)sizeof(load) && (q[8] == 0x74 || (q[8] == 0x0F && q[9] == 0x84))) break;
     }
     if (back > 24) return EXCEPTION_CONTINUE_SEARCH;
-    type = kex_com_apartment();
-    if (InterlockedIncrement(&hits) <= 5)
-        kex_crashnote("COM apartment read from the NT thread block answered by kexnt (0 none 1 STA 2 MTA, address, value there, thread)", (DWORD)type, c->Eip, c->Eax, GetCurrentThreadId());
-    c->Eax = (DWORD)(ULONG_PTR)g_blk[type];
+    if (!send_to_answer(c, 8, c->Eip)) return EXCEPTION_CONTINUE_SEARCH;
     return EXCEPTION_CONTINUE_EXECUTION;
 }
 static void watch_reads(BYTE *base, DWORD size)
