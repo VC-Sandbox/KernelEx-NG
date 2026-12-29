@@ -3352,8 +3352,16 @@ Open: the updater starts Edge through Explorer (IShellWindows, desktop window); 
   times on the main thread. Windows 98's thread block ends long before; the zero lands in the next record of KERNEL32's heap. In a memory snapshot the "next" link of
   a DLL record (MODREF) that had become 0 lay exactly at the thread block of Firefox's main thread + 0BF4h: the rest of the program's DLL list was lost, those records were
   never given back or freed while in use. Fix without a change to program code: peb_ext.c find_status_store sees the store when it visits the fs:[18h] loads, tebole_ext.c puts an
-  execute breakpoint on it (DR1, DR2; DR3 is Chromium's COM check) in every thread and goes on behind it; loader_ext.c waits until the threads are armed.
+  execute breakpoint on it (DR1, DR2; DR3: next section) in every thread and goes on behind it; loader_ext.c waits until the threads are armed.
   Probe tebstat.c. How to look: IMTE+2Ah = number of users of a DLL, IMTE+2Ch = first MODREF (+8 next), process+4Ch = its MODREF list (+0 next).
-- The one-time search for Chromium's COM check (tebole_ext.c) went on for seconds after its program had called ExitProcess, because kex_xlock keeps a thread from being
-  ended. It now uses a plain mutex, and the end of the process stops it.
 - The crash log names empty static TLS slots and says whether Windows had announced the thread to kexnt. 51000 threads of tlsburst.c: none empty.
+
+## Build NEXT - Chromium's COM apartment check, wherever it is built in (Chrome 158 stopped after two minutes)
+- Chrome 158.0.8127.37 on a real Windows 98: int3 at chrome.dll+c99d83c, BeginDownload (background_downloader_win.cc). The check mov eax,fs:[18h]; mov eax,[eax+0F80h]
+  (TEB->ReservedForOle); test eax,eax; jz int3 is built into 39 places there (Edge 159: 9, Chromium 159 and Supermium 150: one function). kexnt had one execute breakpoint for the
+  separate function and answered other places only when the stray value at that address faulted. A zero faults nowhere, readable junk gives wrong flags.
+- tebole_ext.c now has one data breakpoint (DR3, 4 bytes, read or write) per thread on the thread's own TIB+0F80h. The processor reports it right behind the load, in every copy;
+  the handler puts NT's value into the register the load named: 0 or a block with the flags at +0Ch (80h STA, 140h MTA). KERNEL32's own use of that memory is passed over.
+  Ring 0 does not raise it (probes/databp.c: WriteFile / ReadFile with the place in the buffer, 2000 times). The one-time search through the module's file is gone (KexNG\TebOle is no
+  longer used): peb_ext.c find_teb_use recognizes such a module while it visits the fs:[18h] loads. TebOleRedirect=0 still turns it off.
+- Probe olechk.c (the same code; 0, readable and unreadable junk put there; no COM, STA, MTA): 30 of 32 wrong with build 220, 0 now.
