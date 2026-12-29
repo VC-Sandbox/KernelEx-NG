@@ -319,6 +319,24 @@ static BYTE *find_split(BYTE *p, BYTE *end, int r)
     }
     return NULL;
 }
+/* NT's TEB->LastStatusValue (+0BF4h): "mov r, fs:[18h]", a few instructions that leave r alone, "mov [r+0BF4h], x" (Firefox's WinErrorState::Apply, three times at
+ * every start). Windows 98's thread block ends long before: the store lands in another record of KERNEL32's shared memory (tebole_ext.c). Not rewritten;
+ * tebole_ext.c gets the address of the store. p = first byte after the load. */
+static void find_status_store(BYTE *p, BYTE *end, int r)
+{
+    void kex_tebstat_site(BYTE *store, int len); int k;
+    for (k = 0; k < 6 && p + 10 <= end; k++) {
+        BYTE op = p[0]; int len;
+        if ((op == 0x89 || op == 0xC7) && (p[1] >> 6) == 2 && (p[1] & 7) == r && r != 4 && *(DWORD *)(p + 2) == 0x0BF4) { kex_tebstat_site(p, op == 0x89 ? 6 : 10); return; }
+        if ((op >= 0x50 && op <= 0x57) && (op & 7) != r) len = 1;
+        else if (op >= 0xB8 && op <= 0xBF && (op & 7) != r) len = 5;
+        else if (op == 0x68) len = 5;
+        else if (op == 0x6A) len = 2;
+        else if (op == 0x8B || op == 0x89 || op == 0x8D || op == 0x33 || op == 0x31) { if (modrm_uses(p + 1, r)) return; len = 1 + modrm_len(p + 1); }
+        else return;
+        p += len;
+    }
+}
 static void write_code(BYTE *p, const BYTE *code, int n)
 {
     DWORD old = 0, o2; int k; BOOL ok;
@@ -340,6 +358,7 @@ static BYTE *patch_site(BYTE *p, BYTE *end)
         int src = -1, l1 = 0;
         if (p[1] == 0xA1 && *(DWORD *)(p + 2) == 0x18) { src = 0; l1 = 6; }
         else if (p[1] == 0x8B && (p[2] & 0xC7) == 0x05 && *(DWORD *)(p + 3) == 0x18) { src = (p[2] >> 3) & 7; l1 = 7; }
+        if (src >= 0 && src != 4) find_status_store(p + l1, end, src);
         if (src >= 0 && src != 4 && !g_patch_big && p + l1 + 3 <= end + 6 &&
             !(p[l1] == 0x8B && (p[l1 + 1] >> 6) == 1 && (p[l1 + 1] & 7) == src && p[l1 + 2] == 0x30)) {
             BYTE *t = find_split(p + l1, end + 6, src);       /* build 131: split form */

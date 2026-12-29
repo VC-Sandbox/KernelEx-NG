@@ -8499,6 +8499,32 @@ static void test_longpathstart(void)
         DeleteFileA(f);
     }
 }
+typedef struct { HWND w; UINT wFunc; LPCSTR pFrom, pTo; WORD fFlags; BOOL ab; LPVOID m; LPCSTR ti; } __attribute__((packed)) KX_FILEOP;   /* shellapi.h SHFILEOPSTRUCTA */
+static void test_dblsep(void)
+{
+    typedef DWORD (WINAPI *T_FP)(LPCWSTR, DWORD, LPWSTR, LPWSTR *); typedef DWORD (WINAPI *T_FA)(LPCSTR, DWORD, LPSTR, LPSTR *); typedef HANDLE (WINAPI *T_FF)(LPCWSTR, LPWIN32_FIND_DATAW);
+    typedef BOOL (WINAPI *T_CD)(LPCWSTR, LPSECURITY_ATTRIBUTES); typedef BOOL (WINAPI *T_1)(LPCWSTR); typedef BOOL (WINAPI *T_SP)(HWND, LPWSTR, int, BOOL); typedef int (WINAPI *T_SO)(KX_FILEOP *); typedef LONG (WINAPI *T_IA)(HANDLE);
+    HMODULE kx = GetModuleHandleA("kexnt.dll"); T_FP fp = (T_FP)(void *)GetProcAddress(kx, "GetFullPathNameW"); T_FA fa = (T_FA)(void *)GetProcAddress(kx, "GetFullPathNameA"); T_FF ff = (T_FF)(void *)GetProcAddress(kx, "FindFirstFileW");
+    T_CD cd = (T_CD)(void *)GetProcAddress(kx, "CreateDirectoryW"); T_1 rd = (T_1)(void *)GetProcAddress(kx, "RemoveDirectoryW"); T_SP sp = (T_SP)(void *)GetProcAddress(kx, "SHGetSpecialFolderPathW");
+    T_SO so = (T_SO)(void *)GetProcAddress(kx, "SHFileOperationA"); T_IA ia = (T_IA)(void *)GetProcAddress(kx, "NtImpersonateAnonymousToken");
+    WCHAR w[MAX_PATH], *part = NULL; char a[MAX_PATH], t[MAX_PATH + 8] = { 0 }, f[MAX_PATH + 8] = { 0 }; WIN32_FIND_DATAW d; HANDLE h; KX_FILEOP o; int r;
+    LOG("[doubled separators, folder copies, Firefox 162 and Supermium setups]\n");
+    if (!fp || !fa || !ff || !cd || !rd || !sp || !so || !ia) { CHECK(0, "exports missing"); return; }
+    CHECK(fp(L"C:\\\\Program Files\\\\x.exe", MAX_PATH, w, &part) == 22 && !lstrcmpW(w, L"C:\\Program Files\\x.exe") && part == w + 17, "GetFullPathNameW: %ls", w);
+    CHECK(fa("C:\\\\a//b", MAX_PATH, a, NULL) && !lstrcmpA(a, "C:\\a\\b"), "GetFullPathNameA: %s", a);
+    fa("\\\\server\\share\\\\x", MAX_PATH, a, NULL); CHECK(!lstrcmpA(a, "\\\\server\\share\\x"), "server path: %s", a);
+    GetWindowsDirectoryA(a, MAX_PATH); wsprintfA(t, "%c:\\\\%s", a[0], a + 3); MultiByteToWideChar(CP_ACP, 0, t, -1, w, MAX_PATH);
+    h = ff(w, &d); CHECK(h != INVALID_HANDLE_VALUE, "FindFirstFileW(%s): error %lu", t, GetLastError()); if (h != INVALID_HANDLE_VALUE) FindClose(h);
+    CHECK(sp(NULL, w, 0x1C, FALSE) && w[0], "SHGetSpecialFolderPathW(CSIDL_LOCAL_APPDATA)");
+    CHECK(ia(GetCurrentThread()) < 0, "NtImpersonateAnonymousToken");
+    GetTempPathA(MAX_PATH - 40, a); memset(t, 0, sizeof t); lstrcpyA(t, a); lstrcatA(t, "kxso1"); CreateDirectoryA(t, NULL);
+    lstrcpyA(f, t); lstrcatA(f, "\\x y.txt"); h = CreateFileA(f, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL); if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+    MultiByteToWideChar(CP_ACP, 0, t, -1, w, MAX_PATH - 2); lstrcatW(w, L"\\\\"); SetLastError(0); CHECK(!cd(w, NULL) && GetLastError() == ERROR_ALREADY_EXISTS, "CreateDirectoryW of an existing \"folder\\\\\": error %lu", GetLastError());
+    memset(f, 0, sizeof f); lstrcpyA(f, t); lstrcatA(f, "\\*"); lstrcatA(t, "\\new"); memset(&o, 0, sizeof o); o.wFunc = 2 /* FO_COPY */; o.pFrom = f; o.pTo = t; o.fFlags = 0x614;
+    lstrcpyA(t, a); lstrcatA(t, "kxso2\\new"); t[lstrlenA(t) + 1] = 0; r = so(&o); lstrcatA(t, "\\x y.txt"); CHECK(!r && GetFileAttributesA(t) != 0xFFFFFFFF, "copy of folder\\* to a new folder: %d", r);
+    DeleteFileA(t); lstrcpyA(t, a); lstrcatA(t, "kxso2\\new"); RemoveDirectoryA(t); lstrcpyA(t, a); lstrcatA(t, "kxso2"); RemoveDirectoryA(t);
+    lstrcpyA(t, a); lstrcatA(t, "kxso1\\x y.txt"); DeleteFileA(t); CHECK(rd(w), "RemoveDirectoryW(\"folder\\\\\"): error %lu", GetLastError());
+}
 static void test_growmap(void)
 {
     char d[MAX_PATH], n[MAX_PATH], b[4] = { 0 }; HANDLE f, m[3] = { 0 }; BYTE *v[3] = { 0 }; DWORD g; int i, ok = 0; BOOL r;
@@ -8960,7 +8986,7 @@ int main(int argc, char **argv)
     test_alias_end();
     test_ended_process(); test_bad_oldprot(); test_osd_table();
     test_installer();
-    test_net48names(); test_longpathstart(); test_growmap(); test_asyncpos();
+    test_net48names(); test_longpathstart(); test_dblsep(); test_growmap(); test_asyncpos();
     LOG("\n%d passed, %d failed\n", g_pass, g_fail);
     return finish(g_fail);
 }

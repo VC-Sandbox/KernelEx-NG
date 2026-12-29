@@ -3335,3 +3335,25 @@ Open: the updater starts Edge through Explorer (IShellWindows, desktop window); 
   KexNG\AngleD3D9 (DWORD) = 1 allows Direct3D 9; a D3D9Layer is always used. WebGL: none before, none now.
 - Left: ending steamwebhelper.exe by force can leave Steam without a window (its connection to Steam stays dead: twice in about 190 forced
   restarts, once with "Failed mapping view for SteamChrome_MasterStream"); start Steam again. Not seen without force. With the final build 91 of 92 restarts good.
+
+## Build NEXT - Firefox 162.0.2 and Supermium 150-r4, installed by their own setups
+- Firefox's setup offered "\Mozilla Firefox\" as its folder when an older Firefox was installed, and counted all files of drive C: for the size in Add/Remove Programs.
+  Mozilla's GetLongPath (common.nsh) builds "C:\\Program Files": NT collapses doubled separators, Windows 98's GetFullPathName keeps them and FindFirstFile then takes
+  "\\Program Files" for a server (error 53). link_ext.c kex_sep_a / kex_sep_w collapse them (leading "\\", "\\?\" and "\\.\" stay) in GetFullPathName, FindFirstFile(Ex),
+  Get/SetFileAttributes(Ex), Create/RemoveDirectory and DeleteFile, for modern programs only. Probes nsispath.c, dblslash.c.
+- SHGetSpecialFolderPath did not know CSIDL_LOCAL_APPDATA and the common folders; it now answers what SHGetFolderPath (SHFOLDER.DLL) answers (sysdll_ext.c).
+- The browser stopped with an int3 before its first window: its sandbox hooks NtImpersonateAnonymousToken in every child and NTDLL's stand-in did not have it
+  (service_resolver.cc NOTREACHED, found with Mozilla's public symbols). It exists now, shaped like a service stub, and answers STATUS_NOT_IMPLEMENTED.
+- Supermium's setup: "Unsupported Windows version" (its 7-Zip package asks for an NT platform) - rules in kexsetup.c, Windows 10 21H2, also for the installed browser.
+  Then "Error. Win32 error code is 0": SHFileOperation copies "folder\*" into a folder that does not exist yet; Windows 98 answers 0x75 (cancelled) in spite of
+  FOF_NOCONFIRMMKDIR. sysdll_ext.c makes the folder first. Probe shfileop.c.
+- Damage to Windows' shared memory at every Firefox start: "illegal operation" in Firefox, in its setup or in MPREXE, new threads without static TLS, Windows at a
+  standstill, within some 8 starts. Firefox's WinErrorState (mozglue/misc/WindowsDiagnostics.h, since about 160) stores the last NT status itself, at TEB+0BF4h, three
+  times on the main thread. Windows 98's thread block ends long before; the zero lands in the next record of KERNEL32's heap. In a memory snapshot the "next" link of
+  a DLL record (MODREF) that had become 0 lay exactly at the thread block of Firefox's main thread + 0BF4h: the rest of the program's DLL list was lost, those records were
+  never given back or freed while in use. Fix without a change to program code: peb_ext.c find_status_store sees the store when it visits the fs:[18h] loads, tebole_ext.c puts an
+  execute breakpoint on it (DR1, DR2; DR3 is Chromium's COM check) in every thread and goes on behind it; loader_ext.c waits until the threads are armed.
+  Probe tebstat.c. How to look: IMTE+2Ah = number of users of a DLL, IMTE+2Ch = first MODREF (+8 next), process+4Ch = its MODREF list (+0 next).
+- The one-time search for Chromium's COM check (tebole_ext.c) went on for seconds after its program had called ExitProcess, because kex_xlock keeps a thread from being
+  ended. It now uses a plain mutex, and the end of the process stops it.
+- The crash log names empty static TLS slots and says whether Windows had announced the thread to kexnt. 51000 threads of tlsburst.c: none empty.
