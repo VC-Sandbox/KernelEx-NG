@@ -58,11 +58,11 @@ State at build 131–132. For the per-build details, see `new_stubs/ARCHITECTURE
   `OpenGLLayer` = its full path (build 208). Modern programs that load opengl32.dll by name then get that layer;
   Windows 98 programs and programs with their own opengl32.dll are not affected.
   For one program only, whoever starts it can set the environment variable `KEXNG_OPENGLLAYER` (or `KEXNG_D3D9LAYER`) to the
-  same path instead (after build 220). Such a layer can export `GfxExEnding`: KernelEx-NG calls it before a program ends
+  same path instead (since build 221). Such a layer can export `GfxExEnding`: KernelEx-NG calls it before a program ends
   itself hard, because ATI's Windows 98 driver otherwise keeps the program's video memory until Windows is restarted. A
   program that is ended from outside (Ctrl+Alt+Del) still loses it.
 - **Unconnected network cards.** Windows 98's DHCP driver blocks its callers for a minute and more while it looks for a server on
-  a card without a cable. Modern programs no longer wait for it when they start or when a browser closes (after build 220);
+  a card without a cable. Modern programs no longer wait for it when they start or when a browser closes (since build 221);
   name lookups can still meet it, and Windows 98 programs are not changed.
 - **Sound latency of modern programs.** Their Core Audio output (kexaudio.dll) goes through waveOut. Some Windows 98
   sound drivers play at full speed only with a lot of audio queued (a real PC's SoundMAX AC'97 driver: about

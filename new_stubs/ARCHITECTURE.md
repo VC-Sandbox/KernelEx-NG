@@ -3262,7 +3262,7 @@ Build 218 crashed in msedgeupdate.dll at 1817ae06 (EAX=103h); build 216 had only
 - winhttp.c WinHttpCrackUrl(): without a request for the extra info "?..." stays with the path (probes/crackq.c).
 Open: the updater starts Edge through Explorer (IShellWindows, desktop window); Windows 98's answers "not found" (0x80070490).
 
-## Next build - programs no longer wait for Windows 98's DHCP driver
+## Build 221 - programs no longer wait for Windows 98's DHCP driver
 - Symptom (real PC, Windows 98 SE): about one start in five of Chromium showed an empty window or none for one to two minutes; Mypal 78's
   content processes the same once (see "Not this bug" in the pipe close section). Never in the VM - until it got a second network card.
 - Cause: IPHLPAPI.DLL imports IPCFGDLL.DLL, whose DllMain asks the driver VDHCP for the DHCP data (DeviceIoControl code 1). VDHCP does not
@@ -3366,7 +3366,7 @@ DHCP driver at that moment, Windows cannot take the process apart until the driv
 - Left: ending steamwebhelper.exe by force can leave Steam without a window (its connection to Steam stays dead: twice in about 190 forced
   restarts, once with "Failed mapping view for SteamChrome_MasterStream"); start Steam again. Not seen without force. With the final build 91 of 92 restarts good.
 
-## After build 220 - Half-Life 2 and Among Us from Steam: two missing functions
+## Build 221 - Half-Life 2 and Among Us from Steam: two missing functions
 - Half-Life 2 ended about one second after its start: "LIBXML2-2.DLL file is linked to missing export MSVCRT.DLL:_strtoi64" (needed by libfontconfig-1.dll too, both
   by vguimatsurface.dll). msvcrt_ext.c kex_c_strtoi64. Then menu, d1_trainstation_01/02, walking, saving and loading work on Direct3D 9 (Mesa's software driver).
 - Among Us (Unity 2022.3, il2cpp): GameAssembly.dll imports DeleteVolumeMountPointW, error 31. chrome_ext.c: FALSE, ERROR_NOT_A_REPARSE_POINT (FAT has no
