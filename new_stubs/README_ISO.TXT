@@ -99,9 +99,9 @@ Build history (most recent first)
     - Fixed: one cause of the rare freeze of Windows while a browser is open. Windows 98's Task Monitor wrote its log while
       memory was being locked. The setup now puts the large browsers and Steam on Task Monitor's own list of programs to
       leave alone (your entries stay, uninstalling removes ours). Disk Defragmenter no longer sorts their files by use.
-    - A second cause: Windows' driver memory grew in the middle of heavy disk work. KernelEx-NG now lets it grow once, before
-      the first modern program loads its files, by up to 2 MB (by the size of the RAM; Windows keeps it until the restart).
-      Other causes are possible, so please save your work before long browser sessions.
+    - A second cause is less likely, not gone: Windows' driver memory grows while the disk is busy. KernelEx-NG now lets it
+      grow once before the first modern program loads its files, by up to 2 MB (by the size of the RAM; Windows keeps it until
+      the restart). In long browser sessions Windows still lets it grow. Please save your work before those.
     - Modern programs without a special rule get completion ports (before: error 120).
     - Sandbox: a locked-down program can no longer list folders.
     - An OpenGL layer that is plugged in can show a program's picture itself; round window corners need fewer drawing steps.

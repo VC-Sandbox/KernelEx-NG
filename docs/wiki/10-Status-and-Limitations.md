@@ -146,7 +146,8 @@ holds Windows' memory lock and waits for something that a second thread can only
    yourself stay, and uninstalling takes only KernelEx-NG's out. Disk Defragmenter then no longer arranges the files of these programs by their start.
 2. **Windows' driver memory grows at a bad moment** (seen with build 217): its locked heap is full while the disk is busy, whoever asks for more. Firefox and Supermium need about
    1.8 MB of it. Since build 223 KernelEx-NG lets it grow once, when the first modern program starts: 2 MB with 256 MB of RAM or more, 1 MB with 128 MB, less below
-   that (`HKLM\Software\KernelEx\KexNG`, `ThreadRoom` = KB, 0 = off). A load that needs still more can bring the moment back.
+   that (`HKLM\Software\KernelEx\KexNG`, `ThreadRoom` = KB, 0 = off). In long
+   sessions Windows still lets it grow, also with most of it free: it joins small free blocks only after it has grown. So this cause is less likely, not gone.
 
 Under a load made to cause the freeze, Windows froze in 2 of 6 runs before the change and in none of 5 after it. That is too few runs to call it gone, so save your work before long
 browser sessions.

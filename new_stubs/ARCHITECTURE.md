@@ -3434,6 +3434,8 @@ DHCP driver at that moment, Windows cannot take the process apart until the driv
   lock. KEXALIAS 8, IOCTL 8 makes the heap grow once when the first modern program starts (shm_ext.c kex_thread_room, KexNG\ThreadRoom = KB, 0 = off): up to 2 MB by the RAM.
   Every growth of that heap (heap 0, [c0016110]) takes the way through _PageCommitContig, page by page, whoever asks: NTKERN, page tables, VFAT, VMM's own reserve block of 68 KB. Loading
   Firefox took some 145 pages before its first thread. A breakpoint in VFAT (c004d44f) slows Windows 30 times: measure with breakpoints on the growth alone.
+  What is left: freed blocks of up to 4800 bytes go to lists by size and are joined only after a growth, so the heap still grows in long sessions (78 times, 24 MB in 5.5 minutes of
+  stress with three browsers). A caller that may not wait makes VMM join them without growing; done every 2 s from a time-out this halved the number of growths (40, 20 MB). Not used.
 - FindFirstFileA/W ask the token check like FindFirstFileExA/W: a thread with a lockdown token gets error 5.
 - CreateIoCompletionPort: KernelEx's Default mode had "=std" (Windows 98's own, error 120). The setup takes the line out, uninstall puts it back; for a Windows 98 program
   kexgate_resolve answers with KERNEL32's own as before.
