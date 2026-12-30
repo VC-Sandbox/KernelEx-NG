@@ -99,11 +99,15 @@ Build history (most recent first)
     - Fixed: one cause of the rare freeze of Windows while a browser is open. Windows 98's Task Monitor wrote its log while
       memory was being locked. The setup now puts the large browsers and Steam on Task Monitor's own list of programs to
       leave alone (your entries stay, uninstalling removes ours). Disk Defragmenter no longer sorts their files by use.
-    - A second cause (Windows' driver memory grows while a program makes a thread) is now less likely, not impossible.
-      Please save your work before long browser sessions.
+    - A second cause: Windows' driver memory grew in the middle of heavy disk work. KernelEx-NG now lets it grow once, before
+      the first modern program really starts, by up to 2 MB (by the size of the RAM; Windows keeps it until the restart).
+      Other causes are possible, so please save your work before long browser sessions.
     - Modern programs without a special rule get completion ports (before: error 120).
     - Sandbox: a locked-down program can no longer list folders.
     - An OpenGL layer that is plugged in can show a program's picture itself; round window corners need fewer drawing steps.
+    - Fixed: OneNote 2007 crashed at its start on a Windows 98 without Internet Explorer 6, and parts of its page were not
+      painted. A password for a section still needs Internet Explorer 6.
+    - Less load with several browser processes: data in a pipe wakes only the process that waits for it.
     - Chrome's first start shows its welcome page ("Sign in to Chrome") first; the web page opens after "Stay signed out".
 
   Build 222 (2026-12-29): Firefox 162, Supermium 150, Chrome 158. Install this build over the old one and restart Windows.
