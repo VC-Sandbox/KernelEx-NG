@@ -1389,6 +1389,9 @@ static void profiles(BOOL add)
              * of modules built for Windows 9x - ver98_ext.c); /u puts KernelEx's "none" back */
             WritePrivateProfileStringA(sect[q], "KERNEL32.VerifyVersionInfoA", add ? NULL : "none", ini);
             WritePrivateProfileStringA(sect[q], "KERNEL32.VerifyVersionInfoW", add ? NULL : "none", ini);
+            /* KernelEx: "=std", Windows 98's own (error 120). Programs built for NT without a rule had no completion ports, though kexnt
+             * has them (Steam got rules for that, build 220). Windows 98 programs keep Windows' own: gate_ext.c kexgate_resolve() */
+            WritePrivateProfileStringA(sect[q], "KERNEL32.CreateIoCompletionPort", add ? NULL : "std", ini);
         }
     }
     WritePrivateProfileStringA(NULL, NULL, NULL, ini);                       /* flush the 9x INI cache */
