@@ -761,23 +761,31 @@ static DWORD alias_version(void)
     }
     return (DWORD)v;
 }
-/* kexnt.c at the start of a modern program (and yield_ext.c kex_CreateThread, for one that wakes kexnt later): KEXALIAS.VXD lets VMM's driver heap grow now (version 8, IOCTL 8;
- * the reason stands at make_room() in kexalias.c). Windows 98/Me only: Windows 95 has no NTKERN. KexNG\ThreadRoom = KB, 0: off. */
+/* kexnt.c at the start of a modern program (and yield_ext.c kex_CreateThread, for one that wakes kexnt later): KEXALIAS.VXD fills its stock
+ * of ready pages for VMM's driver heap (version 9, IOCTL 8; the reason stands at contig_try() in kexalias.c). Windows 98/Me only: the
+ * standstill needs NTKERN and FAT32's driver as they are there. KexNG\ThreadRoom = KB kept ready, 0: off. */
 void kex_thread_room(void)
 {
-    static LONG done; DWORD kb = 256, v, n = sizeof(v), o = 0, got = 0, le; HKEY hk; HANDLE d; MEMORYSTATUS m;
-    if (done || InterlockedExchange(&done, 1)) return;
-    le = GetLastError(); v = GetVersion();
-    if (!(v & 0x80000000UL) || LOBYTE(v) != 4 || HIBYTE(LOWORD(v)) < 10) return;
-    /* Firefox and Supermium in turn took 1.8 MB of that heap (free afterwards 1912 KB, 2026-12-30); with 256 KB or 1 MB it still grew later, each
-     * time when some 100 KB were left. A PC that runs browsers gets there anyway, and Windows never gives the memory back. */
-    m.dwLength = sizeof(m); GlobalMemoryStatus(&m); m.dwTotalPhys >>= 20; kb = m.dwTotalPhys >= 240 ? 2048 : m.dwTotalPhys >= 112 ? 1024 : m.dwTotalPhys >= 56 ? 256 : 64;
+    static volatile LONG on; DWORD kb, v, n = sizeof(v), o = 0, got = 0, le; HKEY hk; HANDLE d; MEMORYSTATUS m;   /* on: 0 first call, 1 in use, 2 not here, 3 being asked */
+    if (on >= 2) return;
+    le = GetLastError();
+    if (on == 1) {                                       /* a new thread: filled up again when a quarter of it is gone */
+        kb = 0; if ((d = alias_dev()) != INVALID_HANDLE_VALUE) DeviceIoControl(d, 8, &kb, sizeof(kb), &o, sizeof(o), &got, NULL);
+        SetLastError(le); return;
+    }
+    if (InterlockedCompareExchange((LONG *)&on, 3, 0) != 0) return;
+    v = GetVersion();
+    if (!(v & 0x80000000UL) || LOBYTE(v) != 4 || HIBYTE(LOWORD(v)) < 10) { on = 2; return; }
+    /* one browser start takes up to 2 MB of that heap at once; pages the heap gives back are used again */
+    m.dwLength = sizeof(m); GlobalMemoryStatus(&m); m.dwTotalPhys >>= 20;
+    kb = m.dwTotalPhys >= 480 ? 4096 : m.dwTotalPhys >= 240 ? 2048 : m.dwTotalPhys >= 112 ? 1024 : m.dwTotalPhys >= 56 ? 256 : 64;
     if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\KexNG", 0, KEY_QUERY_VALUE, &hk) == ERROR_SUCCESS) {
         if (RegQueryValueExA(hk, "ThreadRoom", NULL, NULL, (BYTE *)&v, &n) == ERROR_SUCCESS && n == sizeof(v)) kb = v;
         RegCloseKey(hk);
     }
-    if (kb && alias_version() >= 8 && (d = alias_dev()) != INVALID_HANDLE_VALUE && DeviceIoControl(d, 8, &kb, sizeof(kb), &o, sizeof(o), &got, NULL))
-        kex_trace("KEXALIAS.VXD room for thread objects (KB asked, KB got at the first call)", kb, o, 0, 0);
+    if (kb && alias_version() >= 9 && (d = alias_dev()) != INVALID_HANDLE_VALUE && DeviceIoControl(d, 8, &kb, sizeof(kb), &o, sizeof(o), &got, NULL) && o) {
+        on = 1; kex_trace("KEXALIAS.VXD pages ready for the driver heap (KB asked, KB free)", kb, o, 0, 0);
+    } else on = 2;
     SetLastError(le);
 }
 /* A new address for the view `r` (already counted in g_views), or NULL. */

@@ -144,13 +144,11 @@ holds Windows' memory lock and waits for something that a second thread can only
    the middle of a disk read, also when that read was made under the memory lock for KernelEx-NG's driver. Since build 223 KernelEx-NG reads the memory in beforehand, and the setup puts
    the large browsers and Steam on Task Monitor's own list of programs to leave alone (`HKLM\Software\Microsoft\Windows\CurrentVersion\TaskMon`, `ExcludeApps`). Entries you made
    yourself stay, and uninstalling takes only KernelEx-NG's out. Disk Defragmenter then no longer arranges the files of these programs by their start.
-2. **Windows' driver memory grows at a bad moment** (seen with build 217): its locked heap is full while the disk is busy, whoever asks for more. Firefox and Supermium need about
-   1.8 MB of it. Since build 223 KernelEx-NG lets it grow once, when the first modern program starts: 2 MB with 256 MB of RAM or more, 1 MB with 128 MB, less below
-   that (`HKLM\Software\KernelEx\KexNG`, `ThreadRoom` = KB, 0 = off). In long
-   sessions Windows still lets it grow, also with most of it free: it joins small free blocks only after it has grown. So this cause is less likely, not gone.
+2. **Windows' driver memory grows at a bad moment** (seen with build 217). It grows page by page, all the time while browsers run, and each time Windows waits until nothing is being read
+   from the disk, with the memory lock held. KernelEx-NG's driver now keeps pages ready (4 MB with 512 MB of RAM or more, less below that; `HKLM\Software\KernelEx\KexNG`, `ThreadRoom` =
+   KB, 0 = off) and hands one over at once, so there is nothing to wait for. With a breakpoint on that wait: 20 to 55 times in a browser run before, never since.
 
-Under a load made to cause the freeze, Windows froze in 2 of 6 runs before the change and in none of 5 after it. That is too few runs to call it gone, so save your work before long
-browser sessions.
+A freeze can have other causes, so save your work before long browser sessions.
 
 ## What a long session uses up
 

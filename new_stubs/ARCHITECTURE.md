@@ -3430,12 +3430,13 @@ DHCP driver at that moment, Windows cannot take the process apart until the driv
 - Task Monitor: KEXALIAS IOCTL 1 -> _LinPageLock (lock held) -> page fault -> page-in read -> FIOLOG.VXD's hook writes APPLOG with an ordinary ring-0 write -> VFAT's shared lock,
   queued behind an exclusive waiter -> a reader inside VFAT -> wants the memory lock. shm_ext.c alias_view reads the pages in (IsBadReadPtr) before the IOCTL; kexsetup.c taskmon_apps()
   keeps TaskMon\ExcludeApps (REG_SZ, names of up to 8 characters without extension, separated by "\", read at taskmon's start). KexNG\TaskMonApps remembers which entries are ours.
-- NTKERN's thread objects: its heap grows with contiguous pages, _PageCommitContig waits for both paging permits [c00171a0] under the memory lock, while a page-in with a permit wants that
-  lock. KEXALIAS 8, IOCTL 8 makes the heap grow once when the first modern program starts (shm_ext.c kex_thread_room, KexNG\ThreadRoom = KB, 0 = off): up to 2 MB by the RAM.
-  Every growth of that heap (heap 0, [c0016110]) takes the way through _PageCommitContig, page by page, whoever asks: NTKERN, page tables, VFAT, VMM's own reserve block of 68 KB. Loading
-  Firefox took some 145 pages before its first thread. A breakpoint in VFAT (c004d44f) slows Windows 30 times: measure with breakpoints on the growth alone.
-  What is left: freed blocks of up to 4800 bytes go to lists by size and are joined only after a growth, so the heap still grows in long sessions (78 times, 24 MB in 5.5 minutes of
-  stress with three browsers). A caller that may not wait makes VMM join them without growing; done every 2 s from a time-out this halved the number of growths (40, 20 MB). Not used.
+- VMM's locked heap (heap 0, [c0016110]: NTKERN's thread objects, page tables, VFAT, VMM's own reserve block of 68 KB) grows page by page with _PageCommitContig, whoever asks. That service
+  waits for both paging permits [c00171a0] with the memory lock held, while a page-in with a permit wants that lock. Freed blocks of up to 4800 bytes go to lists by size and are joined only
+  after a growth, so the heap grows all the time (24 MB in 5.5 minutes of stress with three browsers). _PageCommit would still wait for one permit, _PageCommitPhys waits for none.
+  KEXALIAS 9 hooks _PageCommitContig (Hook_Device_Service): a request for one page without address limits gets a page from a stock of locked pages (contig_try). The stock is filled by IOCTL 8 at
+  the start of a modern program and with new threads, when a quarter of it is gone (shm_ext.c kex_thread_room, KexNG\ThreadRoom = KB, 0 = off). A page the heap gives back is found by its page
+  table entry (stock_back). stock_works() tries one page before the hook is set. The driver stays loaded then. IOCTL 9 / probes/heapstock.c: counters.
+  A breakpoint in VFAT (c004d44f) slows Windows 30 times: measure with breakpoints on the growth alone. Tried and dropped: letting the heap grow by 2 MB early; making VMM join the free blocks every 2 s.
 - FindFirstFileA/W ask the token check like FindFirstFileExA/W: a thread with a lockdown token gets error 5.
 - CreateIoCompletionPort: KernelEx's Default mode had "=std" (Windows 98's own, error 120). The setup takes the line out, uninstall puts it back; for a Windows 98 program
   kexgate_resolve answers with KERNEL32's own as before.
@@ -3446,7 +3447,7 @@ DHCP driver at that moment, Windows cannot take the process apart until the driv
 - Usage counts of 16-bit modules (ne_usage, NE header +2): each process adds 12 to 24 to GDI, USER, DDEML and COMM through the 32-bit system DLLs; TerminateProcess never gives them back. KRNL386
   counts to 4000h, the next one makes 8000h, then LoadLibrary16 fails: UNICOWS.DLL does not load, kexbasen's DllMain fails, no program starts. neusage_ext.c, at the start of a modern program: GDI at
   3000h or more -> 1000h off every module from 2800h on. GDI's database address is kept in KexNG\GdiModule and checked ("NE", name) before use. Found in a stress run of 43 rounds.
-- Probes: sbxgap.c, pagelock.c, pipecanc.c, neusage.c.
+- Probes: sbxgap.c, pagelock.c, pipecanc.c, neusage.c, heapstock.c.
 
 ## After build 222 - OneNote 2007: the start without IE 6, and a page that was not painted
 - OneNote 2007 opens "Microsoft Strong Cryptographic Provider" while it opens its notebooks. Windows 98 has rsaenh.dll (the Enhanced provider, kexnt's stand-in since build 190) only
