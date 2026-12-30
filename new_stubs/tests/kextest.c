@@ -8441,6 +8441,39 @@ static void test_asyncpos(void)
     }
     DeleteFileA(n);
 }
+/* OneNote 2007: the Strong provider's name with Windows 98's Base provider only, and the clip region OGL.DLL reads */
+static void test_strongcsp(void)
+{
+    typedef BOOL (WINAPI *T_AC)(ULONG_PTR *, LPCSTR, LPCSTR, DWORD, DWORD); typedef BOOL (WINAPI *T_CH)(ULONG_PTR, UINT, ULONG_PTR, DWORD, ULONG_PTR *); typedef BOOL (WINAPI *T_HD)(ULONG_PTR, const BYTE *, DWORD, DWORD);
+    typedef BOOL (WINAPI *T_GP)(ULONG_PTR, DWORD, BYTE *, DWORD *, DWORD); typedef BOOL (WINAPI *T_DK)(ULONG_PTR, UINT, ULONG_PTR, DWORD, ULONG_PTR *); typedef BOOL (WINAPI *T_X)(ULONG_PTR); typedef BOOL (WINAPI *T_RC)(ULONG_PTR, DWORD);
+    static const BYTE sha[20] = { 0xA9,0x99,0x3E,0x36,0x47,0x06,0x81,0x6A,0xBA,0x3E,0x25,0x71,0x78,0x50,0xC2,0x6C,0x9C,0xD0,0xD8,0x9D };
+    HMODULE kx = GetModuleHandleA("kexnt.dll"); T_AC ac = (T_AC)(void *)GetProcAddress(kx, "CryptAcquireContextA"); T_CH ch = (T_CH)(void *)GetProcAddress(kx, "CryptCreateHash");
+    T_HD hd = (T_HD)(void *)GetProcAddress(kx, "CryptHashData"); T_GP gp = (T_GP)(void *)GetProcAddress(kx, "CryptGetHashParam"), kp = (T_GP)(void *)GetProcAddress(kx, "CryptGetKeyParam");
+    T_DK dk = (T_DK)(void *)GetProcAddress(kx, "CryptDeriveKey"); T_X xk = (T_X)(void *)GetProcAddress(kx, "CryptDestroyKey"), xh = (T_X)(void *)GetProcAddress(kx, "CryptDestroyHash");
+    T_RC rc = (T_RC)(void *)GetProcAddress(kx, "CryptReleaseContext"); ULONG_PTR p = 0, h = 0, k = 0; BYTE v[20]; DWORD n = 20, bits = 0; BOOL r;
+    LOG("[Strong Cryptographic Provider]\n");
+    if (!ac || !ch || !hd || !gp || !kp || !dk || !xk || !xh || !rc) { CHECK(0, "exports missing"); return; }
+    r = ac(&p, NULL, "Microsoft Strong Cryptographic Provider", 1, 0xF0000000UL); CHECK(r, "the provider opens: %lx", GetLastError()); if (!r) return;
+    CHECK(ch(p, 0x8004, 0, 0, &h) && hd(h, (const BYTE *)"abc", 3, 0) && gp(h, 2, v, &n, 0) && n == 20 && !memcmp(v, sha, 20), "SHA-1 of abc");
+    r = dk(p, 0x6801, h, 0, &k); n = 4;       /* RC4, no length given: 128 bits, or refused; never 40 bits */
+    if (r) { CHECK(kp(k, 9, (BYTE *)&bits, &n, 0) && bits == 128, "RC4 key has %lu bits", bits); xk(k); }
+    else CHECK(GetLastError() != 0, "RC4 refused without an error");
+    xh(h); h = 0; ch(p, 0x8004, 0, 0, &h); hd(h, (const BYTE *)"abc", 3, 0);
+    r = dk(p, 0x6603, h, 1, &k); if (r) xk(k); else CHECK(GetLastError() == 0x80090008UL, "3DES refused with %lx", GetLastError());
+    xh(h); rc(p, 0);
+}
+static void test_randomrgn(void)
+{
+    typedef int (WINAPI *T_G)(HDC, HRGN, int); T_G g = (T_G)(void *)GetProcAddress(GetModuleHandleA("kexnt.dll"), "GetRandomRgn"); HRGN h = CreateRectRgn(0, 0, 1, 1); RECT b; int r;
+    HWND w = CreateWindowExA(0, "STATIC", "", WS_POPUP | WS_VISIBLE, 60, 100, 100, 100, NULL, NULL, NULL, NULL); HDC dc = GetDC(w);
+    LOG("[GetRandomRgn]\n");
+    if (!g) { CHECK(0, "export missing"); return; }
+    IntersectClipRect(dc, 10, 20, 50, 60);
+    r = g(dc, h, 1); GetRgnBox(h, &b); CHECK(r == 1 && b.left == 10 && b.top == 20 && b.right == 50, "clip region: relative to the window (%d: %ld,%ld)", r, b.left, b.top);
+    r = g(dc, h, 3); GetRgnBox(h, &b); CHECK(r == 1 && b.left == 10 && b.top == 20 && b.right == 50, "both: relative to the window (%d: %ld,%ld)", r, b.left, b.top);
+    r = g(dc, h, 4); GetRgnBox(h, &b); CHECK(r == 1 && b.left >= 60 && b.top >= 100 && b.right <= 160, "system region: on the screen (%d: %ld,%ld)", r, b.left, b.top);
+    ReleaseDC(w, dc); DestroyWindow(w); DeleteObject(h);
+}
 /* .NET Framework 4.8's setup looks these up by name; one missing from a DLL that is there ends it with exit code 3 */
 static void test_net48names(void)
 {
@@ -8994,7 +9027,7 @@ int main(int argc, char **argv)
     test_alias_end();
     test_ended_process(); test_bad_oldprot(); test_osd_table();
     test_installer();
-    test_net48names(); test_longpathstart(); test_dblsep(); test_growmap(); test_asyncpos();
+    test_net48names(); test_longpathstart(); test_dblsep(); test_growmap(); test_asyncpos(); test_strongcsp(); test_randomrgn();
     LOG("\n%d passed, %d failed\n", g_pass, g_fail);
     return finish(g_fail);
 }
