@@ -3433,3 +3433,18 @@ DHCP driver at that moment, Windows cannot take the process apart until the driv
   faulted. A thread with a machine-wide lock cannot be ended (kex_mc_enter), so the lock was lost and every modern program waited for it. Two more changes: requests are freed outside the lock, and
   ntproc_ext.c records what each thread holds (g_hold); the unhandled exception filter (crashlog_ext.c, now set at a modern program's first machine-wide lock) gives all of it back (kex_locks_abandon).
 - Probes: sbxgap.c, pagelock.c, pipecanc.c.
+
+## After build 222 - OneNote 2007: the start without IE 6, and a page that was not painted
+- OneNote 2007 opens "Microsoft Strong Cryptographic Provider" while it opens its notebooks. Windows 98 has rsaenh.dll (the Enhanced provider, kexnt's stand-in since build 190) only
+  with the 128-bit encryption of IE 5.5 / 6. With the Base provider alone the call failed with 80090019 and OneNote ended itself: write to address 0 at ONMain.DLL+2d0e15. Now
+  the Base provider is the last choice (stubfix_ext.c). At its start OneNote only makes SHA-1 values with it.
+- Such a handle is remembered (aes_ext.c, kind 2). RC2 / RC4 keys without a length are 128 bits long with the Strong provider and 40 with Base: the length is written out, so Base refuses.
+  DES and 3DES in CryptDeriveKey get NTE_BAD_ALGID (RSABASE.DLL reads address 6613h there, ADVAPI32 makes that error 87). OneNote then says that it cannot create the encryption key:
+  sections with a password need IE 6.
+- GetRandomRgn: KernelEx's GetRandomRgn_NT added the DC's origin to every region. On NT (and in Wine) only the system region (4) is in screen coordinates; 1 to 3 are relative to the DC.
+  gdiguard_ext.c random_rgn; kexsetup.c routes GDI32.GetRandomRgn in [NT40.names] to kexnt. Office's own GDI+ (OGL.DLL) reads the clip region with 3 when Windows calls itself NT:
+  OneNote paints its text first, takes that area out of the clip region and fills the rest of the page, and the hole lay (window x, window y) too far to the right and down.
+  This is also why OneNote 2010's page "is not cleared" with its OGL.DLL (Build 214). That file stays uninstalled; it was not tried again with this fix.
+- Probes: rndrgn.c (regions), oglclr.c (fills through GDI+; run it under an NT rule), mapkill.c (what a program ended by force wrote into a mapped file is in the file).
+- Not a KernelEx fault as far as measured: SharePoint Workspace 2010 ended by force in its first-start wizard ends itself at every start (exception e0000002, its error 80042000, right after
+  it has read the half-made account back). All its file calls succeed. No Windows XP to compare with.
