@@ -62,40 +62,44 @@ CRT486_B   := $(B)/crt486
 CRT486_LIBOBJS = $(addprefix $(CRT486_B)/,gccmain.o pesect.o pseudo-reloc.o pseudo-reloc-list.o tlssup.o tlsthrd.o tlsmcrt.o \
                   merr.o usermatherr.o mingw_matherr.o onexit_table.o invalid_parameter_handler.o _vscprintf.o cinitexe.o \
                   CRT_fp10.o crt_handler.o dllargv.o mingw_helpers.o natstart.o _newmode.o wildcard.o xncommod.o \
-                  xtxtmode.o _initterm_e.o) $(CRT486_MSVCRT) $(CRT486_MINGWEX)
+                  xtxtmode.o _initterm_e.o crt_atexit486.o emutls486.o) $(CRT486_MSVCRT) $(CRT486_MINGWEX)
 # C library parts llvm-mingw ships as i686/SSE code (libmsvcrt-common/-extra, libmingwex): math, MinGW's printf (gdtoa),
 # wide-character helpers - pulled in by Wine's GDI+, WinHTTP and others (found by check_cpu486.py on the CD)
-CRT486_MSVCRT  := $(addprefix $(CRT486_B)/,atan2.o ceilf.o ceil.o cosf.o cos.o exp.o floorf.o floor.o fmaxf.o fmax.o fmin.o fmodf.o fmod.o frexp.o pow.o s_erf.o sinf.o sin.o sqrt.o acrt_iob_func.o lc_locale_func.o ___mb_cur_max_func.o mbrtowc.o strnlen.o wcrtomb.o wcsnlen.o strtoumax.o)
-CRT486_MINGWEX := $(addprefix $(CRT486_B)/,cosl_internal.o exp2l.o ldexp.o log2l.o powi.o sinl_internal.o dmisc.o gdtoa.o gmisc.o misc.o mingw_pformat.o mingw_snprintf.o mingw_vsnprintf.o dllentrypoint.o)
+CRT486_MSVCRT  := $(addprefix $(CRT486_B)/,atan2.o ceilf.o ceil.o cosf.o cos.o exp.o floorf.o floor.o fmaxf.o fmax.o fmin.o fmodf.o fmod.o frexp.o pow.o s_erf.o sinf.o sin.o sqrt.o sqrtf.o acrt_iob_func.o lc_locale_func.o ___mb_cur_max_func.o mbrtowc.o strnlen.o wcrtomb.o wcsnlen.o strtoumax.o)
+CRT486_MINGWEX := $(addprefix $(CRT486_B)/,cosl_internal.o exp2l.o ldexp.o log2l.o powi.o sinl_internal.o dmisc.o gdtoa.o gmisc.o misc.o mingw_pformat.o mingw_snprintf.o mingw_vsnprintf.o mingw_vsprintf.o dllentrypoint.o)
 # crtexewin.o (main() for a program that only has WinMain) is not in the library: link it after the program's objects
 CRT486_DEPS := $(CRT486_B)/crtexe.o $(CRT486_B)/crtexewin.o $(CRT486_B)/crtdll.o $(CRT486_B)/crtbegin.o $(CRT486_B)/crtend.o $(CRT486_B)/libcrt486.a
-CRT486_EXE := -nostartfiles $(CRT486_B)/crtexe.o $(CRT486_B)/crtbegin.o $(CRT486_B)/libcrt486.a $(CRT486_B)/crtend.o
-CRT486_DLL := -nostartfiles $(CRT486_B)/crtdll.o $(CRT486_B)/crtbegin.o $(CRT486_B)/libcrt486.a $(CRT486_B)/crtend.o
+CRT486_EXE := -nostartfiles $(CRT486_B)/crtexe.o $(CRT486_B)/crtbegin.o
+CRT486_DLL := -nostartfiles $(CRT486_B)/crtdll.o $(CRT486_B)/crtbegin.o
+# CRT486_END goes at the END of each link line that uses CRT486_EXE/CRT486_DLL: GNU ld (Debian's MinGW, which builds the
+# releases) takes archive members only for objects named BEFORE the archive - earlier, math and printf silently came from
+# the toolchain's i686 libmingwex. lld does not care about the order.
+CRT486_END := $(CRT486_B)/libcrt486.a $(CRT486_B)/crtend.o
 CRT486_CFLAGS := -O2 $(CPUFLAGS) -fno-stack-protector -fno-asynchronous-unwind-tables -std=gnu99 -w -D_CRTBLD \
                  -D_WIN32_WINNT=0x0f00 -D__MSVCRT_VERSION__=0x600 -D__USE_MINGW_ANSI_STDIO=0 -I$(CRT486_SRC)/include
 $(CRT486_B):
 	mkdir -p $@
 $(CRT486_B)/invalid_parameter_handler.o $(CRT486_B)/_vscprintf.o $(CRT486_B)/_initterm_e.o: CRT486_X := -D__LIBMSVCRT__ -D__LIBMSVCRT_OS__
 $(CRT486_B)/%.o: $(CRT486_SRC)/%.c | $(CRT486_B)
-	$(CC) $(CRT486_CFLAGS) $(or $(CRT486_X),-D_SYSCRT=1 -DCRTDLL=1) -c $< -o $@
+	$(CC) $(CRT486_CFLAGS) -include $(CRT486_SRC)/crt486_compat.h $(or $(CRT486_X),-D_SYSCRT=1 -DCRTDLL=1) -c $< -o $@
 $(CRT486_B)/%.o: $(CRT486_SRC)/math/x86/%.c | $(CRT486_B)
-	$(CC) $(CRT486_CFLAGS) $(or $(CRT486_X),-D_SYSCRT=1 -DCRTDLL=1) -c $< -o $@
+	$(CC) $(CRT486_CFLAGS) -include $(CRT486_SRC)/crt486_compat.h $(or $(CRT486_X),-D_SYSCRT=1 -DCRTDLL=1) -c $< -o $@
 $(CRT486_B)/%.o: $(CRT486_SRC)/math/x86/%.S | $(CRT486_B)
 	$(CC) $(CRT486_CFLAGS) -c $< -o $@
 $(CRT486_B)/%.o: $(CRT486_SRC)/math/%.c | $(CRT486_B)
-	$(CC) $(CRT486_CFLAGS) $(or $(CRT486_X),-D_SYSCRT=1 -DCRTDLL=1) -c $< -o $@
+	$(CC) $(CRT486_CFLAGS) -include $(CRT486_SRC)/crt486_compat.h $(or $(CRT486_X),-D_SYSCRT=1 -DCRTDLL=1) -c $< -o $@
 $(CRT486_B)/%.o: $(CRT486_SRC)/math/%.S | $(CRT486_B)
 	$(CC) $(CRT486_CFLAGS) -c $< -o $@
 $(CRT486_B)/%.o: $(CRT486_SRC)/gdtoa/%.c | $(CRT486_B)
-	$(CC) $(CRT486_CFLAGS) $(or $(CRT486_X),-D_SYSCRT=1 -DCRTDLL=1) -c $< -o $@
+	$(CC) $(CRT486_CFLAGS) -include $(CRT486_SRC)/crt486_compat.h $(or $(CRT486_X),-D_SYSCRT=1 -DCRTDLL=1) -c $< -o $@
 $(CRT486_B)/%.o: $(CRT486_SRC)/gdtoa/%.S | $(CRT486_B)
 	$(CC) $(CRT486_CFLAGS) -c $< -o $@
 $(CRT486_B)/%.o: $(CRT486_SRC)/stdio/%.c | $(CRT486_B)
-	$(CC) $(CRT486_CFLAGS) $(or $(CRT486_X),-D_SYSCRT=1 -DCRTDLL=1) -c $< -o $@
+	$(CC) $(CRT486_CFLAGS) -include $(CRT486_SRC)/crt486_compat.h $(or $(CRT486_X),-D_SYSCRT=1 -DCRTDLL=1) -c $< -o $@
 $(CRT486_B)/%.o: $(CRT486_SRC)/stdio/%.S | $(CRT486_B)
 	$(CC) $(CRT486_CFLAGS) -c $< -o $@
 $(CRT486_B)/%.o: $(CRT486_SRC)/misc/%.c | $(CRT486_B)
-	$(CC) $(CRT486_CFLAGS) $(or $(CRT486_X),-D_SYSCRT=1 -DCRTDLL=1) -c $< -o $@
+	$(CC) $(CRT486_CFLAGS) -include $(CRT486_SRC)/crt486_compat.h $(or $(CRT486_X),-D_SYSCRT=1 -DCRTDLL=1) -c $< -o $@
 $(CRT486_B)/%.o: $(CRT486_SRC)/misc/%.S | $(CRT486_B)
 	$(CC) $(CRT486_CFLAGS) -c $< -o $@
 $(CRT486_MSVCRT): CRT486_X := -D__LIBMSVCRT__ -D__LIBMSVCRT_OS__
@@ -148,7 +152,7 @@ $(B)/kexver.dll: kexver.c $(B)/kexnt_crt.o kexnt_common.h | $(B)
 # Self-test: loads kexnt.dll dynamically and exercises the exports (runs on Win98 or Wine).
 $(B)/kextest.exe: tests/kextest.c kexng_build.h $(CRT486_DEPS) | $(B)
 	$(CC) -O1 $(CPUFLAGS) -D__USE_MINGW_ANSI_STDIO=0 -Wall -std=gnu99 -fno-stack-protector -fno-asynchronous-unwind-tables \
-	  -Wl,--subsystem,console:4.0 -Wl,--major-os-version,4 -Wl,--minor-os-version,0 -Wl,--large-address-aware $(CRT486_EXE) -o $@ $< -lole32 -luuid -lversion -lgdi32 -luser32 -ladvapi32 -lkernel32
+	  -Wl,--subsystem,console:4.0 -Wl,--major-os-version,4 -Wl,--minor-os-version,0 -Wl,--large-address-aware $(CRT486_EXE) -o $@ $< -lole32 -luuid -lversion -lgdi32 -luser32 -ladvapi32 -lkernel32 $(CRT486_END)
 
 EXE_FLAGS := -O1 $(CPUFLAGS) -D__USE_MINGW_ANSI_STDIO=0 -Wall -std=gnu99 -fno-stack-protector -fno-asynchronous-unwind-tables \
   -Wl,--subsystem,console:4.0 -Wl,--major-os-version,4 -Wl,--minor-os-version,0 $(CRT486_EXE)
@@ -158,31 +162,31 @@ $(B)/sqlite3.o: third_party/sqlite/sqlite3.c | $(B)
 	$(CC) -O2 $(CPUFLAGS) -D__USE_MINGW_ANSI_STDIO=0 -fno-stack-protector -fno-asynchronous-unwind-tables -DSQLITE_WIN32_GETVERSIONEX=0 \
 	  -DSQLITE_THREADSAFE=1 -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_DEFAULT_MEMSTATUS=0 -w -c $< -o $@
 $(B)/sqltest.exe: tests/sqltest.c $(B)/sqlite3.o $(CRT486_DEPS) | $(B)
-	$(CC) $(EXE_FLAGS) -Ithird_party/sqlite -o $@ $< $(B)/sqlite3.o -lkernel32
+	$(CC) $(EXE_FLAGS) -Ithird_party/sqlite -o $@ $< $(B)/sqlite3.o -lkernel32 $(CRT486_END)
 
 # Routing test: imports Vista+/Win10 names STATICALLY from KERNEL32/NTDLL/api-ms (needs KernelEx + kexnt).
 # build 174: KEXMSI.EXE, the program of the .msi Open verb (KEXSETUP). Windows program built for NT 5.0, so kexnt treats
 # it as modern (its MsiInstallProductW gets msicompat's conversion).
 $(B)/kexmsi.exe: tests/kexmsi.c $(CRT486_DEPS) | $(B)
 	$(CC) -O1 $(CPUFLAGS) -Wall -std=gnu99 -fno-stack-protector -fno-asynchronous-unwind-tables \
-	  -Wl,--subsystem,windows:5.0 -Wl,--major-os-version,5 -Wl,--minor-os-version,0 $(CRT486_EXE) -o $@ $< $(CRT486_B)/crtexewin.o -lmsi -luser32 -ladvapi32 -lkernel32
+	  -Wl,--subsystem,windows:5.0 -Wl,--major-os-version,5 -Wl,--minor-os-version,0 $(CRT486_EXE) -o $@ $< $(CRT486_B)/crtexewin.o -lmsi -luser32 -ladvapi32 -lkernel32 $(CRT486_END)
 
 # KEXSWAP.EXE: puts the new files of a program that updates itself in place once it has ended (fpath_ext.c). A plain Windows 9x program.
 $(B)/kexswap.exe: tests/kexswap.c $(CRT486_DEPS) | $(B)
 	$(CC) -Os $(CPUFLAGS) -Wall -std=gnu99 -fno-stack-protector -fno-asynchronous-unwind-tables -s \
-	  -Wl,--subsystem,windows:4.0 -Wl,--major-os-version,4 -Wl,--minor-os-version,0 $(CRT486_EXE) -o $@ $< $(CRT486_B)/crtexewin.o -luser32 -lkernel32
+	  -Wl,--subsystem,windows:4.0 -Wl,--major-os-version,4 -Wl,--minor-os-version,0 $(CRT486_EXE) -o $@ $< $(CRT486_B)/crtexewin.o -luser32 -lkernel32 $(CRT486_END)
 
 # KEXCMD.EXE: runs .cmd files (Windows NT's batch language) for modern programs (procspawn_ext.c). A plain Windows 9x program.
 $(B)/kexcmd.exe: tests/kexcmd.c $(CRT486_DEPS) | $(B)
 	$(CC) -Os $(CPUFLAGS) -Wall -std=gnu99 -fno-stack-protector -fno-asynchronous-unwind-tables -s \
-	  -Wl,--subsystem,windows:4.0 -Wl,--major-os-version,4 -Wl,--minor-os-version,0 $(CRT486_EXE) -o $@ $< $(CRT486_B)/crtexewin.o -luser32 -lkernel32
+	  -Wl,--subsystem,windows:4.0 -Wl,--major-os-version,4 -Wl,--minor-os-version,0 $(CRT486_EXE) -o $@ $< $(CRT486_B)/crtexewin.o -luser32 -lkernel32 $(CRT486_END)
 
 $(B)/kexroute.exe: tests/kexroute.c $(CRT486_DEPS) | $(B)
-	$(CC) $(EXE_FLAGS) -o $@ $< -lkernel32 -lntdll -lsynchronization
+	$(CC) $(EXE_FLAGS) -o $@ $< -lkernel32 -lntdll -lsynchronization $(CRT486_END)
 
 # Genuine Win10 ucrtbase.dll tests. ucrtload: built against msvcrt, loads ucrtbase.dll dynamically.
 $(B)/ucrtload.exe: tests/ucrtload.c $(CRT486_DEPS) | $(B)
-	$(CC) $(EXE_FLAGS) -o $@ $< -lkernel32
+	$(CC) $(EXE_FLAGS) -o $@ $< -lkernel32 $(CRT486_END)
 
 # ucrttest: linked like a VS2015+ program (imports api-ms-win-crt-*). Needs a UCRT MinGW toolchain:
 #   make UCRT_CC=/path/to/llvm-mingw-ucrt/bin/i686-w64-mingw32-gcc
@@ -194,44 +198,44 @@ $(B)/ucrttest.exe: tests/ucrttest.c | $(B)
 $(B)/vertest.exe: tests/vertest.c $(CRT486_DEPS) | $(B)
 	printf 'LIBRARY api-ms-win-core-sysinfo-l1-1-0.dll\nEXPORTS\n    GetTickCount64@0\n' > $(B)/vt_sysinfo.def
 	$(DLLTOOL) -k -d $(B)/vt_sysinfo.def -l $(B)/libvt_sysinfo.a
-	$(CC) $(EXE_FLAGS) -o $@ $< $(B)/libvt_sysinfo.a -lkernel32
+	$(CC) $(EXE_FLAGS) -o $@ $< $(B)/libvt_sysinfo.a -lkernel32 $(CRT486_END)
 
 # kexcfg: which core.ini configurations the running KernelEx core actually loaded (+ VEH state).
 $(B)/kexcfg.exe: tests/kexcfg.c $(CRT486_DEPS) | $(B)
-	$(CC) $(EXE_FLAGS) -o $@ $< -ladvapi32 -lkernel32
+	$(CC) $(EXE_FLAGS) -o $@ $< -ladvapi32 -lkernel32 $(CRT486_END)
 
 # Debugger / crash logger: KEXDBG program args -> KEXDBG.LOG (module map, exceptions, stack).
 $(B)/kexdbg.exe: tests/kexdbg.c $(CRT486_DEPS) | $(B)
-	$(CC) $(EXE_FLAGS) -o $@ $< -lkernel32
+	$(CC) $(EXE_FLAGS) -o $@ $< -lkernel32 $(CRT486_END)
 
 # Sandbox driver test / log dump (TOOLS\SANDBOX\SBXVXD.EXE): probes/sbxvxd.c - "SBXVXD dump <file>" writes what KXSBX logged.
 $(B)/sbxvxd.exe: ../probes/sbxvxd.c $(CRT486_DEPS) | $(B)
-	$(CC) $(EXE_FLAGS) -o $@ $< -lkernel32
+	$(CC) $(EXE_FLAGS) -o $@ $< -lkernel32 $(CRT486_END)
 
 # Import checker: KEXIMP file.dll -> KEXIMP.LOG (which imports cannot be resolved under this KernelEx mode).
 # [TLS DLL via OLE32] (build 197): a Windows 98 program in which OLE32 loads a DLL with static TLS
 $(B)/kxtlsole.exe: tests/kxtlsole.c $(CRT486_DEPS) | $(B)
 	$(CC) -O1 $(CPUFLAGS) -D__USE_MINGW_ANSI_STDIO=0 -Wall -std=gnu99 -fno-stack-protector -fno-asynchronous-unwind-tables \
-	  -Wl,--subsystem,console:4.0 -Wl,--major-os-version,4 -Wl,--minor-os-version,0 $(CRT486_EXE) -o $@ $< -lole32 -lkernel32
+	  -Wl,--subsystem,console:4.0 -Wl,--major-os-version,4 -Wl,--minor-os-version,0 $(CRT486_EXE) -o $@ $< -lole32 -lkernel32 $(CRT486_END)
 $(B)/kxlegacy.exe: tests/kxlegacy.c $(CRT486_DEPS) | $(B)
 	$(CC) -O1 $(CPUFLAGS) -Wall -std=gnu99 -fno-stack-protector -fno-asynchronous-unwind-tables \
-	  -Wl,--subsystem,console:4.0 -Wl,--major-os-version,4 -Wl,--minor-os-version,0 $(CRT486_EXE) -o $@ $< -lkernel32
+	  -Wl,--subsystem,console:4.0 -Wl,--major-os-version,4 -Wl,--minor-os-version,0 $(CRT486_EXE) -o $@ $< -lkernel32 $(CRT486_END)
 
 # build 183: built for NT 5.0 - it looks imports up the way the NT-built programs it checks resolve them (since build 182
 # a module built for Windows 9x is told that VerifyVersionInfoA/W do not exist, as on Windows 98)
 $(B)/keximp.exe: tests/keximp.c $(CRT486_DEPS) | $(B)
-	$(CC) $(EXE_FLAGS) -o $@ $< -lkernel32 -Wl,--major-subsystem-version,5,--minor-subsystem-version,0
+	$(CC) $(EXE_FLAGS) -o $@ $< -lkernel32 -Wl,--major-subsystem-version,5,--minor-subsystem-version,0 $(CRT486_END)
 
 # KernelEx tab (KernelEx 4.5.2's sheet.dll, ../sheet) built with MinGW; build 58 adds "Report real OS version to
 # websites" for browsers. kvec instead of std::vector, own operator new/delete (sheet/ngrt.cpp), no C++ runtime.
 SHEET_SRCS := ../sheet/sheet.cpp ../sheet/KexLinkage.cpp ../sheet/server.cpp ../sheet/factory.cpp ../sheet/ngrt.cpp
 SHEET_CXXFLAGS := -O2 $(CPUFLAGS) -fno-exceptions -fno-rtti -fno-stack-protector -fno-asynchronous-unwind-tables \
 	-fno-threadsafe-statics -I../sheet -idirafter ../common -D__USE_MINGW_ANSI_STDIO=0 -Dsnprintf=_snprintf -DWIN32 -D_WINDOWS -DNDEBUG -D_WIN32_IE=0x0500 -D_WIN32_WINNT=0x0400 -w
-$(B)/sheet.dll: $(SHEET_SRCS) ../sheet/sheet.rc ../sheet/resource.h ../sheet/KexLinkage.h ../sheet/kexcore_min.h ../sheet/server.def | $(B)
+$(B)/sheet.dll: $(SHEET_SRCS) ../sheet/sheet.rc ../sheet/resource.h ../sheet/KexLinkage.h ../sheet/kexcore_min.h ../sheet/server.def $(CRT486_DEPS) | $(B)
 	$(CROSS)windres -I../sheet -O coff ../sheet/sheet.rc -o $(B)/sheet_res.o
 	$(CROSS)g++ $(SHEET_CXXFLAGS) -shared -s -o $@ $(SHEET_SRCS) $(B)/sheet_res.o ../sheet/server.def -static-libgcc -nostdlib++ -nostartfiles -Wl,-e,_DllEntry@12 \
 	  -Wl,--subsystem,windows:4.0 -Wl,--major-os-version,4 -Wl,--minor-os-version,0 -Wl,--disable-dynamicbase -Wl,--disable-nxcompat \
-	  -Wl,--enable-reloc-section -lkernel32 -luser32 -lgdi32 -lcomctl32 -ladvapi32 -lshell32 -lshlwapi -lole32 -luuid -lmsvcrt
+	  -Wl,--enable-reloc-section -lkernel32 -luser32 -lgdi32 -lcomctl32 -ladvapi32 -lshell32 -lshlwapi -lole32 -luuid -lmsvcrt $(CRT486_B)/libcrt486.a   # 486: MinGW's printf/math from crt486, not the toolchain's i686 libmingwex
 
 # build 131: KernelEx's psapi.dll (../auxiliary/psapi/psapi.c, unchanged) + psapi/psapi_ng.c (GetModuleInformation,
 # GetMappedFileNameA/W, EnumProcessModulesEx, GetPerformanceInfo -> kexnt's K32 functions). KEXSETUP puts it into the
@@ -272,7 +276,7 @@ $(B)/wtsapi32.dll: ../auxiliary/wtsapi32/wtsapi32.c ../auxiliary/winsta/winsta.c
 	$(CC) -Os $(CPUFLAGS) -fno-stack-protector -fno-asynchronous-unwind-tables -w -shared -s -include ../auxiliary/gcc_compat.h $(CRT486_DLL) -o $@ \
 	  ../auxiliary/wtsapi32/wtsapi32.c $(B)/winsta_aux.o ../auxiliary/wtsapi32/wtsapi32.def -lkernel32 -luser32 \
 	  -Wl,--enable-stdcall-fixup -Wl,-e,_DllMain@12 -Wl,--subsystem,windows:4.0 -Wl,--major-os-version,4 -Wl,--minor-os-version,0 \
-	  -Wl,--disable-dynamicbase -Wl,--disable-nxcompat -Wl,--enable-reloc-section
+	  -Wl,--disable-dynamicbase -Wl,--disable-nxcompat -Wl,--enable-reloc-section $(CRT486_END)
 
 # build 152: data-only PIDGEN.DLL and HAL.DLL for the Windows XP hotfix engine (ntdata/dataonly.c)
 # build 214: the two MSVCP60 functions XP's ink component imports (cpp_pic.c); KERNEL32 only
@@ -293,46 +297,46 @@ $(B)/userenv.dll: ../auxiliary/userenv/userenv.c userenv/userenv_ng.c userenv/us
 	$(CC) -O2 $(CPUFLAGS) -fno-stack-protector -fno-asynchronous-unwind-tables -Iuserenv -include userenv/compat.h -w -shared -s -o $@ \
 	  ../auxiliary/userenv/userenv.c userenv/userenv_ng.c userenv/userenv.def -Wl,--subsystem,windows:4.0 -Wl,--major-os-version,4 \
 	  -Wl,--minor-os-version,0 -Wl,--disable-dynamicbase -Wl,--disable-nxcompat -Wl,--enable-reloc-section -Wl,--image-base,0x7D0A0000 $(CRT486_DLL) \
-	  -lkernel32 -lshell32 -lshlwapi -luser32 -ladvapi32 -lole32 -luuid
+	  -lkernel32 -lshell32 -lshlwapi -luser32 -ladvapi32 -lole32 -luuid $(CRT486_END)
 
 # Windows 98 USER/GDI thunk return checker (VMware vs 86Box), build 55e.
 $(B)/thunktst.exe: tests/thunktst.c $(CRT486_DEPS) | $(B)
-	$(CC) $(EXE_FLAGS) -o $@ $< -lkernel32 -luser32 -lgdi32
+	$(CC) $(EXE_FLAGS) -o $@ $< -lkernel32 -luser32 -lgdi32 $(CRT486_END)
 
 # Zen 2 crash hunt (not in 'all'): plain Win32 sync stress and the minimal cross-thread SendMessage reproducer
 $(B)/synctst.exe: tests/synctst.c $(CRT486_DEPS) | $(B)
-	$(CC) $(EXE_FLAGS) -o $@ $< -lkernel32
+	$(CC) $(EXE_FLAGS) -o $@ $< -lkernel32 $(CRT486_END)
 
 $(B)/xsendtst.exe: tests/xsendtst.c $(CRT486_DEPS) | $(B)
-	$(CC) $(EXE_FLAGS) -o $@ $< -lkernel32 -luser32
+	$(CC) $(EXE_FLAGS) -o $@ $< -lkernel32 -luser32 $(CRT486_END)
 
 # Segment-limit enforcement check (real CPU vs emulator), Zen 2 crash hunt.
 $(B)/segtst.exe: tests/segtst.c $(CRT486_DEPS) | $(B)
-	$(CC) $(EXE_FLAGS) -o $@ $< -lkernel32
+	$(CC) $(EXE_FLAGS) -o $@ $< -lkernel32 $(CRT486_END)
 
 # Thread dump on request: KEXDUMP -> KEXHANG_<program>.LOG (hang_ext.c).
 $(B)/kexdump.exe: tests/kexdump.c $(CRT486_DEPS) | $(B)
-	$(CC) $(EXE_FLAGS) -o $@ $< -lkernel32
+	$(CC) $(EXE_FLAGS) -o $@ $< -lkernel32 $(CRT486_END)
 
 # Test DLL with a static TLS directory (kextest [TLS DLL], [TLS DLL via OLE32]; --kill-at: OLE32 asks for DllGetClassObject). -static-libgcc (build 184): a from-scratch build otherwise
 # links its TLS through libgcc_s_dw2-1.dll, which Windows 98 does not have (LoadLibrary error 1157).
 $(B)/kextls.dll: tests/kextls.c $(CRT486_DEPS) | $(B)
-	$(CC) -O2 $(CPUFLAGS) -shared -static-libgcc -Wl,--kill-at -Wl,--subsystem,windows:4.0 -Wl,--major-os-version,4 -Wl,--minor-os-version,0 -Wl,--image-base,0x63000000 $(CRT486_DLL) -o $@ $<
+	$(CC) -O2 $(CPUFLAGS) -shared -static-libgcc -Wl,--kill-at -Wl,--subsystem,windows:4.0 -Wl,--major-os-version,4 -Wl,--minor-os-version,0 -Wl,--image-base,0x63000000 $(CRT486_DLL) -o $@ $< $(CRT486_END)
 # Same image base, no TLS: loaded and freed first so kextls.dll reuses its address (build 45).
 $(B)/kexnotls.dll: tests/kexnotls.c $(CRT486_DEPS) | $(B)
-	$(CC) -O2 $(CPUFLAGS) -shared -static-libgcc -Wl,--subsystem,windows:4.0 -Wl,--major-os-version,4 -Wl,--minor-os-version,0 -Wl,--image-base,0x63000000 $(CRT486_DLL) -o $@ $<
+	$(CC) -O2 $(CPUFLAGS) -shared -static-libgcc -Wl,--subsystem,windows:4.0 -Wl,--major-os-version,4 -Wl,--minor-os-version,0 -Wl,--image-base,0x63000000 $(CRT486_DLL) -o $@ $< $(CRT486_END)
 
 # KEXAUDIO.DLL: Core Audio (MMDevice API / WASAPI shared mode) over waveOut, registered as CLSID_MMDeviceEnumerator (build 39).
 $(B)/kexaudio.dll: audio/kexaudio.c audio/kexaudio.def $(CRT486_DEPS) | $(B)
-	$(CC) $(CFLAGS) $(LDFLAGS) -Wl,--image-base,0x6C000000 $(CRT486_DLL) -o $@ audio/kexaudio.c audio/kexaudio.def -lwinmm -lole32 -luser32 $(LIBS)
+	$(CC) $(CFLAGS) $(LDFLAGS) -Wl,--image-base,0x6C000000 $(CRT486_DLL) -o $@ audio/kexaudio.c audio/kexaudio.def -lwinmm -lole32 -luser32 $(LIBS) $(CRT486_END)
 
 # KEXOLEDB.DLL: proxies/stubs for the OLE DB 2.5 interfaces MDAC 2.1 has none for (Office 2010 Clip Organizer).
 $(B)/kexoledb.dll: oledb/kexoledb.c oledb/kexoledb.def $(CRT486_DEPS) | $(B)
-	$(CC) $(CFLAGS) $(LDFLAGS) -Wl,--image-base,0x6C400000 $(CRT486_DLL) -o $@ oledb/kexoledb.c oledb/kexoledb.def -lole32 -loleaut32 $(LIBS)
+	$(CC) $(CFLAGS) $(LDFLAGS) -Wl,--image-base,0x6C400000 $(CRT486_DLL) -o $@ oledb/kexoledb.c oledb/kexoledb.def -lole32 -loleaut32 $(LIBS) $(CRT486_END)
 
 # KEXWBRK.DLL: the neutral word breaker Windows XP has with its Indexing Service (Outlook 2010's search box).
 $(B)/kexwbrk.dll: wordbrk/kexwbrk.c wordbrk/kexwbrk.def $(CRT486_DEPS) | $(B)
-	$(CC) $(CFLAGS) $(LDFLAGS) -Wl,--image-base,0x6C440000 $(CRT486_DLL) -o $@ wordbrk/kexwbrk.c wordbrk/kexwbrk.def $(LIBS)
+	$(CC) $(CFLAGS) $(LDFLAGS) -Wl,--image-base,0x6C440000 $(CRT486_DLL) -o $@ wordbrk/kexwbrk.c wordbrk/kexwbrk.def $(LIBS) $(CRT486_END)
 
 # KEXSCHAN.DLL (build 186): TLS 1.2/1.3 SSPI security package for modern programs (schannel/kexschan.c), TLS by
 # mbedTLS 3.6 (Apache-2.0, third_party/mbedtls, configuration schannel/kexschan_config.h: no SSE/AES-NI).
@@ -352,11 +356,11 @@ $(MBB)/revoke.o: schannel/revoke.c schannel/kexschan_int.h schannel/kexschan_con
 	$(CC) $(MBED_CFLAGS) -D_WIN32_WINNT=0x0501 -Wall -Wextra -Wno-unused-parameter -c $< -o $@
 $(B)/kexschan.dll: $(MBB)/kexschan.o $(MBB)/revoke.o $(MBED_OBJS) schannel/kexschan.def $(CRT486_DEPS)
 	$(CC) $(LDFLAGS) -Wl,--gc-sections -Wl,--image-base,0x6B000000 $(CRT486_DLL) -o $@ $(MBB)/kexschan.o $(MBB)/revoke.o $(MBED_OBJS) \
-	  schannel/kexschan.def -lcrypt32 -lws2_32 $(LIBS)
+	  schannel/kexschan.def -lcrypt32 -lws2_32 $(LIBS) $(CRT486_END)
 
 # Installs kexnt.dll into an existing KernelEx (core.ini contents=, KnownDLLs, api-ms DLLs).
 $(B)/kexsetup.exe: tests/kexsetup.c tests/msroot2001.h tests/msroot2010.h tests/msroot2011.h tests/verisigng5.h kexng_build.h $(CRT486_DEPS) | $(B)
-	$(CC) $(EXE_FLAGS) -o $@ $< -ladvapi32 -lkernel32
+	$(CC) $(EXE_FLAGS) -o $@ $< -ladvapi32 -lkernel32 $(CRT486_END)
 
 # Every import of every built binary must exist in the Win98 SE DLLs (or our own DLLs).
 verify: all
@@ -408,7 +412,7 @@ $(SB)/%: $(SB)/stub_dlls.txt stubs/stub_main.c $(wildcard stubs/*.rc) $(B)/kexnt
 # over an earlier KernelEx-NG one).
 $(SB)/winhttp.dll: winhttp/winhttp.c winhttp/winhttp.def schannel/kexschan.h $(CRT486_DEPS) | $(SB)/stub_dlls.txt
 	$(CC) $(CFLAGS) -Wno-missing-field-initializers -Wno-sign-compare -D_WIN32_WINNT=0x0A00 -c winhttp/winhttp.c -o $(SB)/winhttp.o
-	$(CC) $(LDFLAGS) -Wl,--image-base,0x6B800000 $(CRT486_DLL) -o $@ $(SB)/winhttp.o winhttp/winhttp.def -lws2_32 $(LIBS)
+	$(CC) $(LDFLAGS) -Wl,--image-base,0x6B800000 $(CRT486_DLL) -o $@ $(SB)/winhttp.o winhttp/winhttp.def -lws2_32 $(LIBS) $(CRT486_END)
 
 # GDIPLUS.DLL (build 189): Wine 9.0's GDI+ (LGPL 2.1+, third_party/wine-gdiplus, see its README.KernelEx-NG.txt) with
 # KernelEx-NG glue: WIC only when installed, PNG/BMP decoders of our own without it, GetTransform / GetFileSizeEx for
@@ -428,7 +432,7 @@ $(WGB)/stubs_gen.o: $(WGB)/stubs_gen.c
 	$(CC) -O2 $(CPUFLAGS) -c $< -o $@
 $(SB)/gdiplus.dll: $(WG_OBJS) $(WGB)/gdiplus.def $(CRT486_DEPS)
 	$(CC) -shared -static-libgcc -Wl,--enable-stdcall-fixup -Wl,--kill-at -Wl,--subsystem,windows:4.0 \
-	  -Wl,--disable-dynamicbase,--disable-nxcompat -Wl,--image-base,0x6B400000 $(CRT486_DLL) -o $@ $(WG_OBJS) $(WGB)/gdiplus.def -luuid -lshlwapi -lole32 -loleaut32 -luser32 -lgdi32
+	  -Wl,--disable-dynamicbase,--disable-nxcompat -Wl,--image-base,0x6B400000 $(CRT486_DLL) -o $@ $(WG_OBJS) $(WGB)/gdiplus.def -luuid -lshlwapi -lole32 -loleaut32 -luser32 -lgdi32 $(CRT486_END)
 
 stubs: $(STUB_DLLS)
 .PHONY: stubs
