@@ -438,7 +438,7 @@ void kex_gl_ask(HANDLE proc, DWORD real_pid, DWORD ms)
 static LPCSTR opengl_pick(LPCSTR name, char *out, void *ra)
 {
     LPCSTR r = layer_pick(name, out, "opengl32.dll", "opengl32", "OpenGLLayer", "opengl32.dll: the OpenGL layer from KexNG\\OpenGLLayer instead of Windows 98's (-, -, -, -)", ra);
-    if (r != name) { lstrcpynA(g_gl_layer, r, MAX_PATH); glq_start(); return r; }
+    if (r != name) { lstrcpynA(g_gl_layer, r, MAX_PATH); SetEnvironmentVariableA("KEXNG_GLSHOW", "1"); glq_start(); return r; }     /* the layer may show windows itself (kex_gl_show): it wants to know before its first one */
     return layer_pick(name, out, "d3d9.dll", "d3d9", "D3D9Layer", "d3d9.dll: the Direct3D 9 layer from KexNG\\D3D9Layer instead of Windows 98's (-, -, -, -)", ra);
 }
 
