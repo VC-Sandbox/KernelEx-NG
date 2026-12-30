@@ -3428,4 +3428,8 @@ DHCP driver at that moment, Windows cannot take the process apart until the driv
 - FindFirstFileA/W ask the token check like FindFirstFileExA/W: a thread with a lockdown token gets error 5.
 - CreateIoCompletionPort: KernelEx's Default mode had "=std" (Windows 98's own, error 120). The setup takes the line out, uninstall puts it back; for a Windows 98 program
   kexgate_resolve answers with KERNEL32's own as before.
-- Probes: sbxgap.c, pagelock.c.
+- Named pipes: CancelIoEx / CancelIo / CloseHandle end the queued requests themselves (pipe_ext.c cancel_ops), so the status stands in the OVERLAPPED when they return. The worker used to do
+  it later. Firefox's crashhelper.exe does not wait for a request without an event and frees the OVERLAPPED: the late status went into a free heap block, and the next HeapFree - inside KXNP_LOCK -
+  faulted. A thread with a machine-wide lock cannot be ended (kex_mc_enter), so the lock was lost and every modern program waited for it. Two more changes: requests are freed outside the lock, and
+  ntproc_ext.c records what each thread holds (g_hold); the unhandled exception filter (crashlog_ext.c, now set at a modern program's first machine-wide lock) gives all of it back (kex_locks_abandon).
+- Probes: sbxgap.c, pagelock.c, pipecanc.c.

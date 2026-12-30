@@ -487,15 +487,14 @@ typedef struct op {
     int type, slot, side; DWORD gen, cgen;
     HANDLE h; LPOVERLAPPED ov;
     BYTE *buf; DWORD len, done;
-    BOOL cancel;
 } OP;
 
 static HANDLE g_work, g_thread;
 static OP *g_ops;
 static CRITICAL_SECTION g_ops_cs;
 /* taken inside a machine-wide lock: its holder must not be ended either (kex_mc_enter), or that lock is never given back */
-#define CS_IN(c) do { kex_mc_enter(); EnterCriticalSection(&c); } while (0)
-#define CS_OUT(c) do { LeaveCriticalSection(&c); kex_mc_leave(); } while (0)
+#define CS_IN(c) kex_cs_in(&c)
+#define CS_OUT(c) kex_cs_out(&c)
 static BOOL g_ops_cs_ok;
 
 void kex_iocp_done(HANDLE h, LPOVERLAPPED ov, DWORD bytes, DWORD err, BOOL immediate);   /* iocp_ext.c */
@@ -503,7 +502,9 @@ static DWORD status_to_err(DWORD s);
 void kex_iocp_done2(HANDLE h, LPOVERLAPPED ov, HANDLE ev, DWORD bytes, DWORD err, BOOL immediate);
 static void complete(OP *o, DWORD status)
 {
-    LPOVERLAPPED ov = o->ov; HANDLE ev = ov->hEvent;   /* read everything first: once Internal/the event say done, */
+    LPOVERLAPPED ov = o->ov; HANDLE ev;
+    if (IsBadWritePtr(ov, sizeof(*ov))) { static LONG k; if (InterlockedIncrement(&k) <= 5) kex_crashnote("pipe: the OVERLAPPED of a queued request is gone (address, type, status)", (DWORD)ov, (DWORD)o->type, status, 0); return; }
+    ev = ov->hEvent;                                   /* read everything first: once Internal/the event say done, */
     cr_note2(1, o->slot, ((DWORD)o->type << 8) | (DWORD)o->side, status, o->done, o->type == OP_READ ? o->buf : NULL);
     if ((status != S_OK_K && status != S_BUF_OVERFLOW_K) || (o->type == OP_READ && !o->done)) {   /* build 168 (W2) */
         static LONG k; char t[200];
@@ -524,7 +525,6 @@ static BOOL op_step(OP *o)
 {
     NPI *p = &g_ar->inst[o->slot];
     int me = o->side, peer = !me;
-    if (o->cancel) { complete(o, S_CANCELLED_K); return TRUE; }
     if (p->gen != o->gen || p->state == ST_FREE || (me == 1 && p->cgen != o->cgen) || !alive(p, o->slot, me)) {
         complete(o, S_CANCELLED_K); return TRUE;              /* our own handle was closed */
     }
@@ -565,24 +565,27 @@ static BOOL op_step(OP *o)
     return TRUE;
 }
 
+/* never under the lock: a program's damaged heap faults here */
+static void ops_free(OP *o) { while (o) { OP *n = o->next; HeapFree(GetProcessHeap(), 0, o); o = n; } }
+
 BOOL kex_proc_ending(void);                       /* ntproc_ext.c */
 static DWORD WINAPI worker(LPVOID unused)
 {
     HANDLE w[2];
     for (;;) {
-        OP **pp, *o; BOOL any = FALSE, progressed = FALSE;
+        OP **pp, *o, *dead = NULL; BOOL any = FALSE;
         if (g_ops) {                              /* lock order everywhere: arena mutex, then g_ops_cs */
             lock();
             CS_IN(g_ops_cs);
             for (pp = &g_ops; (o = *pp) != NULL; ) {
-                if (op_step(o)) { *pp = o->next; HeapFree(GetProcessHeap(), 0, o); progressed = TRUE; }
+                if (op_step(o)) { *pp = o->next; o->next = dead; dead = o; }
                 else pp = &o->next;
             }
             any = g_ops != NULL;
             CS_OUT(g_ops_cs);
             unlock();
         }
-        if (progressed) changed();
+        if (dead) { ops_free(dead); changed(); }
         w[0] = g_work; w[1] = g_chg;
         if (WaitForMultipleObjects(2, w, FALSE, any ? 20 : 3000) == WAIT_TIMEOUT && kex_proc_ending()) TerminateThread(GetCurrentThread(), 0);   /* missed by TerminateProcess */
     }
@@ -1686,31 +1689,26 @@ BOOL KEXAPI kex_GetOverlappedResult_0(HANDLE h, LPOVERLAPPED ov, LPDWORD n, BOOL
  * handle and its association still exist. A duplicate of the end would keep the request going on NT; kexnt ties
  * requests and completion packets to the handle value, so ending them with that handle is the only way they reach
  * the program. */
-void kex_pipe_close_ops(HANDLE h)
+/* ends the requests before it returns: Firefox's crashhelper.exe asks CancelIoEx, does not wait when the request has no event, and
+ * frees the OVERLAPPED. NT has written the status by then; the worker here wrote it later, into the free heap block (2026-12-29). */
+static int cancel_ops(HANDLE h, LPOVERLAPPED ov)
 {
-    OP **pp, *o; int n = 0;
-    if (!g_ops_cs_ok || !g_ops || !g_ar || !is_event_handle(h)) return;
+    OP **pp, *o, *dead = NULL; int n = 0;
+    if (!g_ops_cs_ok || !g_ops || !g_ar) return 0;
     lock();                                       /* lock order everywhere: arena mutex, then g_ops_cs */
     CS_IN(g_ops_cs);
     for (pp = &g_ops; (o = *pp) != NULL; ) {
-        if (o->h == h) { complete(o, S_CANCELLED_K); *pp = o->next; HeapFree(GetProcessHeap(), 0, o); n++; }
+        if (o->h == h && (!ov || o->ov == ov)) { complete(o, S_CANCELLED_K); *pp = o->next; o->next = dead; dead = o; n++; }
         else pp = &o->next;
     }
     CS_OUT(g_ops_cs);
     unlock();
-    if (n) changed();
-}
-
-static int cancel_ops(HANDLE h, LPOVERLAPPED ov)
-{
-    OP *o; int n = 0;
-    if (!g_ops_cs_ok) return 0;
-    CS_IN(g_ops_cs);
-    for (o = g_ops; o; o = o->next)
-        if (o->h == h && (!ov || o->ov == ov)) { o->cancel = TRUE; n++; }
-    CS_OUT(g_ops_cs);
-    if (n) SetEvent(g_work);
+    if (n) { ops_free(dead); changed(); }
     return n;
+}
+void kex_pipe_close_ops(HANDLE h)
+{
+    if (is_event_handle(h)) cancel_ops(h, NULL);
 }
 
 /* build 183: ReadFileEx / WriteFileEx on our pipe ends. Qt 5.15 (QWindowsPipeReader/Writer, so QProcess) reads child

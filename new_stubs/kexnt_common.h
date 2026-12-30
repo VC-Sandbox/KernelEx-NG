@@ -41,6 +41,8 @@ FARPROC kex_sysproc(const char *dll, const char *name);
 /* ntproc_ext.c: the machine-wide mutexes (KXNP_LOCK, KXTOKEN_LOCK, ...) are only ever taken with this, see NtSuspendProcess */
 DWORD kex_xlock(HANDLE m, DWORD ms); void kex_xunlock(HANDLE m);
 void kex_mc_enter(void); void kex_mc_leave(void);      /* no suspension or termination of this thread in between */
+void kex_cs_in(CRITICAL_SECTION *c); void kex_cs_out(CRITICAL_SECTION *c);   /* a critical section taken inside one of them */
+int kex_locks_abandon(void);                           /* after a fault nobody handled: gives back all of this thread's */
 /* build 216: the lock's value is its holder: the thread database's address (the same in every process), 0 = free. A process may be
  * ended while one of its threads holds such a lock and another, protected by kex_mc_enter because it holds a machine-wide lock of
  * kexnt, waits for it: that one took the machine-wide lock with it into an endless wait (pipekill.c). So a long wait looks at the

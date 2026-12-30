@@ -131,8 +131,52 @@ static BOOL mc_ready(void)
     g_mc_in = in; g_mc_out = out; g_mc = 1;
     return TRUE;
 }
-void kex_mc_enter(void) { DWORD a[8] = { 4, 0, 0, 0, 1, 0, 0, 0 }; if (mc_ready()) g_mc_in(a); }
-void kex_mc_leave(void) { DWORD a[8] = { 4, 1, 0, 0, 0, 0, 0, 0 }; if (mc_ready()) g_mc_out(a); }
+/* What each thread holds at the moment: its "must complete" count and the locks taken inside it. A thread that faults there can neither
+ * go on nor be ended, and the lock was never given back: a freed OVERLAPPED in Firefox's crashhelper.exe, every modern program then
+ * waited for KXNP_LOCK until Windows was switched off (2026-12-29). The unhandled exception filter calls kex_locks_abandon. */
+typedef struct { volatile LONG who; int depth, n; struct { void *p; int cs; } held[8]; } MCHOLD;
+static MCHOLD g_hold[64];
+static MCHOLD *hold_of(BOOL make)
+{
+    LONG me = kex_spin_me(); int i;
+    for (i = 0; i < 64; i++) if (g_hold[i].who == me) return &g_hold[i];
+    if (make) for (i = 0; i < 64; i++) if (!g_hold[i].who && !InterlockedCompareExchange((LONG *)&g_hold[i].who, me, 0)) { g_hold[i].depth = g_hold[i].n = 0; return &g_hold[i]; }
+    return NULL;                                          /* more than 64 at once: not recorded, works as before */
+}
+static void mc_out(void) { DWORD a[8] = { 4, 1, 0, 0, 0, 0, 0, 0 }; g_mc_out(a); }
+void kex_mc_enter(void)
+{
+    DWORD a[8] = { 4, 0, 0, 0, 1, 0, 0, 0 }; MCHOLD *h;
+    if (!mc_ready()) return;
+    g_mc_in(a);
+    if ((h = hold_of(TRUE)) != NULL) h->depth++;
+}
+void kex_mc_leave(void)
+{
+    MCHOLD *h;
+    if (!mc_ready()) return;
+    if ((h = hold_of(FALSE)) != NULL && --h->depth <= 0) InterlockedExchange((LONG *)&h->who, 0);
+    mc_out();
+}
+static void hold_add(void *p, int cs) { MCHOLD *h = hold_of(FALSE); if (h && h->n < 8) { h->held[h->n].p = p; h->held[h->n++].cs = cs; } }
+static void hold_del(void *p)
+{
+    MCHOLD *h = hold_of(FALSE); int i;
+    if (h) for (i = h->n; i-- > 0; ) if (h->held[i].p == p) { for (h->n--; i < h->n; i++) h->held[i] = h->held[i + 1]; return; }
+}
+/* a critical section taken inside a machine-wide lock: its holder must not be ended either, or that lock is never given back */
+void kex_cs_in(CRITICAL_SECTION *c) { kex_mc_enter(); EnterCriticalSection(c); hold_add(c, 1); }
+void kex_cs_out(CRITICAL_SECTION *c) { hold_del(c); LeaveCriticalSection(c); kex_mc_leave(); }
+/* this thread has faulted and will not come back to give its locks back */
+int kex_locks_abandon(void)
+{
+    MCHOLD *h = hold_of(FALSE); int n, d;
+    if (!h) return 0;
+    for (n = h->n; h->n > 0; ) { h->n--; if (h->held[h->n].cs) LeaveCriticalSection((CRITICAL_SECTION *)h->held[h->n].p); else ReleaseMutex((HANDLE)h->held[h->n].p); }
+    d = h->depth; h->depth = 0; InterlockedExchange((LONG *)&h->who, 0);
+    while (d-- > 0) mc_out();
+    return n;
+}
 
 /* TRUE: TerminateProcess has been called for this process. A thread created at that moment is missed by Windows 98: it goes on alone
  * and the process never disappears (memory snapshot 2026-12-24: an Edge tab process with one thread, kexnt's pipe worker, waiting
@@ -175,7 +219,7 @@ DWORD kex_xlock(HANDLE m, DWORD ms)
     for (n = 0; ; n++) {
         kex_mc_enter();
         w = WaitForSingleObject(m, 0);
-        if (w == WAIT_OBJECT_0 || w == WAIT_ABANDONED) return w;
+        if (w == WAIT_OBJECT_0 || w == WAIT_ABANDONED) { void kex_filter_ready(void); hold_add(m, 0); kex_filter_ready(); return w; }
         kex_mc_leave();
         if (w != WAIT_TIMEOUT) break;
         if (!n) t0 = GetTickCount();
@@ -184,7 +228,7 @@ DWORD kex_xlock(HANDLE m, DWORD ms)
     }
     return w;
 }
-void kex_xunlock(HANDLE m) { if (ReleaseMutex(m)) kex_mc_leave(); }   /* FALSE: kex_xlock had given up, nothing is held */
+void kex_xunlock(HANDLE m) { hold_del(m); if (ReleaseMutex(m)) kex_mc_leave(); }   /* FALSE: kex_xlock had given up, nothing is held */
 
 NTSTATUS KEXAPI kex_NtSuspendProcess(HANDLE process)
 {

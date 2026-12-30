@@ -1202,6 +1202,7 @@ static void test_pipes(void)
     memset(&ov, 0, sizeof(ov)); ov.hEvent = ev; ResetEvent(ev);
     np.ReadFile(srv, buf, sizeof(buf), &n, &ov);
     CHECK(np.CancelIoEx(srv, &ov), "CancelIoEx");
+    CHECK((DWORD)ov.Internal == 0xC0000120UL, "the status is written when CancelIoEx returns (%08lx)", (DWORD)ov.Internal);
     CHECK(!np.GetOverlappedResult(srv, &ov, &n, TRUE) && GetLastError() == ERROR_OPERATION_ABORTED, "cancelled read -> ERROR_OPERATION_ABORTED (%lu)", GetLastError());
 
     /* TransactNamedPipe (what Crashpad's client uses) */

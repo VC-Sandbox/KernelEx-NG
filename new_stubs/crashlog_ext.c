@@ -620,8 +620,11 @@ static LONG g_filter_wrapped;
  * back already, Office's filter enters a critical section that is deleted by now, that is an access violation again (KernelEx's check), which goes to
  * the filter again, 310 times, until the stack was used up; the process stayed and Windows did not restart. Now Windows goes on ending the
  * process at the first one (probes/exitdet.c mode 8). */
+void kex_crashnote(const char *what, DWORD a, DWORD b, DWORD c, DWORD d);
 static LONG WINAPI unhandled_wrapper(PEXCEPTION_POINTERS ep)
 {
+    int held = kex_locks_abandon();       /* before anything else here waits for one of them */
+    if (held) kex_crashnote("fault while holding locks of kexnt, given back (locks, address)", (DWORD)held, (DWORD)ep->ExceptionRecord->ExceptionAddress, 0, 0);
     {   BOOL kex_ct_exiting(void);   /* threadterm_ext.c */
         if (kex_ct_exiting()) {
             if (g_armed) report(ep, "exception while the program ends, not given to its filter (as on NT)");
@@ -642,6 +645,14 @@ static LONG WINAPI unhandled_wrapper(PEXCEPTION_POINTERS ep)
         if (r == EXCEPTION_CONTINUE_SEARCH && kex_job_die_on_unhandled()) TerminateProcess(GetCurrentProcess(), ep->ExceptionRecord->ExceptionCode);
         return r;
     }
+}
+/* a program that never sets a filter must give kexnt's locks back too (kex_xlock, at its first lock); its own calls see no difference */
+extern volatile LONG kex_gate_state;     /* gate_ext.c: 2 = a modern program */
+void kex_filter_ready(void)
+{
+    if (g_filter_wrapped || kex_gate_state != 2 || InterlockedExchange(&g_filter_wrapped, 1)) return;   /* Windows 98 programs: untouched */
+    g_app_filter = SetUnhandledExceptionFilter(unhandled_wrapper);
+    if (g_app_filter == unhandled_wrapper) g_app_filter = NULL;
 }
 LPTOP_LEVEL_EXCEPTION_FILTER KEXAPI kex_SetUnhandledExceptionFilter(LPTOP_LEVEL_EXCEPTION_FILTER fn)
 {
