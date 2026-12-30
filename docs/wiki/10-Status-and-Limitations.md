@@ -45,7 +45,7 @@ State at build 131–132. For the per-build details, see `new_stubs/ARCHITECTURE
   for Windows 9x can still leave the sandbox (measured with probes/sbxprobe.c; details in ARCHITECTURE.md, M5).
 - **Direct3D 9 shader model 2.0 on DirectX 8-class cards.** A Radeon 9000's Windows 98 driver offers vertex/pixel shader 1.1/1.4;
   programs that require 2.0 (Mypal 78's Direct3D 9 compositor) fall back to the CPU. A Direct3D 9 layer DLL (the separate
-  GfxEx project, in development) can be plugged in with `HKLM\Software\KernelEx\KexNG` `D3D9Layer` = its full path
+  GfxEx project) can be plugged in with `HKLM\Software\KernelEx\KexNG` `D3D9Layer` = its full path
   (build 211); Windows 98 programs are not affected.
 - **Rare freezes under heavy browser use.** Build 216 fixed the ones whose cause was found (locks lost with an ended process, clock calls
   at shutdown, a disk storm at browser start); 45 minutes of opening and closing three browsers ran clean. Not explained: Windows 98
@@ -55,14 +55,15 @@ State at build 131–132. For the per-build details, see `new_stubs/ARCHITECTURE
   software.
 - **OpenGL 2.0 and later on old cards.** Windows 98's OpenGL drivers stop at GL 1.x (a Radeon 9000: GL 1.3, no shaders
   in GLSL, no framebuffer objects), so a browser's OpenGL compositor cannot start. KernelEx-NG ships no OpenGL of its
-  own; an OpenGL layer DLL (the separate GfxEx project) can be plugged in with `HKLM\Software\KernelEx\KexNG`
+  own; an OpenGL layer DLL (the separate [GfxEx](https://github.com/VC-Sandbox/GfxEx) project) can be plugged in with `HKLM\Software\KernelEx\KexNG`
   `OpenGLLayer` = its full path (build 208). Modern programs that load opengl32.dll by name then get that layer;
   Windows 98 programs and programs with their own opengl32.dll are not affected.
   For one program only, whoever starts it can set the environment variable `KEXNG_OPENGLLAYER` (or `KEXNG_D3D9LAYER`) to the
   same path instead (since build 221). Such a layer can export `GfxExEnding`: KernelEx-NG calls it before a program ends
   itself hard, and since build 222 also before another modern program ends it (a browser's crash handler), because ATI's
   Windows 98 driver otherwise keeps the program's video memory until Windows is restarted. A program ended with
-  Ctrl+Alt+Del still loses it.
+  Ctrl+Alt+Del still loses it. Since build 224 a layer can also show the program's windows itself (`GfxExShowing`,
+  `GfxExShow`; the variable `KEXNG_GLSHOW=1` tells it so before it starts). GfxEx draws Chromium 159 on a Radeon 9000 that way.
 - **Unconnected network cards.** Windows 98's DHCP driver blocks its callers for a minute and more while it looks for a server on
   a card without a cable. Modern programs no longer wait for it when they start or when a browser closes (since build 221);
   name lookups can still meet it, and Windows 98 programs are not changed.
