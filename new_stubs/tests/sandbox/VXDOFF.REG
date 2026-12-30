@@ -1,0 +1,5 @@
+REGEDIT4
+
+[HKEY_LOCAL_MACHINE\Software\KernelEx\KexNG]
+"NoSbxVxd"=dword:00000001
+

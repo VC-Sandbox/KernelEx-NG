@@ -10,6 +10,7 @@
  * Registry functions go through the ANSI calls: Windows 98's own W registry functions are stubs.
  */
 #include "kexnt_common.h"
+WCHAR *kex_wcpyn(WCHAR *d, const WCHAR *s, int n);          /* sysdll_ext.c; lstrcpynW is a stub on Windows 98 */
 
 typedef struct { USHORT Length, MaximumLength; PWSTR Buffer; } K_USTR;
 
@@ -23,7 +24,7 @@ NTSTATUS KEXAPI kex_NtQueryVirtualMemory(HANDLE h, PVOID a, ULONG cls, PVOID out
 {
     if (cls == 0) {
         if (len < sizeof(MEMORY_BASIC_INFORMATION)) { if (ret) *ret = sizeof(MEMORY_BASIC_INFORMATION); return (NTSTATUS)0xC0000004L; }
-        if (!kex_VirtualQueryEx(h, a, (PMEMORY_BASIC_INFORMATION)out, len)) return (NTSTATUS)0xC000000DL;   /* STATUS_INVALID_PARAMETER */
+        if (!kex_VirtualQueryEx(h, a, (PMEMORY_BASIC_INFORMATION)out, len)) return GetLastError() == ERROR_ACCESS_DENIED ? (NTSTATUS)0xC000010AL /* STATUS_PROCESS_IS_TERMINATING */ : (NTSTATUS)0xC000000DL;   /* STATUS_INVALID_PARAMETER */
         if (ret) *ret = sizeof(MEMORY_BASIC_INFORMATION);
         return 0;
     }
@@ -116,6 +117,13 @@ LONG KEXAPI kex_RegDeleteTreeW(HKEY k, LPCWSTR sub)
     return ERROR_SUCCESS;
 }
 
+LONG KEXAPI kex_RegDeleteTreeA(HKEY k, LPCSTR sub)
+{
+    WCHAR w[MAX_PATH];
+    if (sub && !MultiByteToWideChar(CP_ACP, 0, sub, -1, w, MAX_PATH)) return ERROR_INVALID_PARAMETER;
+    return kex_RegDeleteTreeW(k, sub ? w : NULL);
+}
+
 LONG KEXAPI kex_RegSetKeyValueW(HKEY k, LPCWSTR sub, LPCWSTR value, DWORD type, LPCVOID data, DWORD cb)
 {
     char s[MAX_PATH], v[MAX_PATH]; HKEY h = k; LONG r; DWORD disp;
@@ -145,6 +153,7 @@ NTSTATUS kex_status_from_win32(DWORD e);                                        
 DWORD KEXAPI kex_QueryDosDeviceA(LPCSTR name, LPSTR buf, DWORD cap);                              /* installer_ext.c */
 HANDLE KEXAPI kex_CreateFileW(LPCWSTR name, DWORD access, DWORD share, LPSECURITY_ATTRIBUTES sa, DWORD disp, DWORD flags, HANDLE tmpl);
 BOOL kex_fpath_get(HANDLE h, char *buf, DWORD cb);                                                 /* fpath_ext.c */
+BOOL kex_dir_path_of(HANDLE h, char *out);                                                         /* dirhandle_ext.c: folder handles */
 
 static int wpre(const WCHAR *s, const WCHAR *p, int n)        /* case-insensitive ASCII prefix compare */
 {
@@ -159,7 +168,7 @@ static BOOL nt_to_win32(const K_OA *oa, WCHAR *out, int cap)
     s = oa->ObjectName->Buffer; n = oa->ObjectName->Length / 2;
     if (oa->RootDirectory) {                                  /* relative to an open directory */
         char d[MAX_PATH];
-        if (!kex_fpath_get(oa->RootDirectory, d, MAX_PATH)) return FALSE;
+        if (!kex_dir_path_of(oa->RootDirectory, d) && !kex_fpath_get(oa->RootDirectory, d, MAX_PATH)) return FALSE;
         k = MultiByteToWideChar(CP_ACP, 0, d, -1, out, cap) - 1;
         if (k < 0) return FALSE;
         if (k && out[k - 1] != L'\\') out[k++] = L'\\';
@@ -185,13 +194,28 @@ static BOOL nt_to_win32(const K_OA *oa, WCHAR *out, int cap)
     return TRUE;
 }
 
-NTSTATUS KEXAPI kex_NtOpenFile(PHANDLE h, ACCESS_MASK acc, K_OA *oa, K_IOSB *io, ULONG share, ULONG opts)
+/* What NT does with FILE_DIRECTORY_FILE (0x1) / FILE_NON_DIRECTORY_FILE (0x40) against what is at the path (attributes
+ * at, 0xFFFFFFFF = nothing): with neither, a folder opens like a file. Win32 needs FILE_FLAG_BACKUP_SEMANTICS for that.
+ * Microsoft Edge Update's staged package guard opens every folder of a path so, relative to the one before it. */
+static NTSTATUS dir_opts(DWORD at, ULONG opts, DWORD *fl)
 {
-    WCHAR p[MAX_PATH + 8]; HANDLE r; DWORD fl = 0, a = acc;
+    if (at == 0xFFFFFFFF) return 0;
+    if (at & FILE_ATTRIBUTE_DIRECTORY) {
+        if (opts & 0x40) return (NTSTATUS)0xC00000BAL;                                       /* FILE_IS_A_DIRECTORY */
+        *fl |= FILE_FLAG_BACKUP_SEMANTICS;
+    } else if (opts & 0x1) return (NTSTATUS)0xC0000103L;                                     /* NOT_A_DIRECTORY */
+    return 0;
+}
+LPVOID kex_ntroute_hold(void); void kex_ntroute_release(LPVOID);   /* ntroute_ext.c (M5 S2) */
+static NTSTATUS impl_NtOpenFile(PHANDLE h, ACCESS_MASK acc, K_OA *oa, K_IOSB *io, ULONG share, ULONG opts)
+{
+    WCHAR p[MAX_PATH + 8]; char pa[MAX_PATH]; HANDLE r; DWORD fl = 0, a = acc; NTSTATUS ds;
     if (!h || !oa) return (NTSTATUS)0xC000000DL;
     *h = NULL;
     if (!nt_to_win32(oa, p, MAX_PATH + 8)) return (NTSTATUS)0xC0000033L;                   /* OBJECT_NAME_INVALID */
     if (opts & 0x1) fl |= FILE_FLAG_BACKUP_SEMANTICS;                                        /* FILE_DIRECTORY_FILE */
+    if (p[0] && p[1] == L':' && WideCharToMultiByte(CP_ACP, 0, p, -1, pa, sizeof(pa), NULL, NULL) > 0 &&
+        (ds = dir_opts(GetFileAttributesA(pa), opts, &fl)) != 0) { if (io) { io->u.Status = ds; io->Information = 0; } return ds; }
     if (!(opts & 0x30)) fl |= FILE_FLAG_OVERLAPPED;                                          /* not SYNCHRONOUS_IO_* */
     if (opts & 0x1000) fl |= FILE_FLAG_DELETE_ON_CLOSE;
     if (a & 0x10000000) a = GENERIC_ALL;                                                     /* generic rights pass */
@@ -205,6 +229,8 @@ NTSTATUS KEXAPI kex_NtOpenFile(PHANDLE h, ACCESS_MASK acc, K_OA *oa, K_IOSB *io,
     if (io) { io->u.Status = 0; io->Information = 1; /* FILE_OPENED */ }
     return 0;
 }
+NTSTATUS KEXAPI kex_NtOpenFile(PHANDLE h, ACCESS_MASK acc, K_OA *oa, K_IOSB *io, ULONG share, ULONG opts)
+{ LPVOID o = kex_ntroute_hold(); NTSTATUS st = impl_NtOpenFile(h, acc, oa, io, share, opts); kex_ntroute_release(o); return st; }
 
 /* ------------------------------------------------------------------ build 131: the rest of the NT functions Chromium's
  * sandbox intercepts in its children (Firefox 115 content processes) - each is also a real NT function programs call */
@@ -251,7 +277,7 @@ static BOOL obj_name(const K_OA *oa, char *out, int cap, BOOL *named)
     return TRUE;
 }
 
-NTSTATUS KEXAPI kex_NtCreateFile(PHANDLE h, ACCESS_MASK acc, K_OA *oa, K_IOSB *io, PLARGE_INTEGER alloc, ULONG attrs,
+static NTSTATUS impl_NtCreateFile(PHANDLE h, ACCESS_MASK acc, K_OA *oa, K_IOSB *io, PLARGE_INTEGER alloc, ULONG attrs,
                                  ULONG share, ULONG disp, ULONG opts, PVOID ea, ULONG ealen)
 {
     static const DWORD cd[6] = { CREATE_ALWAYS, OPEN_EXISTING, CREATE_NEW, OPEN_ALWAYS, TRUNCATE_EXISTING, CREATE_ALWAYS };
@@ -266,7 +292,8 @@ NTSTATUS KEXAPI kex_NtCreateFile(PHANDLE h, ACCESS_MASK acc, K_OA *oa, K_IOSB *i
         if (before == 0xFFFFFFFF && (disp == 2 || disp == 3) && !CreateDirectoryA(pa, NULL)) return st_last();
         if (before != 0xFFFFFFFF && disp == 2) return kex_status_from_win32(ERROR_ALREADY_EXISTS);
         fl |= FILE_FLAG_BACKUP_SEMANTICS;
-    } else if ((opts & 0x40) && before != 0xFFFFFFFF && (before & FILE_ATTRIBUTE_DIRECTORY)) return ST_FILE_IS_A_DIRECTORY;
+    }
+    {   NTSTATUS ds = dir_opts(before, opts, &fl); if (ds) { if (io) { io->u.Status = ds; io->Information = 0; } return ds; } }
     if (!(opts & 0x30)) fl |= FILE_FLAG_OVERLAPPED;                                       /* not SYNCHRONOUS_IO_* */
     if (opts & 0x2) fl |= FILE_FLAG_WRITE_THROUGH;
     if (opts & 0x4) fl |= FILE_FLAG_SEQUENTIAL_SCAN;
@@ -280,10 +307,18 @@ NTSTATUS KEXAPI kex_NtCreateFile(PHANDLE h, ACCESS_MASK acc, K_OA *oa, K_IOSB *i
     if (io) { io->u.Status = 0; io->Information = info; }
     return 0;
 }
+NTSTATUS KEXAPI kex_NtCreateFile(PHANDLE h, ACCESS_MASK acc, K_OA *oa, K_IOSB *io, PLARGE_INTEGER alloc, ULONG attrs,
+                                 ULONG share, ULONG disp, ULONG opts, PVOID ea, ULONG ealen)
+{ LPVOID o = kex_ntroute_hold(); NTSTATUS st = impl_NtCreateFile(h, acc, oa, io, alloc, attrs, share, disp, opts, ea, ealen); kex_ntroute_release(o); return st; }
 
 static NTSTATUS attrs_of(const K_OA *oa, WIN32_FILE_ATTRIBUTE_DATA *d)
 {
     char pa[MAX_PATH];
+    {   /* M5 S2: as NT's kernel - FILE_READ_ATTRIBUTES on the file for the caller's token (a sandbox broker's
+         * interceptor then asks its broker) */
+        BOOL kex_tok_check_fixed(int kind, DWORD desired);
+        if (!kex_tok_check_fixed(6, FILE_READ_ATTRIBUTES)) return (NTSTATUS)0xC0000022L;
+    }
     if (!path_a(oa, pa, sizeof(pa))) return ST_NAME_INVALID;
     if (!GetFileAttributesExA(pa, GetFileExInfoStandard, d)) return st_last();
     return 0;
@@ -338,7 +373,7 @@ NTSTATUS KEXAPI kex_NtSetInformationFile(HANDLE h, K_IOSB *io, PVOID buf, ULONG 
     return 0;
 }
 
-NTSTATUS KEXAPI kex_NtOpenProcess(PHANDLE h, ACCESS_MASK acc, K_OA *oa, K_CID *cid)
+static NTSTATUS impl_NtOpenProcess(PHANDLE h, ACCESS_MASK acc, K_OA *oa, K_CID *cid)
 {
     HANDLE r;
     if (!h || !cid || !cid->UniqueProcess) return ST_INVALID_PARAMETER;
@@ -347,17 +382,23 @@ NTSTATUS KEXAPI kex_NtOpenProcess(PHANDLE h, ACCESS_MASK acc, K_OA *oa, K_CID *c
     *h = r;
     return 0;
 }
-NTSTATUS KEXAPI kex_NtOpenThread(PHANDLE h, ACCESS_MASK acc, K_OA *oa, K_CID *cid)
+NTSTATUS KEXAPI kex_NtOpenProcess(PHANDLE h, ACCESS_MASK acc, K_OA *oa, K_CID *cid)
+{ LPVOID o = kex_ntroute_hold(); NTSTATUS st = impl_NtOpenProcess(h, acc, oa, cid); kex_ntroute_release(o); return st; }
+static NTSTATUS impl_NtOpenThread(PHANDLE h, ACCESS_MASK acc, K_OA *oa, K_CID *cid)
 {
     typedef HANDLE (WINAPI *T_OT)(DWORD, BOOL, DWORD); static T_OT ot; HANDLE r;
     if (!ot) ot = (T_OT)(void *)kex_prev_impl("KERNEL32.DLL", "OpenThread");
     if (!h || !cid || !cid->UniqueThread) return ST_INVALID_PARAMETER;
     if (!ot) return ST_NOT_SUPPORTED;
+    {   BOOL kex_tok_check_thread(DWORD tid, DWORD desired);   /* token_ext.c (M5 S2): the owner process's token check */
+        if (!kex_tok_check_thread((DWORD)(ULONG_PTR)cid->UniqueThread, acc)) return (NTSTATUS)0xC0000022L; }
     r = ot(acc, oa_inherit(oa), (DWORD)(ULONG_PTR)cid->UniqueThread);
     if (!r) { NTSTATUS st = st_last(); return st == ST_INVALID_PARAMETER ? ST_INVALID_CID : st; }
     *h = r;
     return 0;
 }
+NTSTATUS KEXAPI kex_NtOpenThread(PHANDLE h, ACCESS_MASK acc, K_OA *oa, K_CID *cid)
+{ LPVOID o = kex_ntroute_hold(); NTSTATUS st = impl_NtOpenThread(h, acc, oa, cid); kex_ntroute_release(o); return st; }
 NTSTATUS KEXAPI kex_NtCreateEvent(PHANDLE h, ACCESS_MASK acc, K_OA *oa, ULONG type, BOOLEAN initial)
 {
     char nm[MAX_PATH]; BOOL named; SECURITY_ATTRIBUTES sa; HANDLE r; DWORD e;
@@ -586,9 +627,106 @@ NTSTATUS KEXAPI kex_NtQueryDirectoryObject(HANDLE h, PVOID buf, ULONG len, BOOLE
 
 /* Credential Manager (Windows XP+): nothing is stored on 98 */
 BOOL KEXAPI kex_CredReadA(LPCSTR target, DWORD type, DWORD flags, PVOID *cred) { if (cred) *cred = NULL; SetLastError(1168 /* ERROR_NOT_FOUND */); return FALSE; }
+/* build 189: Outlook 2007 imports CredReadW statically (OUTLOOK.EXE would not start: CreateProcess error 31) */
+BOOL KEXAPI kex_CredReadW(LPCWSTR target, DWORD type, DWORD flags, PVOID *cred) { if (cred) *cred = NULL; SetLastError(1168 /* ERROR_NOT_FOUND */); return FALSE; }
 BOOL KEXAPI kex_CredWriteA(PVOID cred, DWORD flags) { SetLastError(ERROR_NOT_SUPPORTED); return FALSE; }
+BOOL KEXAPI kex_CredWriteW(PVOID cred, DWORD flags) { SetLastError(ERROR_NOT_SUPPORTED); return FALSE; }   /* build 189: Outlook 2007 OLMAPI32 */
 BOOL KEXAPI kex_CredDeleteA(LPCSTR target, DWORD type, DWORD flags) { SetLastError(1168); return FALSE; }
-VOID KEXAPI kex_CredFree(PVOID p) { }
+VOID KEXAPI kex_CredFree(PVOID p) { if (p) LocalFree(p); }   /* build 208: CredMarshalCredentialW's strings (LocalAlloc) */
+
+/* build 208: CredMarshalCredentialW / CredUnmarshalCredentialW (XP). Office 2010's OLMAPI32.DLL imports both statically
+ * (Outlook 2010 stopped with "OLMAPI32.dll" - "linked to missing export ADVAPI32.DLL:CredUnmarshalCredentialW").
+ * The marshaled form is the documented printable one: "@@", a type letter (A = CertCredential: the 20-byte SHA-1 hash;
+ * B = BinaryBlobCredential: size + bytes; C = UsernameTargetCredential: byte size + user name), then the data in 6-bit
+ * characters A-Z a-z 0-9 # - (lowest bits first, 3 bytes -> 4 characters). Windows 98 keeps no credentials, so these only
+ * convert; CredIsMarshaledCredentialW answers from the same form. */
+static const char g_crd_set[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789#-";
+static WCHAR *crd_enc(WCHAR *o, const BYTE *b, DWORD n)
+{
+    DWORD i;
+    for (i = 0; i + 3 <= n; i += 3) {
+        DWORD x = b[i] | (b[i + 1] << 8) | (b[i + 2] << 16);
+        *o++ = g_crd_set[x & 63]; *o++ = g_crd_set[(x >> 6) & 63]; *o++ = g_crd_set[(x >> 12) & 63]; *o++ = g_crd_set[(x >> 18) & 63];
+    }
+    if (n - i == 1) { DWORD x = b[i]; *o++ = g_crd_set[x & 63]; *o++ = g_crd_set[(x >> 6) & 63]; }
+    else if (n - i == 2) { DWORD x = b[i] | (b[i + 1] << 8); *o++ = g_crd_set[x & 63]; *o++ = g_crd_set[(x >> 6) & 63]; *o++ = g_crd_set[(x >> 12) & 63]; }
+    return o;
+}
+static int crd_val(WCHAR c)
+{
+    const char *p;
+    for (p = g_crd_set; *p; p++) if ((WCHAR)*p == c) return (int)(p - g_crd_set);
+    return -1;
+}
+/* decode n bytes from the characters at s; FALSE on a wrong character or too few */
+static BOOL crd_dec(const WCHAR *s, DWORD chars, BYTE *b, DWORD n)
+{
+    DWORD i, k = 0;
+    if (chars < (n / 3) * 4 + (n % 3 ? n % 3 + 1 : 0)) return FALSE;
+    for (i = 0; i < n; i += 3) {
+        DWORD x = 0, j, take = n - i >= 3 ? 4 : n - i + 1;
+        for (j = 0; j < take; j++) { int v = crd_val(s[k++]); if (v < 0) return FALSE; x |= (DWORD)v << (6 * j); }
+        b[i] = (BYTE)x; if (i + 1 < n) b[i + 1] = (BYTE)(x >> 8); if (i + 2 < n) b[i + 2] = (BYTE)(x >> 16);
+    }
+    return TRUE;
+}
+BOOL KEXAPI kex_CredMarshalCredentialW(DWORD type, PVOID cred, LPWSTR *out)
+{
+    WCHAR *o, *p; DWORD n = 0;
+    if (!cred || !out) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    *out = NULL;
+    if (type == 1) {                                   /* CertCredential: { cbSize, rgbHashOfCert[20] } */
+        if (*(const DWORD *)cred < 24) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+        if (!(o = (WCHAR *)LocalAlloc(LPTR, (3 + 27 + 1) * sizeof(WCHAR)))) { SetLastError(ERROR_NOT_ENOUGH_MEMORY); return FALSE; }
+        o[0] = '@'; o[1] = '@'; o[2] = 'A'; p = crd_enc(o + 3, (const BYTE *)cred + 4, 20);
+    } else if (type == 2) {                            /* UsernameTargetCredential: { LPWSTR UserName } */
+        LPCWSTR u = *(LPCWSTR const *)cred;
+        if (!u || !*u) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+        n = (DWORD)lstrlenW(u) * sizeof(WCHAR);
+        if (!(o = (WCHAR *)LocalAlloc(LPTR, (3 + 6 + n * 2 + 4) * sizeof(WCHAR)))) { SetLastError(ERROR_NOT_ENOUGH_MEMORY); return FALSE; }
+        o[0] = '@'; o[1] = '@'; o[2] = 'C'; p = crd_enc(o + 3, (const BYTE *)&n, 4); p = crd_enc(p, (const BYTE *)u, n);
+    } else if (type == 3) {                            /* BinaryBlobCredential: { cbBlob, pbBlob } */
+        DWORD cb = ((const DWORD *)cred)[0]; const BYTE *pb = ((const BYTE *const *)cred)[1];
+        if (!pb || !cb) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+        if (!(o = (WCHAR *)LocalAlloc(LPTR, (3 + 6 + cb * 2 + 4) * sizeof(WCHAR)))) { SetLastError(ERROR_NOT_ENOUGH_MEMORY); return FALSE; }
+        o[0] = '@'; o[1] = '@'; o[2] = 'B'; p = crd_enc(o + 3, (const BYTE *)&cb, 4); p = crd_enc(p, pb, cb);
+    } else { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    *p = 0; *out = o;
+    return TRUE;
+}
+BOOL KEXAPI kex_CredUnmarshalCredentialW(LPCWSTR s, DWORD *type, PVOID *cred)
+{
+    DWORD len, n; BYTE *r;
+    if (!s || !type || !cred) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    *cred = NULL; len = (DWORD)lstrlenW(s);
+    if (len < 3 || s[0] != '@' || s[1] != '@') { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    switch (s[2]) {
+    case 'A':
+        if (!(r = (BYTE *)LocalAlloc(LPTR, 24))) break;
+        if (!crd_dec(s + 3, len - 3, r + 4, 20)) { LocalFree(r); SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+        *(DWORD *)r = 24; *type = 1; *cred = r; return TRUE;
+    case 'C': case 'B':
+        if (!crd_dec(s + 3, len - 3, (BYTE *)&n, 4) || n > 0x100000 || (s[2] == 'C' && (n & 1))) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+        if (s[2] == 'C') {                                 /* struct + the name (wide, terminated) right after it */
+            if (!(r = (BYTE *)LocalAlloc(LPTR, sizeof(void *) + n + sizeof(WCHAR)))) break;
+            if (!crd_dec(s + 9, len - 9, r + sizeof(void *), n)) { LocalFree(r); SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+            *(BYTE **)r = r + sizeof(void *); *type = 2;
+        } else {
+            if (!(r = (BYTE *)LocalAlloc(LPTR, 8 + n))) break;
+            if (!crd_dec(s + 9, len - 9, r + 8, n)) { LocalFree(r); SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+            ((DWORD *)r)[0] = n; *(BYTE **)(r + 4) = r + 8; *type = 3;
+        }
+        *cred = r; return TRUE;
+    default: SetLastError(ERROR_INVALID_PARAMETER); return FALSE;
+    }
+    SetLastError(ERROR_NOT_ENOUGH_MEMORY); return FALSE;
+}
+BOOL KEXAPI kex_CredIsMarshaledCredentialW(LPCWSTR s)
+{
+    DWORD t; PVOID c;
+    if (!kex_CredUnmarshalCredentialW(s, &t, &c)) return FALSE;
+    LocalFree(c); return TRUE;
+}
 LONG KEXAPI kex_RegCreateKeyTransactedW(HKEY k, LPCWSTR sub, DWORD r, LPWSTR cls, DWORD opt, REGSAM sam, PVOID sa,
                                        PHKEY out, LPDWORD disp, HANDLE tx, PVOID ext)
 { if (out) *out = NULL; return ERROR_CALL_NOT_IMPLEMENTED; }
@@ -616,8 +754,14 @@ BOOL KEXAPI kex_QueryMemoryResourceNotification(HANDLE h, PBOOL state)
     if (!state) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
     for (i = 0; i < NMRN; i++) if (h && g_mrn[i].h == h) { type = g_mrn[i].type; break; }
     if (type < 0) { SetLastError(ERROR_INVALID_HANDLE); return FALSE; }
-    ms.dwLength = sizeof(ms); GlobalMemoryStatus(&ms);
-    *state = type == 0 ? ms.dwAvailPhys < (32u << 20) : ms.dwAvailPhys > (96u << 20);
+    {   /* build 170 (W4): the same "available" as kexnt's GlobalMemoryStatusEx (free pages + disk cache above its minimum) */
+        typedef struct { DWORD dwLength, dwMemoryLoad; DWORDLONG tp, ap, tf, af, tv, av, ae; } MSX2;
+        BOOL KEXAPI kex_GlobalMemoryStatusEx(MSX2 *m); MSX2 mx; DWORDLONG avail;
+        mx.dwLength = sizeof(mx);
+        if (kex_GlobalMemoryStatusEx(&mx)) avail = mx.ap;
+        else { ms.dwLength = sizeof(ms); GlobalMemoryStatus(&ms); avail = ms.dwAvailPhys; }
+        *state = type == 0 ? avail < (32u << 20) : avail > (96u << 20);
+    }
     return TRUE;
 }
 HRESULT KEXAPI kex_RegisterApplicationRestart(PCWSTR cmd, DWORD flags) { return S_OK; }
@@ -641,6 +785,13 @@ int KEXAPI kex_WSCGetProviderInfo(const GUID *id, int type, PBYTE info, size_t *
 /* USER32 touch input and gestures (Windows 7; xul.dll delay-loads them, RegisterTouchWindow failing as
  * "procedure not found" ended Firefox 115 with exception C06D007F). Windows 98 has no touch screens. */
 BOOL KEXAPI kex_RegisterTouchWindow(HWND w, ULONG flags) { SetLastError(ERROR_NOT_SUPPORTED); return FALSE; }
+/* build 183: Qt 5's qwindows.dll imports these two as well */
+BOOL KEXAPI kex_IsTouchWindow(HWND w, PULONG flags) { if (flags) *flags = 0; return FALSE; }
+BOOL KEXAPI kex_UnregisterTouchWindow(HWND w) { (void)w; return TRUE; }
+/* User Interface Privilege Isolation (Vista): every message reaches every window on Windows 98 - "allowed" */
+BOOL KEXAPI kex_ChangeWindowMessageFilter(UINT msg, DWORD flag) { (void)msg; (void)flag; return TRUE; }
+BOOL KEXAPI kex_ChangeWindowMessageFilterEx(HWND w, UINT msg, DWORD action, PVOID info)
+{ (void)w; (void)msg; (void)action; if (info && *(DWORD *)info >= 8) ((DWORD *)info)[1] = 0 /* MSGFLTINFO_NONE */; return TRUE; }
 BOOL KEXAPI kex_GetTouchInputInfo(HANDLE h, UINT n, PVOID in, int cb) { SetLastError(ERROR_INVALID_HANDLE); return FALSE; }
 BOOL KEXAPI kex_GetGestureInfo(HANDLE h, PVOID info) { SetLastError(ERROR_INVALID_HANDLE); return FALSE; }
 BOOL KEXAPI kex_CloseGestureInfoHandle(HANDLE h) { return TRUE; }
@@ -742,7 +893,8 @@ BOOL KEXAPI kex_GetOverlappedResultEx(HANDLE h, LPOVERLAPPED ov, LPDWORD n, DWOR
         if (w == WAIT_TIMEOUT) { SetLastError(WAIT_TIMEOUT); return FALSE; }
         if (w == WAIT_IO_COMPLETION) { SetLastError(WAIT_IO_COMPLETION); return FALSE; }
     }
-    return GetOverlappedResult(h, ov, n, ms == INFINITE);
+    {   BOOL KEXAPI kex_GetOverlappedResult(HANDLE, LPOVERLAPPED, LPDWORD, BOOL);   /* build 190: disk files (pipe_ext.c) */
+        return kex_GetOverlappedResult(h, ov, n, ms == INFINITE); }
 }
 BOOL KEXAPI kex_GetSystemCpuSetInformation(PVOID info, ULONG len, PULONG ret, HANDLE p, ULONG flags)
 { if (ret) *ret = 0; SetLastError(ERROR_NOT_SUPPORTED); return FALSE; }   /* callers fall back to the processor count */
@@ -771,7 +923,7 @@ PVOID KEXAPI kex_ILCreateFromPathW(LPCWSTR path)
     T_GDF gdf = (T_GDF)(void *)kex_sysproc("SHELL32.DLL", "SHGetDesktopFolder"); void *df = NULL; PVOID pidl = NULL; ULONG eaten = 0;
     WCHAR buf[MAX_PATH];
     if (!path || !gdf || gdf(&df) != S_OK || !df) return NULL;
-    lstrcpynW(buf, path, MAX_PATH);
+    kex_wcpyn(buf, path, MAX_PATH);
     ((T_PDN)(*(void ***)df)[3])(df, NULL, NULL, buf, &eaten, &pidl, NULL);
     ((T_REL)(*(void ***)df)[2])(df);
     return pidl;

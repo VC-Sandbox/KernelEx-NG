@@ -1,0 +1,24 @@
+/* probes/ndrasync.idl - the interface of probes/ndrasync.c, compiled twice with widl into the NT 5 NDR format: as it is (server), and with
+ * -DASYNC for the client. widl cannot write asynchronous stubs, so there every procedure gets a first [in] long; the probe takes that
+ * parameter out of the procedure format string again, which leaves exactly what MIDL writes for an [async] procedure: the
+ * RPC_ASYNC_STATE pointer at stack offset 0 and everything else behind it. */
+#ifdef ASYNC
+#define A [in] long as,
+#else
+#define A
+#endif
+[ uuid(6b3c1f53-9a1e-4d8b-8f2a-3c5d7e9f1a2c), version(1.0), pointer_default(unique) ]
+interface KexNdrA
+{
+    typedef [context_handle] void *CTX;
+    typedef struct { long n; [size_is(n)] long *a; [string] wchar_t *name; } KA_BOGUS;
+    typedef struct { long a, b; } KA_PLAIN;
+
+    long Ping(A [in] handle_t h, [in] long ms, [in] long x);
+    long Text(A [in] handle_t h, [in, string] const wchar_t *s, [in, out] short *v, [out] KA_PLAIN *p);
+    long Sum(A [in] handle_t h, [in] long n, [in, size_is(n)] const long *a, [out] hyper *s);
+    long Open(A [in] handle_t h, [in] long start, [out] CTX *c);
+    long Add(A [in] CTX c, [in] long v, [in] KA_BOGUS *b);
+    long Fill(A [in] CTX c, [in, out] long *n, [out, size_is(64), length_is(*n)] unsigned char *buf, [out, string] wchar_t **s);
+    long Close(A [in, out] CTX *c);
+}

@@ -47,7 +47,11 @@ static BOOL modern_program(void)
 	DWORD state = 0, why = 0;
 	if (!f) return FALSE;
 	f(&state, &why);
-	return state == 2;
+	if (state == 2) return TRUE;
+	/* KernelEx-NG build 205: a DLL built for Windows NT 5+ loads it inside a Windows 98 program (Explorer loading
+	 * Office 2010's MSONSEXT.DLL, which jumps through its UxTheme function table without checking the load) */
+	{	typedef BOOL (WINAPI *T_NL)(void); T_NL nl = (T_NL)GetProcAddress(k, "KexNtCallerLoad");
+		return nl && nl(); }
 }
 
 BOOL WINAPI DllMain (HINSTANCE hinstDLL, DWORD fdwReason, BOOL bLoadStatic)
@@ -77,9 +81,11 @@ UNIMPL_FUNC(DrawThemeEdge, 8, _E_NOTIMPL);
 UNIMPL_FUNC(DrawThemeIcon, 7, _E_NOTIMPL);
 UNIMPL_FUNC(DrawThemeParentBackground, 3, _E_NOTIMPL);
 UNIMPL_FUNC(DrawThemeText, 9, _E_NOTIMPL);
+UNIMPL_FUNC(DrawThemeTextEx, 9, _E_NOTIMPL);           /* build 183: Vista (Qt 5, Prism Launcher 7.2) */
 UNIMPL_FUNC(EnableThemeDialogTexture, 2, _E_NOTIMPL);
 UNIMPL_FUNC(EnableTheming, 1, _E_NOTIMPL);
 UNIMPL_FUNC(GetCurrentThemeName, 6, _E_NOTIMPL);
+UNIMPL_FUNC(GetThemeTransitionDuration, 6, _E_NOTIMPL);   /* build 183: Vista (Qt 5 windowsvista style) */
 UNIMPL_FUNC(GetThemeAppProperties, 0, 0);
 UNIMPL_FUNC(GetThemeBackgroundContentRect, 6, _E_NOTIMPL);
 UNIMPL_FUNC(GetThemeBackgroundExtent, 6, _E_NOTIMPL);
@@ -111,3 +117,4 @@ UNIMPL_FUNC(IsThemePartDefined, 3, FALSE);
 UNIMPL_FUNC(OpenThemeData, 2, 0);
 UNIMPL_FUNC(SetThemeAppProperties, 1, 0);
 UNIMPL_FUNC(SetWindowTheme, 3, _E_NOTIMPL);
+UNIMPL_FUNC(SetWindowThemeAttribute, 4, _E_NOTIMPL);    /* build 183: Vista (Qt 5) */

@@ -1,0 +1,4 @@
+LIBRARY KEXCPP60.DLL
+EXPORTS
+    "??0_Lockit@std@@QAE@XZ"=kx_lockit_ctor
+    "??1_Lockit@std@@QAE@XZ"=kx_lockit_dtor

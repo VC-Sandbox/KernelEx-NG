@@ -53,6 +53,65 @@ int kex_memstat_cache(DWORD *cur, DWORD *min)
     return which;
 }
 
+/* build 170 (W4): NT-style commit figures from Windows 98's own counters. Measured (probes/memnt.c, commitx.c, 2 GB VM):
+ * a modern program got page file 0 / 0 and GetPerformanceInfo commit 0 / 0 / 0, while the VMM counted 235 .. 2224 MB
+ * committed and refused commits at ~4094 MB = RAM 2047 + swap file 2047 (Windows 98's swap file maximum). NT reports
+ * the commit limit as the page-file total and limit - charge as available page file. Here: charge = VMM cpgCommit;
+ * limit = RAM + the swap file's maximum: [386Enh] MaxPagingFileSize if set, else current swap file + free space on the
+ * swap drive, at most 2047 MB. KexNG\\NtMemFigures=0 = Windows 98's figures (A/B). */
+static BOOL nt_figures_on(void)
+{
+    static LONG on = -1;
+    if (on < 0) {
+        HKEY hk; DWORD v = 1, n = sizeof(v);
+        if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\KexNG", 0, KEY_QUERY_VALUE, &hk) == ERROR_SUCCESS) {
+            if (RegQueryValueExA(hk, "NtMemFigures", NULL, NULL, (BYTE *)&v, &n) != ERROR_SUCCESS) v = 1;
+            RegCloseKey(hk);
+        }
+        on = v != 0;
+    }
+    return on != 0;
+}
+static BOOL vmm_counter(const char *name, DWORD *v)
+{
+    HKEY k; DWORD t, n = sizeof(DWORD), d;
+    if (RegOpenKeyExA(HKEY_DYN_DATA, "PerfStats\\StartStat", 0, KEY_READ, &k) == ERROR_SUCCESS) {   /* switches the counter on */
+        RegQueryValueExA(k, name, NULL, &t, (BYTE *)&d, &n); RegCloseKey(k);
+    }
+    n = sizeof(DWORD);
+    if (RegOpenKeyExA(HKEY_DYN_DATA, "PerfStats\\StatData", 0, KEY_READ, &k) != ERROR_SUCCESS) return FALSE;
+    if (RegQueryValueExA(k, name, NULL, &t, (BYTE *)v, &n) != ERROR_SUCCESS || n != sizeof(DWORD)) { RegCloseKey(k); return FALSE; }
+    RegCloseKey(k); return TRUE;
+}
+static volatile DWORD g_cf_tick, g_cf_swapmax, g_cf_peak;
+/* commit charge, limit and this process's view of the peak (bytes); FALSE when the counters are not readable */
+BOOL kex_commit_figures(DWORDLONG total_phys, DWORDLONG *charge, DWORDLONG *limit, DWORDLONG *peak)
+{
+    DWORD commit, swap = 0, now = GetTickCount();
+    if (!nt_figures_on() || !vmm_counter("VMM\\cpgCommit", &commit)) return FALSE;
+    vmm_counter("VMM\\cpgSwapfile", &swap);
+    if (!g_cf_tick || now - g_cf_tick > 5000) {         /* the swap file's maximum, looked up every 5 s */
+        DWORD max = GetPrivateProfileIntA("386Enh", "MaxPagingFileSize", 0, "SYSTEM.INI") * 1024;   /* KB in SYSTEM.INI */
+        if (!max) {
+            char drive[MAX_PATH]; ULARGE_INTEGER fa, tot, fr; DWORDLONG m = swap;
+            typedef BOOL (WINAPI *T_GDFSE)(LPCSTR, PULARGE_INTEGER, PULARGE_INTEGER, PULARGE_INTEGER);
+            T_GDFSE g = (T_GDFSE)(void *)kex_sysproc("KERNEL32.DLL", "GetDiskFreeSpaceExA");
+            if (!GetPrivateProfileStringA("386Enh", "PagingDrive", "", drive, 4, "SYSTEM.INI") || !drive[0])
+                GetWindowsDirectoryA(drive, MAX_PATH);
+            drive[1] = ':'; drive[2] = '\\'; drive[3] = 0;
+            if (g && g(drive, &fa, &tot, &fr)) m += fa.QuadPart;
+            max = m > 0x7FF00000ULL ? 0x7FF00000UL : (DWORD)m;            /* Windows 98 keeps the swap file below 2 GB */
+        }
+        g_cf_swapmax = max; g_cf_tick = now ? now : 1;
+    }
+    *charge = commit;
+    *limit = total_phys + (g_cf_swapmax > swap ? g_cf_swapmax : swap);
+    if (*limit < *charge) *limit = *charge;
+    if (commit > g_cf_peak) g_cf_peak = commit;
+    *peak = g_cf_peak;
+    return TRUE;
+}
+
 typedef BOOL (WINAPI *T_GMSX)(MSX_ *);
 BOOL KEXAPI kex_GlobalMemoryStatusEx(MSX_ *m)
 {
@@ -73,6 +132,11 @@ BOOL KEXAPI kex_GlobalMemoryStatusEx(MSX_ *m)
             }
             kex_crashnote("memory status: swap file (page file) nearly full (total MB, available MB, free MB on the Windows drive, physical available MB)",
                           (DWORD)(m->ullTotalPageFile >> 20), (DWORD)(m->ullAvailPageFile >> 20), freemb, (DWORD)(m->ullAvailPhys >> 20));
+        }
+    }
+    {   DWORDLONG charge, limit, peak;                  /* build 170 (W4): page file = commit limit, as on NT */
+        if (kex_commit_figures(m->ullTotalPhys, &charge, &limit, &peak)) {
+            m->ullTotalPageFile = limit; m->ullAvailPageFile = limit - charge;
         }
     }
     if (kex_memstat_cache(&cur, &min) && cur > min && m->ullTotalPhys) {

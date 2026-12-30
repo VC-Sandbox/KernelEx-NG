@@ -40,12 +40,44 @@ FARPROC kex_prev_impl(const char *dll, const char *name);   /* gdiguard_ext.c */
 void kex_crashnote(const char *what, DWORD a, DWORD b, DWORD c, DWORD d);
 BOOL kex_peb_active(void);
 typedef HANDLE (WINAPI *T_CT)(LPSECURITY_ATTRIBUTES, SIZE_T, LPTHREAD_START_ROUTINE, LPVOID, DWORD, LPDWORD);
+BOOL kex_tebole_active(void); void kex_tebole_new_thread(HANDLE h, DWORD tid);   /* tebole_ext.c */
 HANDLE KEXAPI kex_CreateThread(LPSECURITY_ATTRIBUTES sa, SIZE_T stack, LPTHREAD_START_ROUTINE fn, LPVOID arg, DWORD flags, LPDWORD tid)
 {
     static T_CT prev; HANDLE h;
     if (!prev) prev = (T_CT)(void *)kex_prev_impl("KERNEL32.DLL", "CreateThread");
     if (!prev || (void *)prev == (void *)kex_CreateThread) prev = (T_CT)(void *)kex_sysproc("KERNEL32.DLL", "CreateThread");
-    h = prev(sa, stack, fn, arg, flags, tid);
+    {   /* 2026-12-12: a thread created while the process is already exiting (PDB+20h terminating flag, i.e. inside
+         * ExitProcess / after TerminateProcess). NT refuses it (STATUS_PROCESS_IS_TERMINATING = error 5); Windows 98
+         * starts it, and Chromium renderers then stayed with 2 threads waiting on each other in chrome.dll after the
+         * browser had ended them (VM 98d run k1). KexNG\ExitNoNewThreads=0: start it as 98 does (A/B). */
+        static LONG on = -1, noted; BYTE *pdb;
+        __asm__ volatile("movl %%fs:0x30, %0" : "=r"(pdb));
+        if (pdb && !IsBadReadPtr(pdb, 0x30) && (*(volatile DWORD *)(pdb + 0x20) & 0x10000000UL)) {
+            if (on < 0) {
+                HKEY hk; DWORD v = 1, n = sizeof(v);
+                if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\KexNG", 0, KEY_QUERY_VALUE, &hk) == ERROR_SUCCESS) {
+                    if (RegQueryValueExA(hk, "ExitNoNewThreads", NULL, NULL, (BYTE *)&v, &n) != ERROR_SUCCESS) v = 1;
+                    RegCloseKey(hk);
+                }
+                on = v != 0;
+            }
+            if (InterlockedIncrement(&noted) <= 8)
+                kex_crashnote(on ? "CreateThread while the process is exiting: refused like NT (start address, caller, threads, 1)"
+                                 : "CreateThread while the process is exiting: started (switch off) (start address, caller, threads, 0)",
+                              (DWORD)(ULONG_PTR)fn, (DWORD)(ULONG_PTR)__builtin_return_address(0), *(volatile WORD *)(pdb + 0x2C), (DWORD)on);
+            if (on) { if (tid) *tid = 0; SetLastError(ERROR_ACCESS_DENIED); return NULL; }
+        }
+    }
+    {   int kex_ct_enter(void); void kex_ct_leave(void);   /* threadterm_ext.c: not while the process is being ended */
+        if (kex_ct_enter() < 0) { if (tid) *tid = 0; SetLastError(ERROR_ACCESS_DENIED); return NULL; }
+        if (kex_tebole_active()) {                /* 2026-12-12: arm kexnt's breakpoints before it runs */
+            DWORD id = 0;
+            h = prev(sa, stack, fn, arg, flags | CREATE_SUSPENDED, &id); if (tid) *tid = id;
+            if (h) { kex_tebole_new_thread(h, id); if (!(flags & CREATE_SUSPENDED)) ResumeThread(h); }
+        } else
+            h = prev(sa, stack, fn, arg, flags, tid);
+        { DWORD le = GetLastError(); kex_ct_leave(); SetLastError(le); }
+    }
     if (!h) {
         static LONG n; DWORD le = GetLastError();
         if (kex_peb_active() && InterlockedIncrement(&n) <= 20) {

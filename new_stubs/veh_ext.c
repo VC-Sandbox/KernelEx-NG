@@ -340,7 +340,7 @@ static LONG veh_activate(void)
     if (!(g_k32_continue = find_continue(disp))) return -4;
 
     mtx = CreateMutexA(NULL, FALSE, "KexNgVehInstall");
-    if (mtx) WaitForSingleObject(mtx, INFINITE);
+    if (mtx) kex_xlock(mtx, INFINITE);
     if (disp[0] == 0xE9) {                                  /* already hooked by another process */
         stub = (veh_stub *)((disp + 5 + *(LONG *)(disp + 1)) - offsetof(veh_stub, code));
         if (IsBadReadPtr(stub, sizeof(*stub)) || stub->magic != STUB_MAGIC) { stub = NULL; why = -8; }
@@ -379,7 +379,7 @@ static LONG veh_activate(void)
         }
     }
 unlock:
-    if (mtx) { ReleaseMutex(mtx); CloseHandle(mtx); }
+    if (mtx) { kex_xunlock(mtx); CloseHandle(mtx); }
     if (!stub) { SetLastError(le); return why; }
 
     g_ps_index = stub->ps_index;
@@ -473,6 +473,32 @@ static int teb_tls_fix(PCONTEXT ctx, PEXCEPTION_RECORD rec)
     if (InterlockedIncrement(&g_tebfix_n) <= 20) kex_crashnote("TEB TLS slot read (NT fs:[0E10h+4*i]) rewritten to Windows 98's fs:[2Ch] array (site, index, register, -)", (DWORD)(ULONG_PTR)p, (disp - 0xE10) / 4, (DWORD)reg, 0);
     return 1;                                         /* resume at the same EIP: now the call */
 }
+/* After build 218: the other two ways of compiled NT code to read a TLS slot, as Chromium's base/V8 inline them (libcef.dll in Half-Life, 939 + 355
+ * places; its browser thread died at the first one, the game ran on with an "illegal operation" message):
+ *   mov r, fs:[0E10h + 4*index]   slot index in a register, below 64       -> Windows 98's fs:[2Ch] array
+ *   mov r, fs:[0F94h]             TEB->TlsExpansionSlots, then [r + 4*index - 100h] for 64 and up
+ * Answered when they fault, the program's code stays as it is. Slots from 79 up are KernelEx's: their table hangs in native slot 79 and starts with
+ * slot 79, so the pointer handed out is 15 entries before it. A thread that never set such a slot has no table: it reads zeros. */
+static int teb_slots_read(PCONTEXT ctx, PEXCEPTION_RECORD rec)
+{
+    static const DWORD none[1088]; const BYTE *p = (const BYTE *)ctx->Eip; DWORD *slots, v; int reg, len;
+    DWORD *r[8] = { &ctx->Eax, &ctx->Ecx, &ctx->Edx, &ctx->Ebx, &ctx->Esp, &ctx->Ebp, &ctx->Esi, &ctx->Edi };
+    if (rec->ExceptionCode != EXCEPTION_ACCESS_VIOLATION || !p || IsBadReadPtr(p, 8) || p[0] != 0x64) return 0;
+    slots = (DWORD *)(ULONG_PTR)__readfsdword(0x2C);
+    if (!slots || IsBadReadPtr(slots, 80 * 4)) return 0;
+    if (p[1] == 0xA1 && *(const DWORD *)(p + 2) == 0xF94) { reg = 0; len = 6; }
+    else if (p[1] == 0x8B && (p[2] & 0xC7) == 0x05 && *(const DWORD *)(p + 3) == 0xF94) { reg = (p[2] >> 3) & 7; len = 7; }
+    else if (p[1] == 0x8B && (p[2] & 0xC7) == 0x04 && (p[3] & 0xC7) == 0x85 && ((p[3] >> 3) & 7) != 4 && *(const DWORD *)(p + 4) == 0xE10) {
+        DWORD ix = *r[(p[3] >> 3) & 7];
+        if (ix >= 64) return 0;
+        *r[(p[2] >> 3) & 7] = slots[ix]; ctx->Eip += 8;
+        return 1;
+    }
+    else return 0;
+    v = slots[79];
+    *r[reg] = v ? v - 15 * 4 : (DWORD)(ULONG_PTR)none; ctx->Eip += len;
+    return 1;
+}
 void kex_veh_ensure(void);
 
 /* build 132: the faulting address of an access violation, as NT's exception record carries it. Windows 98 often puts
@@ -533,6 +559,38 @@ static void av_address(PCONTEXT c, PEXCEPTION_RECORD rec)
     rec->ExceptionInformation[1] = ea;
 }
 
+/* build 217: the other threads run on while Windows 98 ends a process (NT ends them first), and one whose exception handler faults itself,
+ * always at the same place, uses up its stack. Windows 98 cannot end a thread in that state: the process stays, and the
+ * restart of Windows hangs at a black screen (memory snapshot 2026-12-24: Microsoft Edge, 1 of some 110 runs; the thread was in the DllMain
+ * of a DLL whose C runtime called through a stale pointer; probes/exitloop.c). Windows does not end a thread that holds the loader lock before it
+ * gives the lock back. So such a thread is stopped after a few rounds and its loader lock given back: Windows ends it at that moment.
+ * A handler that repairs its faults never gets deeper and is left alone.
+ * The same loop in a program that is not ending: after 100 rounds the program is ended, as NT does when no stack is left for an exception. */
+static void loader_lock_leave(void)
+{
+    typedef void (WINAPI *T_SYSLEVEL)(void *); FARPROC kex_k32_ordinal(DWORD ord);            /* fade_ext.c */
+    T_SYSLEVEL in = (T_SYSLEVEL)(void *)kex_k32_ordinal(97), out = (T_SYSLEVEL)(void *)kex_k32_ordinal(98); BYTE *pdb; DWORD *l, a[8] = { 4, 0, 0, 0, 1, 0, 0, 0 }, me; int i;
+    __asm__ volatile("movl %%fs:0x30, %0" : "=r"(pdb));
+    if (!in || !out || !pdb || IsBadReadPtr(l = (DWORD *)(pdb + 0x60), 24) || *(BYTE *)l != 4) return;
+    in(a); me = a[2]; out(a);                                   /* how a lock names its owner: seen on one of our own */
+    if (a[1] || !me) return;
+    for (i = 0; i < 16 && l[1] && l[2] == me; i++) out(l);
+}
+static void leftover_loop(PCONTEXT ctx)
+{
+    static struct { DWORD tid, eip, esp, n; } v; BOOL kex_ct_leftover(void); DWORD t = GetCurrentThreadId(); void kex_crashnote(const char *w, DWORD a, DWORD b, DWORD c, DWORD d); BOOL left;
+    if (v.tid == t && v.eip == ctx->Eip && ctx->Esp < v.esp && v.esp - ctx->Esp < 0x4000) v.n++; else { v.n = 1; v.tid = t; v.eip = ctx->Eip; }
+    v.esp = ctx->Esp;                                         /* one record: with two such threads at once it takes longer */
+    if (v.n < 4) return;
+    left = kex_ct_leftover(); if (!left && v.n < 100) return;
+    kex_crashnote(left ? "process is ending: a thread that faults in its own exception handler over and over is stopped (address, stack)"
+                       : "a thread faults in its own exception handler without end: the program is ended, as on NT (address, stack)", v.eip, v.esp, 0, 0);
+    loader_lock_leave();
+    if (!left) TerminateProcess(GetCurrentProcess(), 0xC00000FD);
+    TerminateThread(GetCurrentThread(), 0);                   /* itself: asleep in the middle of an exception it would not be ended either */
+    for (;;) Sleep(INFINITE);
+}
+
 /* Returns 1 = continue execution with *ctx, 0 = let the 9x dispatcher continue. cdecl, called from asm. */
 int __cdecl kex_veh_dispatch(PCONTEXT ctx, PEXCEPTION_RECORD rec)
 {
@@ -540,8 +598,11 @@ int __cdecl kex_veh_dispatch(PCONTEXT ctx, PEXCEPTION_RECORD rec)
     EXCEPTION_POINTERS ep;
     int n, i, r = 0, bp_fix = 0;
     PVOID bp_addr = NULL;
-    DWORD le = GetLastError();
+    DWORD le;
+    le = GetLastError();
+    if (teb_slots_read(ctx, rec)) { SetLastError(le); return 1; }
     if (teb_tls_fix(ctx, rec)) { SetLastError(le); return 1; }   /* build 132: kexnt's own fix, before any handler */
+    leftover_loop(ctx);
     av_address(ctx, rec);                                     /* build 132: NT's faulting address for every handler */
     if (g_veh.next == &g_veh) return 0;
     if (TlsGetValue(g_veh_guard_tls)) return 0;            /* exception inside a vectored handler */
@@ -832,7 +893,7 @@ static LONG hook_activate(BYTE *fn, DWORD magic, EMIT_FN emit, void *entry, big_
     big_stub *stub = NULL; HANDLE mtx; int orig = 0; LONG why = 1; DWORD le = GetLastError();
     if ((why = ps_init()) != 1) return why;
     mtx = CreateMutexA(NULL, FALSE, "KexNgVehInstall");
-    if (mtx) WaitForSingleObject(mtx, INFINITE);
+    if (mtx) kex_xlock(mtx, INFINITE);
     if (fn[0] == 0xE9) {                                    /* already hooked by another process */
         stub = (big_stub *)((fn + 5 + *(LONG *)(fn + 1)) - offsetof(big_stub, code));
         if (IsBadReadPtr(stub, sizeof(*stub)) || stub->magic != magic) { stub = NULL; why = -8; }
@@ -866,7 +927,7 @@ static LONG hook_activate(BYTE *fn, DWORD magic, EMIT_FN emit, void *entry, big_
         }
     }
 unlock:
-    if (mtx) { ReleaseMutex(mtx); CloseHandle(mtx); }
+    if (mtx) { kex_xunlock(mtx); CloseHandle(mtx); }
     if (!stub) { SetLastError(le); return why; }
     p_psset(stub->ps_index, entry);
     {
@@ -900,13 +961,13 @@ static LONG big_activate(void)
  * entry point; Windows 98 does neither for DLLs loaded with LoadLibrary. tls_ext.c used to do it after
  * LoadLibrary returned - too late for chrome.dll, whose CRT start-up already uses thread_local.
  * Hook: prologue `64 A1 00 00 00 00` (mov eax,fs:[0]) -> stub:
- *       cmp dword [esp+8],1 / jne orig                         ; DLL_PROCESS_ATTACH only
+ *       (up to build 218 only DLL_PROCESS_ATTACH went on from here; the thread notices are needed too, see not_ready)
  *       per-process slot lookup as above / jmp eax              ; kex_dllentry_entry
  *   orig: mov eax,fs:[0] / jmp routine+6
  * kex_dllentry_entry sets up TLS (tls_ext.c kex_tls_early) when the load came through kexnt's LoadLibrary on
  * this thread, then continues into the original routine. Modules Windows loads at process start (TLS already
  * set up by Windows) are never touched. */
-#define ENT_MAGIC 0x3145584BUL      /* "KXE1" */
+#define ENT_MAGIC 0x3245584BUL      /* "KXE2" (KXE1: DLL_PROCESS_ATTACH only) */
 static BYTE *g_ent_fn;
 static void *g_ent_orig;
 static LONG  g_ent_state;
@@ -947,8 +1008,6 @@ static BYTE *find_dllentry(void)
 static int emit_ent(big_stub *s, BYTE *fn)
 {
     BYTE *c = s->code, *j[4]; int n = 0, i, off;
-    *c++ = 0x83; *c++ = 0x7C; *c++ = 0x24; *c++ = 0x08; *c++ = 0x01;   /* cmp dword [esp+8],1 */
-    *c++ = 0x75; j[n++] = c++;                                          /* jne orig */
     *c++ = 0xA1; *(DWORD *)c = s->ppdb; c += 4;                         /* mov eax,[ppdbCur] */
     *c++ = 0x8B; *c++ = 0x00;                                           /* mov eax,[eax] */
     *c++ = 0x8B; *c++ = 0x80; *(DWORD *)c = s->pdb_off; c += 4;         /* mov eax,[eax+pdb_off] */
@@ -964,6 +1023,8 @@ static int emit_ent(big_stub *s, BYTE *fn)
 }
 
 void kex_tls_early(HMODULE h);       /* tls_ext.c */
+void kex_tls_foreign(HMODULE h);     /* tls_ext.c, build 197 */
+void kex_tls_before_load(void);      /* tls_ext.c: module snapshot */
 void kex_reloc_check(HMODULE h, const char *path);   /* reloc_ext.c */
 BOOL kex_tls_in_load(void);
 
@@ -1012,6 +1073,16 @@ DWORD KEXAPI kex_TlsAlloc(void)
         else TlsFree(held[i]);
     }
     InterlockedExchange(&g_tlsalloc_lock, 0);
+    /* build 192: KernelEx 4.5.2's TlsAlloc_new (kexbasen TlsExt.c) leaves its native-slot scan with index 79 and then
+     * adds 32 for the bitmap word, so the extended slot for bit b comes back as 111 + b, while TlsFree_new (and
+     * TlsGetValue/TlsSetValue: slot index - 79) treat an index as 79 + b. Every TlsFree of such a slot failed with
+     * ERROR_INVALID_PARAMETER (measured in Office 2007 Groove: all of 0x7f..0x8b, even one freed right after its
+     * TlsAlloc); Groove's CRYPTOPP.DLL throws on that in its DLL_PROCESS_DETACH and Groove crashed on every exit.
+     * Hand out 79 + b: the index KernelEx's own TlsFree/TlsGetValue/TlsSetValue expect for bit b. */
+    if (r != TLS_OUT_OF_INDEXES && r >= 79 + 32 && r < 79 + 32 + 1024) {
+        static LONG nt; if (InterlockedIncrement(&nt) <= 3) kex_trace("TlsAlloc: KernelEx extended index corrected (from, to, caller)", r, r - 32, (DWORD)(ULONG_PTR)__builtin_return_address(0), 0);
+        r -= 32;
+    }
     return r;
 }
 
@@ -1023,12 +1094,10 @@ DWORD kex_tls_native_alloc(void)
     typedef DWORD (WINAPI *T_TA)(void);
     static T_TA f; DWORD r;
     if (!f) f = (T_TA)k32_export("TlsAlloc");
+    kex_spin_acquire((volatile LONG *)&g_tlsalloc_lock);      /* kex_TlsAlloc holds all free native slots for a moment */
     r = f ? f() : TLS_OUT_OF_INDEXES;
-    if (r == TLS_OUT_OF_INDEXES) {
-        kex_spin_acquire((volatile LONG *)&g_tlsalloc_lock);
-        if (g_res_n > 0) r = g_res[--g_res_n];
-        InterlockedExchange(&g_tlsalloc_lock, 0);
-    }
+    if (r == TLS_OUT_OF_INDEXES && g_res_n > 0) r = g_res[--g_res_n];
+    InterlockedExchange(&g_tlsalloc_lock, 0);
     return r < 80 ? r : TLS_OUT_OF_INDEXES;
 }
 
@@ -1102,6 +1171,42 @@ static void big_shared_rdata(IMAGE_NT_HEADERS32 *nt, DWORD base)
             g_rd_hi = g_rd_lo + ((sec[i].Misc.VirtualSize + 0xFFF) & ~0xFFFUL);
         }
 }
+static int big_small_on(void)
+{
+    static LONG on = -1;
+    if (on < 0) {
+        HKEY hk; DWORD v = 1, n = sizeof(v);
+        if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\KexNG", 0, KEY_QUERY_VALUE, &hk) == ERROR_SUCCESS) {
+            if (RegQueryValueExA(hk, "BigSmallPrivate", NULL, NULL, (BYTE *)&v, &n) != ERROR_SUCCESS) v = 1;
+            RegCloseKey(hk);
+        }
+        on = v != 0;
+    }
+    return (int)on;
+}
+/* build 206: the small read-only data sections big_private_sections makes per-process (see there) - remembered in every
+ * process with the protection the FILE gives them, so VirtualQuery reports that (Chromium CHECKs PAGE_READONLY on
+ * "prot") and VirtualProtect changes what is reported. The shared header copy no longer tells: read the file's. */
+static void big_remember_small(BYTE *base, const char *path)
+{
+    BYTE *buf; HANDLE f; DWORD got = 0, lfa; IMAGE_NT_HEADERS32 *nt; IMAGE_SECTION_HEADER *sec; int i, n;
+    if (!big_small_on() || !(buf = (BYTE *)HeapAlloc(GetProcessHeap(), 0, 0x1000))) return;
+    f = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    if (f != INVALID_HANDLE_VALUE) {
+        if (ReadFile(f, buf, 0x1000, &got, NULL) && got >= 0x200 && (lfa = ((IMAGE_DOS_HEADER *)buf)->e_lfanew) < 0xC00 &&
+            (nt = (IMAGE_NT_HEADERS32 *)(buf + lfa))->Signature == IMAGE_NT_SIGNATURE) {
+            sec = IMAGE_FIRST_SECTION(nt); n = nt->FileHeader.NumberOfSections;
+            for (i = 0; i < n && (BYTE *)(sec + i + 1) <= buf + got; i++) {
+                DWORD ch = sec[i].Characteristics;
+                if (!sec[i].SizeOfRawData || (ch & (IMAGE_SCN_MEM_WRITE | IMAGE_SCN_CNT_CODE | IMAGE_SCN_MEM_DISCARDABLE)) ||
+                    sec[i].SizeOfRawData > 0x10000 || !memcmp(sec[i].Name, ".rsrc", 6) || !memcmp(sec[i].Name, ".rdata", 7)) continue;
+                big_remember(base + sec[i].VirtualAddress, sec[i].Misc.VirtualSize ? sec[i].Misc.VirtualSize : sec[i].SizeOfRawData, ch);
+            }
+        }
+        CloseHandle(f);
+    }
+    HeapFree(GetProcessHeap(), 0, buf);
+}
 static void big_private_sections(IMAGE_NT_HEADERS32 *nt)
 {
     IMAGE_SECTION_HEADER *sec; int i, n, changed = 0;
@@ -1119,6 +1224,15 @@ static void big_private_sections(IMAGE_NT_HEADERS32 *nt)
          * writes into it are import-table patches; kex_bigsec_protect undoes those when the program puts the
          * protection back (see g_rd_*). KEXNG_PRIVRDATA=1 in the environment = the old private copies. */
         if (!memcmp(sec[i].Name, ".rdata", 7) && !rdata_private()) continue;
+        /* build 206: small read-only data sections the program makes writable itself, also where Windows 98 maps them
+         * from the file. Measured: Google Chrome 159's chrome.dll (270 MB) has base::ProtectedMemory's "prot" section
+         * (83h bytes) before the 256 MB offset; the renderers share the browser's read-only page, kex_bigsec_protect's
+         * VMM permission change does not take on it, and the write after VirtualProtect(READWRITE) faulted
+         * (CHROME.DLL+1a07196 writing 1faaa078 - every tab "Aw, Snap!" STATUS_ACCESS_VIOLATION). Each process gets its
+         * own copy (64 KB at most; never code). KexNG\BigSmallPrivate=0: old. */
+        if (!(sec[i].Characteristics & IMAGE_SCN_CNT_CODE) && sec[i].SizeOfRawData <= 0x10000 && big_small_on()) {
+            sec[i].Characteristics |= IMAGE_SCN_MEM_WRITE; changed++; continue;
+        }
         if ((sec[i].PointerToRawData & 0x7FFFFE00UL) + sec[i].SizeOfRawData <= BIG_LIMIT) continue;   /* mapped normally */
         sec[i].Characteristics |= IMAGE_SCN_MEM_WRITE; changed++;
     }
@@ -1162,10 +1276,65 @@ static void big_check_iat(BYTE *base)
     }
 }
 
+BOOL kex_gate_modern(void);
 static BOOL WINAPI entry_inner(void *mr, DWORD reason, LPVOID reserved);
+static void ent_prepare(void);
+/* LoadLibraryEx(DONT_RESOLVE_DLL_REFERENCES): NT never calls the entry point of such a DLL, Windows 98 does (probes/noresolve.c, also in a
+ * Windows 98 program). Steam looks up an address in GameOverlayRenderer.dll that way when it starts a game: the DLL hooked Steam's own calls in
+ * its DllMain, was freed, and Steam ended in the memory it had left. The module itself stays Windows 98's (GetProcAddress, resources, names). */
+static struct { void *mr; } g_noent[32]; static volatile LONG g_noent_n;
+static DWORD g_noent_tid; static char g_noent_name[MAX_PATH];                /* set by loader_ext.c around the load, under Windows' loader lock from then on */
+static const char *base_of(const char *p) { const char *b = p; for (; *p; p++) if (*p == '\\' || *p == '/' || *p == ':') b = p + 1; return b; }
+void kex_noentry_load(const char *name)                                     /* NULL: the load is over */
+{
+    if (!name) { if (g_noent_tid == GetCurrentThreadId()) g_noent_tid = 0; return; }
+    if (g_ent_state == 0) ent_prepare();
+    while (InterlockedCompareExchange((LONG *)&g_noent_tid, (LONG)GetCurrentThreadId(), 0) != 0) Sleep(1);
+    lstrcpynA(g_noent_name, base_of(name), MAX_PATH - 4);
+    { const char *d = g_noent_name, *q = NULL; for (; *d; d++) if (*d == '.') q = d; if (!q) lstrcatA(g_noent_name, ".dll"); }
+}
+static BOOL noentry(void *mr, DWORD reason)
+{
+    int i;
+    if (reason == DLL_PROCESS_ATTACH && g_noent_n) for (i = 0; i < 32; i++) if (g_noent[i].mr == mr) { g_noent[i].mr = NULL; InterlockedDecrement((LONG *)&g_noent_n); }   /* the place of a module that is gone */
+    if (reason == DLL_PROCESS_ATTACH && g_noent_tid && g_noent_tid == GetCurrentThreadId()) {
+        const char *path = entry_path(mr); char l[MAX_PATH]; DWORD le = GetLastError(); BOOL hit = path && !lstrcmpiA(base_of(path), g_noent_name);
+        if (path && !hit && GetLongPathNameA(path, l, MAX_PATH) && !lstrcmpiA(base_of(l), g_noent_name)) hit = TRUE;
+        SetLastError(le);
+        if (hit) for (i = 0; i < 32; i++) if (!g_noent[i].mr) { g_noent[i].mr = mr; InterlockedIncrement((LONG *)&g_noent_n); kex_trace("DONT_RESOLVE_DLL_REFERENCES: entry point not called", (DWORD)(ULONG_PTR)mr, 0, 0, 0); return TRUE; }
+        return FALSE;
+    }
+    if (g_noent_n) for (i = 0; i < 32; i++) if (g_noent[i].mr == mr) { if (reason == DLL_PROCESS_DETACH) { g_noent[i].mr = NULL; InterlockedDecrement((LONG *)&g_noent_n); } return TRUE; }
+    return FALSE;
+}
+/* A thread that starts while the program's own DLLs are still being set up: Windows 98 tells ALL of them "new thread", also those whose DllMain has not
+ * had DLL_PROCESS_ATTACH yet. NT never does. Their C runtime is not ready then: Visual C++ 2005's looks for DecodePointer, finds its version variables
+ * empty, reports that through a pointer it has to decode first, and so on until the stack is gone (glew32.dll in Geometry Dash 2.204, steam_api.dll
+ * in Plants vs. Zombies: Steam's overlay is loaded before the game's DLLs are ready, and starts a thread). Flag 8 in the module's record = has had
+ * DLL_PROCESS_ATTACH (all 60 modules of the game compared at that moment, 2026-12-28). The program file itself is not a DLL and is left alone. */
+static BOOL not_ready(void *mr, DWORD reason)
+{
+    BYTE **tab, *imte; IMAGE_NT_HEADERS32 *nt; DWORD le; BOOL r;
+    if ((reason != DLL_THREAD_ATTACH && reason != DLL_THREAD_DETACH) || !mr || !g_big_modtab || (*(WORD *)((BYTE *)mr + 0x14) & 8)) return FALSE;
+    le = GetLastError();
+    tab = *(BYTE ***)(ULONG_PTR)g_big_modtab; imte = tab ? tab[*(SHORT *)((BYTE *)mr + 0x10)] : NULL;
+    nt = imte && !IsBadReadPtr(imte + 4, 4) ? *(IMAGE_NT_HEADERS32 **)(imte + 4) : NULL;
+    r = nt && !IsBadReadPtr(nt, sizeof(*nt)) && (nt->FileHeader.Characteristics & IMAGE_FILE_DLL);
+    if (r) { static LONG n; if (InterlockedIncrement(&n) <= 60) { const char *q = entry_path(mr); kex_trace("thread notice held back: the DLL has not been started yet (reason)", reason, 0, 0, 0); if (q) kex_trace(q, 0, 0, 0, 0); } }
+    SetLastError(le);
+    return r;
+}
 static BOOL WINAPI kex_dllentry_entry(void *mr, DWORD reason, LPVOID reserved)
 {
     BOOL r, rel = FALSE;
+    if (not_ready(mr, reason)) return 0;                                   /* this routine of KERNEL32 answers 0 for success */
+    if ((reason == DLL_PROCESS_ATTACH || reason == DLL_PROCESS_DETACH) && !kex_gate_modern() && g_big_modtab && mr) {   /* gate_ext.c: a modern DLL in a Windows 98 program */
+        void kex_gate_dll(BYTE *, const IMAGE_NT_HEADERS32 *, BOOL); BYTE **tab = *(BYTE ***)(ULONG_PTR)g_big_modtab, *imte = tab ? tab[*(SHORT *)((BYTE *)mr + 0x10)] : NULL; DWORD le = GetLastError();
+        IMAGE_NT_HEADERS32 *nt = imte && !IsBadReadPtr(imte + 4, 4) ? *(IMAGE_NT_HEADERS32 **)(imte + 4) : NULL;
+        if (nt && !IsBadReadPtr(nt, sizeof(*nt))) kex_gate_dll((BYTE *)(ULONG_PTR)nt->OptionalHeader.ImageBase, nt, reason == DLL_PROCESS_ATTACH);
+        SetLastError(le);
+    }
+    if ((g_noent_tid || g_noent_n) && noentry(mr, reason)) return 0;       /* this routine of KERNEL32 answers 0 for success */
     if (reason == DLL_PROCESS_ATTACH && g_res_n >= 0) {
         DWORD le = GetLastError(); const char *path = entry_path(mr);
         if (is_sysdir_dll(path) && InterlockedIncrement(&g_res_depth) == 1) {
@@ -1182,6 +1351,7 @@ static BOOL WINAPI kex_dllentry_entry(void *mr, DWORD reason, LPVOID reserved)
             const char *s, *bn = path;
             for (s = path; *s; s++) if (*s == '\\') bn = s + 1;
             if ((bn[0] | 32) == 'o' || (bn[0] | 32) == 'g') kex_guard_imports_if_gl(GetModuleHandleA(path), path);
+            if ((bn[0] | 32) == 'i' && !lstrcmpiA(bn, "IPCFGDLL.DLL") && kex_gate_modern()) { void kex_dhcp_hook(HMODULE); kex_dhcp_hook(GetModuleHandleA(path)); }   /* net_ext.c */
         }
         SetLastError(le);
     }
@@ -1228,8 +1398,11 @@ static BOOL WINAPI entry_inner(void *mr, DWORD reason, LPVOID reserved)
                      * blue-screens on any page of such an image (kex_VirtualProtect then uses kex_bigsec_protect) */
                     big_remember((BYTE *)(ULONG_PTR)nt->OptionalHeader.ImageBase, nt->OptionalHeader.SizeOfImage, 0xFFFFFFFFUL);
                     big_private_sections(nt);
+                    if (path && !IsBadStringPtrA(path, MAX_PATH)) big_remember_small((BYTE *)(ULONG_PTR)nt->OptionalHeader.ImageBase, path);   /* build 206 */
                     big_shared_rdata(nt, nt->OptionalHeader.ImageBase);
                     big_check_iat((BYTE *)(ULONG_PTR)nt->OptionalHeader.ImageBase);
+                    /* after big_remember: protection changes on this image must go through kex_bigsec_protect (Windows 98's
+                     * VirtualProtect blue-screens here - 2026-12-12, fatal exception 0D at KERNEL32+13DB) */
                     kex_trace("dllentry: calling DllMain", nt->OptionalHeader.ImageBase, 0, 0, 0);
                     SetLastError(le);
                     r = ((DLLENTRY)g_ent_orig)(mr, reason, reserved);
@@ -1237,6 +1410,19 @@ static BOOL WINAPI entry_inner(void *mr, DWORD reason, LPVOID reserved)
                     return r;
                 }
             }
+        }
+        SetLastError(le);
+    } else if (reason == DLL_PROCESS_ATTACH && mr && g_big_modtab) {
+        /* build 197: a DLL Windows loaded on its own (OLE32 / DirectShow in Windows Media Player): its static TLS
+         * too (tls_ext.c kex_tls_foreign; only modules loaded after kexnt's module snapshot) */
+        BYTE **tab = *(BYTE ***)(ULONG_PTR)g_big_modtab, *imte;
+        DWORD le = GetLastError();
+        imte = tab ? tab[*(SHORT *)((BYTE *)mr + 0x10)] : NULL;
+        if (imte && !IsBadReadPtr(imte + 4, 4)) {
+            IMAGE_NT_HEADERS32 *nt = *(IMAGE_NT_HEADERS32 **)(imte + 4);
+            if (nt && !IsBadReadPtr(nt, sizeof(*nt)) && nt->OptionalHeader.NumberOfRvaAndSizes > IMAGE_DIRECTORY_ENTRY_TLS &&
+                nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_TLS].VirtualAddress)
+                kex_tls_foreign((HMODULE)(ULONG_PTR)nt->OptionalHeader.ImageBase);
         }
         SetLastError(le);
     }
@@ -1271,6 +1457,9 @@ static void ent_prepare(void)
         LONG st = ent_activate();
         InterlockedCompareExchange(&g_ent_state, st, 0);
         if (st < 0) OutputDebugStringA("KernelEx-NG: DLL entry hook unavailable (see KexTlsEntryState)\n");
+        /* build 197: the module snapshot kex_tls_foreign compares against - everything loaded so far had its TLS
+         * set up by Windows (start-up modules) or is left as it was before this build */
+        else kex_tls_before_load();
     }
 }
 
@@ -1393,7 +1582,7 @@ static LONG rlc_install(void)
     BYTE *j_reloc1, *j_fail, *j_reloc2;
     if (!kex_is_win9x()) return -1;
     mtx = CreateMutexA(NULL, FALSE, "KexNgVehInstall");
-    if (mtx) WaitForSingleObject(mtx, INFINITE);
+    if (mtx) kex_xlock(mtx, INFINITE);
     if (!(site = find_rlc(&hooked))) { why = -3; goto out; }
     if (hooked) goto out;
     if (!(stub = (rlc_stub *)k32_cave((sizeof(rlc_stub) + 15) & ~15UL))) { why = -5; goto out; }
@@ -1422,7 +1611,7 @@ static LONG rlc_install(void)
         k32_writable(site, 8, FALSE);
     }
 out:
-    if (mtx) { ReleaseMutex(mtx); CloseHandle(mtx); }
+    if (mtx) { kex_xunlock(mtx); CloseHandle(mtx); }
     SetLastError(le);
     return why;
 }
@@ -1514,7 +1703,7 @@ static LONG fwd_install(void)
     start = (BYTE *)kxpic_section_start; len = (DWORD)((BYTE *)kxpic_fwd_end - start);
     if (len < 64 || len > 4096 - 320) return -22;
     mtx = CreateMutexA(NULL, FALSE, "KexNgVehInstall");
-    if (mtx) WaitForSingleObject(mtx, INFINITE);
+    if (mtx) kex_xlock(mtx, INFINITE);
     if (!(h = find_fwd(&hooked))) { why = -3; goto out; }
     if (hooked) {
         page = (BYTE *)(((ULONG_PTR)(h + 5 + *(LONG *)(h + 1))) & ~0xFFFUL);
@@ -1588,7 +1777,7 @@ static LONG fwd_install(void)
     }
     g_fwd_ctx = x;
 out:
-    if (mtx) { ReleaseMutex(mtx); CloseHandle(mtx); }
+    if (mtx) { kex_xunlock(mtx); CloseHandle(mtx); }
     SetLastError(le);
     return why;
 }
@@ -1605,6 +1794,139 @@ LONG KEXAPI kex_KexFwdStats(PDWORD out5)
     return 1;
 }
 static LONG g_fwd_state;
+
+/* ================================================================ build 206: private side-by-side assemblies
+ * sxs_pic.c has the measurements. KernelEx routes KERNEL32's IsKnownDLL(name, ext) - asked before a DLL is searched
+ * for by name - through the table at the end of KERNEL32's data section (vxd/interface.h KernelEx_dataseg: "KrnlEx",
+ * version 11, jtab[8]; jtab[4] = JTAB_KNO_DLL -> core/resolver.cpp IsKnownKexDLL). jtab[4] is pointed at a glue in a
+ * shared page: pop eax / push ctx / push eax / jmp kxpic_sxs_known - which falls through to the previous entry.
+ * Page: 0 header {magic}, 16 glue, 64 context, 512 copy of the kxpic_sxs_* functions. Idempotent; installed with the
+ * other loader patches (modern programs' start-up and the boot rundll32). KexNG\NoSxsLoader=1: not installed. */
+#define SXS_MAGIC 0x3153584BUL      /* "KXS1" */
+typedef struct sxs_ctx {
+    DWORD magic; BYTE ***ppdbcur; BYTE ***ppmte; void *next, *cfile, *rfile, *cclose, *badread, *valloc, *psget, *psset;
+    int ps_slot; volatile LONG calls, procs, redirects, files, why[8];
+    char s_dep[20], s_ident[20], s_pkt[16], s_name[8], s_file[8], s_man[12], s_bs[4];
+} sxs_ctx;
+BOOL WINAPI kxpic_sxs_known(sxs_ctx *c, char *name, const char *ext);   /* sxs_pic.c */
+void kxpic_sxs_start(void); void kxpic_sxs_end(void);
+/* cpp_pic.c (build 214): second page, asked after kxpic_sxs_known */
+typedef struct cpp_ctx {
+    BYTE ***ppdbcur, ***ppmte;
+    BOOL (WINAPI *next)(char *, const char *);
+    BOOL (WINAPI *badread)(const void *, UINT_PTR);
+    DWORD (WINAPI *search)(LPCSTR, LPCSTR, LPCSTR, DWORD, LPSTR, LPSTR *);
+    DWORD (WINAPI *gle)(void); void (WINAPI *sle)(DWORD);
+    volatile LONG redirects;
+    char s_name[12], s_mod[3][16], path[MAX_PATH];
+} cpp_ctx;
+BOOL WINAPI kxpic_cpp_known(cpp_ctx *c, char *name, const char *ext);
+void kxpic_cpp_start(void); void kxpic_cpp_end(void);
+/* fills the page (16 glue, 64 context, 512 code); returns the entry for the chain, 0 = leave it out */
+static DWORD cpp_page(BYTE *page, DWORD ppdb, DWORD mte_ins, DWORD old)
+{
+    cpp_ctx *x = (cpp_ctx *)(page + 64); BYTE *start = (BYTE *)kxpic_cpp_start, *g; DWORD len = (DWORD)((BYTE *)kxpic_cpp_end - start), n;
+    if (len < 64 || len > 4096 - 512 || sizeof(cpp_ctx) > 512 - 64) return 0;
+    n = GetWindowsDirectoryA(x->path, MAX_PATH - 32);
+    if (!n || n >= MAX_PATH - 32) return 0;
+    lstrcatA(x->path, x->path[n - 1] == '\\' ? "KERNELEX\\KEXCPP60.DLL" : "\\KERNELEX\\KEXCPP60.DLL");
+    if (GetFileAttributesA(x->path) == INVALID_FILE_ATTRIBUTES) return 0;
+    x->ppdbcur = (BYTE ***)(ULONG_PTR)ppdb; x->ppmte = (BYTE ***)(ULONG_PTR)mte_ins; x->next = (void *)(ULONG_PTR)old;
+    x->badread = k32_export("IsBadReadPtr"); x->search = k32_export("SearchPathA"); x->gle = k32_export("GetLastError"); x->sle = k32_export("SetLastError");
+    if (!x->badread || !x->search || !x->gle || !x->sle) return 0;
+    lstrcpyA(x->s_name, "MSVCP60.DLL"); lstrcpyA(x->s_mod[0], "\\INKOBJ.DLL"); lstrcpyA(x->s_mod[1], "\\WISPTIS.EXE"); lstrcpyA(x->s_mod[2], "\\INKDIV.DLL");
+    memcpy(page + 512, start, len);
+    g = page + 16;                                    /* as sxs_install's glue */
+    *g++ = 0x58; *g++ = 0x68; *(DWORD *)g = (DWORD)(ULONG_PTR)x; g += 4; *g++ = 0x50;
+    *g++ = 0xE9; *(LONG *)g = (LONG)((page + 512 + ((BYTE *)kxpic_cpp_known - start)) - (g + 4));
+    return (DWORD)(ULONG_PTR)(page + 16);
+}
+static LONG g_sxs_state;
+static DWORD *sxs_jtab(void)
+{
+    BYTE *b = (BYTE *)k32(), *core = kex_core(); IMAGE_NT_HEADERS *nt, *cn; IMAGE_SECTION_HEADER *sec; int s; DWORD *found = NULL;
+    if (!b || !core) return NULL;
+    nt = (IMAGE_NT_HEADERS *)(b + ((IMAGE_DOS_HEADER *)b)->e_lfanew); sec = IMAGE_FIRST_SECTION(nt);
+    cn = (IMAGE_NT_HEADERS *)(core + ((IMAGE_DOS_HEADER *)core)->e_lfanew);
+    for (s = 0; s < nt->FileHeader.NumberOfSections; s++, sec++) {
+        BYTE *p, *end;
+        if (sec->Characteristics & IMAGE_SCN_CNT_CODE) continue;
+        p = b + sec->VirtualAddress; end = p + ((sec->Misc.VirtualSize + 3) & ~3UL);
+        if (IsBadReadPtr(p, end - p)) continue;
+        for (; p + 8 + 32 <= end; p += 4) {
+            DWORD *jt = (DWORD *)(p + 8), k = jt[4];
+            if (memcmp(p, "KrnlEx", 6) || *(WORD *)(p + 6) != 11) continue;
+            if (!((k >= (DWORD)(ULONG_PTR)core && k < (DWORD)(ULONG_PTR)core + cn->OptionalHeader.SizeOfImage) ||
+                  (!IsBadReadPtr((void *)(k & ~0xFFFUL), 4) && *(DWORD *)(k & ~0xFFFUL) == SXS_MAGIC))) continue;
+            if (found) return NULL;                      /* not unique: touch nothing */
+            found = jt;
+        }
+    }
+    return found;
+}
+static LONG sxs_install(void)
+{
+    DWORD *jt, old, addr, len, mte_ins; BYTE *page, *code, *start, *g, *o23; sxs_ctx *x; HANDLE mtx; LONG why = 1;
+    VXDCALL3 vxd3 = (VXDCALL3)k32_ordinal(4); VXDCALL5 vxd5 = (VXDCALL5)k32_ordinal(6); DWORD le = GetLastError();
+    {   HKEY k; DWORD v = 0, n = sizeof(v);
+        if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\KexNG", 0, KEY_QUERY_VALUE, &k) == ERROR_SUCCESS) {
+            if (RegQueryValueExA(k, "NoSxsLoader", NULL, NULL, (BYTE *)&v, &n) != ERROR_SUCCESS) v = 0;
+            RegCloseKey(k);
+        }
+        if (v) return -60;
+    }
+    if (!kex_is_win9x()) return -1;
+    if (!vxd3 || !vxd5) return -2;
+    start = (BYTE *)kxpic_sxs_start; len = (DWORD)((BYTE *)kxpic_sxs_end - start);
+    if (len < 64 || len > 4096 - 512) return -22;
+    mtx = CreateMutexA(NULL, FALSE, "KexNgVehInstall");
+    if (mtx) kex_xlock(mtx, INFINITE);
+    if (!(jt = sxs_jtab())) { why = -3; goto out; }
+    old = jt[4];
+    if (!IsBadReadPtr((void *)(old & ~0xFFFUL), 4) && *(DWORD *)(old & ~0xFFFUL) == SXS_MAGIC) goto out;   /* already */
+    o23 = (BYTE *)k32_ordinal(23);                       /* KernelEx core/internals.cpp find_mod_table: 8B 0D <IMTE***> */
+    for (mte_ins = 0, g = o23; g && g < o23 + 0x1A; g++) if (g[0] == 0x8B && g[1] == 0x0D) { if (mte_ins) { mte_ins = 0; break; } mte_ins = *(DWORD *)(g + 2); }
+    if (!mte_ins || !find_ppdbcur()) { why = -14; goto out; }
+    if (ps_init() != 1) { why = -23; goto out; }
+    addr = vxd3(0x00010000, 0x80060000, 2, 0x10);                     /* _PageReserve(PR_SHARED, 2, PR_STATIC) */
+    if (addr == 0xFFFFFFFF || addr < 0x80000000UL) { why = -4; goto out; }
+    if (!vxd5(0x00010001, addr >> 12, 2, 1, 0, 0x20060000)) { why = -5; goto out; }
+    page = (BYTE *)(ULONG_PTR)addr;
+    if (IsBadWritePtr(page, 8192)) { why = -11; goto out; }
+    code = page + 512;
+    memcpy(code, start, len);
+    x = (sxs_ctx *)(page + 64);
+    x->ppdbcur = (BYTE ***)(ULONG_PTR)find_ppdbcur(); x->ppmte = (BYTE ***)(ULONG_PTR)mte_ins; x->next = (void *)(ULONG_PTR)old;
+    x->cfile = k32_export("CreateFileA"); x->rfile = k32_export("ReadFile"); x->cclose = k32_export("CloseHandle");
+    x->badread = k32_export("IsBadReadPtr"); x->valloc = k32_export("VirtualAlloc");
+    x->psget = (void *)p_psget; x->psset = (void *)p_psset; x->ps_slot = p_psalloc();
+    if (!x->cfile || !x->rfile || !x->cclose || !x->badread || !x->valloc || x->ps_slot <= 0) { why = -24; goto out; }
+    lstrcpyA(x->s_dep, "dependentAssembly"); lstrcpyA(x->s_ident, "assemblyIdentity"); lstrcpyA(x->s_pkt, "publicKeyToken");
+    lstrcpyA(x->s_name, "name="); lstrcpyA(x->s_file, "<file"); lstrcpyA(x->s_man, ".manifest"); lstrcpyA(x->s_bs, "\\");
+    {   DWORD cp = cpp_page(page + 4096, find_ppdbcur(), mte_ins, old); if (cp) x->next = (void *)(ULONG_PTR)cp; }   /* build 214 */
+    x->magic = SXS_MAGIC; *(DWORD *)page = SXS_MAGIC;
+    g = page + 16;
+    *g++ = 0x58;                                                          /* pop eax (return address) */
+    *g++ = 0x68; *(DWORD *)g = (DWORD)(ULONG_PTR)x; g += 4;               /* push ctx */
+    *g++ = 0x50;                                                          /* push eax */
+    *g++ = 0xE9; *(LONG *)g = (LONG)((code + ((BYTE *)kxpic_sxs_known - start)) - (g + 4)); g += 4;   /* jmp kxpic_sxs_known */
+    if ((DWORD)InterlockedCompareExchange((LONG *)&jt[4], (LONG)(ULONG_PTR)(page + 16), (LONG)old) != old) why = -7;
+out:
+    if (mtx) { kex_xunlock(mtx); CloseHandle(mtx); }
+    SetLastError(le);
+    return why;
+}
+/* KexSxsDiag: calls, processes, redirects, manifests read (all processes since boot); -1 = not installed */
+LONG KEXAPI kex_KexSxsDiag(DWORD *out12)   /* out12: calls, procs, redirects, files, why[8] */
+{
+    DWORD *jt = sxs_jtab(), p; sxs_ctx *x;
+    if (!jt) return -1;
+    p = jt[4] & ~0xFFFUL;
+    if (IsBadReadPtr((void *)p, 4) || *(DWORD *)p != SXS_MAGIC) return 0;
+    x = (sxs_ctx *)(ULONG_PTR)(p + 64);
+    if (out12) { int i; out12[0] = x->calls; out12[1] = x->procs; out12[2] = x->redirects; out12[3] = x->files; for (i = 0; i < 8; i++) out12[4 + i] = x->why[i]; }
+    return 1;
+}
 
 /* Idempotent; 1 = both live. <0: relocation patch reason (-3 site not found, -5 no cave space, -7/-11 write);
  * <= -100: forwarder patch reason - 100 (-103 site, -104 reserve, -105 commit, -107/-111 write) */
@@ -1623,9 +1945,10 @@ LONG KEXAPI kex_KexLoaderFix(void)
     if (loaderfix_disabled()) return -50;
     if (g_rlc_state <= 0) InterlockedExchange(&g_rlc_state, rlc_install());
     if (g_fwd_state <= 0) InterlockedExchange(&g_fwd_state, fwd_install());
+    if (g_sxs_state <= 0 && g_sxs_state != -60) InterlockedExchange(&g_sxs_state, sxs_install());   /* build 206 */
     return g_rlc_state == 1 && g_fwd_state == 1 ? 1 : (g_rlc_state != 1 ? g_rlc_state : g_fwd_state - 100);
 }
-void kex_loaderfix_ensure(void) { if (g_rlc_state == 0 || g_fwd_state == 0) kex_KexLoaderFix(); }
+void kex_loaderfix_ensure(void) { if (g_rlc_state == 0 || g_fwd_state == 0 || g_sxs_state == 0) kex_KexLoaderFix(); }
 
 /* rundll32 entry for the boot-time RunServices value written by KEXSETUP */
 void WINAPI kex_KexNGBoot(HWND w, HINSTANCE i, LPSTR cmd, int show) { (void)w; (void)i; (void)cmd; (void)show; kex_KexLoaderFix(); }
@@ -1724,6 +2047,19 @@ static void rdata_patch(DWORD a, DWORD n, BOOL writable)
 
 #define PC_WRITEABLE 0x00020000UL
 #define PC_USER      0x00040000UL
+static int big_touch_on(void)
+{
+    static LONG on = -1;
+    if (on < 0) {
+        HKEY hk; DWORD v = 1, n = sizeof(v);
+        if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\KexNG", 0, KEY_QUERY_VALUE, &hk) == ERROR_SUCCESS) {
+            if (RegQueryValueExA(hk, "BigProtTouch", NULL, NULL, (BYTE *)&v, &n) != ERROR_SUCCESS) v = 1;
+            RegCloseKey(hk);
+        }
+        on = v != 0;
+    }
+    return (int)on;
+}
 BOOL kex_bigsec_protect(LPVOID a, SIZE_T n, DWORD prot, PDWORD old)
 {
     VXDCALL4 vxd4 = (VXDCALL4)k32_ordinal(5);
@@ -1737,8 +2073,14 @@ BOOL kex_bigsec_protect(LPVOID a, SIZE_T n, DWORD prot, PDWORD old)
     if (old) { DWORD rp = kex_bigsec_reported_protect(a); *old = rp ? rp : VirtualQuery(a, &m, sizeof(m)) ? m.Protect : PAGE_READWRITE; }
     rdata_patch((DWORD)(ULONG_PTR)a, (DWORD)n, p == PAGE_READWRITE || p == PAGE_EXECUTE_READWRITE || p == PAGE_WRITECOPY || p == PAGE_EXECUTE_WRITECOPY);
     if (p == PAGE_NOACCESS) { pand = ~(PC_WRITEABLE | PC_USER); por = 0; }
-    else if (p == PAGE_READWRITE || p == PAGE_EXECUTE_READWRITE || p == PAGE_WRITECOPY || p == PAGE_EXECUTE_WRITECOPY)
-         { pand = 0xFFFFFFFFUL; por = PC_WRITEABLE | PC_USER; }
+    else if (p == PAGE_READWRITE || p == PAGE_EXECUTE_READWRITE || p == PAGE_WRITECOPY || p == PAGE_EXECUTE_WRITECOPY) {
+        pand = 0xFFFFFFFFUL; por = PC_WRITEABLE | PC_USER;
+        /* build 206: bring each page in first. Measured (Google Chrome 159 renderers, chrome.dll 270 MB): its "prot" section
+         * lies before the 256 MB file offset, so Windows 98's loader maps it from the file (not kex_bigsec_entry); the page
+         * was not present when the permission bits were changed, was then read in read-only, and base::ProtectedMemory's
+         * write after VirtualProtect(READWRITE) faulted (CHROME.DLL+1a07196 writing 1faaa078). KexNG\BigProtTouch=0: old. */
+        if (big_touch_on()) { DWORD pg; for (pg = first; pg <= last; pg++) if (!IsBadReadPtr((void *)(ULONG_PTR)(pg << 12), 1)) (void)*(volatile BYTE *)(ULONG_PTR)(pg << 12); }
+    }
     else { pand = ~PC_WRITEABLE; por = PC_USER; }                   /* READONLY / EXECUTE / EXECUTE_READ */
     vxd4(0x0001000D, first, last - first + 1, pand, por);              /* VMM _PageModifyPermissions */
     {   LONG i, c = g_big_nrng; DWORD lo = first << 12, hi = (last + 1) << 12;
@@ -1962,7 +2304,7 @@ void kex_vxdtrace_activate(void)
     if (!fn || IsBadReadPtr(fn, 16)) { g_vxd_state = -3; return; }
     if (!(fn[0] == 0xE9 && fn[5] == 0x90 && !memcmp(fn + 7, pat + 7, 3)) && memcmp(fn, pat, sizeof(pat))) { g_vxd_state = -3; return; }
     if ((g_vxd_tls = TlsAlloc()) == TLS_OUT_OF_INDEXES) { g_vxd_state = -6; return; }
-    { DWORD tid; HANDLE t = CreateThread(NULL, 0x10000, vxd_flusher, NULL, 0, &tid);
+    { DWORD tid; HANDLE t = kex_service_thread(0x10000, vxd_flusher, NULL, 0, &tid);
       if (!t) { g_vxd_state = -21; return; }
       InterlockedIncrement((LONG *)&g_vxd_flushers);
       SetThreadPriority(t, THREAD_PRIORITY_ABOVE_NORMAL); CloseHandle(t); }
@@ -1975,3 +2317,22 @@ void kex_vxdtrace_activate(void)
     kex_trace("vxd trace on (service caller arg0 &stack)", (DWORD)(ULONG_PTR)fn, 0, 0, 0);
 }
 
+/* build 206 diagnostics: the steps kxpic_sxs_known takes to reach the EXE, done for the calling process.
+ * out8: ppdbcur, pdb, exe MODREF, module table, mte index, IMTE, NT headers, file name pointer */
+LONG KEXAPI kex_KexSxsSteps(DWORD *out8)
+{
+    DWORD *jt = sxs_jtab(), p; sxs_ctx *x; BYTE *pdb, *mr, **tab, *imte;
+    if (!jt || !out8) return -1;
+    memset(out8, 0, 32);
+    p = jt[4] & ~0xFFFUL;
+    if (IsBadReadPtr((void *)p, 4) || *(DWORD *)p != SXS_MAGIC) return -2;
+    x = (sxs_ctx *)(ULONG_PTR)(p + 64);
+    out8[0] = (DWORD)(ULONG_PTR)x->ppdbcur; if (!x->ppdbcur) return -3;
+    pdb = *x->ppdbcur ? **x->ppdbcur : NULL; out8[1] = (DWORD)(ULONG_PTR)pdb; if (!pdb) return -4;
+    mr = *(BYTE **)(pdb + 0x98); out8[2] = (DWORD)(ULONG_PTR)mr; if (!mr) return -5;
+    tab = *x->ppmte; out8[3] = (DWORD)(ULONG_PTR)tab; if (!tab) return -6;
+    out8[4] = *(WORD *)(mr + 0x10);
+    imte = tab[out8[4]]; out8[5] = (DWORD)(ULONG_PTR)imte; if (!imte) return -7;
+    out8[6] = *(DWORD *)(imte + 4); out8[7] = *(DWORD *)(imte + 0x0C);
+    return 1;
+}

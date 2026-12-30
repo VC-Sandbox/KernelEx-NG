@@ -38,13 +38,15 @@
 #include "kexnt_common.h"
 #include <string.h>
 
-BYTE *kex_k32_object(HANDLE h, int type);      /* chrome_ext.c */
+BYTE *kex_k32_object(HANDLE h, int type);
+DWORD kex_k32_object_why(HANDLE h, int type);   /* chrome_ext.c, diagnostics */
 #define K32_EVENT 2
 
 #define NP_MAX   96                 /* build 62: was 48 (Chrome's audio sync sockets add pipes per stream) */
 #define NP_BUF   32768
 #define NP_MQ    256
 #define NP_NAME  120
+#define NP_LATE  2048               /* build 168: reply kept for a client read pending at DisconnectNamedPipe */
 
 #define ST_FREE       0
 #define ST_LISTENING  1     /* server waiting for a client */
@@ -69,6 +71,9 @@ typedef struct {
     DWORD srv_pid, cli_pid;
     DWORD readmode[2];                      /* [0] server, [1] client: PIPE_READMODE_MESSAGE or 0 */
     RING  ring[2];                          /* [0] to server (client writes), [1] to client (server writes) */
+    LONG  cli_rd_pend;                      /* build 168: client reads pending on this connection (sync / Transact) */
+    DWORD late_cgen, late_len;              /* build 168: reply saved at DisconnectNamedPipe for client connection late_cgen */
+    BYTE  late[NP_LATE];
 } NPI;
 
 typedef struct { DWORD magic, version; NPI inst[NP_MAX]; } ARENA;
@@ -103,6 +108,50 @@ static DWORD status_to_err(DWORD s)
     return ERROR_GEN_FAILURE;
 }
 
+/* build 170 (W2): the last pipe results this process was given (no exceptions, so timing stays as in real use), written
+ * to KEXCRASH when the process ends: what 1 queued request completed (a = type<<8|side, b = NTSTATUS, c = bytes),
+ * 2 read done at once, 3 write done at once (b = NTSTATUS, c = bytes), 4 GetOverlappedResult FALSE (b = error),
+ * 5 ReadFile/WriteFile on a non-pipe event handle, 6 read failed at once, 7 write failed at once (b = error). */
+#define CR_N 64
+static struct { DWORD tick, what, slot, a, b, c; BYTE d[48]; } g_cr[CR_N];
+static volatile LONG g_cr_n;
+static LONG g_cr_mask = -1;            /* KexNG\\PipeRing: bit (1 << what) = record it; default none (diagnostic) */
+static void cr_note2(DWORD what, int slot, DWORD a, DWORD b, DWORD c, const BYTE *data);
+static void cr_note(DWORD what, int slot, DWORD a, DWORD b, DWORD c) { cr_note2(what, slot, a, b, c, NULL); }
+static void cr_note2(DWORD what, int slot, DWORD a, DWORD b, DWORD c, const BYTE *data)
+{
+    LONG i;
+    if (g_cr_mask < 0) {
+        HKEY hk; DWORD v = 0, n = sizeof(v);
+        if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\KexNG", 0, KEY_QUERY_VALUE, &hk) == ERROR_SUCCESS) {
+            if (RegQueryValueExA(hk, "PipeRing", NULL, NULL, (BYTE *)&v, &n) != ERROR_SUCCESS) v = 0;
+            RegCloseKey(hk);
+        }
+        g_cr_mask = (LONG)(v & 0x7FFFFFFF);
+    }
+    if (!(g_cr_mask & (1L << what))) return;
+    i = (InterlockedIncrement(&g_cr_n) - 1) % CR_N;
+    g_cr[i].tick = GetTickCount(); g_cr[i].what = what; g_cr[i].slot = (DWORD)slot; g_cr[i].a = a; g_cr[i].b = b; g_cr[i].c = c;
+    if (data && c && !IsBadReadPtr(data, c < 48 ? c : 48)) memcpy(g_cr[i].d, data, c < 48 ? c : 48); else memset(g_cr[i].d, 0, 48);
+}
+void kex_crashnote(const char *what, DWORD a, DWORD b, DWORD c, DWORD d);
+void kex_pipe_ring_dump(void)
+{
+    LONG n = g_cr_n, i;
+    if (!n) return;
+    kex_crashnote("pipe result ring (last 64, oldest first): tick, what<<16|slot, a, b|c in the next note", (DWORD)n, 0, 0, 0);
+    for (i = n > CR_N ? n - CR_N : 0; i < n; i++) {
+        int k = i % CR_N;
+        kex_crashnote("  pipe ring (tick, what<<16|slot, a, b) ", g_cr[k].tick, (g_cr[k].what << 16) | (g_cr[k].slot & 0xFFFF), g_cr[k].a, g_cr[k].b);
+        if (g_cr[k].c) {
+            const DWORD *w = (const DWORD *)g_cr[k].d;
+            kex_crashnote("    bytes, data words 0-2", g_cr[k].c, w[0], w[1], w[2]);
+            kex_crashnote("    data words 3-6", w[3], w[4], w[5], w[6]);
+            kex_crashnote("    data words 7-10", w[7], w[8], w[9], w[10]);
+        }
+    }
+}
+
 /* ------------------------------------------------------------------ arena */
 static BOOL arena(void)
 {
@@ -116,12 +165,12 @@ static BOOL arena(void)
         if (g_mtx && g_chg && m) {
             ARENA *a = (ARENA *)MapViewOfFile(m, FILE_MAP_ALL_ACCESS, 0, 0, 0);
             if (a) {
-                WaitForSingleObject(g_mtx, INFINITE);
-                if (a->magic != NP_MAGIC || a->version != 4) {   /* a fresh mapping is zero: only an old layout is wiped */
+                kex_xlock(g_mtx, INFINITE);
+                if (a->magic != NP_MAGIC || a->version != 5) {   /* a fresh mapping is zero: only an old layout is wiped */
                     if (a->magic || a->version) memset(a, 0, sizeof(*a));
-                    a->magic = NP_MAGIC; a->version = 4;   /* build 127: RING.mt */
+                    a->magic = NP_MAGIC; a->version = 5;   /* build 127: RING.mt; build 168: late reply */
                 }
-                ReleaseMutex(g_mtx);
+                kex_xunlock(g_mtx);
                 g_ar = a;                    /* mapping handle kept open for the life of the process */
             }
         }
@@ -142,11 +191,11 @@ static void tl_max(volatile LONG *m, LONG v) { LONG o; while ((o = *m) < v && In
 static void lock(void)
 {
     DWORD t0 = GetTickCount(), dt;
-    WaitForSingleObject(g_mtx, INFINITE);
+    kex_xlock(g_mtx, INFINITE);
     dt = GetTickCount() - t0;
     if (dt) tl_max(&g_tl_lockmax, (LONG)dt);
 }
-static void unlock(void) { ReleaseMutex(g_mtx); }
+static void unlock(void) { kex_xunlock(g_mtx); }
 static void changed(void) { PulseEvent(g_chg); }
 static void nap(void) { WaitForSingleObject(g_chg, 20); }
 
@@ -381,6 +430,41 @@ static DWORD ring_get(RING *r, BYTE *dst, DWORD n, BOOL msg, BOOL *more, BOOL co
 /* ------------------------------------------------------------------ state helpers (lock held) */
 static void inst_reset_data(NPI *p) { memset(p->ring, 0, sizeof(p->ring)); }
 
+/* build 168 (W1): Crashpad's browser pings its handler with TransactNamedPipe; the handler writes the reply and calls
+ * DisconnectNamedPipe at once (exception_handler_server.cc:418-425, 520-531). On NT the client's read is already
+ * pending inside the transceive, so the server's WriteFile completes it and the later disconnect cannot lose the reply.
+ * Here the reply sat in the ring until the client polled, DisconnectNamedPipe wiped it, and the client got
+ * ERROR_PIPE_LISTENING (0x218) - probe npxact.c: 1000 of 1000 pings failed on build 167, and Chrome logged "crash server
+ * failed to launch" (no crash dumps ever). Now a client read that is pending (synchronous ReadFile, or TransactNamedPipe
+ * from before its write) is counted on the instance; DisconnectNamedPipe keeps the first reply message for that client
+ * connection, which the pending read then receives. A disconnected client end gets ERROR_PIPE_NOT_CONNECTED as on NT
+ * (ERROR_PIPE_LISTENING is a server-end state). KexNG\PipeLateReply=0 restores the old behaviour (A/B). */
+static BOOL late_on(void)
+{
+    static LONG on = -1;
+    if (on < 0) {
+        HKEY hk; DWORD v = 1, n = sizeof(v);
+        if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\KexNG", 0, KEY_QUERY_VALUE, &hk) == ERROR_SUCCESS) {
+            if (RegQueryValueExA(hk, "PipeLateReply", NULL, NULL, (BYTE *)&v, &n) != ERROR_SUCCESS) v = 1;
+            RegCloseKey(hk);
+        }
+        on = v != 0;
+    }
+    return on != 0;
+}
+/* the saved reply of client connection cg, if any: copied to buf (consumed). Lock held. */
+static BOOL late_take(NPI *p, DWORD cg, BYTE *buf, DWORD n, DWORD *got, BOOL *more)
+{
+    DWORD k;
+    if (!p->late_len || p->late_cgen != cg) return FALSE;
+    k = p->late_len < n ? p->late_len : n;
+    if (buf && k) memcpy(buf, p->late, k);
+    *more = k < p->late_len;
+    if (*more) { memmove(p->late, p->late + k, p->late_len - k); p->late_len -= k; } else p->late_len = 0;
+    *got = k;
+    return TRUE;
+}
+
 /* Garbage-collect instances whose server end is gone. */
 static void reap(void)
 {
@@ -406,10 +490,13 @@ typedef struct op {
     BOOL cancel;
 } OP;
 
+static HANDLE g_work, g_thread;
 static OP *g_ops;
 static CRITICAL_SECTION g_ops_cs;
+/* taken inside a machine-wide lock: its holder must not be ended either (kex_mc_enter), or that lock is never given back */
+#define CS_IN(c) do { kex_mc_enter(); EnterCriticalSection(&c); } while (0)
+#define CS_OUT(c) do { LeaveCriticalSection(&c); kex_mc_leave(); } while (0)
 static BOOL g_ops_cs_ok;
-static HANDLE g_work, g_thread;
 
 void kex_iocp_done(HANDLE h, LPOVERLAPPED ov, DWORD bytes, DWORD err, BOOL immediate);   /* iocp_ext.c */
 static DWORD status_to_err(DWORD s);
@@ -417,6 +504,15 @@ void kex_iocp_done2(HANDLE h, LPOVERLAPPED ov, HANDLE ev, DWORD bytes, DWORD err
 static void complete(OP *o, DWORD status)
 {
     LPOVERLAPPED ov = o->ov; HANDLE ev = ov->hEvent;   /* read everything first: once Internal/the event say done, */
+    cr_note2(1, o->slot, ((DWORD)o->type << 8) | (DWORD)o->side, status, o->done, o->type == OP_READ ? o->buf : NULL);
+    if ((status != S_OK_K && status != S_BUF_OVERFLOW_K) || (o->type == OP_READ && !o->done)) {   /* build 168 (W2) */
+        static LONG k; char t[200];
+        if (InterlockedIncrement(&k) <= 40 && g_ar) {
+            lstrcpyA(t, "pipe: queued request ended with an error or 0 bytes (type 1 connect 2 read 3 write, status, bytes, side) ");
+            lstrcpynA(t + lstrlenA(t), g_ar->inst[o->slot].name, 60);
+            kex_crashnote(t, (DWORD)o->type, status, o->done, (DWORD)o->side);
+        }
+    }
     ov->InternalHigh = o->done;                         /* the program may free the OVERLAPPED (build 37) */
     ov->Internal = status;                    /* after InternalHigh: readers poll Internal */
     kex_iocp_done2(o->h, ov, ev, o->done, status_to_err(status), FALSE);   /* completion port packet */
@@ -469,6 +565,7 @@ static BOOL op_step(OP *o)
     return TRUE;
 }
 
+BOOL kex_proc_ending(void);                       /* ntproc_ext.c */
 static DWORD WINAPI worker(LPVOID unused)
 {
     HANDLE w[2];
@@ -476,18 +573,18 @@ static DWORD WINAPI worker(LPVOID unused)
         OP **pp, *o; BOOL any = FALSE, progressed = FALSE;
         if (g_ops) {                              /* lock order everywhere: arena mutex, then g_ops_cs */
             lock();
-            EnterCriticalSection(&g_ops_cs);
+            CS_IN(g_ops_cs);
             for (pp = &g_ops; (o = *pp) != NULL; ) {
                 if (op_step(o)) { *pp = o->next; HeapFree(GetProcessHeap(), 0, o); progressed = TRUE; }
                 else pp = &o->next;
             }
             any = g_ops != NULL;
-            LeaveCriticalSection(&g_ops_cs);
+            CS_OUT(g_ops_cs);
             unlock();
         }
         if (progressed) changed();
         w[0] = g_work; w[1] = g_chg;
-        WaitForMultipleObjects(2, w, FALSE, any ? 20 : INFINITE);
+        if (WaitForMultipleObjects(2, w, FALSE, any ? 20 : 3000) == WAIT_TIMEOUT && kex_proc_ending()) TerminateThread(GetCurrentThread(), 0);   /* missed by TerminateProcess */
     }
     return 0;
 }
@@ -500,7 +597,7 @@ static void ops_init(void)
         DWORD tid;
         InitializeCriticalSection(&g_ops_cs);
         g_work = CreateEventA(NULL, FALSE, FALSE, NULL);
-        g_thread = CreateThread(NULL, 0x10000, worker, NULL, 0, &tid);
+        g_thread = kex_service_thread(0x10000, worker, NULL, 0, &tid);
         g_ops_cs_ok = TRUE;
     }
     InterlockedExchange((LONG *)&g_init_lock, 0);
@@ -516,9 +613,9 @@ static BOOL queue_op(int type, int slot, int side, HANDLE h, LPOVERLAPPED ov, BY
     o->h = h; o->ov = ov; o->buf = buf; o->len = len; o->done = done;
     ov->Internal = S_PENDING_K; ov->InternalHigh = done;
     ResetEvent(ov->hEvent ? ov->hEvent : h);
-    EnterCriticalSection(&g_ops_cs);
+    CS_IN(g_ops_cs);
     o->next = g_ops; g_ops = o;
-    LeaveCriticalSection(&g_ops_cs);
+    CS_OUT(g_ops_cs);
     SetEvent(g_work);
     SetLastError(ERROR_IO_PENDING);
     return FALSE;
@@ -568,7 +665,7 @@ HANDLE KEXAPI kex_CreateNamedPipeA(LPCSTR path, DWORD open_mode, DWORD pipe_mode
                                    DWORD out_size, DWORD in_size, DWORD timeout, LPSECURITY_ATTRIBUTES sa)
 {
     char name[NP_NAME], ev[24]; int i, same = 0, slot = -1; HANDLE h; SECURITY_ATTRIBUTES s98;
-    BYTE *obj;
+    BYTE *obj; DWORD le, first = 0;
     if (!pipe_name_a(path, name)) return np_fail(ERROR_INVALID_NAME, path, __LINE__);
     if (!max_inst || (max_inst > 255 && max_inst != PIPE_UNLIMITED_INSTANCES) ||
         (!(pipe_mode & PIPE_TYPE_MESSAGE) && (pipe_mode & PIPE_READMODE_MESSAGE))) {
@@ -580,9 +677,11 @@ HANDLE KEXAPI kex_CreateNamedPipeA(LPCSTR path, DWORD open_mode, DWORD pipe_mode
     for (i = 0; i < NP_MAX; i++) {
         NPI *p = &g_ar->inst[i];
         if (p->state == ST_FREE) { if (slot < 0) slot = i; continue; }
-        if (!strcmp(p->name, name)) same++;
+        if (!strcmp(p->name, name)) { same++; if (!first) first = p->srv_obj; }
     }
     if (same && (open_mode & FILE_FLAG_FIRST_PIPE_INSTANCE)) { unlock(); return np_fail(ERROR_ACCESS_DENIED, name, __LINE__); }
+    {   BOOL kex_tok_pipe_check(void *key, DWORD desired);   /* M5 (token_ext.c): another instance of an existing pipe */
+        if (same && first && !kex_tok_pipe_check((void *)(ULONG_PTR)first, 4 /* FILE_CREATE_PIPE_INSTANCE */)) { unlock(); return np_fail(ERROR_ACCESS_DENIED, name, __LINE__); } }
     if (same && max_inst != PIPE_UNLIMITED_INSTANCES && same >= (int)max_inst) { unlock(); return np_fail(ERROR_PIPE_BUSY, name, __LINE__); }
     if (slot < 0) { unlock(); return np_fail(ERROR_PIPE_BUSY, name, __LINE__); }
     {
@@ -591,10 +690,12 @@ HANDLE KEXAPI kex_CreateNamedPipeA(LPCSTR path, DWORD open_mode, DWORD pipe_mode
         end_name(ev, slot, p->gen, 0);
         s98.nLength = sizeof(s98); s98.lpSecurityDescriptor = NULL; s98.bInheritHandle = sa ? sa->bInheritHandle : FALSE;
         h = CreateEventA(&s98, TRUE, FALSE, ev);
+        le = GetLastError();                              /* 183 = the end's event name already existed */
         if (!h || !(obj = kex_k32_object(h, K32_EVENT))) {
-            DWORD le = GetLastError();
+            DWORD why = h ? kex_k32_object_why(h, K32_EVENT) : 0;
             if (h) CloseHandle(h);
-            unlock(); kex_crashnote("  CreateEvent / object lookup for the pipe end failed (handle, error)", (DWORD)(ULONG_PTR)h, le, 0, 0);
+            unlock(); kex_crashnote("  CreateEvent / object lookup for the pipe end failed (handle, CreateEvent error, why: 2 refused 3 unreadable 1xx type, slot)",
+                                    (DWORD)(ULONG_PTR)h, le, why, (DWORD)slot);
             return np_fail(ERROR_NOT_ENOUGH_MEMORY, name, __LINE__);
         }
         drop_aliases((DWORD)obj, slot);                   /* a recycled event address must not alias (build 121: server ends too) */
@@ -602,9 +703,12 @@ HANDLE KEXAPI kex_CreateNamedPipeA(LPCSTR path, DWORD open_mode, DWORD pipe_mode
         p->open_mode = open_mode; p->pipe_mode = pipe_mode; p->max_inst = max_inst;
         p->out_size = out_size; p->in_size = in_size;
         p->srv_obj = (DWORD)obj; p->cli_obj = 0;
+        {   void kex_tok_pipe_created(void *key, void *first_key, LPSECURITY_ATTRIBUTES sa);   /* M5 (token_ext.c) */
+            kex_tok_pipe_created(obj, same ? (void *)(ULONG_PTR)first : NULL, sa); }
         p->srv_pid = GetCurrentProcessId(); p->cli_pid = 0;
         p->readmode[0] = pipe_mode & PIPE_READMODE_MESSAGE; p->readmode[1] = 0;
         inst_reset_data(p);
+        p->cli_rd_pend = 0; p->late_len = 0;              /* build 168 */
         p->state = ST_LISTENING;
     }
     unlock();
@@ -654,6 +758,12 @@ BOOL KEXAPI kex_DisconnectNamedPipe(HANDLE h)
     if (slot < 0 || side != 0) { unlock(); SetLastError(ERROR_INVALID_HANDLE); return FALSE; }
     {
         NPI *p = &g_ar->inst[slot];
+        if (late_on() && p->state == ST_CONNECTED && p->cli_rd_pend > 0 && p->ring[1].used) {   /* build 168 (W1) */
+            BOOL more;
+            p->late_len = ring_get(&p->ring[1], p->late, NP_LATE, p->readmode[1] != 0, &more, FALSE);
+            p->late_cgen = p->cgen;
+        }
+        p->cli_rd_pend = 0;
         p->cli_obj = 0; p->cli_pid = 0; p->readmode[1] = 0;   /* the client handle stops being a pipe */
         inst_reset_data(p);
         p->state = ST_LISTENING;
@@ -666,29 +776,35 @@ BOOL KEXAPI kex_DisconnectNamedPipe(HANDLE h)
 /* ------------------------------------------------------------------ client side */
 static HANDLE open_client(const char *name, DWORD access, LPSECURITY_ATTRIBUTES sa)
 {
-    int i, found = 0; char ev[24]; SECURITY_ATTRIBUTES s98; HANDLE h; BYTE *obj;
+    int i, found = 0; char ev[24]; SECURITY_ATTRIBUTES s98; HANDLE h; BYTE *obj; DWORD le;
     if (!arena()) { SetLastError(ERROR_FILE_NOT_FOUND); return INVALID_HANDLE_VALUE; }
     lock();
     reap();
     for (i = 0; i < NP_MAX; i++) {
         NPI *p = &g_ar->inst[i];
         if (p->state == ST_FREE || strcmp(p->name, name)) continue;
+        if (!found) {   /* M5 (token_ext.c): the pipe's descriptor, as NT checks the open */
+            BOOL kex_tok_pipe_check(void *key, DWORD desired);
+            if (!kex_tok_pipe_check((void *)(ULONG_PTR)p->srv_obj, access)) { unlock(); SetLastError(ERROR_ACCESS_DENIED); return INVALID_HANDLE_VALUE; }
+        }
         found++;
         if (p->state != ST_LISTENING) continue;
         p->cgen++;
         end_name(ev, i, p->cgen, 1);
         s98.nLength = sizeof(s98); s98.lpSecurityDescriptor = NULL; s98.bInheritHandle = sa ? sa->bInheritHandle : FALSE;
         h = CreateEventA(&s98, TRUE, FALSE, ev);
+        le = GetLastError();
         if (!h || !(obj = kex_k32_object(h, K32_EVENT))) {
-            DWORD le = GetLastError(); int used = 0, q;   /* build 83: browser FATAL platform_channel.cc:112 came from here */
-            for (q = 0; q < NP_MAX; q++) if (g_ar->inst[q].state != ST_FREE) used++;
+            DWORD why = h ? kex_k32_object_why(h, K32_EVENT) : 0;   /* build 83: browser FATAL platform_channel.cc:112 came from here */
             if (h) CloseHandle(h);
             unlock();
-            kex_crashnote("pipe client end: CreateEvent / object lookup failed (handle, error, slots in use, slot)", (DWORD)(ULONG_PTR)h, le, (DWORD)used, (DWORD)i);
+            kex_crashnote("pipe client end: CreateEvent / object lookup failed (handle, CreateEvent error, why: 2 refused 3 unreadable 1xx type, slot)",
+                          (DWORD)(ULONG_PTR)h, le, why, (DWORD)i);
             SetLastError(ERROR_NOT_ENOUGH_MEMORY); return INVALID_HANDLE_VALUE;
         }
         drop_aliases((DWORD)obj, i);                      /* build 121: server ends too */
         p->cli_obj = (DWORD)obj; p->cli_pid = GetCurrentProcessId(); p->readmode[1] = 0;
+        p->cli_rd_pend = 0;                               /* build 168: a new connection has no pending reads */
         p->state = ST_CONNECTED;
         unlock();
         changed();
@@ -806,24 +922,50 @@ BOOL KEXAPI kex_PeekNamedPipe(HANDLE h, LPVOID buf, DWORD size, LPDWORD read, LP
 }
 
 /* ------------------------------------------------------------------ read / write on pipe ends */
-static BOOL pipe_read(HANDLE h, int slot, int side, BYTE *buf, DWORD n, LPDWORD out, LPOVERLAPPED ov)
+/* counted: the caller (TransactNamedPipe) already counted this read as pending for client connection cg */
+static BOOL pipe_read(HANDLE h, int slot, int side, BYTE *buf, DWORD n, LPDWORD out, LPOVERLAPPED ov, int counted, DWORD cg)
 {
+    int pend = counted;                       /* build 168: this read counted in cli_rd_pend */
     for (;;) {
-        NPI *p; RING *r; BOOL more;
+        NPI *p; RING *r; BOOL more; DWORD got;
         lock();
         p = &g_ar->inst[slot]; r = &p->ring[side];
+        if (side == 1 && !pend && !ov && late_on() && p->state == ST_CONNECTED) { p->cli_rd_pend++; cg = p->cgen; pend = 1; }
+#define UNPEND() do { if (pend && p->cgen == cg && p->cli_rd_pend > 0) p->cli_rd_pend--; pend = 0; } while (0)
+        if (pend && (p->cgen != cg || p->state != ST_CONNECTED)) {   /* our connection was disconnected */
+            BOOL ok = late_take(p, cg, buf, n, &got, &more);
+            UNPEND(); unlock();
+            if (ok) {
+                static LONG k; if (InterlockedIncrement(&k) <= 10)
+                    kex_crashnote("pipe: reply saved at DisconnectNamedPipe delivered to the pending client read (bytes, slot, connection, more)", got, (DWORD)slot, cg, (DWORD)more);
+                return done_now(h, ov, got, out, more ? S_BUF_OVERFLOW_K : S_OK_K);
+            }
+            if (out) *out = 0;
+            SetLastError(ERROR_PIPE_NOT_CONNECTED); return FALSE;
+        }
         if (r->used) {
-            DWORD got = ring_get(r, buf, n, p->readmode[side] != 0, &more, TRUE);
-            unlock(); changed();
+            got = ring_get(r, buf, n, p->readmode[side] != 0, &more, TRUE);
+            UNPEND(); unlock(); changed();
+            cr_note2(2, slot, (DWORD)side | (ov ? 0x100 : 0), more ? S_BUF_OVERFLOW_K : S_OK_K, got, buf);
             return done_now(h, ov, got, out, more ? S_BUF_OVERFLOW_K : S_OK_K);
         }
-        if (p->state == ST_LISTENING) { unlock(); if (out) *out = 0; SetLastError(ERROR_PIPE_LISTENING); return FALSE; }
+        if (p->state == ST_LISTENING) {
+            UNPEND(); unlock(); if (out) *out = 0;
+            SetLastError(side == 1 && late_on() ? ERROR_PIPE_NOT_CONNECTED : ERROR_PIPE_LISTENING); return FALSE;
+        }
         if (p->state != ST_CONNECTED || !alive(p, slot, !side)) {
             if (p->state == ST_CONNECTED) note_broken(p, side);
             if (side == 0 && p->state == ST_CONNECTED) p->state = ST_CLOSING;
-            unlock(); if (out) *out = 0; SetLastError(ERROR_BROKEN_PIPE); return FALSE;
+            {   static LONG k; char t[200];     /* build 170 (W2) */
+                if (InterlockedIncrement(&k) <= 30) {
+                    lstrcpyA(t, "pipe: ReadFile -> ERROR_BROKEN_PIPE (slot state, side, overlapped, -) "); lstrcpynA(t + lstrlenA(t), p->name, 60);
+                    kex_crashnote(t, (DWORD)p->state, (DWORD)side, ov != NULL, 0);
+                }
+            }
+            UNPEND(); unlock(); if (out) *out = 0; cr_note(6, slot, (DWORD)side, ERROR_BROKEN_PIPE, 0); SetLastError(ERROR_BROKEN_PIPE); return FALSE;
         }
-        if (ov) { BOOL r2 = queue_op(OP_READ, slot, side, h, ov, buf, n, 0); unlock(); if (out) *out = 0; return r2; }
+        if (ov) { BOOL r2; UNPEND(); r2 = queue_op(OP_READ, slot, side, h, ov, buf, n, 0); unlock(); if (out) *out = 0; return r2; }
+#undef UNPEND
         unlock();
         nap();
     }
@@ -895,7 +1037,13 @@ static BOOL pipe_write(HANDLE h, int slot, int side, const BYTE *buf, DWORD n, L
         if (p->state != ST_CONNECTED || !alive(p, slot, !side)) {
             DWORD e = p->state == ST_LISTENING ? ERROR_PIPE_LISTENING : ERROR_NO_DATA;
             if (side == 0 && p->state == ST_CONNECTED) p->state = ST_CLOSING;
-            unlock(); if (out) *out = done; SetLastError(e); return FALSE;
+            {   static LONG k; char t[200];     /* build 170 (W2): a write Mojo sees fail = its channel error */
+                if (InterlockedIncrement(&k) <= 30) {
+                    lstrcpyA(t, "pipe: WriteFile failed (error, slot state, side, bytes) "); lstrcpynA(t + lstrlenA(t), p->name, 60);
+                    kex_crashnote(t, e, (DWORD)p->state, (DWORD)side, n);
+                }
+            }
+            unlock(); if (out) *out = done; cr_note(7, slot, (DWORD)side, e, n); SetLastError(e); return FALSE;
         }
         while (done < n) {
             DWORD f = ring_free(r), k = n - done;
@@ -907,6 +1055,7 @@ static BOOL pipe_write(HANDLE h, int slot, int side, const BYTE *buf, DWORD n, L
         if (done == n || n == 0) {
             if (n == 0 && (p->pipe_mode & PIPE_TYPE_MESSAGE) && ring_free(r)) ring_put(r, buf, 0, FALSE);  /* empty message */
             unlock(); changed();
+            cr_note2(3, slot, (DWORD)side | (ov ? 0x100 : 0), S_OK_K, done, buf);
             return done_now(h, ov, done, out, S_OK_K);
         }
         if (ov) { BOOL r2 = queue_op(OP_WRITE, slot, side, h, ov, (BYTE *)buf, n, done); unlock(); changed(); if (out) *out = 0; return r2; }
@@ -918,13 +1067,22 @@ static BOOL pipe_write(HANDLE h, int slot, int side, const BYTE *buf, DWORD n, L
 BOOL KEXAPI kex_TransactNamedPipe(HANDLE h, LPVOID in, DWORD in_size, LPVOID out, DWORD out_size,
                                   LPDWORD read, LPOVERLAPPED ov)
 {
-    int side, slot; DWORD w; BOOL ok;
+    int side, slot, counted = 0; DWORD w, cg = 0; BOOL ok;
     if (!arena()) { SetLastError(ERROR_INVALID_HANDLE); return FALSE; }
-    lock(); slot = find_end(h, &side); unlock();
+    lock(); slot = find_end(h, &side);
+    if (slot >= 0 && side == 1 && g_ar->inst[slot].readmode[side] && late_on()) {   /* build 168: the read is pending */
+        NPI *p = &g_ar->inst[slot];                                                   /* from before the write (NT) */
+        p->cli_rd_pend++; cg = p->cgen; counted = 1;
+    }
+    unlock();
     if (slot < 0) { SetLastError(ERROR_INVALID_HANDLE); return FALSE; }
     if (!g_ar->inst[slot].readmode[side]) { SetLastError(ERROR_BAD_PIPE); return FALSE; }   /* NT: message read mode required */
-    if (!pipe_write(h, slot, side, (const BYTE *)in, in_size, &w, NULL)) return FALSE;
-    ok = pipe_read(h, slot, side, (BYTE *)out, out_size, read, NULL);      /* synchronous, as Crashpad uses it */
+    if (!pipe_write(h, slot, side, (const BYTE *)in, in_size, &w, NULL)) {
+        if (counted) { DWORD e = GetLastError(); NPI *p = &g_ar->inst[slot];
+            lock(); if (p->cgen == cg && p->cli_rd_pend > 0) p->cli_rd_pend--; unlock(); SetLastError(e); }
+        return FALSE;
+    }
+    ok = pipe_read(h, slot, side, (BYTE *)out, out_size, read, NULL, counted, cg);   /* synchronous, as Crashpad uses it */
     if (ov) {
         DWORD e = ok ? 0 : GetLastError();
         ov->InternalHigh = read ? *read : 0;
@@ -975,11 +1133,28 @@ static LPCSTR strip_long_prefix(LPCSTR name, char *buf, int cb)
     return name + 4;
 }
 
+/* build 173: "C:\\name" - doubled separators after a drive letter. NT's path parsing collapses them; Windows 98 fails
+ * with error 53 (network path not found). HotSpot writes its crash report to <current folder> + "\\" + hs_err_pid*.log,
+ * and in the root folder that is "C:\\hs_err_pid....log": the report was never written (KEXCRASH: CreateFileW error 53). */
+static LPCSTR collapse_seps(LPCSTR in, char *buf, int cap)
+{
+    int i, o = 0, dbl = 0;
+    if (!in || !in[0] || in[1] != ':' || !((in[0] | 0x20) >= 'a' && (in[0] | 0x20) <= 'z')) return in;
+    for (i = 2; in[i]; i++) if ((in[i] == '\\' || in[i] == '/') && (in[i + 1] == '\\' || in[i + 1] == '/')) { dbl = 1; break; }
+    if (!dbl || lstrlenA(in) >= cap) return in;
+    for (i = 0; in[i]; i++) {
+        if (i >= 2 && (in[i] == '\\' || in[i] == '/') && o > 0 && (buf[o - 1] == '\\' || buf[o - 1] == '/')) continue;
+        buf[o++] = in[i];
+    }
+    buf[o] = 0;
+    return buf;
+}
 static HANDLE create_file_a_kex(LPCSTR name, DWORD access, DWORD share, LPSECURITY_ATTRIBUTES sa,
                                 DWORD disp, DWORD flags, HANDLE templ)
 {
-    char unc[MAX_PATH * 2], lk[MAX_PATH];
+    char unc[MAX_PATH * 2], lk[MAX_PATH], cs[MAX_PATH * 2];
     name = strip_long_prefix(name, unc, sizeof(unc));
+    name = collapse_seps(name, cs, sizeof(cs));
     {   /* build 149: junctions and symbolic links (link_ext.c): the target, or the link itself with OPEN_REPARSE_POINT */
         LPCSTR kex_link_open_path(LPCSTR name, DWORD flags, char *buf);
         name = kex_link_open_path(name, flags, lk);
@@ -1001,6 +1176,25 @@ static HANDLE create_file_a_kex(LPCSTR name, DWORD access, DWORD share, LPSECURI
     }
     share &= ~FILE_SHARE_DELETE;
     templ = NULL;
+    /* build 189: FILE_FLAG_NO_BUFFERING. Windows 98 refuses SetEndOfFile at a size that is not a whole number of
+     * sectors on such a handle (error 5, also in a plain Windows 98 program: probes/ufw2.c); NT allows it, and NT
+     * programs write whole sectors and then cut the file to its real size that way. Chromium's unpacker does
+     * (installer/util/unbuffered_file_writer.cc, SetFileInformationByHandle(FileEndOfFileInfo)): Google Chrome's
+     * setup stopped with "Setup error: UNPACKING_FAILED". The flag only bypasses the file cache; the sector-aligned
+     * reads and writes such a program makes work the same through the cache. FILE_FLAG_WRITE_THROUGH is kept.
+     * KexNG\KeepNoBuffering=1: pass the flag to Windows 98 as before (A/B). */
+    if (flags & FILE_FLAG_NO_BUFFERING) {
+        static LONG keep = -1;
+        if (keep < 0) {
+            HKEY hk; DWORD v = 0, n = sizeof(v);
+            if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\KexNG", 0, KEY_QUERY_VALUE, &hk) == ERROR_SUCCESS) {
+                if (RegQueryValueExA(hk, "KeepNoBuffering", NULL, NULL, (BYTE *)&v, &n) != ERROR_SUCCESS) v = 0;
+                RegCloseKey(hk);
+            }
+            keep = v != 0;
+        }
+        if (!keep) flags &= ~FILE_FLAG_NO_BUFFERING;
+    }
     {   /* directories (FILE_FLAG_BACKUP_SEMANTICS): see dirhandle_ext.c */
         HANDLE kex_dir_open(LPCSTR name, DWORD disp, DWORD flags);
         HANDLE d = kex_dir_open(name, disp, flags);
@@ -1023,36 +1217,56 @@ static HANDLE create_file_a_kex(LPCSTR name, DWORD access, DWORD share, LPSECURI
         return h; }
 }
 
-HANDLE KEXAPI kex_CreateFileA(LPCSTR name, DWORD access, DWORD share, LPSECURITY_ATTRIBUTES sa,
+void kex_async_opened(HANDLE h, DWORD flags);               /* below: opened for overlapped I/O? */
+HANDLE KEXAPI kex_CreateFileA_0(LPCSTR name, DWORD access, DWORD share, LPSECURITY_ATTRIBUTES sa,
                               DWORD disp, DWORD flags, HANDLE templ)
 {
     char pn[NP_NAME];
     if (pipe_name_a(name, pn) && arena())            /* \\.\pipe\x is always local; \\server\pipe\x goes to Win98 */
-        return open_client(pn, access, sa);
+        return open_client(pn, access, sa);         /* M5: checked against the pipe's own descriptor there */
+    {   /* M5 S2: through a sandbox broker's patched NtCreateFile (ntroute_ext.c) */
+        int kex_ntroute_createfile(LPCWSTR, DWORD, DWORD, LPSECURITY_ATTRIBUTES, DWORD, DWORD, HANDLE, HANDLE *); HANDLE rh; WCHAR w[MAX_PATH];
+        if (name && MultiByteToWideChar(AreFileApisANSI() ? CP_ACP : CP_OEMCP, 0, name, -1, w, MAX_PATH) &&
+            kex_ntroute_createfile(w, access, share, sa, disp, flags, templ, &rh)) return rh; }
+    { BOOL kex_tok_file_ok(const char *, LPCWSTR, DWORD, DWORD); if (!kex_tok_file_ok(name, NULL, access, flags)) return INVALID_HANDLE_VALUE; }   /* M5 S1 (token_ext.c) */
     {
         HANDLE h = create_file_a_kex(name, access, share, sa, disp, flags, templ);
         DWORD le = GetLastError();
+        if (h != INVALID_HANDLE_VALUE && (le != ERROR_ALREADY_EXISTS || (disp != CREATE_ALWAYS && disp != OPEN_ALWAYS))) le = 0;   /* build 190/191: as NT (see CreateFileW) */
         { void kex_fpath_note(HANDLE h, LPCSTR name); BOOL kex_dir_is(HANDLE h); if (h != INVALID_HANDLE_VALUE && !kex_dir_is(h)) kex_fpath_note(h, name); }   /* build 149: also files opened with BACKUP_SEMANTICS */
-        kex_fview_file_opened(h, access);                  /* fview_ext.c: can this handle write? */
+        kex_async_opened(h, flags); kex_fview_file_opened(h, access);                  /* fview_ext.c: can this handle write? */
         SetLastError(le);
         return h;
     }
 }
 
-HANDLE KEXAPI kex_CreateFileW(LPCWSTR name, DWORD access, DWORD share, LPSECURITY_ATTRIBUTES sa,
+HANDLE KEXAPI kex_CreateFileW_0(LPCWSTR name, DWORD access, DWORD share, LPSECURITY_ATTRIBUTES sa,
                               DWORD disp, DWORD flags, HANDLE templ)
 {
     char stack[MAX_PATH * 2], *a = stack; int n; HANDLE h; DWORD le; char pn[NP_NAME];
     UINT cp = AreFileApisANSI() ? CP_ACP : CP_OEMCP;
     if (!name) { SetLastError(ERROR_INVALID_PARAMETER); return INVALID_HANDLE_VALUE; }
     if (pipe_name_w(name, pn) && arena())
-        return open_client(pn, access, sa);
+        return open_client(pn, access, sa);         /* M5: checked against the pipe's own descriptor there */
+    {   /* M5 S2: through a sandbox broker's patched NtCreateFile (ntroute_ext.c) */
+        int kex_ntroute_createfile(LPCWSTR, DWORD, DWORD, LPSECURITY_ATTRIBUTES, DWORD, DWORD, HANDLE, HANDLE *); HANDLE rh;
+        if (kex_ntroute_createfile(name, access, share, sa, disp, flags, templ, &rh)) return rh; }
+    { BOOL kex_tok_file_ok(const char *, LPCWSTR, DWORD, DWORD); if (!kex_tok_file_ok(NULL, name, access, flags)) return INVALID_HANDLE_VALUE; }   /* M5 S1 (token_ext.c) */
     n = WideCharToMultiByte(cp, 0, name, -1, NULL, 0, NULL, NULL);
     if (n <= 0) { SetLastError(ERROR_INVALID_NAME); return INVALID_HANDLE_VALUE; }
     if (n > (int)sizeof(stack) && !(a = (char *)HeapAlloc(GetProcessHeap(), 0, n))) { SetLastError(ERROR_NOT_ENOUGH_MEMORY); return INVALID_HANDLE_VALUE; }
     WideCharToMultiByte(cp, 0, name, -1, a, n, NULL, NULL);
     h = create_file_a_kex(a, access, share, sa, disp, flags, templ);
     le = GetLastError();
+    /* build 190: on success NT always sets the last error - ERROR_ALREADY_EXISTS when CREATE_ALWAYS / OPEN_ALWAYS met an
+     * existing file, otherwise 0. Windows 98 leaves the previous value: OneNote 2007 creates a test file in My Documents
+     * (CREATE_NEW, success), then reads GetLastError and takes 2 / 3 as "folder not found" - it still held 2 from the
+     * GetFileAttributesW that checked the file did not exist yet ("OneNote was unable to find your documents folder or
+     * the folder was read-only", proven with KexNG\FileTrace: CreateFileW r 000000b0 e=2). */
+    /* build 191: ERROR_ALREADY_EXISTS only for CREATE_ALWAYS / OPEN_ALWAYS (an existing file was overwritten / opened);
+     * Windows 98 can leave a stale 183 after a CREATE_NEW or OPEN_EXISTING success, and OneNote's unique-file loop then
+     * took its new file as "exists" and threw CFileSystemException(ERROR_FILE_EXISTS) on a worker thread. */
+    if (h != INVALID_HANDLE_VALUE && (le != ERROR_ALREADY_EXISTS || (disp != CREATE_ALWAYS && disp != OPEN_ALWAYS))) le = 0;
     /* build 51: also "not found" when the program wanted to CREATE the file (a missing folder) */
     if (h == INVALID_HANDLE_VALUE && ((le != ERROR_FILE_NOT_FOUND && le != ERROR_PATH_NOT_FOUND && le != ERROR_FILE_EXISTS && le != ERROR_ALREADY_EXISTS) ||
                                       ((le == ERROR_FILE_NOT_FOUND || le == ERROR_PATH_NOT_FOUND) && disp != OPEN_EXISTING && disp != TRUNCATE_EXISTING)))
@@ -1061,7 +1275,7 @@ HANDLE KEXAPI kex_CreateFileW(LPCWSTR name, DWORD access, DWORD share, LPSECURIT
     { void kex_sd_opened(HANDLE h, const char *path, DWORD share, DWORD flags); if (h != INVALID_HANDLE_VALUE) kex_sd_opened(h, a, share, flags); }   /* build 147 */
     { void kex_sd_created(const char *path, DWORD access, DWORD disp); if (h != INVALID_HANDLE_VALUE) kex_sd_created(a, access, disp); }   /* build 152 */
     { void kex_dl_note(const char *api, const char *path, BOOL ok, DWORD err, DWORD x); kex_dl_note("CreateFileW", a, h != INVALID_HANDLE_VALUE, le, disp); }
-    kex_fview_file_opened(h, access);                      /* fview_ext.c */
+    kex_async_opened(h, flags); kex_fview_file_opened(h, access);                      /* fview_ext.c */
     if (a != stack) HeapFree(GetProcessHeap(), 0, a);
     SetLastError(le);
     return h;
@@ -1140,6 +1354,47 @@ void kex_fpos_unlock(HANDLE h)
     LeaveCriticalSection(&g_fpos[i]);
     InterlockedDecrement(&g_fpos_busy[i]);
 }
+
+/* build 218: handles opened with FILE_FLAG_OVERLAPPED, and copies of them. NT does not touch their file pointer when it reads or writes at an offset;
+ * Windows 98 has no such call, so kexnt moves the pointer, which all copies of the handle share. Outlook 2010 sets the pointer of its mail file to the
+ * new size and calls SetEndOfFile while another thread writes mails through a copy: the file was cut in the middle of the mails (trace: all 513
+ * writes behind the cut lost, all 545 others there; probes/growrace.c). The pointer is put back now after each such transfer, moving
+ * it waits for a transfer under way, and SetEndOfFile is one step (fview_ext.c). One bit per handle value. */
+static volatile LONG g_async[2048];                    /* handles up to 40000h */
+static void async_set(HANDLE h, BOOL on)
+{
+    DWORD v = (DWORD)(ULONG_PTR)h >> 2; LONG o, b;
+    if (v >= sizeof(g_async) * 8) return;
+    b = (LONG)(1UL << (v & 31));
+    do o = g_async[v >> 5]; while (InterlockedCompareExchange(&g_async[v >> 5], on ? o | b : o & ~b, o) != o);
+}
+BOOL kex_async_file(HANDLE h) { DWORD v = (DWORD)(ULONG_PTR)h >> 2; return v < sizeof(g_async) * 8 && ((g_async[v >> 5] >> (v & 31)) & 1); }
+void kex_async_opened(HANDLE h, DWORD flags) { async_set(h, (flags & FILE_FLAG_OVERLAPPED) != 0); }
+void kex_async_copy(HANDLE from, HANDLE to) { async_set(to, kex_async_file(from)); }       /* shm_ext.c DuplicateHandle */
+void kex_async_close(HANDLE h) { if (kex_async_file(h)) async_set(h, FALSE); }             /* sec_ext.c CloseHandle */
+DWORD KEXAPI kex_SetFilePointer(HANDLE h, LONG lo, PLONG hi, DWORD how)
+{
+    DWORD r, e;
+    if (!kex_async_file(h)) return SetFilePointer(h, lo, hi, how);
+    kex_fpos_lock(h); r = SetFilePointer(h, lo, hi, how); e = GetLastError(); kex_fpos_unlock(h); SetLastError(e);
+    return r;
+}
+/* Not through KernelEx's own SetFilePointerEx: it turns every error into 87. Windows 98's SetFilePointer gives NT's 131 (ERROR_NEGATIVE_SEEK)
+ * for a place before the start, and Microsoft's C runtime needs it: fopen("w+", "r+", "a+") looks at the last byte of the file and takes any
+ * other error as its own. No modern program could make an empty text file that way (Steam: "Failed to save package manifest"; probes/negseek.c). */
+BOOL KEXAPI kex_SetFilePointerEx(HANDLE h, LARGE_INTEGER to, PLARGE_INTEGER now, DWORD how)
+{
+    BOOL r, a = kex_async_file(h); DWORD e = GetLastError(), lo; LONG hi = to.HighPart;
+    if (a) kex_fpos_lock(h);
+    SetLastError(NO_ERROR); lo = SetFilePointer(h, (LONG)to.LowPart, &hi, how);
+    r = lo != INVALID_SET_FILE_POINTER || GetLastError() == NO_ERROR; if (!r) e = GetLastError();
+    if (r && now) { now->LowPart = lo; now->HighPart = hi; }
+    if (a) kex_fpos_unlock(h);
+    SetLastError(e); return r;
+}
+/* around a transfer at an offset, under the lock */
+static DWORD async_save(HANDLE h, LONG *hi) { *hi = 0; return kex_async_file(h) ? SetFilePointer(h, 0, hi, FILE_CURRENT) : INVALID_SET_FILE_POINTER; }
+static void async_back(HANDLE h, DWORD lo, LONG hi) { DWORD e = GetLastError(); if (lo != INVALID_SET_FILE_POINTER) SetFilePointer(h, (LONG)lo, &hi, FILE_BEGIN); SetLastError(e); }
 
 /* Build 99: proof, not assumption. After every emulated read/write at an offset (still under the lock) the file
  * pointer must stand exactly at offset + bytes moved. If it does not, someone moved it while we were using it -
@@ -1220,18 +1475,74 @@ void kex_zero_to_pos(HANDLE h)
 
 /* KernelEx 4.5 ReadFile_fix / WriteFile_fix for ordinary handles: Win98 rejects OVERLAPPED on disk files,
  * so seek to the requested offset, do it synchronously and complete the OVERLAPPED. */
-BOOL KEXAPI kex_ReadFile(HANDLE h, LPVOID buf, DWORD n, LPDWORD got, LPOVERLAPPED ov)
+/* build 168 (W2): an event handle used for ReadFile/WriteFile that is no pipe end (any more) - Mojo then sees its channel
+ * as disconnected. Which handle, which object, and whether any slot still knows that object as an end (state). */
+static void note_not_end(const char *op, HANDLE h)
+{
+    static LONG k; BYTE *obj = kex_k32_object(h, K32_EVENT); int i, st = -1, sd = -1; char t[200];
+    cr_note(5, -1, (DWORD)(ULONG_PTR)h, (DWORD)(ULONG_PTR)obj, 0);
+    if (InterlockedIncrement(&k) > 30) return;
+    if (obj && g_ar) for (i = 0; i < NP_MAX; i++) {
+        NPI *p = &g_ar->inst[i];
+        if (p->srv_obj == (DWORD)obj) { st = p->state; sd = 0; break; }
+        if (p->cli_obj == (DWORD)obj) { st = p->state; sd = 1; break; }
+    }
+    lstrcpyA(t, "pipe: "); lstrcatA(t, op);
+    lstrcatA(t, " on an event handle that is no pipe end -> ERROR_PIPE_NOT_CONNECTED (handle, object, slot state or -1, side)");
+    kex_crashnote(t, (DWORD)(ULONG_PTR)h, (DWORD)(ULONG_PTR)obj, (DWORD)st, (DWORD)sd);
+}
+
+/* build 214: large transfers whose memory address and file position do not match modulo 4. Windows 98 moves the whole sectors
+ * of a request straight between the program's memory and the disk; when those sectors then start at an address that is not a
+ * multiple of 4 the disk driver cannot use DMA and works in pieces of about 1 KB by programmed I/O. Measured with probe
+ * randcopy.c (64 KB blocks): 14-90 MB/s when they match, 1.3-1.6 MB/s when the file position is odd, 0.2 MB/s after a while
+ * (rep outsw in ESDI_506). Windows Installer 2.0 copies a patch file with a block of 0xDD7B bytes in between, so the rest of
+ * Office 2010 SP2's 631 MB patch went at that speed: 45 minutes with setup's progress bar full. Such a transfer goes through
+ * a buffer that starts at the file position's offset within a page. h's position lock is held by the caller. */
+#define RWB 0x10000U
+static BYTE *g_rwb; static volatile LONG g_rwlk;
+static BOOL disk_rw(HANDLE h, BYTE *buf, DWORD n, LPDWORD got, int wr)
+{
+    DWORD pos, done = 0, e = GetLastError(); LONG hi = 0; BYTE *b; BOOL r = TRUE;
+    if (n < 0x2000 || !got) goto direct;
+    pos = SetFilePointer(h, 0, &hi, FILE_CURRENT);
+    if (pos == INVALID_SET_FILE_POINTER || !((pos - (DWORD)(ULONG_PTR)buf) & 3)) goto direct;
+    if (wr ? IsBadReadPtr(buf, n) : IsBadWritePtr(buf, n)) goto direct;      /* Windows reports a bad buffer itself */
+    if (InterlockedExchange((LONG *)&g_rwlk, 1)) goto direct;                /* another thread is using it: only slower */
+    if (!g_rwb) g_rwb = (BYTE *)VirtualAlloc(NULL, RWB + 0x1000, MEM_COMMIT, PAGE_READWRITE);
+    if (!g_rwb) { InterlockedExchange((LONG *)&g_rwlk, 0); goto direct; }
+    SetLastError(e);
+    while (done < n) {
+        DWORD k = n - done, m = 0;
+        if (k > RWB) k = RWB;
+        b = g_rwb + ((pos + done) & 0xFFF);
+        if (wr) memcpy(b, buf + done, k);
+        r = wr ? WriteFile(h, b, k, &m, NULL) : ReadFile(h, b, k, &m, NULL);
+        if (m > k) m = 0;
+        if (!wr && m) memcpy(buf + done, b, m);
+        done += m;
+        if (!r || m < k) break;
+    }
+    e = GetLastError(); InterlockedExchange((LONG *)&g_rwlk, 0); SetLastError(e);
+    *got = done;
+    return r;
+direct:
+    SetLastError(e);
+    return wr ? WriteFile(h, buf, n, got, NULL) : ReadFile(h, buf, n, got, NULL);
+}
+BOOL KEXAPI kex_ReadFile_0(HANDLE h, LPVOID buf, DWORD n, LPDWORD got, LPOVERLAPPED ov)
 {
     DWORD le = GetLastError();
     if (is_event_handle(h) && arena()) {
         int side, slot;
         lock(); slot = find_end(h, &side); unlock();
-        if (slot >= 0) return pipe_read(h, slot, side, (BYTE *)buf, n, got, ov);
+        if (slot >= 0) return pipe_read(h, slot, side, (BYTE *)buf, n, got, ov, 0, 0);
+        note_not_end("ReadFile", h);
         SetLastError(ERROR_PIPE_NOT_CONNECTED);          /* a disconnected client end */
         return FALSE;
     }
     if (!ov && is_disk(h)) {                             /* build 99: a sequential read may not split a seek+read pair */
-        BOOL r; kex_fpos_lock(h); r = ReadFile(h, buf, n, got, NULL);
+        BOOL r; kex_fpos_lock(h); r = disk_rw(h, (BYTE *)buf, n, got, 0);
         { DWORD e = GetLastError(); kex_fpos_unlock(h); SetLastError(e); }
         return r;
     }
@@ -1240,18 +1551,20 @@ BOOL KEXAPI kex_ReadFile(HANDLE h, LPVOID buf, DWORD n, LPDWORD got, LPOVERLAPPE
         return TRUE;
     }
     if (ov && GetLastError() == ERROR_INVALID_PARAMETER) {
-        LONG high = (LONG)ov->OffsetHigh; BOOL r;
-        SetLastError(le);
+        LONG high = (LONG)ov->OffsetHigh, phi; BOOL r; DWORD plo;
         kex_fpos_lock(h);
+        plo = async_save(h, &phi);
+        SetLastError(le);
         if (SetFilePointer(h, ov->Offset, &high, FILE_BEGIN) == INVALID_SET_FILE_POINTER && GetLastError() != NO_ERROR) {
-            le = GetLastError(); kex_fpos_unlock(h); SetLastError(le);
+            le = GetLastError(); async_back(h, plo, phi); kex_fpos_unlock(h); SetLastError(le);
             return FALSE;
         }
         if (ov->hEvent) ResetEvent(ov->hEvent);
         ov->Internal = S_PENDING_K; ov->InternalHigh = 0;
-        r = ReadFile(h, buf, n, (LPDWORD)&ov->InternalHigh, NULL);
+        r = disk_rw(h, (BYTE *)buf, n, (LPDWORD)&ov->InternalHigh, 0);
         le = GetLastError();
         if (r) fpos_check(h, ov->Offset, ov->OffsetHigh, (DWORD)ov->InternalHigh, 0);
+        async_back(h, plo, phi);
         kex_fpos_unlock(h);
         ov->Internal = 0;
         if (ov->hEvent) SetEvent(ov->hEvent);
@@ -1263,20 +1576,21 @@ BOOL KEXAPI kex_ReadFile(HANDLE h, LPVOID buf, DWORD n, LPDWORD got, LPOVERLAPPE
     return FALSE;
 }
 
-BOOL KEXAPI kex_WriteFile(HANDLE h, LPCVOID buf, DWORD n, LPDWORD put, LPOVERLAPPED ov)
+BOOL KEXAPI kex_WriteFile_0(HANDLE h, LPCVOID buf, DWORD n, LPDWORD put, LPOVERLAPPED ov)
 {
     DWORD le = GetLastError();
     if (is_event_handle(h) && arena()) {
         int side, slot;
         lock(); slot = find_end(h, &side); unlock();
         if (slot >= 0) return pipe_write(h, slot, side, (const BYTE *)buf, n, put, ov);
+        note_not_end("WriteFile", h);
         SetLastError(ERROR_PIPE_NOT_CONNECTED);
         return FALSE;
     }
     if (!ov && is_disk(h)) {                             /* build 99: zero-fill + write as one step under the lock */
         BOOL r; kex_fpos_lock(h);
         kex_zero_to_pos(h);                              /* build 92 */
-        r = WriteFile(h, buf, n, put, NULL);
+        r = disk_rw(h, (BYTE *)buf, n, put, 1);
         { DWORD e = GetLastError(); kex_fpos_unlock(h); SetLastError(e); }
         if (r) file_written(h, (const BYTE *)buf, put ? *put : n, NULL);
         return r;
@@ -1287,24 +1601,35 @@ BOOL KEXAPI kex_WriteFile(HANDLE h, LPCVOID buf, DWORD n, LPDWORD put, LPOVERLAP
         return TRUE;
     }
     if (ov && GetLastError() == ERROR_INVALID_PARAMETER) {
-        LONG high = (LONG)ov->OffsetHigh; BOOL r;
-        SetLastError(le);
+        LONG high = (LONG)ov->OffsetHigh, phi; BOOL r; DWORD pos, plo;
+        /* Offset and OffsetHigh both 0xFFFFFFFF = "write at the end of the file" (documented for WriteFile). Java's
+         * append mode (FileOutputStream(f, true), FileWriter(f, true)) writes that way; taken as a position it failed
+         * with "The parameter is incorrect" and the file stayed empty. */
+        BOOL append = ov->Offset == 0xFFFFFFFF && ov->OffsetHigh == 0xFFFFFFFF;
+        OVERLAPPED at = *ov;                            /* where the data really goes; the program's structure keeps its -1 */
         kex_fpos_lock(h);
-        kex_zero_gap(h, ov->Offset, ov->OffsetHigh);    /* build 92: a write past the end - zeros in between */
-        if (SetFilePointer(h, ov->Offset, &high, FILE_BEGIN) == INVALID_SET_FILE_POINTER && GetLastError() != NO_ERROR) {
-            le = GetLastError(); kex_fpos_unlock(h); SetLastError(le);
+        plo = async_save(h, &phi);
+        SetLastError(le);
+        if (append) high = 0;
+        else kex_zero_gap(h, ov->Offset, ov->OffsetHigh);    /* build 92: a write past the end - zeros in between */
+        SetLastError(NO_ERROR);
+        pos = SetFilePointer(h, append ? 0 : (LONG)ov->Offset, &high, append ? FILE_END : FILE_BEGIN);
+        if (pos == INVALID_SET_FILE_POINTER && GetLastError() != NO_ERROR) {
+            le = GetLastError(); async_back(h, plo, phi); kex_fpos_unlock(h); SetLastError(le);
             return FALSE;
         }
+        at.Offset = pos; at.OffsetHigh = (DWORD)high;
         if (ov->hEvent) ResetEvent(ov->hEvent);
         ov->Internal = S_PENDING_K; ov->InternalHigh = 0;
-        r = WriteFile(h, buf, n, (LPDWORD)&ov->InternalHigh, NULL);
+        r = disk_rw(h, (BYTE *)buf, n, (LPDWORD)&ov->InternalHigh, 1);
         le = GetLastError();
-        if (r) fpos_check(h, ov->Offset, ov->OffsetHigh, (DWORD)ov->InternalHigh, 1);
+        if (r) fpos_check(h, at.Offset, at.OffsetHigh, (DWORD)ov->InternalHigh, 1);
+        async_back(h, plo, phi);
         kex_fpos_unlock(h);
         ov->Internal = 0;
         if (ov->hEvent) SetEvent(ov->hEvent);
         if (r) kex_iocp_done(h, ov, (DWORD)ov->InternalHigh, 0, TRUE);   /* completion port packet, as on NT */
-        if (r) file_written(h, (const BYTE *)buf, (DWORD)ov->InternalHigh, ov);
+        if (r) file_written(h, (const BYTE *)buf, (DWORD)ov->InternalHigh, &at);
         SetLastError(le);
         if (put) *put = (DWORD)ov->InternalHigh;
         return r;
@@ -1312,43 +1637,231 @@ BOOL KEXAPI kex_WriteFile(HANDLE h, LPCVOID buf, DWORD n, LPDWORD put, LPOVERLAP
     return FALSE;
 }
 
-BOOL KEXAPI kex_GetOverlappedResult(HANDLE h, LPOVERLAPPED ov, LPDWORD n, BOOL wait)
+BOOL KEXAPI kex_GetOverlappedResult_0(HANDLE h, LPOVERLAPPED ov, LPDWORD n, BOOL wait)
 {
     DWORD st;
-    if (!is_event_handle(h)) return GetOverlappedResult(h, ov, n, wait);
+    if (!is_event_handle(h)) {
+        /* build 190: Windows 98 has no overlapped I/O on disk files - kexnt's ReadFile/WriteFile above (and LockFileEx)
+         * do those calls synchronously and fill in the OVERLAPPED as NT does (Internal = status, InternalHigh = bytes).
+         * Windows 98's GetOverlappedResult then refuses the file handle: FALSE, error 6, measured with KexNG\FileTrace
+         * after Outlook 2007's MSPST32 wrote its new .pst header (WriteFile TRUE, 0x200 bytes; GetOverlappedResult
+         * FALSE, e=6, OVERLAPPED 0/0x200). Outlook took that as a failed write and deleted the new mail file
+         * ("Properties for this information service must be defined prior to use"). For a disk file the answer is
+         * in the OVERLAPPED itself. */
+        DWORD le = GetLastError(), e; BOOL kex_dir_is(HANDLE h);
+        if (ov && kex_dir_is(h)) e = ERROR_INVALID_HANDLE;   /* kexnt's directory handles: ReadDirectoryChangesW is ours too */
+        else {
+            if (GetOverlappedResult(h, ov, n, wait)) return TRUE;
+            e = GetLastError();
+            if (!ov || e != ERROR_INVALID_HANDLE || GetFileType(h) != FILE_TYPE_DISK) { SetLastError(e); return FALSE; }
+        }
+        while ((st = (DWORD)ov->Internal) == S_PENDING_K) {
+            if (!wait) { SetLastError(ERROR_IO_INCOMPLETE); return FALSE; }
+            WaitForSingleObject(ov->hEvent ? ov->hEvent : h, 50);
+        }
+        if (n) *n = (DWORD)ov->InternalHigh;
+        if (st == S_OK_K) { SetLastError(le); return TRUE; }
+        SetLastError(status_to_err(st));
+        return FALSE;
+    }
     if (!ov) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
     while ((st = (DWORD)ov->Internal) == S_PENDING_K) {
-        if (!wait) { SetLastError(ERROR_IO_INCOMPLETE); return FALSE; }
+        if (!wait) { cr_note(4, -1, (DWORD)(ULONG_PTR)ov, ERROR_IO_INCOMPLETE, 0); SetLastError(ERROR_IO_INCOMPLETE); return FALSE; }
         WaitForSingleObject(ov->hEvent ? ov->hEvent : h, 50);
     }
     if (n) *n = (DWORD)ov->InternalHigh;
     if (st == S_OK_K) return TRUE;
+    cr_note(4, -1, (DWORD)(ULONG_PTR)ov, status_to_err(st), (DWORD)ov->InternalHigh);
     SetLastError(status_to_err(st));
     return FALSE;
+}
+
+/* 2026-12-20: CloseHandle of a pipe end with requests still queued on it (sec_ext.c, before the handle's completion
+ * port association is dropped). NT ends them with STATUS_CANCELLED and still queues their packets to the port. Here
+ * the worker used to end them only after the close - kex_iocp_done2 then found no association and the packet was lost
+ * (and the worker signalled the closed handle value). Gecko's Channel::ChannelImpl::Close() (Mypal 78) does
+ * CancelIo + CloseHandle and then waits INFINITE on the port for the cancelled read: every content process's
+ * "Chrome_ChildThread" hung there when it closed its PProfiler channel at shutdown, so FinishShutdown was never sent
+ * and the parent killed the tabs after 20 s (KEXHANG dumps + pipe ring, real PC). Now they are ended here, while the
+ * handle and its association still exist. A duplicate of the end would keep the request going on NT; kexnt ties
+ * requests and completion packets to the handle value, so ending them with that handle is the only way they reach
+ * the program. */
+void kex_pipe_close_ops(HANDLE h)
+{
+    OP **pp, *o; int n = 0;
+    if (!g_ops_cs_ok || !g_ops || !g_ar || !is_event_handle(h)) return;
+    lock();                                       /* lock order everywhere: arena mutex, then g_ops_cs */
+    CS_IN(g_ops_cs);
+    for (pp = &g_ops; (o = *pp) != NULL; ) {
+        if (o->h == h) { complete(o, S_CANCELLED_K); *pp = o->next; HeapFree(GetProcessHeap(), 0, o); n++; }
+        else pp = &o->next;
+    }
+    CS_OUT(g_ops_cs);
+    unlock();
+    if (n) changed();
 }
 
 static int cancel_ops(HANDLE h, LPOVERLAPPED ov)
 {
     OP *o; int n = 0;
     if (!g_ops_cs_ok) return 0;
-    EnterCriticalSection(&g_ops_cs);
+    CS_IN(g_ops_cs);
     for (o = g_ops; o; o = o->next)
         if (o->h == h && (!ov || o->ov == ov)) { o->cancel = TRUE; n++; }
-    LeaveCriticalSection(&g_ops_cs);
+    CS_OUT(g_ops_cs);
     if (n) SetEvent(g_work);
     return n;
 }
 
-BOOL KEXAPI kex_CancelIo(HANDLE h)
+/* build 183: ReadFileEx / WriteFileEx on our pipe ends. Qt 5.15 (QWindowsPipeReader/Writer, so QProcess) reads child
+ * output only this way: ReadFileEx + an alertable wait. Win98's own ReadFileEx on the event handle that is our pipe end
+ * fails with ERROR_ACCESS_DENIED (probe qpipe.c), Qt took that as end of output, and Prism Launcher got empty stdout from
+ * every Java it checked ("No versions are currently available"). Now the request runs as an overlapped read/write on an
+ * OVERLAPPED of our own; a waiter thread sees it finish, copies the result into the program's OVERLAPPED and queues the
+ * completion routine to the calling thread (QueueUserAPC), which runs it in its next alertable wait, as on NT. */
+typedef struct exr {
+    struct exr *next;
+    OVERLAPPED in;                              /* ours: the event the worker signals */
+    LPOVERLAPPED user; LPOVERLAPPED_COMPLETION_ROUTINE cr;
+    HANDLE h, thr;
+} EXR;
+static EXR *g_exr;                              /* pending, guarded by g_exr_cs */
+static CRITICAL_SECTION g_exr_cs;
+static HANDLE g_exr_wake;
+static volatile LONG g_exr_init;
+
+static VOID CALLBACK exr_apc(ULONG_PTR p)
 {
+    EXR *e = (EXR *)p; DWORD st = (DWORD)e->in.Internal, n = (DWORD)e->in.InternalHigh;
+    LPOVERLAPPED_COMPLETION_ROUTINE cr = e->cr; LPOVERLAPPED u = e->user;
+    CloseHandle(e->in.hEvent); CloseHandle(e->thr);
+    HeapFree(GetProcessHeap(), 0, e);
+    cr(st == S_OK_K ? 0 : status_to_err(st), n, u);
+}
+
+static DWORD WINAPI exr_waiter(LPVOID unused)
+{
+    for (;;) {
+        HANDLE w[MAXIMUM_WAIT_OBJECTS]; int n = 1; EXR **pp, *e, *done = NULL;
+        w[0] = g_exr_wake;
+        EnterCriticalSection(&g_exr_cs);
+        for (pp = &g_exr; (e = *pp) != NULL; ) {
+            if (WaitForSingleObject(e->in.hEvent, 0) == WAIT_OBJECT_0 && (DWORD)e->in.Internal != S_PENDING_K) {
+                *pp = e->next; e->next = done; done = e;
+            } else {
+                if (n < MAXIMUM_WAIT_OBJECTS) w[n++] = e->in.hEvent;
+                pp = &e->next;
+            }
+        }
+        LeaveCriticalSection(&g_exr_cs);
+        while (done) {
+            e = done; done = e->next;
+            e->user->InternalHigh = e->in.InternalHigh; e->user->Internal = e->in.Internal;
+            if (!QueueUserAPC(exr_apc, e->thr, (ULONG_PTR)e)) {   /* the thread is gone: nobody can run the routine */
+                CloseHandle(e->in.hEvent); CloseHandle(e->thr); HeapFree(GetProcessHeap(), 0, e);
+            }
+        }
+        WaitForMultipleObjects(n, w, FALSE, n == MAXIMUM_WAIT_OBJECTS ? 20 : INFINITE);
+    }
+    return 0;
+}
+
+static BOOL pipe_io_ex(BOOL wr, HANDLE h, LPVOID buf, DWORD n, LPOVERLAPPED ov, LPOVERLAPPED_COMPLETION_ROUTINE cr)
+{
+    EXR *e; BOOL r; DWORD err;
+    if (!ov || !cr) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    if (!g_exr_init) {
+        kex_spin_acquire((volatile LONG *)&g_init_lock);
+        if (!g_exr_init) {
+            DWORD tid;
+            InitializeCriticalSection(&g_exr_cs);
+            g_exr_wake = CreateEventA(NULL, FALSE, FALSE, NULL);
+            CloseHandle(kex_service_thread(0x10000, exr_waiter, NULL, 0, &tid));
+            g_exr_init = 1;
+        }
+        InterlockedExchange((LONG *)&g_init_lock, 0);
+    }
+    if (!(e = (EXR *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(EXR)))) { SetLastError(ERROR_NOT_ENOUGH_MEMORY); return FALSE; }
+    e->user = ov; e->cr = cr; e->h = h;
+    e->in.Offset = ov->Offset; e->in.OffsetHigh = ov->OffsetHigh;
+    e->in.hEvent = CreateEventA(NULL, TRUE, FALSE, NULL);
+    if (!e->in.hEvent || !DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &e->thr, 0, FALSE, DUPLICATE_SAME_ACCESS)) {
+        err = GetLastError(); if (e->in.hEvent) CloseHandle(e->in.hEvent); HeapFree(GetProcessHeap(), 0, e); SetLastError(err); return FALSE;
+    }
+    ov->Internal = S_PENDING_K; ov->InternalHigh = 0;
+    r = wr ? kex_WriteFile_0(h, buf, n, NULL, &e->in) : kex_ReadFile_0(h, buf, n, NULL, &e->in);
+    err = GetLastError();
+    if (!r && err != ERROR_IO_PENDING && err != ERROR_MORE_DATA) {   /* failed at once: no completion routine (NT) */
+        ov->Internal = e->in.Internal;
+        CloseHandle(e->in.hEvent); CloseHandle(e->thr); HeapFree(GetProcessHeap(), 0, e);
+        SetLastError(err); return FALSE;
+    }
+    EnterCriticalSection(&g_exr_cs);
+    e->next = g_exr; g_exr = e;
+    LeaveCriticalSection(&g_exr_cs);
+    SetEvent(g_exr_wake);
+    SetLastError(ERROR_SUCCESS);
+    return TRUE;
+}
+
+/* ... and on disk files: Windows 98 answers ERROR_NOT_SUPPORTED (50). The transfer is done at once (as every overlapped one here) and the
+ * routine queued to the calling thread. Steam writes its downloads only this way: "Disk write failure" for every game (probes/filex.c).
+ * hEvent belongs to the program in these two calls and is not touched. */
+typedef struct { LPOVERLAPPED user; LPOVERLAPPED_COMPLETION_ROUTINE cr; DWORD n; } DXR;
+static VOID CALLBACK dxr_apc(ULONG_PTR p) { DXR d = *(DXR *)p; HeapFree(GetProcessHeap(), 0, (void *)p); d.cr(0, d.n, d.user); }
+static BOOL disk_io_ex(BOOL wr, HANDLE h, LPVOID buf, DWORD n, LPOVERLAPPED ov, LPOVERLAPPED_COMPLETION_ROUTINE cr)
+{
+    OVERLAPPED in; DXR *d; HANDLE t; DWORD e; BOOL r;
+    if (!ov || !cr) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    if (!(d = (DXR *)HeapAlloc(GetProcessHeap(), 0, sizeof(*d)))) { SetLastError(ERROR_NOT_ENOUGH_MEMORY); return FALSE; }
+    if (!DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &t, 0, FALSE, DUPLICATE_SAME_ACCESS)) { e = GetLastError(); HeapFree(GetProcessHeap(), 0, d); SetLastError(e); return FALSE; }
+    ZeroMemory(&in, sizeof(in)); in.Offset = ov->Offset; in.OffsetHigh = ov->OffsetHigh;
+    r = wr ? kex_WriteFile_0(h, buf, n, NULL, &in) : kex_ReadFile_0(h, buf, n, NULL, &in); e = r ? 0 : GetLastError();
+    if (r && !wr && n && !in.InternalHigh) { r = FALSE; e = ERROR_HANDLE_EOF; }
+    ov->InternalHigh = r ? in.InternalHigh : 0; ov->Internal = r ? 0 : e == ERROR_HANDLE_EOF ? 0xC0000011UL : 0xC0000001UL;
+    d->user = ov; d->cr = cr; d->n = (DWORD)in.InternalHigh;
+    if (r && !QueueUserAPC(dxr_apc, t, (ULONG_PTR)d)) { r = FALSE; e = GetLastError(); }
+    if (!r) HeapFree(GetProcessHeap(), 0, d);
+    CloseHandle(t); SetLastError(e);
+    return r;
+}
+
+BOOL KEXAPI kex_ReadFileEx(HANDLE h, LPVOID buf, DWORD n, LPOVERLAPPED ov, LPOVERLAPPED_COMPLETION_ROUTINE cr)
+{
+    if (is_event_handle(h) && arena()) return pipe_io_ex(FALSE, h, buf, n, ov, cr);
+    if (is_disk(h)) return disk_io_ex(FALSE, h, buf, n, ov, cr);
+    return ReadFileEx(h, buf, n, ov, cr);
+}
+BOOL KEXAPI kex_WriteFileEx(HANDLE h, LPCVOID buf, DWORD n, LPOVERLAPPED ov, LPOVERLAPPED_COMPLETION_ROUTINE cr)
+{
+    if (is_event_handle(h) && arena()) return pipe_io_ex(TRUE, h, (LPVOID)buf, n, ov, cr);
+    if (is_disk(h)) return disk_io_ex(TRUE, h, (LPVOID)buf, n, ov, cr);
+    return WriteFileEx(h, buf, n, ov, cr);
+}
+/* the request of ours behind a program's ReadFileEx/WriteFileEx OVERLAPPED, for CancelIoEx */
+static LPOVERLAPPED exr_inner(HANDLE h, LPOVERLAPPED ov)
+{
+    EXR *e; LPOVERLAPPED in = NULL;
+    if (!g_exr_init || !ov) return NULL;
+    EnterCriticalSection(&g_exr_cs);
+    for (e = g_exr; e; e = e->next) if (e->h == h && e->user == ov) { in = &e->in; break; }
+    LeaveCriticalSection(&g_exr_cs);
+    return in;
+}
+
+BOOL KEXAPI kex_CancelIo_0(HANDLE h)
+{
+    int kex_dir_cancel(HANDLE h);                /* build 190: directory watches (dirhandle_ext.c) */
     if (is_event_handle(h)) { cancel_ops(h, NULL); return TRUE; }
+    if (kex_dir_cancel(h) >= 0) { SetLastError(0); return TRUE; }
     return CancelIo(h);
 }
 
 BOOL KEXAPI kex_CancelIoEx(HANDLE h, LPOVERLAPPED ov)
 {
     if (is_event_handle(h)) {
-        if (cancel_ops(h, ov)) return TRUE;
+        LPOVERLAPPED in = exr_inner(h, ov);
+        if (cancel_ops(h, in ? in : ov)) return TRUE;
         SetLastError(ERROR_NOT_FOUND); return FALSE;
     }
     return CancelIo(h);                          /* 9x: no per-request cancel; cancel all on h */
@@ -1368,6 +1881,35 @@ BOOL kex_pipe_end_info(HANDLE h, char *out, int cb, int *server)
     unlock();
     return ok;
 }
+/* build 189 diagnostics: why a handle is not one of our pipe ends (object lookup, and any slot - also a free one - that
+ * names its event object) -> KEXCRASH. Google Chrome's crashpad handler could not name its inherited first pipe. */
+void kex_pipe_why(HANDLE h)
+{
+    BYTE *obj = kex_k32_object(h, K32_EVENT); int i; char t[200];
+    kex_crashnote("pipe lookup: handle, event object, lookup reason (0 = found), arena", (DWORD)(ULONG_PTR)h, (DWORD)obj,
+                  obj ? 0 : kex_k32_object_why(h, K32_EVENT), (DWORD)(arena() != NULL));
+    {   /* the raw Windows 98 handle table entry (PDB98+44h: count, then {flags, object} per handle) */
+        BYTE *pdb; DWORD *t, i = (DWORD)(ULONG_PTR)h / 4, fl = 0, o = 0, ty = 0, cnt = 0;
+        __asm__ volatile("movl %%fs:0x30, %0" : "=r"(pdb));
+        if (pdb && !IsBadReadPtr(pdb + 0x44, 4) && (t = *(DWORD **)(pdb + 0x44)) && !IsBadReadPtr(t, 4)) {
+            cnt = t[0];
+            if (i < cnt && !IsBadReadPtr(&t[1 + 2 * i], 8)) {
+                fl = t[1 + 2 * i]; o = t[2 + 2 * i];
+                if (o && !IsBadReadPtr((void *)o, 1)) ty = *(BYTE *)o;
+            }
+        }
+        kex_crashnote("pipe lookup: handle table entry (count, flags, object, object type)", cnt, fl, o, ty);
+    }
+    if (!obj || !arena()) return;
+    for (i = 0; i < NP_MAX; i++) {
+        NPI *p = &g_ar->inst[i];
+        if (p->srv_obj == (DWORD)obj || p->cli_obj == (DWORD)obj) {
+            lstrcpyA(t, "pipe lookup: a slot names this object (slot, state, server side, -) "); lstrcpynA(t + lstrlenA(t), p->name, 60);
+            kex_crashnote(t, (DWORD)i, (DWORD)p->state, p->srv_obj == (DWORD)obj, 0);
+        }
+    }
+}
+
 BOOL kex_pipe_name(HANDLE h, char *out, int cb)
 {
     int side, slot; BOOL ok = FALSE;
@@ -1378,17 +1920,26 @@ BOOL kex_pipe_name(HANDLE h, char *out, int cb)
     return ok;
 }
 
+/* build 190: kexnt's own handle checks (directory handles, pipe ends) left ERROR_INVALID_HANDLE (6) behind for an
+ * ordinary file. Office 2007's MSO calls GetFileType right after CreateFile, and OneNote then reads GetLastError for
+ * its My Documents write test: 6 -> "unable to find your documents folder or the folder was read-only" (gdbstub:
+ * GetLastError = 6 at ONMAIN after the test file was created). The caller's last error is kept unless Windows' own
+ * GetFileType reports a failure (FILE_TYPE_UNKNOWN with an error). */
 DWORD KEXAPI kex_GetFileType(HANDLE h)
 {
-    { BOOL kex_dir_is(HANDLE h); if (kex_dir_is(h)) return FILE_TYPE_DISK; }
+    DWORD le = GetLastError(), t;
+    { BOOL kex_dir_is(HANDLE h); if (kex_dir_is(h)) { SetLastError(le); return FILE_TYPE_DISK; } }
     if (is_event_handle(h) && arena()) {
         int side, slot; lock(); slot = find_end(h, &side); unlock();
-        if (slot >= 0) return FILE_TYPE_PIPE;
+        if (slot >= 0) { SetLastError(le); return FILE_TYPE_PIPE; }
     }
-    return GetFileType(h);
+    SetLastError(le);
+    t = GetFileType(h);
+    if (t != FILE_TYPE_UNKNOWN) SetLastError(le);
+    return t;
 }
 
-BOOL KEXAPI kex_FlushFileBuffers(HANDLE h)
+BOOL KEXAPI kex_FlushFileBuffers_0(HANDLE h)
 {
     if (is_event_handle(h) && arena()) {             /* pipes: wait until the peer has read everything */
         int side, slot; lock(); slot = find_end(h, &side); unlock();
@@ -1431,3 +1982,87 @@ void kex_pipe_close_end(int slot, int side, DWORD gen)
     if (gone) changed();
 }
 
+
+/* build 183: our pipe ends as a child's standard handles. Windows 98's CreateProcess passes STARTF_USESTDHANDLES handles
+ * only when they are files, pipes or consoles of its own; our pipe end (an event) is inherited under the same value, but
+ * the child's stdin/stdout/stderr slot is set to INVALID_HANDLE_VALUE, and SetStdHandle refuses an event (error 5) (probes qpipe.c + qpchild.c: child stdout ffffffff,
+ * the inherited 0x24 valid). Qt's QProcess, so Prism Launcher's Java check, got no output from any child. The parent
+ * starts such a child suspended and leaves the three values in a small named mapping "KXSTD<pid>"; kexnt in the child
+ * (only programs kexnt runs in; 9x programs are not touched) keeps them before the program starts and answers
+ * GetStdHandle / SetStdHandle for those slots. The mapping handle duplicated into the child keeps it alive until then; the child closes that copy. */
+typedef struct { DWORD magic; HANDLE std[3]; HANDLE self; } KXSTD;
+static HANDLE g_std[3];                         /* our pipe ends as stdin/stdout/stderr of this process */
+#define KXSTD_MAGIC 0x4454534BUL
+DWORD kex_pid_nt(DWORD real);
+static void std_name(char *t, DWORD pid)
+{
+    static const char hx[] = "0123456789ABCDEF"; int i;
+    lstrcpyA(t, "KXSTD"); pid = kex_pid_nt(pid);
+    for (i = 0; i < 8; i++) t[5 + i] = hx[(pid >> (28 - 4 * i)) & 15];
+    t[13] = 0;
+}
+static BOOL is_pipe_end(HANDLE h)
+{
+    int side, slot;
+    if (!h || h == INVALID_HANDLE_VALUE || !is_event_handle(h) || !arena()) return FALSE;
+    lock(); slot = find_end(h, &side); unlock();
+    return slot >= 0;
+}
+/* before CreateProcess: does this start pass one of our pipe ends as a standard handle? */
+BOOL kex_std_pipes(BOOL inherit, DWORD flags_si, HANDLE in, HANDLE out, HANDLE err)
+{
+    if (!inherit || !(flags_si & STARTF_USESTDHANDLES)) return FALSE;
+    return is_pipe_end(in) || is_pipe_end(out) || is_pipe_end(err);
+}
+/* after CreateProcess (child still suspended; pid = the id Windows 98 gave it) */
+void kex_std_pass(HANDLE proc, DWORD pid, HANDLE in, HANDLE out, HANDLE err)
+{
+    char nm[16]; HANDLE m; KXSTD *v;
+    std_name(nm, pid);
+    if (!(m = CreateFileMappingA(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, sizeof(KXSTD), nm))) return;
+    if ((v = (KXSTD *)MapViewOfFile(m, FILE_MAP_WRITE, 0, 0, sizeof(KXSTD))) != NULL) {
+        v->std[0] = is_pipe_end(in) ? in : NULL;
+        v->std[1] = is_pipe_end(out) ? out : NULL;
+        v->std[2] = is_pipe_end(err) ? err : NULL;
+        if (!DuplicateHandle(GetCurrentProcess(), m, proc, &v->self, 0, FALSE, DUPLICATE_SAME_ACCESS)) v->self = NULL;
+        v->magic = KXSTD_MAGIC;
+        kex_crashnote("child gets pipe ends as standard handles (child, stdin, stdout, stderr)", kex_pid_nt(pid), (DWORD)(ULONG_PTR)v->std[0], (DWORD)(ULONG_PTR)v->std[1], (DWORD)(ULONG_PTR)v->std[2]);
+        UnmapViewOfFile(v);
+    }
+    CloseHandle(m);
+}
+/* in the child, at kexnt start-up */
+void kex_std_adopt(void)
+{
+    char nm[16]; HANDLE m; KXSTD *v;
+    std_name(nm, GetCurrentProcessId());
+    if (!(m = OpenFileMappingA(FILE_MAP_WRITE, FALSE, nm))) return;
+    if ((v = (KXSTD *)MapViewOfFile(m, FILE_MAP_WRITE, 0, 0, sizeof(KXSTD))) != NULL) {
+        if (v->magic == KXSTD_MAGIC) {
+            int i; HANDLE self = v->self;
+            for (i = 0; i < 3; i++) if (v->std[i]) g_std[i] = v->std[i];   /* Windows 98's SetStdHandle refuses events (5) */
+            v->magic = 0;
+            UnmapViewOfFile(v);
+            if (self) CloseHandle(self);
+        } else UnmapViewOfFile(v);
+    }
+    CloseHandle(m);
+}
+
+static int std_index(DWORD n)
+{
+    return n == STD_INPUT_HANDLE ? 0 : n == STD_OUTPUT_HANDLE ? 1 : n == STD_ERROR_HANDLE ? 2 : -1;
+}
+HANDLE KEXAPI kex_GetStdHandle(DWORD n)
+{
+    int i = std_index(n);
+    if (i >= 0 && g_std[i]) return g_std[i];
+    return GetStdHandle(n);
+}
+BOOL KEXAPI kex_SetStdHandle(DWORD n, HANDLE h)
+{
+    int i = std_index(n);
+    if (i >= 0 && is_pipe_end(h)) { g_std[i] = h; return TRUE; }
+    if (i >= 0) g_std[i] = NULL;
+    return SetStdHandle(n, h);
+}

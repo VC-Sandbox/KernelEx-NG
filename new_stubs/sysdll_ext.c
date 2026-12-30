@@ -10,6 +10,7 @@
  * HSTRINGs, random numbers); otherwise it fails with the code NT returns when the feature is absent.
  */
 #include "kexnt_common.h"
+int kex_wcmp(const WCHAR *a, const WCHAR *b, int nocase);   /* sysdll_ext.c; lstrcmpW / lstrcmpiW are stubs on Windows 98 */
 #include <string.h>
 #include <shlobj.h>
 #ifdef __clang__
@@ -173,23 +174,40 @@ BOOL KEXAPI kex_CreateProcessWithTokenW(HANDLE tok, DWORD logon, LPCWSTR app, LP
 }
 BOOL KEXAPI kex_AddConditionalAce(PACL acl, DWORD rev, DWORD flags, UCHAR type, DWORD mask, PSID sid, PWCHAR cond, DWORD *ret)
 { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
+/* M5 S5a: AddMandatoryAce, as documented - appends a SYSTEM_MANDATORY_LABEL_ACE (type 0x11: header, policy mask, label
+ * SID S-1-16-RID) after the ACL's ACEs. Chromium's broker labels the alternate desktop with the target's integrity level
+ * (sandbox::SetObjectIntegrityLabel -> base::win::SecurityDescriptor::SetMandatoryLabel) and refuses to start a sandboxed
+ * process when this fails (ResultCode 50). With KexNG\SandboxEnforce=0 the previous answer (not implemented) stays. */
 BOOL KEXAPI kex_AddMandatoryAce(PACL acl, DWORD rev, DWORD flags, DWORD policy, PSID sid)
-{ SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
+{
+    int kex_tok_on(void);
+    BYTE *a = (BYTE *)acl, *p, *s = (BYTE *)sid; WORD i, n; DWORD sl, need;
+    if (!kex_tok_on()) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
+    if (!a || IsBadReadPtr(a, 8) || (a[0] != 2 && a[0] != 4) || *(WORD *)(a + 2) < 8 || IsBadWritePtr(a, *(WORD *)(a + 2))) { SetLastError(ERROR_INVALID_ACL); return FALSE; }
+    if (rev != 2 && rev != 4) { SetLastError(ERROR_REVISION_MISMATCH); return FALSE; }
+    if ((flags & ~0x1FUL) || (policy & ~7UL)) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    if (!s || IsBadReadPtr(s, 8) || s[0] != 1 || s[1] < 1 || s[1] > 15 || IsBadReadPtr(s, 8 + 4 * s[1]) ||
+        s[2] || s[3] || s[4] || s[5] || s[6] || s[7] != 16) { SetLastError(ERROR_INVALID_SID); return FALSE; }   /* a label SID: authority 16 */
+    sl = 8 + 4 * s[1]; need = 8 + sl;
+    n = *(WORD *)(a + 4); p = a + 8;
+    for (i = 0; i < n; i++) {
+        WORD sz = *(WORD *)(p + 2);
+        if (sz < 8 || p + sz > a + *(WORD *)(a + 2)) { SetLastError(ERROR_INVALID_ACL); return FALSE; }
+        p += sz;
+    }
+    if ((DWORD)(p - a) + need > *(WORD *)(a + 2)) { SetLastError(ERROR_ALLOTTED_SPACE_EXCEEDED); return FALSE; }
+    p[0] = 0x11; p[1] = (BYTE)flags; *(WORD *)(p + 2) = (WORD)need; *(DWORD *)(p + 4) = policy;
+    memcpy(p + 8, s, sl);
+    *(WORD *)(a + 4) = (WORD)(n + 1);
+    if (a[0] < rev) a[0] = (BYTE)rev;
+    SetLastError(ERROR_SUCCESS);
+    return TRUE;
+}
 BOOL KEXAPI kex_ImpersonateAnonymousToken(HANDLE thread) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
 NTSTATUS KEXAPI kex_LsaAddAccountRights(HANDLE pol, PSID sid, PVOID rights, ULONG n) { return STATUS_NOT_IMPLEMENTED; }
 NTSTATUS KEXAPI kex_LsaRemoveAccountRights(HANDLE pol, PSID sid, BOOLEAN all, PVOID rights, ULONG n) { return STATUS_NOT_IMPLEMENTED; }   /* build 145 */
 
-LONG KEXAPI kex_RegDeleteKeyExA(HKEY key, LPCSTR sub, REGSAM sam, DWORD res)
-{
-    return RegDeleteKeyA(key, sub);                              /* WOW64 view flags: one view on 9x */
-}
-LONG KEXAPI kex_RegDeleteKeyExW(HKEY key, LPCWSTR sub, REGSAM sam, DWORD res)
-{
-    char *a; LONG r;
-    if (!sub) return ERROR_INVALID_PARAMETER;
-    if (!(a = w2a_heap(sub))) return ERROR_NOT_ENOUGH_MEMORY;
-    r = RegDeleteKeyA(key, a); hfree(a); return r;
-}
+/* RegDeleteKeyExA/W: ntreg_ext.c (NT semantics: a key with subkeys is refused) */
 
 /* RegGetValue: RRF_RT_* type filter, REG_EXPAND_SZ expansion, guaranteed string termination. */
 #define RRF_NOEXPAND       0x10000000
@@ -351,6 +369,65 @@ HRESULT KEXAPI kex_CoGetApartmentType(int *type, int *qual)
     if (SUCCEEDED(h)) cu();
     return S_OK;
 }
+/* build 189: CoIncrementMTAUsage / CoDecrementMTAUsage (Windows 8+). Google Chrome's updater (updater.exe from
+ * ChromeStandaloneSetup) imports CoIncrementMTAUsage statically: without it Windows 98 could not start it
+ * (CreateProcess error 31, "RUN_SETUP_FAILED_COULD_NOT_CREATE_PROCESS"; KEXIMP: ole32.dll!CoIncrementMTAUsage missing).
+ * As on Windows 8, the multithreaded apartment is kept alive while any cookie is out: one helper thread holds
+ * CoInitializeEx(MULTITHREADED) until the last cookie is given back. */
+static volatile LONG g_mta_users, g_mta_lock;
+static HANDLE g_mta_stop, g_mta_thread;
+static DWORD WINAPI mta_keeper(LPVOID ready)
+{
+    typedef HRESULT (WINAPI *T_CIE)(LPVOID, DWORD); typedef void (WINAPI *T_CU)(void);
+    T_CIE cie = (T_CIE)(void *)kex_sysproc("OLE32.DLL", "CoInitializeEx");
+    T_CU cu = (T_CU)(void *)kex_sysproc("OLE32.DLL", "CoUninitialize");
+    HRESULT h = cie ? cie(NULL, 0 /* COINIT_MULTITHREADED */) : HR_FAIL;
+    SetEvent((HANDLE)ready);
+    WaitForSingleObject(g_mta_stop, INFINITE);
+    if (SUCCEEDED(h) && cu) cu();
+    return 0;
+}
+HRESULT KEXAPI kex_CoIncrementMTAUsage(void **cookie)
+{
+    HRESULT hr = S_OK;
+    if (!cookie) return HR_INVALIDARG;
+    *cookie = NULL;
+    kex_spin_acquire(&g_mta_lock);
+    if (g_mta_users == 0) {
+        HANDLE ready = CreateEventA(NULL, TRUE, FALSE, NULL); DWORD tid;
+        if (!g_mta_stop) g_mta_stop = CreateEventA(NULL, TRUE, FALSE, NULL);
+        else ResetEvent(g_mta_stop);
+        g_mta_thread = (ready && g_mta_stop) ? kex_service_thread(0, mta_keeper, ready, 0, &tid) : NULL;   /* 98: tid must not be NULL */
+        if (g_mta_thread) WaitForSingleObject(ready, 10000);
+        else hr = HR_OUTOFMEMORY;
+        if (ready) CloseHandle(ready);
+    }
+    if (hr == S_OK) { g_mta_users++; *cookie = (void *)(ULONG_PTR)(0x4D544100UL | (g_mta_users & 0xFF)); }   /* any non-NULL token */
+    InterlockedExchange(&g_mta_lock, 0);
+    return hr;
+}
+HRESULT KEXAPI kex_CoDecrementMTAUsage(void *cookie)
+{
+    HANDLE t = NULL;
+    if (!cookie) return HR_INVALIDARG;
+    kex_spin_acquire(&g_mta_lock);
+    if (g_mta_users > 0 && --g_mta_users == 0) { t = g_mta_thread; g_mta_thread = NULL; SetEvent(g_mta_stop); }
+    InterlockedExchange(&g_mta_lock, 0);
+    if (t) CloseHandle(t);                       /* not waited for: the caller may hold the loader lock */
+    return S_OK;
+}
+/* build 189: URLMON CreateURLMonikerEx (IE 7+). Google Chrome's setup.exe imports it statically: Windows 98 (IE 6 urlmon)
+ * could not start it (CreateProcess error 31, KEXIMP: urlmon.dll!CreateURLMonikerEx missing). The flags only pick
+ * IE 7's URI parsing (URL_MK_LEGACY / URL_MK_UNIFORM); IE 6's CreateURLMoniker has the one parser there is. */
+HRESULT KEXAPI kex_CreateURLMonikerEx(void *ctx, LPCWSTR url, void **out, DWORD flags)
+{
+    typedef HRESULT (WINAPI *T_CUM)(void *, LPCWSTR, void **);
+    static T_CUM cum;
+    (void)flags;
+    if (!cum) cum = (T_CUM)(void *)kex_sysproc("URLMON.DLL", "CreateURLMoniker");
+    if (!cum) { if (out) *out = NULL; return HR_NOTIMPL; }
+    return cum(ctx, url, out);
+}
 HRESULT KEXAPI kex_RoGetAgileReference(int opts, REFIID riid, void *unk, void **out)
 {
     if (out) *out = NULL;
@@ -450,6 +527,25 @@ HRESULT KEXAPI kex_SHGetKnownFolderPath(const GUID *id, DWORD flags, HANDLE toke
     return S_OK;
 }
 
+/* build 217: an address we hand out and keep must stay valid. Up to build 215 a DLL that was already there was used without a
+ * reference of our own (GetModuleHandle). Clip Organizer 2010 does LoadLibrary("shfolder.dll"), GetProcAddress, call,
+ * FreeLibrary each time it wants a folder: the first call left SHFOLDER's SHGetFolderPathW in kex_SHGetFolderPathW, the next
+ * one jumped into the freed DLL (crash at File, Add Clips to Organizer, On My Own). One reference per DLL and process now;
+ * the four DLLs of the shared arena never leave. */
+FARPROC kex_sysproc(const char *dll, const char *name)
+{
+    static HMODULE kept[64]; static volatile LONG n;        /* a kept DLL is never unloaded, so its handle stays its own */
+    HMODULE h = GetModuleHandleA(dll); FARPROC f; LONG i; BOOL own = FALSE;
+    if (!h) { h = LoadLibraryA(dll); own = TRUE; }
+    if (!h || !(f = GetProcAddress(h, name))) return NULL;
+    if ((DWORD_PTR)h >= 0x80000000u) return f;
+    for (i = 0; i < n && i < 64; i++) if (kept[i] == h) return f;
+    if (!own) LoadLibraryA(dll);
+    i = InterlockedIncrement((LONG *)&n) - 1;
+    if (i < 64) kept[i] = h; else n = 64;
+    return f;
+}
+
 /* build 131: Windows 98's SHELL32/SHFOLDER do not know the Windows 2000+ folder ids for Program Files:
  * CSIDL_PROGRAM_FILES (0x26) is refused by SHELL32 (E_INVALIDARG), CSIDL_PROGRAM_FILESX86 (0x2A) and
  * CSIDL_PROGRAM_FILES_COMMONX86 (0x2C) also by SHFOLDER. On 32-bit Windows the X86 ids mean the same folders.
@@ -477,6 +573,24 @@ static int only_new_or_modern(int csidl) { int c = csidl & 0xFF; return kex_gate
 typedef HRESULT (WINAPI *T_SGFPW)(HWND, int, HANDLE, DWORD, LPWSTR);
 typedef HRESULT (WINAPI *T_SGFPA)(HWND, int, HANDLE, DWORD, LPSTR);
 typedef BOOL (WINAPI *T_SGSPW)(HWND, LPWSTR, int, BOOL);
+/* build 206: the all-users folders Windows 98's shell keeps in HKLM\...\Explorer\Shell Folders ("Common Desktop",
+ * "Common Programs", ...). Its SHGetFolderPathW and SHGetSpecialFolderPathA refuse CSIDL_COMMON_DESKTOPDIRECTORY
+ * (E_INVALIDARG / FALSE, probes/lnkprobe.c) although the shell writes the value and shows that folder's items on the
+ * desktop. Answered from the value when it exists. */
+static int common_folder(int csidl, char *out)
+{
+    static const struct { int c; const char *v; } m[] = { { 0x19, "Common Desktop" }, { 0x16, "Common Start Menu" },
+        { 0x17, "Common Programs" }, { 0x18, "Common Startup" }, { 0x23, "Common AppData" }, { 0x2E, "Common Documents" },
+        { 0x1F, "Common Favorites" }, { 0x2D, "Common Templates" } };
+    int i; HKEY k; DWORD t, n = MAX_PATH; LONG e;
+    for (i = 0; i < (int)(sizeof m / sizeof m[0]) && m[i].c != (csidl & 0xFF); i++) ;
+    if (i == (int)(sizeof m / sizeof m[0])) return 0;
+    if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Shell Folders", 0, KEY_READ, &k) != ERROR_SUCCESS) return 0;
+    e = RegQueryValueExA(k, m[i].v, NULL, &t, (BYTE *)out, &n); RegCloseKey(k);
+    if (e != ERROR_SUCCESS || t != REG_SZ || !out[0]) return 0;
+    if ((csidl & 0x8000) && GetFileAttributesA(out) == 0xFFFFFFFF) CreateDirectoryA(out, NULL);
+    return 1;
+}
 HRESULT KEXAPI kex_SHGetFolderPathW(HWND w, int csidl, HANDLE tok, DWORD flags, LPWSTR path)
 {
     char p[MAX_PATH]; static T_SGFPW f;
@@ -492,7 +606,17 @@ HRESULT KEXAPI kex_SHGetFolderPathW(HWND w, int csidl, HANDLE tok, DWORD flags, 
     }
     if (!f) f = (T_SGFPW)(void *)kex_sysproc("SHELL32.DLL", "SHGetFolderPathW");
     if (!f) f = (T_SGFPW)(void *)kex_sysproc("SHFOLDER.DLL", "SHGetFolderPathW");
-    return f ? f(w, csidl, tok, flags, path) : HR_NOTIMPL;
+    {   HRESULT hr = f ? f(w, csidl, tok, flags, path) : HR_NOTIMPL;
+        /* build 206: Windows 98's SHGetFolderPathW refuses CSIDL_COMMON_DESKTOPDIRECTORY (E_INVALIDARG, probes/lnkprobe.c)
+         * although its shell keeps and shows the all-users desktop (<Windows>\All Users\Desktop - items there appear on
+         * the desktop, and NSIS installers put shortcuts there through SHGetSpecialFolderPath). Google Chrome's setup
+         * could not make its all-users Desktop shortcut. On E_INVALIDARG the shell's own SHGetSpecialFolderPathA is asked. */
+        if (hr == HR_INVALIDARG && path && !tok && !(flags & 1 /* SHGFP_TYPE_DEFAULT */) && (special_path(csidl & 0xFF, p, (csidl & 0x8000) != 0) || common_folder(csidl, p))) {
+            MultiByteToWideChar(CP_ACP, 0, p, -1, path, MAX_PATH);
+            return S_OK;
+        }
+        return hr;
+    }
 }
 HRESULT KEXAPI kex_SHGetFolderPathA(HWND w, int csidl, HANDLE tok, DWORD flags, LPSTR path)
 {
@@ -507,7 +631,10 @@ HRESULT KEXAPI kex_SHGetFolderPathA(HWND w, int csidl, HANDLE tok, DWORD flags, 
     }
     if (!f) f = (T_SGFPA)(void *)kex_sysproc("SHELL32.DLL", "SHGetFolderPathA");
     if (!f) f = (T_SGFPA)(void *)kex_sysproc("SHFOLDER.DLL", "SHGetFolderPathA");
-    return f ? f(w, csidl, tok, flags, path) : HR_NOTIMPL;
+    {   HRESULT hr = f ? f(w, csidl, tok, flags, path) : HR_NOTIMPL;   /* build 206: see kex_SHGetFolderPathW */
+        if (hr == HR_INVALIDARG && path && !tok && !(flags & 1) && (special_path(csidl & 0xFF, path, (csidl & 0x8000) != 0) || common_folder(csidl, path))) return S_OK;
+        return hr;
+    }
 }
 BOOL KEXAPI kex_SHGetSpecialFolderPathW(HWND w, LPWSTR path, int csidl, BOOL create)
 {
@@ -518,7 +645,9 @@ BOOL KEXAPI kex_SHGetSpecialFolderPathW(HWND w, LPWSTR path, int csidl, BOOL cre
         return TRUE;
     }
     if (!f) f = (T_SGSPW)(void *)kex_sysproc("SHELL32.DLL", "SHGetSpecialFolderPathW");
-    return f ? f(w, path, csidl, create) : FALSE;
+    if (f && f(w, path, csidl, create)) return TRUE;
+    /* folders Windows 98's shell does not know (CSIDL_LOCAL_APPDATA, the common ones) but SHGetFolderPath answers (SHFOLDER.DLL): Mozilla's setup */
+    return path && kex_gate_modern() && kex_SHGetFolderPathW(w, create ? csidl | 0x8000 : csidl, NULL, 0, path) == S_OK && path[0];
 }
 BOOL KEXAPI kex_SHGetSpecialFolderPathA(HWND w, LPSTR path, int csidl, BOOL create)
 {
@@ -527,11 +656,60 @@ BOOL KEXAPI kex_SHGetSpecialFolderPathA(HWND w, LPSTR path, int csidl, BOOL crea
         if (create && GetFileAttributesA(path) == 0xFFFFFFFF) CreateDirectoryA(path, NULL);
         return TRUE;
     }
-    return f ? f(w, path, csidl, create) : FALSE;
+    if (f && f(w, path, csidl, create)) return TRUE;
+    return path && kex_gate_modern() && kex_SHGetFolderPathA(w, create ? csidl | 0x8000 : csidl, NULL, 0, path) == S_OK && path[0];
+}
+
+/* SHFileOperation: "folder\\*" (or several files) copied or moved into a folder that does not exist yet, with FOF_NOCONFIRMMKDIR. NT makes the folder; Windows 98
+ * answers 0x75 (cancelled) and copies nothing (probes/shfileop.c) - Supermium's setup: "Error. Win32 error code is 0". The folder is made first. Packed as in shellapi.h. */
+typedef struct { HWND w; UINT func; LPCVOID from, to; WORD flags; BOOL aborted; LPVOID maps; LPCVOID title; } __attribute__((packed)) K_FILEOP;
+#define FO_MOVE_ 1
+#define FO_COPY_ 2
+static void make_dirs(const char *dir)
+{
+    char p[MAX_PATH]; int i;
+    if (lstrlenA(dir) >= MAX_PATH) return;
+    lstrcpyA(p, dir);
+    for (i = p[1] == ':' ? 3 : 1; i > 0; i++) {
+        char c = p[i];
+        if (c && c != '\\' && c != '/') { if (IsDBCSLeadByte((BYTE)c) && p[i + 1]) i++; continue; }
+        p[i] = 0;
+        if (GetFileAttributesA(p) == 0xFFFFFFFF) CreateDirectoryA(p, NULL);
+        if (!c || !dir[i + 1]) break;
+        p[i] = c;
+    }
+}
+static void fileop_target(const K_FILEOP *o, int wide)
+{
+    char from[MAX_PATH], to[MAX_PATH]; const char *q; int many;
+    if (!kex_gate_modern() || !o || IsBadReadPtr(o, sizeof(*o)) || (o->func != FO_COPY_ && o->func != FO_MOVE_) || !(o->flags & 0x200 /* NOCONFIRMMKDIR */) || (o->flags & 1 /* MULTIDESTFILES */) || !o->from || !o->to) return;
+    if (wide) {
+        LPCWSTR f = (LPCWSTR)o->from;
+        if (IsBadStringPtrW(f, MAX_PATH) || IsBadStringPtrW((LPCWSTR)o->to, MAX_PATH)) return;
+        if (!WideCharToMultiByte(CP_ACP, 0, f, -1, from, MAX_PATH, NULL, NULL) || !WideCharToMultiByte(CP_ACP, 0, (LPCWSTR)o->to, -1, to, MAX_PATH, NULL, NULL)) return;
+        many = f[lstrlenW(f) + 1] != 0;
+    } else {
+        LPCSTR f = (LPCSTR)o->from;
+        if (IsBadStringPtrA(f, MAX_PATH) || IsBadStringPtrA((LPCSTR)o->to, MAX_PATH) || lstrlenA(f) >= MAX_PATH || lstrlenA((LPCSTR)o->to) >= MAX_PATH) return;
+        lstrcpyA(from, f); lstrcpyA(to, (LPCSTR)o->to); many = f[lstrlenA(f) + 1] != 0;
+    }
+    for (q = from; *q && !many; q++) if (*q == '*' || *q == '?') many = 1;
+    if (many && ((to[0] && to[1] == ':' && to[2]) || (to[0] == '\\' && to[1] == '\\')) && GetFileAttributesA(to) == 0xFFFFFFFF) make_dirs(to);
+}
+int KEXAPI kex_SHFileOperationW(LPVOID op)
+{
+    static int (WINAPI *p)(LPVOID); if (!p) p = (int (WINAPI *)(LPVOID))(void *)kex_prev_impl("SHELL32.DLL", "SHFileOperationW");
+    if (!p) return ERROR_CALL_NOT_IMPLEMENTED;
+    fileop_target((const K_FILEOP *)op, 1); return p(op);
+}
+int KEXAPI kex_SHFileOperationA(LPVOID op)
+{
+    static int (WINAPI *p)(LPVOID); if (!p) p = (int (WINAPI *)(LPVOID))(void *)kex_prev_impl("SHELL32.DLL", "SHFileOperationA");
+    if (!p) return ERROR_CALL_NOT_IMPLEMENTED;
+    fileop_target((const K_FILEOP *)op, 0); return p(op);
 }
 
 HRESULT KEXAPI kex_SHCreateAssociationRegistration(REFIID riid, void **out) { if (out) *out = NULL; return HR_NOTIMPL; }
-HRESULT KEXAPI kex_SHGetPropertyStoreForWindow(HWND h, REFIID riid, void **out) { if (out) *out = NULL; return HR_NOTIMPL; }
 HRESULT KEXAPI kex_SHGetStockIconInfo(int id, UINT flags, void *info) { return HR_NOTIMPL; }
 HRESULT KEXAPI kex_SHOpenWithDialog(HWND h, const void *info) { return HR_NOTIMPL; }
 HRESULT KEXAPI kex_SHQueryUserNotificationState(int *state) { if (!state) return HR_INVALIDARG; *state = 5; /* QUNS_ACCEPTS_NOTIFICATIONS */ return S_OK; }
@@ -746,6 +924,22 @@ int KEXAPI kex_GetWindowRgnBox(HWND h, LPRECT rc)
 
 /* ================================================ GDI32 =============================================== */
 typedef BOOL (WINAPI *ALPHABLEND)(HDC, int, int, int, int, HDC, int, int, int, int, DWORD);
+/* build 217: three questions of Windows XP's GDI32 that Windows 98 does not have. Office 2007's own GDI+ (OGL.DLL) asks for
+ * GdiIsMetaPrintDC with GetProcAddress and calls the answer unchecked when it draws a shape for a printer: charts and shapes hung in
+ * "Printing". A "metafile print DC" records a page as an EMF that is printed afterwards. Windows 98 does this for drivers like the
+ * LaserJet's: between StartPage and EndPage the printer's DC is of type OBJ_ENHMETADC (probes/metaprn.c); PostScript stays OBJ_DC.
+ * With FALSE for such a page OGL.DLL left the bars out of a chart. A metafile the program made itself is not one. */
+int kex_own_emf(HDC dc);   /* gdiguard_ext.c */
+static DWORD dc_type(HDC dc) { typedef DWORD (WINAPI *T)(HGDIOBJ); static T f; if (!f) f = (T)(void *)kex_sysproc("GDI32.DLL", "GetObjectType"); return f ? f(dc) : 0; }
+BOOL KEXAPI kex_GdiIsMetaPrintDC(HDC dc)
+{
+    typedef int (WINAPI *T)(HDC, int); static T f;
+    if (dc_type(dc) != OBJ_ENHMETADC || kex_own_emf(dc)) return FALSE;
+    if (!f) f = (T)(void *)kex_sysproc("GDI32.DLL", "GetDeviceCaps");
+    return f && f(dc, TECHNOLOGY) == DT_RASPRINTER;
+}
+BOOL KEXAPI kex_GdiIsPlayMetafileDC(HDC dc) { (void)dc; return FALSE; }       /* nobody can see from outside whether a DC is being played into */
+BOOL KEXAPI kex_GdiIsMetaFileDC(HDC dc) { DWORD t = dc_type(dc); return t == OBJ_METADC || (t == OBJ_ENHMETADC && !kex_GdiIsMetaPrintDC(dc)); }
 BOOL KEXAPI kex_GdiAlphaBlend(HDC d, int x, int y, int w, int h, HDC s, int sx, int sy, int sw, int sh, DWORD bf)
 {
     ALPHABLEND f = (ALPHABLEND)kex_sysproc("MSIMG32.DLL", "AlphaBlend");
@@ -873,6 +1067,19 @@ HRESULT KEXAPI kex_NetGetAadJoinInformation(LPCWSTR tenant, PVOID *info) { if (i
 VOID KEXAPI kex_NetFreeAadJoinInformation(PVOID info) { }
 DWORD KEXAPI kex_NetUserGetInfo(LPCWSTR server, LPCWSTR user, DWORD level, LPBYTE *buf) { if (buf) *buf = NULL; return ERROR_NOT_SUPPORTED; }
 DWORD KEXAPI kex_NetWkstaGetInfo(LPWSTR server, DWORD level, LPBYTE *buf) { if (buf) *buf = NULL; return ERROR_NOT_SUPPORTED; }
+/* build 183: no shared folders to list (Qt5Core imports it for UNC paths; Windows 98's NETAPI32 lacks it) */
+DWORD KEXAPI kex_NetShareEnum(LPWSTR server, DWORD level, LPBYTE *buf, DWORD pref, LPDWORD read, LPDWORD total, LPDWORD resume)
+{ (void)server; (void)level; (void)pref; (void)resume; if (buf) *buf = NULL; if (read) *read = 0; if (total) *total = 0; return ERROR_NOT_SUPPORTED; }
+/* build 189: OneNote 2007's ONMAIN.DLL imports NetShareDel statically (ONENOTE.EXE: CreateProcess error 31); no shares here */
+DWORD KEXAPI kex_NetShareDel(LPWSTR server, LPWSTR share, DWORD reserved) { (void)server; (void)share; (void)reserved; return ERROR_NOT_SUPPORTED; }
+/* build 189: functions Outlook 2007's OLMAPI32.DLL delay-loads (a missing one ends the program with c06d007f when first
+ * used). Windows 98 has none of these services; each answers as NT does when the feature is absent. */
+/* GetBestInterfaceEx: net_ext.c (build 217) */
+int KEXAPI kex_WSANSPIoctl(HANDLE lookup, DWORD code, PVOID in, DWORD nin, PVOID out, DWORD nout, LPDWORD ret, PVOID compl)
+{ (void)lookup; (void)code; (void)in; (void)nin; (void)out; (void)nout; (void)compl; if (ret) *ret = 0; SetLastError(10045 /* WSAEOPNOTSUPP */); return -1; }
+DWORD KEXAPI kex_RasGetEntryPropertiesW(LPCWSTR book, LPCWSTR entry, PVOID ras, LPDWORD size, LPBYTE dev, LPDWORD devsize)
+{ (void)book; (void)entry; (void)ras; (void)size; (void)dev; (void)devsize; return 623; /* ERROR_CANNOT_FIND_PHONEBOOK_ENTRY */ }
+DWORD KEXAPI kex_DsGetSiteNameW(LPCWSTR computer, LPWSTR *site) { (void)computer; if (site) *site = NULL; return 1919; /* ERROR_NO_SITENAME */ }
 /* build 145: the account functions ASP.NET's webengine4.dll delay-loads (aspnet_regiis: NetUserModalsGet c06d007f in its
  * worker thread left the tool waiting forever). Windows 98 has no NT account database: not supported, no buffer. */
 DWORD KEXAPI kex_NetUserModalsGet(LPCWSTR server, DWORD level, LPBYTE *buf) { if (buf) *buf = NULL; return ERROR_NOT_SUPPORTED; }
@@ -898,7 +1105,7 @@ DWORD KEXAPI kex_NetServerGetInfo(LPWSTR server, DWORD level, LPBYTE *buf)
         if (!GetComputerNameA(an, &an_len) || !*s) return ERROR_NOT_SUPPORTED;
         {   WCHAR wn[MAX_COMPUTERNAME_LENGTH + 1];
             MultiByteToWideChar(CP_ACP, 0, an, -1, wn, MAX_COMPUTERNAME_LENGTH + 1);
-            if (lstrcmpiW(s, wn)) return ERROR_NOT_SUPPORTED; }
+            if (kex_wcmp(s, wn, 1)) return ERROR_NOT_SUPPORTED; }
         an_len = sizeof(an);
     }
     if (level != 100 && level != 101) return ERROR_INVALID_LEVEL;
@@ -921,14 +1128,38 @@ DWORD KEXAPI kex_NetServerGetInfo(LPWSTR server, DWORD level, LPBYTE *buf)
 /* =============================================== SECUR32 ============================================== */
 #define K_SEC_NOPKG  ((LONG)0x80090305L)   /* SEC_E_SECPKG_NOT_FOUND */
 #define K_SEC_BADH   ((LONG)0x80090301L)   /* SEC_E_INVALID_HANDLE */
-LONG KEXAPI kex_AcquireCredentialsHandleW(LPWSTR p, LPWSTR pkg, ULONG use, PVOID luid, PVOID auth, PVOID fn, PVOID arg, PVOID cred, PVOID exp) { return K_SEC_NOPKG; }
-LONG KEXAPI kex_InitializeSecurityContextW(PVOID cred, PVOID ctx, LPWSTR target, ULONG req, ULONG r1, ULONG rep, PVOID in, ULONG r2, PVOID newctx, PVOID out, PULONG attr, PVOID exp) { return K_SEC_BADH; }
-LONG KEXAPI kex_QueryContextAttributesW(PVOID ctx, ULONG attr, PVOID buf) { return K_SEC_BADH; }
-/* no Unicode SSPI on 9x: callers (Mozilla's NTLM/Negotiate auth) treat NULL as "SSPI unavailable" */
-PVOID KEXAPI kex_InitSecurityInterfaceW(void) { SetLastError(ERROR_NOT_SUPPORTED); return NULL; }
-LONG KEXAPI kex_QuerySecurityPackageInfoW(LPWSTR pkg, PVOID *info) { if (info) *info = NULL; return K_SEC_NOPKG; }
-BOOLEAN KEXAPI kex_GetUserNameExW(int fmt, LPWSTR name, PULONG size) { SetLastError(1332 /*ERROR_NONE_MAPPED*/); return FALSE; }
-BOOLEAN KEXAPI kex_GetUserNameExA(int fmt, LPSTR name, PULONG size) { SetLastError(1332); return FALSE; }
+/* SSPI (AcquireCredentialsHandle, InitSecurityInterface, ...): sspi_ext.c (build 184) */
+/* build 190: GetUserNameEx as on a Windows XP computer outside a domain: only NameSamCompatible (2) answers,
+ * "COMPUTER\user" (computer name + the Windows 98 logon name); every other format fails with ERROR_NONE_MAPPED, as
+ * there. Office 2007's Setup Controller ("Enter a Product Key") stopped with "Failed to get current username. 1332"
+ * (return code 30015) when every format failed. No logon name (nobody logged on): ERROR_NONE_MAPPED as before. */
+static int sam_name(char *out, int cap)
+{
+    char c[MAX_COMPUTERNAME_LENGTH + 2], u[260]; DWORD nc = sizeof(c), nu = sizeof(u);
+    if (!GetComputerNameA(c, &nc) || !GetUserNameA(u, &nu) || !u[0]) return 0;
+    if (lstrlenA(c) + lstrlenA(u) + 2 > cap) return -1;
+    lstrcpyA(out, c); lstrcatA(out, "\\"); lstrcatA(out, u);
+    return lstrlenA(out);
+}
+BOOLEAN KEXAPI kex_GetUserNameExA(int fmt, LPSTR name, PULONG size)
+{
+    char b[600]; int n;
+    if (!size) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    if (fmt != 2 /* NameSamCompatible */ || (n = sam_name(b, sizeof(b))) <= 0) { SetLastError(1332 /*ERROR_NONE_MAPPED*/); return FALSE; }
+    if (!name || *size < (ULONG)n + 1) { *size = n + 1; SetLastError(ERROR_MORE_DATA); return FALSE; }
+    lstrcpyA(name, b); *size = n;
+    return TRUE;
+}
+BOOLEAN KEXAPI kex_GetUserNameExW(int fmt, LPWSTR name, PULONG size)
+{
+    char b[600]; int n, w;
+    if (!size) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    if (fmt != 2 || (n = sam_name(b, sizeof(b))) <= 0) { SetLastError(1332); return FALSE; }
+    w = MultiByteToWideChar(CP_ACP, 0, b, -1, NULL, 0);
+    if (!name || *size < (ULONG)w) { *size = w; SetLastError(ERROR_MORE_DATA); return FALSE; }
+    MultiByteToWideChar(CP_ACP, 0, b, -1, name, w); *size = w - 1;
+    return TRUE;
+}
 NTSTATUS KEXAPI kex_LsaConnectUntrusted(PHANDLE h) { if (h) *h = NULL; return STATUS_NOT_IMPLEMENTED; }
 NTSTATUS KEXAPI kex_LsaDeregisterLogonProcess(HANDLE h) { return STATUS_SUCCESS; }
 NTSTATUS KEXAPI kex_LsaFreeReturnBuffer(PVOID p) { if (p) LocalFree(p); return STATUS_SUCCESS; }   /* build 138: LsaGetLogonSessionData blocks */
@@ -937,7 +1168,6 @@ NTSTATUS KEXAPI kex_LsaLogonUser(HANDLE h, PVOID origin, int type, ULONG pkg, PV
 { return STATUS_NOT_IMPLEMENTED; }
 
 /* =========================================== USERENV / SETUPAPI / CFGMGR32 / WINTRUST ================== */
-HRESULT KEXAPI kex_DeriveAppContainerSidFromAppContainerName(PCWSTR name, PSID *sid) { if (sid) *sid = NULL; return HR_NOTIMPL; }
 HANDLE KEXAPI kex_EnterCriticalPolicySection(BOOL machine) { SetLastError(ERROR_NOT_SUPPORTED); return NULL; }
 BOOL KEXAPI kex_LeaveCriticalPolicySection(HANDLE h) { SetLastError(ERROR_INVALID_HANDLE); return FALSE; }
 BOOL KEXAPI kex_SetupDiGetDevicePropertyW(PVOID set, PVOID data, const void *key, PULONG type, PBYTE buf, DWORD size, PDWORD req, DWORD flags)
@@ -954,6 +1184,48 @@ DWORD KEXAPI kex_CM_Get_Device_IDW(DWORD dev, PWSTR buf, ULONG len, ULONG flags)
     if ((cr = f(dev, a, sizeof(a), flags)) != 0) return cr;
     if (!MultiByteToWideChar(CP_ACP, 0, a, -1, buf, (int)len)) return 0x1A;   /* CR_BUFFER_SMALL */
     return 0;
+}
+/* For an empty command line KernelEx's CommandLineToArgvW gives the program's path (cut after 6 characters) as one argument but the count 2:
+ * the second "pointer" is the text of the path. Steam makes this call when it starts a game and crashed reading 003a0043 = "C:" (probes/argvw.c). */
+LPWSTR *KEXAPI kex_CommandLineToArgvW(LPCWSTR cmd, int *n)
+{
+    typedef LPWSTR *(WINAPI *T)(LPCWSTR, int *); static T prev; char a[MAX_PATH]; LPWSTR *v; DWORD l; int w;
+    if (!cmd || !n) { SetLastError(ERROR_INVALID_PARAMETER); return NULL; }
+    if (*cmd) {
+        if (!prev) prev = (T)(void *)kex_prev_impl("SHELL32.DLL", "CommandLineToArgvW");
+        if (!prev) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return NULL; }
+        return prev(cmd, n);
+    }
+    l = GetModuleFileNameA(NULL, a, MAX_PATH);
+    if (!l || l >= MAX_PATH || !(w = MultiByteToWideChar(CP_ACP, 0, a, -1, NULL, 0)) || !(v = (LPWSTR *)LocalAlloc(LMEM_FIXED, 2 * sizeof(*v) + w * sizeof(WCHAR)))) return NULL;
+    v[0] = (LPWSTR)(v + 2); v[1] = NULL; MultiByteToWideChar(CP_ACP, 0, a, -1, v[0], w); *n = 1;
+    return v;
+}
+/* Windows 98 has it in CFGMGR32 only, NT in SETUPAPI too (Steam's SteamUI.dll) */
+DWORD KEXAPI kex_CM_Get_DevNode_Status(PULONG st, PULONG prob, DWORD dev, ULONG flags)
+{
+    typedef DWORD (WINAPI *T)(PULONG, PULONG, DWORD, ULONG); static T f;
+    if (!f) f = (T)(void *)kex_sysproc("CFGMGR32.DLL", "CM_Get_DevNode_Status");
+    return f ? f(st, prob, dev, flags) : 0x34;           /* CR_CALL_NOT_IMPLEMENTED */
+}
+/* the same for SDL2.dll in Half-Life (game controllers): "linked to missing export SETUPAPI.DLL:CM_Get_Device_IDA" */
+DWORD KEXAPI kex_CM_Get_Device_IDA(DWORD dev, PSTR buf, ULONG len, ULONG flags)
+{
+    typedef DWORD (WINAPI *T)(DWORD, PSTR, ULONG, ULONG); static T f;
+    if (!f) f = (T)(void *)kex_sysproc("CFGMGR32.DLL", "CM_Get_Device_IDA");
+    return f ? f(dev, buf, len, flags) : 0x34;
+}
+DWORD KEXAPI kex_CM_Get_Parent(DWORD *parent, DWORD dev, ULONG flags)
+{
+    typedef DWORD (WINAPI *T)(DWORD *, DWORD, ULONG); static T f;
+    if (!f) f = (T)(void *)kex_sysproc("CFGMGR32.DLL", "CM_Get_Parent");
+    return f ? f(parent, dev, flags) : 0x34;
+}
+DWORD KEXAPI kex_CM_Locate_DevNodeA(DWORD *dev, PSTR id, ULONG flags)
+{
+    typedef DWORD (WINAPI *T)(DWORD *, PSTR, ULONG); static T f;
+    if (!f) f = (T)(void *)kex_sysproc("CFGMGR32.DLL", "CM_Locate_DevNodeA");
+    return f ? f(dev, id, flags) : 0x34;
 }
 DWORD KEXAPI kex_CM_Get_DevNode_PropertyW(DWORD dev, const void *key, PULONG type, PBYTE buf, PULONG size, ULONG flags) { return 0x25; /* CR_NO_SUCH_VALUE */ }
 /* the other CryptCAT* functions call Windows 98's MSCAT32 (wintrust_ext.c, build 152); the ...2 forms have no 98 equivalent */
@@ -1031,8 +1303,19 @@ VOID KEXAPI kex_RoUninitialize(void)
     COUNINIT f = (COUNINIT)kex_sysproc("OLE32.DLL", "CoUninitialize");
     if (f) f();
 }
-HRESULT KEXAPI kex_RoActivateInstance(KHSTR *cls, void **out) { if (out) *out = NULL; return REGDB_CLASSNOTREG; }
-HRESULT KEXAPI kex_RoGetActivationFactory(KHSTR *cls, REFIID iid, void **out) { if (out) *out = NULL; return REGDB_CLASSNOTREG; }
+BOOL kex_winrt_pkg(PCWSTR cls, const GUID *iid, void **out, int activate, HRESULT *hr);     /* winrtpkg_ext.c (build 216) */
+HRESULT KEXAPI kex_RoActivateInstance(KHSTR *cls, void **out)
+{
+    HRESULT hr;
+    if (out) *out = NULL;
+    return out && cls && kex_winrt_pkg(cls->buf, NULL, out, 1, &hr) ? hr : REGDB_CLASSNOTREG;
+}
+HRESULT KEXAPI kex_RoGetActivationFactory(KHSTR *cls, REFIID iid, void **out)
+{
+    HRESULT hr;
+    if (out) *out = NULL;
+    return out && cls && kex_winrt_pkg(cls->buf, (const GUID *)iid, out, 0, &hr) ? hr : REGDB_CLASSNOTREG;
+}
 HRESULT KEXAPI kex_RoOriginateLanguageException(HRESULT e, KHSTR *msg, void *unk) { return FALSE; }
 BOOL KEXAPI kex_RoOriginateErrorW(HRESULT e, UINT len, PCWSTR msg) { return FALSE; }
 
@@ -1129,3 +1412,45 @@ UCHAR *KEXAPI kex_HICON_UserUnmarshal(ULONG *flags, UCHAR *buf, HICON *h)
     return buf + 8;
 }
 VOID KEXAPI kex_HICON_UserFree(ULONG *flags, HICON *h) { (void)flags; (void)h; }
+
+/* build 207: DNSAPI.DnsFree (Windows XP) for a Windows 2000 DNSAPI.DLL. The Active Directory Client Extensions for
+ * Windows 9x install Windows 2000's DNS client (DNSAPI.DLL 5.00.2181.1) into SYSTEM; it has DnsQuery_A and
+ * DnsRecordListFree but no DnsFree. Mozilla's DNS service (UXP: Basilisk, Mypal, Pale Moon) loads Dnsapi.dll and needs
+ * both DnsQuery_A and DnsFree; without DnsFree its start-up failed and the browser stopped at once with
+ * "MOZ_CRASH(ssManager->Init() failed)" (a real Windows 98 SE PC, 2026-12-18; reproduced in the VM with that DLL). KEXSETUP keeps
+ * an existing DNSAPI.DLL, so KernelEx-NG's own stub (stubs.txt) is not installed there. On Windows XP DnsFree and
+ * DnsRecordListFree are the same function; this passes the call to the loaded DLL's DnsRecordListFree. */
+VOID KEXAPI kex_DnsFree(PVOID data, int type)
+{
+    typedef VOID (WINAPI *T_DRLF)(PVOID, int);
+    HMODULE h; T_DRLF f;
+    if (!data) return;
+    h = GetModuleHandleA("DNSAPI.DLL");
+    f = h ? (T_DRLF)(void *)GetProcAddress(h, "DnsRecordListFree") : NULL;
+    if (f) f(data, type);
+    else LocalFree(data);
+}
+
+/* build 216: Windows 98's lstrcmpW, lstrcmpiW and lstrcpynW are stubs (KERNEL32.DLL 4.10.2222: "xor eax,eax", then the
+ * not-implemented exit), so kexnt compares and copies by itself (measured: RoActivateInstance gave every class the PackageManager object, Edge called it and crashed). Code
+ * unit order; nocase folds ASCII and Latin-1 letters. */
+int kex_wcmp(const WCHAR *a, const WCHAR *b, int nocase)
+{
+    for (;; a++, b++) {
+        unsigned x = *a, y = *b;
+        if (nocase) {
+            if ((x >= 'a' && x <= 'z') || (x >= 0xE0 && x <= 0xFE && x != 0xF7)) x -= 32;
+            if ((y >= 'a' && y <= 'z') || (y >= 0xE0 && y <= 0xFE && y != 0xF7)) y -= 32;
+        }
+        if (x != y) return x < y ? -1 : 1;
+        if (!x) return 0;
+    }
+}
+WCHAR *kex_wcpyn(WCHAR *d, const WCHAR *s, int n)          /* lstrcpynW */
+{
+    int i = 0;
+    if (n <= 0) return d;
+    for (; i < n - 1 && s[i]; i++) d[i] = s[i];
+    d[i] = 0;
+    return d;
+}

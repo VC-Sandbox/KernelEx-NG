@@ -43,13 +43,13 @@ export APISET_TABLES
 APISETS := $(shell awk '!/^\#/ && NF==3 {print $$1}' $(APISET_TABLES) | sort -u)
 APISET_DLLS := $(addprefix $(B)/,$(addsuffix .dll,$(APISETS)))
 
-KEXNT_SRCS := kexnt.c cpu_ext.c chrome_ext.c ntreg_ext.c shm_ext.c sec_ext.c crashlog_ext.c pipe_ext.c sysdll_ext.c ntdll_ext.c kernel32_ext.c sync_ext.c fls_ext.c sysinfo_ext.c locale_ext.c peb_ext.c veh_ext.c loader_ext.c tls_ext.c reloc_ext.c mem_ext.c lockfile_ext.c dirhandle_ext.c ws_ext.c font_ext.c gdiguard_ext.c guard_gen.c prof_ext.c w10_ext.c msvcrt_ext.c proctime_ext.c nttoken_ext.c filever_ext.c secsid_ext.c stubfix_ext.c procspawn_ext.c knowndll_ext.c iocp_ext.c spi_ext.c dpapi_ext.c fview_ext.c wait_ext.c layered_ext.c hang_ext.c fpath_ext.c realos_ext.c filedlg_ext.c memstat_ext.c yield_ext.c res_ext.c gate_ext.c job_ext.c laa_ext.c installer_ext.c msicompat_ext.c fmtmsg_ext.c uini_ext.c actctx_ext.c net_ext.c ntldr_ext.c manifest_ext.c ntcrt_ext.c tpwork_ext.c gecko115_ext.c ntfacade_ext.c pid_ext.c assoc_ext.c taskdlg_ext.c fwdload_pic.c imgsec_ext.c ntcs_ext.c lsa_ext.c setupapi_ext.c env_ext.c climg_ext.c slip_ext.c sock_ext.c spool_ext.c rpc_ext.c nt61_ext.c bigheap_ext.c authsha2_ext.c sharedel_ext.c svc_ext.c cryptstr_ext.c link_ext.c ntupd_ext.c wintrust_ext.c kexnt_crt.c
+KEXNT_SRCS := kexnt.c cpu_ext.c chrome_ext.c ntreg_ext.c shm_ext.c sec_ext.c crashlog_ext.c pipe_ext.c sysdll_ext.c ntdll_ext.c kernel32_ext.c sync_ext.c fls_ext.c sysinfo_ext.c locale_ext.c peb_ext.c veh_ext.c loader_ext.c tls_ext.c reloc_ext.c mem_ext.c lockfile_ext.c dirhandle_ext.c ws_ext.c font_ext.c gdiguard_ext.c guard_gen.c prof_ext.c w10_ext.c msvcrt_ext.c proctime_ext.c nttoken_ext.c filever_ext.c secsid_ext.c stubfix_ext.c procspawn_ext.c knowndll_ext.c iocp_ext.c spi_ext.c dpapi_ext.c fview_ext.c wait_ext.c layered_ext.c hang_ext.c fpath_ext.c realos_ext.c filedlg_ext.c memstat_ext.c yield_ext.c res_ext.c gate_ext.c sspi_ext.c job_ext.c laa_ext.c installer_ext.c msicompat_ext.c fmtmsg_ext.c uini_ext.c actctx_ext.c net_ext.c inet_ext.c ntldr_ext.c manifest_ext.c ntcrt_ext.c tpwork_ext.c gecko115_ext.c ntfacade_ext.c pid_ext.c assoc_ext.c taskdlg_ext.c shlstream_ext.c pkgname_ext.c stdmarshal_ext.c edge_ext.c appcont_ext.c winrtpkg_ext.c time_ext.c fwdload_pic.c sxs_pic.c cpp_pic.c imgsec_ext.c ntcs_ext.c lsa_ext.c setupapi_ext.c dispdev_ext.c keyedev_ext.c env_ext.c climg_ext.c dataload_ext.c slip_ext.c sock_ext.c spool_ext.c rpc_ext.c rpcasync_ext.c ndr5_ext.c nt61_ext.c bigheap_ext.c ver98_ext.c authsha2_ext.c sharedel_ext.c svc_ext.c cryptstr_ext.c link_ext.c ntupd_ext.c wintrust_ext.c ntproc_ext.c hwbp_ext.c tebole_ext.c ftrace_ext.c token_ext.c mitig_ext.c uilimit_ext.c ntroute_ext.c sbxvxd_ext.c threadterm_ext.c svcrun_ext.c comsync_ext.c aes_ext.c ink_ext.c office14_ext.c variant_ext.c stgex_ext.c xwnd_ext.c fade_ext.c kexnt_crt.c svcthread_ext.c prndlg_ext.c fontinfo_ext.c richtext_ext.c
 KEXNT_OBJS := $(addprefix $(B)/,$(KEXNT_SRCS:.c=.o))
 HDRS := $(wildcard *.h)
 # Win98 SE reference DLLs (extracted from the CD CABs) used by "make verify".
 WIN98_DLLS ?= $(HOME)/cd98
 
-all: $(B)/kexnt.dll $(B)/kexver.dll $(APISET_DLLS) $(STUB_DLLS) $(B)/kextest.exe $(B)/vertest.exe $(B)/kexcfg.exe $(B)/kexroute.exe $(B)/kexsetup.exe $(B)/ucrtload.exe $(B)/kexdbg.exe $(B)/keximp.exe $(B)/kxlegacy.exe $(B)/kexdump.exe $(B)/chrvar.exe $(B)/thunktst.exe $(B)/sheet.dll $(B)/psapi.dll $(B)/userenv.dll $(B)/pidgen.dll $(B)/hal.dll $(B)/uxtheme.dll $(B)/wtsapi32.dll $(B)/kextls.dll $(B)/kexnotls.dll $(B)/sqltest.exe $(B)/kexaudio.dll $(UCRTTEST)
+all: $(B)/kexnt.dll $(B)/kexver.dll $(APISET_DLLS) $(STUB_DLLS) $(B)/kextest.exe $(B)/vertest.exe $(B)/kexcfg.exe $(B)/kexroute.exe $(B)/kexsetup.exe $(B)/kexmsi.exe $(B)/kexswap.exe $(B)/kexcmd.exe $(B)/ucrtload.exe $(B)/kexdbg.exe $(B)/sbxvxd.exe $(B)/keximp.exe $(B)/kxlegacy.exe $(B)/kxtlsole.exe $(B)/kexdump.exe $(B)/thunktst.exe $(B)/sheet.dll $(B)/psapi.dll $(B)/userenv.dll $(B)/pidgen.dll $(B)/hal.dll $(B)/uxtheme.dll $(B)/wtsapi32.dll $(B)/msftedit.dll $(B)/mofcomp.exe $(B)/kexcpp60.dll $(B)/kextls.dll $(B)/kexnotls.dll $(B)/sqltest.exe $(B)/kexaudio.dll $(B)/kexoledb.dll $(B)/kexwbrk.dll $(B)/kexschan.dll $(UCRTTEST)
 
 $(B):
 	mkdir -p $@
@@ -102,6 +102,7 @@ $(B)/kexnt_apitable.o: $(B)/kexnt_apitable.c
 $(B)/kexnt.dll: $(KEXNT_OBJS) $(B)/kexnt_apitable.o $(B)/kexnt.def
 	$(CC) $(LDFLAGS) -nostdlib -Wl,-e,_DllMain@12 -Wl,--image-base,0x6A000000 -o $@ $(KEXNT_OBJS) $(B)/kexnt_apitable.o \
 	  $(B)/kexnt.def $(LIBS) $(LIBGCC) -Wl,--out-implib,$(B)/libkexnt.a
+	@python3 reloc_pad.py $@ || { rm -f $@; exit 1; }
 	@$(CROSS)nm $@ > $(B)/kexnt.nm && python3 check_pic.py $@ $(B)/kexnt.nm || { rm -f $@; exit 1; }
 	@if $(OBJDUMP) -p $@ | grep "DLL Name:" | grep -viE "KERNEL32|ADVAPI32"; then \
 	  echo "kexnt.dll must import only KERNEL32/ADVAPI32 (see kexnt_crt.c)"; rm -f $@; exit 1; fi
@@ -134,7 +135,23 @@ $(B)/sqltest.exe: tests/sqltest.c $(B)/sqlite3.o $(CRT486_DEPS) | $(B)
 	$(CC) $(EXE_FLAGS) -Ithird_party/sqlite -o $@ $< $(B)/sqlite3.o -lkernel32
 
 # Routing test: imports Vista+/Win10 names STATICALLY from KERNEL32/NTDLL/api-ms (needs KernelEx + kexnt).
-$(B)/kexroute.exe: tests/kexroute.c $(CRT486_DEPS) | $(B)
+# build 174: KEXMSI.EXE, the program of the .msi Open verb (KEXSETUP). Windows program built for NT 5.0, so kexnt treats
+# it as modern (its MsiInstallProductW gets msicompat's conversion).
+$(B)/kexmsi.exe: tests/kexmsi.c | $(B)
+	$(CC) -O1 $(CPUFLAGS) -Wall -std=gnu99 -fno-stack-protector -fno-asynchronous-unwind-tables \
+	  -Wl,--subsystem,windows:5.0 -Wl,--major-os-version,5 -Wl,--minor-os-version,0 -o $@ $< -lmsi -luser32 -ladvapi32 -lkernel32
+
+# KEXSWAP.EXE: puts the new files of a program that updates itself in place once it has ended (fpath_ext.c). A plain Windows 9x program.
+$(B)/kexswap.exe: tests/kexswap.c | $(B)
+	$(CC) -Os $(CPUFLAGS) -Wall -std=gnu99 -fno-stack-protector -fno-asynchronous-unwind-tables -s \
+	  -Wl,--subsystem,windows:4.0 -Wl,--major-os-version,4 -Wl,--minor-os-version,0 -o $@ $< -luser32 -lkernel32
+
+# KEXCMD.EXE: runs .cmd files (Windows NT's batch language) for modern programs (procspawn_ext.c). A plain Windows 9x program.
+$(B)/kexcmd.exe: tests/kexcmd.c | $(B)
+	$(CC) -Os $(CPUFLAGS) -Wall -std=gnu99 -fno-stack-protector -fno-asynchronous-unwind-tables -s \
+	  -Wl,--subsystem,windows:4.0 -Wl,--major-os-version,4 -Wl,--minor-os-version,0 -o $@ $< -luser32 -lkernel32
+
+$(B)/kexroute.exe: tests/kexroute.c | $(B)
 	$(CC) $(EXE_FLAGS) -o $@ $< -lkernel32 -lntdll -lsynchronization
 
 # Genuine Win10 ucrtbase.dll tests. ucrtload: built against msvcrt, loads ucrtbase.dll dynamically.
@@ -161,17 +178,23 @@ $(B)/kexcfg.exe: tests/kexcfg.c $(CRT486_DEPS) | $(B)
 $(B)/kexdbg.exe: tests/kexdbg.c $(CRT486_DEPS) | $(B)
 	$(CC) $(EXE_FLAGS) -o $@ $< -lkernel32
 
-# Import checker: KEXIMP file.dll -> KEXIMP.LOG (which imports cannot be resolved under this KernelEx mode).
-$(B)/kxlegacy.exe: tests/kxlegacy.c $(CRT486_DEPS) | $(B)
-	$(CC) -O1 $(CPUFLAGS) -Wall -std=gnu99 -fno-stack-protector -fno-asynchronous-unwind-tables \
-	  -Wl,--subsystem,console:4.0 -Wl,--major-os-version,4 -Wl,--minor-os-version,0 $(CRT486_EXE) -o $@ $< -lkernel32
-
-$(B)/keximp.exe: tests/keximp.c $(CRT486_DEPS) | $(B)
+# Sandbox driver test / log dump (TOOLS\SANDBOX\SBXVXD.EXE): probes/sbxvxd.c - "SBXVXD dump <file>" writes what KXSBX logged.
+$(B)/sbxvxd.exe: ../probes/sbxvxd.c | $(B)
 	$(CC) $(EXE_FLAGS) -o $@ $< -lkernel32
 
-# Chrome test-mode launcher (CHRVAR1..4.BAT on the CD).
-$(B)/chrvar.exe: tests/chrvar.c kexng_build.h $(CRT486_DEPS) | $(B)
-	$(CC) $(EXE_FLAGS) -mwindows -o $@ $< -lkernel32 -luser32 -lgdi32 -ladvapi32 -lwsock32
+# Import checker: KEXIMP file.dll -> KEXIMP.LOG (which imports cannot be resolved under this KernelEx mode).
+# [TLS DLL via OLE32] (build 197): a Windows 98 program in which OLE32 loads a DLL with static TLS
+$(B)/kxtlsole.exe: tests/kxtlsole.c | $(B)
+	$(CC) -O1 $(CPUFLAGS) -D__USE_MINGW_ANSI_STDIO=0 -Wall -std=gnu99 -fno-stack-protector -fno-asynchronous-unwind-tables \
+	  -Wl,--subsystem,console:4.0 -Wl,--major-os-version,4 -Wl,--minor-os-version,0 -o $@ $< -lole32 -lkernel32
+$(B)/kxlegacy.exe: tests/kxlegacy.c | $(B)
+	$(CC) -O1 $(CPUFLAGS) -Wall -std=gnu99 -fno-stack-protector -fno-asynchronous-unwind-tables \
+	  -Wl,--subsystem,console:4.0 -Wl,--major-os-version,4 -Wl,--minor-os-version,0 -o $@ $< -lkernel32
+
+# build 183: built for NT 5.0 - it looks imports up the way the NT-built programs it checks resolve them (since build 182
+# a module built for Windows 9x is told that VerifyVersionInfoA/W do not exist, as on Windows 98)
+$(B)/keximp.exe: tests/keximp.c | $(B)
+	$(CC) $(EXE_FLAGS) -o $@ $< -lkernel32 -Wl,--major-subsystem-version,5,--minor-subsystem-version,0
 
 # KernelEx tab (KernelEx 4.5.2's sheet.dll, ../sheet) built with MinGW; build 58 adds "Report real OS version to
 # websites" for browsers. kvec instead of std::vector, own operator new/delete (sheet/ngrt.cpp), no C++ runtime.
@@ -194,6 +217,19 @@ $(B)/psapi.dll: ../auxiliary/psapi/psapi.c psapi/psapi_ng.c psapi/psapi.def psap
 	  -Wl,--subsystem,windows:4.0 -Wl,--major-os-version,4 -Wl,--minor-os-version,0 -Wl,--disable-dynamicbase -Wl,--disable-nxcompat \
 	  -Wl,--enable-reloc-section -Wl,--image-base,0x7D020000 -lkernel32
 
+# build 191: MSFTEDIT.DLL (Rich Edit 4.1's name, XP and later) on top of an installed Rich Edit; Office 2007 Groove needs it
+$(B)/msftedit.dll: msftedit/msftedit.c msftedit/msftedit.def | $(B)
+	$(CC) -Os $(CPUFLAGS) -fno-stack-protector -fno-asynchronous-unwind-tables -w -shared -s -nostdlib -o $@ \
+	  msftedit/msftedit.c msftedit/msftedit.def -lkernel32 -luser32 -ladvapi32 \
+	  -Wl,--enable-stdcall-fixup -Wl,-e,_DllMain@12 -Wl,--subsystem,windows:4.0 -Wl,--major-os-version,4 -Wl,--minor-os-version,0 \
+	  -Wl,--disable-dynamicbase -Wl,--disable-nxcompat -Wl,--enable-reloc-section
+
+# build 208: SYSTEM\WBEM\MOFCOMP.EXE stand-in for Windows 98 without WMI (Office 2010 setup's provider registration)
+$(B)/mofcomp.exe: mofcomp/mofcomp.c | $(B)
+	$(CC) -Os $(CPUFLAGS) -fno-stack-protector -fno-asynchronous-unwind-tables -w -s -nostdlib -o $@ \
+	  mofcomp/mofcomp.c -lkernel32 -Wl,-e,_start -Wl,--subsystem,console:4.0 -Wl,--major-os-version,4 -Wl,--minor-os-version,0 \
+	  -Wl,--disable-dynamicbase -Wl,--disable-nxcompat
+
 # build 140: KernelEx's uxtheme.dll (../auxiliary/uxtheme) built with GCC; its DllMain also loads in programs kexnt's gate
 # calls modern (WPF's UxThemeWrapper failed with ERROR_DLL_INIT_FAILED in .NET programs)
 $(B)/uxtheme.dll: ../auxiliary/uxtheme/uxtheme.c ../auxiliary/uxtheme/metric.c ../auxiliary/uxtheme/uxtheme.def | $(B)
@@ -213,6 +249,12 @@ $(B)/wtsapi32.dll: ../auxiliary/wtsapi32/wtsapi32.c ../auxiliary/winsta/winsta.c
 	  -Wl,--disable-dynamicbase -Wl,--disable-nxcompat -Wl,--enable-reloc-section
 
 # build 152: data-only PIDGEN.DLL and HAL.DLL for the Windows XP hotfix engine (ntdata/dataonly.c)
+# build 214: the two MSVCP60 functions XP's ink component imports (cpp_pic.c); KERNEL32 only
+$(B)/kexcpp60.dll: stubs/kexcpp60.c stubs/kexcpp60.def | $(B)
+	$(CC) -O2 $(CPUFLAGS) -fno-stack-protector -fno-asynchronous-unwind-tables -nostdlib -shared -s -o $@ stubs/kexcpp60.c stubs/kexcpp60.def \
+	  -Wl,-e,_DllMain@12 -Wl,--image-base,0x7D0C0000 -Wl,--subsystem,windows:4.0 -Wl,--major-os-version,4 -Wl,--minor-os-version,0 \
+	  -Wl,--disable-dynamicbase -Wl,--disable-nxcompat -Wl,--enable-reloc-section -lkernel32
+
 $(B)/pidgen.dll $(B)/hal.dll: $(B)/%.dll: ntdata/dataonly.c ntdata/%.rc | $(B)
 	$(CROSS)windres -O coff ntdata/$*.rc -o $(B)/$*_res.o
 	$(CC) -O2 $(CPUFLAGS) -fno-stack-protector -fno-asynchronous-unwind-tables -nostdlib -shared -s -o $@ ntdata/dataonly.c $(B)/$*_res.o \
@@ -231,20 +273,60 @@ $(B)/userenv.dll: ../auxiliary/userenv/userenv.c userenv/userenv_ng.c userenv/us
 $(B)/thunktst.exe: tests/thunktst.c $(CRT486_DEPS) | $(B)
 	$(CC) $(EXE_FLAGS) -o $@ $< -lkernel32 -luser32 -lgdi32
 
+# Zen 2 crash hunt (not in 'all'): plain Win32 sync stress and the minimal cross-thread SendMessage reproducer
+$(B)/synctst.exe: tests/synctst.c | $(B)
+	$(CC) $(EXE_FLAGS) -o $@ $< -lkernel32
+
+$(B)/xsendtst.exe: tests/xsendtst.c | $(B)
+	$(CC) $(EXE_FLAGS) -o $@ $< -lkernel32 -luser32
+
+# Segment-limit enforcement check (real CPU vs emulator), Zen 2 crash hunt.
+$(B)/segtst.exe: tests/segtst.c | $(B)
+	$(CC) $(EXE_FLAGS) -o $@ $< -lkernel32
+
 # Thread dump on request: KEXDUMP -> KEXHANG_<program>.LOG (hang_ext.c).
 $(B)/kexdump.exe: tests/kexdump.c $(CRT486_DEPS) | $(B)
 	$(CC) $(EXE_FLAGS) -o $@ $< -lkernel32
 
-# Test DLL with a static TLS directory (kextest [TLS DLL]).
-$(B)/kextls.dll: tests/kextls.c $(CRT486_DEPS) | $(B)
-	$(CC) -O2 $(CPUFLAGS) -shared -Wl,--subsystem,windows:4.0 -Wl,--major-os-version,4 -Wl,--minor-os-version,0 -Wl,--image-base,0x63000000 $(CRT486_DLL) -o $@ $<
+# Test DLL with a static TLS directory (kextest [TLS DLL], [TLS DLL via OLE32]; --kill-at: OLE32 asks for DllGetClassObject). -static-libgcc (build 184): a from-scratch build otherwise
+# links its TLS through libgcc_s_dw2-1.dll, which Windows 98 does not have (LoadLibrary error 1157).
+$(B)/kextls.dll: tests/kextls.c | $(B)
+	$(CC) -O2 $(CPUFLAGS) -shared -static-libgcc -Wl,--kill-at -Wl,--subsystem,windows:4.0 -Wl,--major-os-version,4 -Wl,--minor-os-version,0 -Wl,--image-base,0x63000000 -o $@ $<
 # Same image base, no TLS: loaded and freed first so kextls.dll reuses its address (build 45).
-$(B)/kexnotls.dll: tests/kexnotls.c $(CRT486_DEPS) | $(B)
-	$(CC) -O2 $(CPUFLAGS) -shared -Wl,--subsystem,windows:4.0 -Wl,--major-os-version,4 -Wl,--minor-os-version,0 -Wl,--image-base,0x63000000 $(CRT486_DLL) -o $@ $<
+$(B)/kexnotls.dll: tests/kexnotls.c | $(B)
+	$(CC) -O2 -shared -static-libgcc -Wl,--subsystem,windows:4.0 -Wl,--major-os-version,4 -Wl,--minor-os-version,0 -Wl,--image-base,0x63000000 -o $@ $<
 
 # KEXAUDIO.DLL: Core Audio (MMDevice API / WASAPI shared mode) over waveOut, registered as CLSID_MMDeviceEnumerator (build 39).
 $(B)/kexaudio.dll: audio/kexaudio.c audio/kexaudio.def $(CRT486_DEPS) | $(B)
 	$(CC) $(CFLAGS) $(LDFLAGS) -Wl,--image-base,0x6C000000 $(CRT486_DLL) -o $@ audio/kexaudio.c audio/kexaudio.def -lwinmm -lole32 -luser32 $(LIBS)
+
+# KEXOLEDB.DLL: proxies/stubs for the OLE DB 2.5 interfaces MDAC 2.1 has none for (Office 2010 Clip Organizer).
+$(B)/kexoledb.dll: oledb/kexoledb.c oledb/kexoledb.def | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -Wl,--image-base,0x6C400000 -o $@ oledb/kexoledb.c oledb/kexoledb.def -lole32 -loleaut32 $(LIBS)
+
+# KEXWBRK.DLL: the neutral word breaker Windows XP has with its Indexing Service (Outlook 2010's search box).
+$(B)/kexwbrk.dll: wordbrk/kexwbrk.c wordbrk/kexwbrk.def | $(B)
+	$(CC) $(CFLAGS) $(LDFLAGS) -Wl,--image-base,0x6C440000 -o $@ wordbrk/kexwbrk.c wordbrk/kexwbrk.def $(LIBS)
+
+# KEXSCHAN.DLL (build 186): TLS 1.2/1.3 SSPI security package for modern programs (schannel/kexschan.c), TLS by
+# mbedTLS 3.6 (Apache-2.0, third_party/mbedtls, configuration schannel/kexschan_config.h: no SSE/AES-NI).
+MBED := third_party/mbedtls
+MBB  := $(B)/mbedtls
+MBED_OBJS := $(addprefix $(MBB)/,$(notdir $(patsubst %.c,%.o,$(wildcard $(MBED)/library/*.c))))
+MBED_CFLAGS := -O2 $(CPUFLAGS) -D__USE_MINGW_ANSI_STDIO=0 -std=gnu99 -fno-stack-protector \
+           -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections -I$(MBED)/include -Ischannel \
+           '-DMBEDTLS_CONFIG_FILE="kexschan_config.h"'
+$(MBB):
+	mkdir -p $@
+$(MBB)/%.o: $(MBED)/library/%.c schannel/kexschan_config.h schannel/threading_alt.h | $(MBB)
+	$(CC) $(MBED_CFLAGS) -D_WIN32_WINNT=0x0501 -w -c $< -o $@
+$(MBB)/kexschan.o: schannel/kexschan.c schannel/kexschan.h schannel/kexschan_int.h schannel/kexschan_config.h | $(MBB)
+	$(CC) $(MBED_CFLAGS) -D_WIN32_WINNT=0x0A00 -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers -c $< -o $@
+$(MBB)/revoke.o: schannel/revoke.c schannel/kexschan_int.h schannel/kexschan_config.h | $(MBB)
+	$(CC) $(MBED_CFLAGS) -D_WIN32_WINNT=0x0501 -Wall -Wextra -Wno-unused-parameter -c $< -o $@
+$(B)/kexschan.dll: $(MBB)/kexschan.o $(MBB)/revoke.o $(MBED_OBJS) schannel/kexschan.def
+	$(CC) $(LDFLAGS) -Wl,--gc-sections -Wl,--image-base,0x6B000000 -o $@ $(MBB)/kexschan.o $(MBB)/revoke.o $(MBED_OBJS) \
+	  schannel/kexschan.def -lcrypt32 -lws2_32 $(LIBS)
 
 # Installs kexnt.dll into an existing KernelEx (core.ini contents=, KnownDLLs, api-ms DLLs).
 $(B)/kexsetup.exe: tests/kexsetup.c tests/msroot2001.h tests/msroot2010.h tests/msroot2011.h tests/verisigng5.h kexng_build.h $(CRT486_DEPS) | $(B)
@@ -281,9 +363,11 @@ $(SB)/decor.txt: | $(B)
 
 $(SB)/stub_dlls.txt: stubs/stubs.txt stubs/gen_stubs.py $(SB)/decor.txt
 	python3 stubs/gen_stubs.py stubs/stubs.txt $(SB)/decor.txt $(SB)
+	echo "winhttp.dll winhttp" >> $@   # build 186: the real WinHTTP (winhttp/), installed like a stub DLL
+	echo "gdiplus.dll gdiplus" >> $@   # build 189: Wine's GDI+ (third_party/wine-gdiplus), installed like a stub DLL
 
-STUB_BASES := $(shell awk '!/^\#/ && NF==3 {print $$1}' stubs/stubs.txt | sort -u)
-STUB_DLLS := $(addprefix $(SB)/,$(STUB_BASES))
+STUB_BASES := $(shell awk '{sub(/\#.*/,"")} NF==3 {print $$1}' stubs/stubs.txt | sort -u)   # comments may follow a line
+STUB_DLLS := $(addprefix $(SB)/,$(STUB_BASES)) $(SB)/winhttp.dll $(SB)/gdiplus.dll
 
 $(SB)/%: $(SB)/stub_dlls.txt stubs/stub_main.c $(wildcard stubs/*.rc) $(B)/kexnt.dll $(B)/kexnt_crt.o dll_base.py
 	b=$$(basename $* | sed 's/\.[^.]*$$//' | tr A-Z a-z); res=; \
@@ -292,6 +376,33 @@ $(SB)/%: $(SB)/stub_dlls.txt stubs/stub_main.c $(wildcard stubs/*.rc) $(B)/kexnt
 	  -Wl,--image-base,$$(python3 dll_base.py $$b $(SMALL_DLL_NAMES)) -o $@ \
 	  stubs/stub_main.c $(SB)/$$b.gen.c $$( [ -f stubs/$$b.c ] && echo stubs/$$b.c ) $(SB)/$$b.def $(B)/kexnt_crt.o $$res \
 	  $(B)/libkexnt.a -lkernel32 -ladvapi32 -lole32 -lgdi32 -luser32 $(LIBGCC)
+
+# WINHTTP.DLL (build 186): WinHTTP over Winsock + KEXSCHAN's SChannel interface (winhttp/winhttp.c). Replaces the
+# stub that failed every call; KEXSETUP installs it from STUBS like the stub DLLs (only where no winhttp.dll is, or
+# over an earlier KernelEx-NG one).
+$(SB)/winhttp.dll: winhttp/winhttp.c winhttp/winhttp.def schannel/kexschan.h | $(SB)/stub_dlls.txt
+	$(CC) $(CFLAGS) -Wno-missing-field-initializers -Wno-sign-compare -D_WIN32_WINNT=0x0A00 -c winhttp/winhttp.c -o $(SB)/winhttp.o
+	$(CC) $(LDFLAGS) -Wl,--image-base,0x6B800000 -o $@ $(SB)/winhttp.o winhttp/winhttp.def -lws2_32 $(LIBS)
+
+# GDIPLUS.DLL (build 189): Wine 9.0's GDI+ (LGPL 2.1+, third_party/wine-gdiplus, see its README.KernelEx-NG.txt) with
+# KernelEx-NG glue: WIC only when installed, PNG/BMP decoders of our own without it, GetTransform / GetFileSizeEx for
+# Windows 98. Replaces the build 125 stub (13 functions). KEXSETUP installs it from STUBS like the stub DLLs - only where
+# no gdiplus.dll is, or over an earlier KernelEx-NG one; Microsoft's GDI+ (the user's own install) is never replaced.
+WG      := third_party/wine-gdiplus
+WGB     := $(B)/wine-gdiplus
+WG_SRCS := $(wildcard $(WG)/src/*.c) $(WG)/kx/kxcompat.c $(WG)/kx/kxdecode.c $(WG)/kx/kxencode.c $(WG)/kx/kxstream.c $(WG)/kx/kxtiff.c $(WG)/kx/kxjpeg4.c $(WG)/kx/kxwmf.c
+WG_OBJS := $(addprefix $(WGB)/,$(notdir $(WG_SRCS:.c=.o))) $(WGB)/stubs_gen.o
+$(WGB)/%.o: $(WG)/src/%.c $(wildcard $(WG)/include/*.h $(WG)/include/wine/*.h $(WG)/kx/*.h $(WG)/src/*.h) | $(SB)/stub_dlls.txt
+	mkdir -p $(WGB); $(CC) -O2 $(CPUFLAGS) -std=gnu11 -w -include $(WG)/kx/kxwine.h -I$(WG)/include -c $< -o $@
+$(WGB)/%.o: $(WG)/kx/%.c $(wildcard $(WG)/include/*.h $(WG)/include/wine/*.h $(WG)/kx/*.h) | $(SB)/stub_dlls.txt
+	mkdir -p $(WGB); $(CC) -O2 $(CPUFLAGS) -std=gnu11 -w -include $(WG)/kx/kxwine.h -I$(WG)/include -c $< -o $@
+$(WGB)/gdiplus.def $(WGB)/stubs_gen.c: $(WG)/src/gdiplus.spec $(WG)/gen_def.py | $(SB)/stub_dlls.txt
+	mkdir -p $(WGB); python3 $(WG)/gen_def.py $(WG)/src/gdiplus.spec $(WGB)/gdiplus.def $(WGB)/stubs_gen.c
+$(WGB)/stubs_gen.o: $(WGB)/stubs_gen.c
+	$(CC) -O2 -c $< -o $@
+$(SB)/gdiplus.dll: $(WG_OBJS) $(WGB)/gdiplus.def
+	$(CC) -shared -static-libgcc -Wl,--enable-stdcall-fixup -Wl,--kill-at -Wl,--subsystem,windows:4.0 \
+	  -Wl,--disable-dynamicbase,--disable-nxcompat -Wl,--image-base,0x6B400000 -o $@ $(WG_OBJS) $(WGB)/gdiplus.def -luuid -lshlwapi -lole32 -loleaut32 -luser32 -lgdi32
 
 stubs: $(STUB_DLLS)
 .PHONY: stubs
@@ -339,24 +450,29 @@ iso: all stubs
 	# build 150: one folder per kind of file; KEXSETUP.EXE and README.TXT stay in the root
 	rm -rf $(B)/iso && mkdir -p $(B)/iso/SYSTEM $(B)/iso/APISETS $(B)/iso/STUBS $(B)/iso/TOOLS $(B)/iso/TESTS
 	cp $(B)/kexsetup.exe $(B)/iso/KEXSETUP.EXE
-	cp $(B)/kexnt.dll $(B)/kexver.dll $(B)/kexaudio.dll $(B)/sheet.dll $(B)/psapi.dll $(B)/uxtheme.dll $(B)/wtsapi32.dll $(B)/userenv.dll $(B)/pidgen.dll $(B)/hal.dll $(B)/iso/SYSTEM/
+	cp $(B)/kexnt.dll $(B)/kexver.dll $(B)/kexaudio.dll $(B)/kexoledb.dll $(B)/kexwbrk.dll $(B)/kexschan.dll $(B)/kexmsi.exe $(B)/kexswap.exe $(B)/kexcmd.exe $(B)/sheet.dll $(B)/psapi.dll $(B)/uxtheme.dll $(B)/wtsapi32.dll $(B)/userenv.dll $(B)/pidgen.dll $(B)/hal.dll $(B)/msftedit.dll $(B)/mofcomp.exe $(B)/kexcpp60.dll $(B)/iso/SYSTEM/
 	cp vxd_alias/kexalias.vxd $(B)/iso/SYSTEM/KEXALIAS.VXD
+	cp vxd_sbx/kxsbx.vxd $(B)/iso/SYSTEM/KXSBX.VXD
 	python3 -I gen_l_intl.py $(B)/iso/SYSTEM/L_INTL.NLS   # NT casing table from Unicode data (.NET 2.0-3.5 runtime)
 	cp $(APISET_DLLS) $(B)/iso/APISETS/
 	cp $(STUB_DLLS) $(SB)/stub_dlls.txt $(B)/iso/STUBS/
-	cp $(B)/kexcfg.exe $(B)/kexdbg.exe $(B)/kexdump.exe $(B)/keximp.exe $(B)/kexroute.exe $(B)/chrvar.exe $(B)/iso/TOOLS/
+	# KEXSETUP knows our stubs by these texts (looks_like_our_stub)
+	@for f in $(STUB_DLLS); do grep -qaiE "kexnt_crt|kexnt\.dll|kexschan|KernelEx-NG" $$f || { echo "error: no mark in $$f"; exit 1; }; done
+	cp $(B)/kexcfg.exe $(B)/kexdbg.exe $(B)/kexdump.exe $(B)/keximp.exe $(B)/kexroute.exe $(B)/iso/TOOLS/
 	cp tests/TRACEON.REG tests/TRACEOFF.REG tests/PROFON.REG tests/PROFOFF.REG tests/BOOSTON.REG tests/BOOSTOFF.REG tests/CHRBLOFF.REG tests/GLKEEPOFF.REG tests/GLKEEPON.REG tests/GATEOFF.REG tests/GATEON.REG $(B)/iso/TOOLS/
-	for n in 1 2 3 4 5 6 7 8 9 10 11 12 13 14; do printf '@echo off\r\nC:\\KEXTEST\\TOOLS\\CHRVAR.EXE %s\r\n' $$n > $(B)/iso/TOOLS/CHRVAR$$n.BAT; done
+	mkdir -p $(B)/iso/TOOLS/SANDBOX && cp tests/sandbox/*.REG tests/sandbox/README.TXT $(B)/iso/TOOLS/SANDBOX/ && cp $(B)/sbxvxd.exe $(B)/iso/TOOLS/SANDBOX/SBXVXD.EXE   # M5 sandbox switches + driver log tool
 	printf '@echo off\r\nC:\\KEXTEST\\TOOLS\\KEXDBG.EXE -attach EXPLORER.EXE -log C:\\EXPLDBG.LOG\r\n' > $(B)/iso/TOOLS/EXPLDBG.BAT
 	cp tests/chrome159_shm.bp $(B)/iso/TOOLS/KEXDBG.BP
 	sed 's/$$/\r/' tests/MYPAL_USER.JS > $(B)/iso/TOOLS/USER.JS
 	# kextest finds kexnt.dll (and kexnt its KEXALIAS.VXD), kexver.dll, kextls/kexnotls.dll, KXLEGACY.EXE and stub_dlls.txt next to itself
-	cp $(B)/kextest.exe $(B)/vertest.exe $(B)/thunktst.exe $(B)/sqltest.exe $(B)/ucrtload.exe $(B)/kxlegacy.exe $(B)/kextls.dll $(B)/kexnotls.dll $(B)/kexnt.dll $(B)/kexver.dll $(SB)/stub_dlls.txt $(B)/iso/TESTS/
+	cp $(B)/kextest.exe $(B)/vertest.exe $(B)/thunktst.exe $(B)/sqltest.exe $(B)/ucrtload.exe $(B)/kxlegacy.exe $(B)/kxtlsole.exe $(B)/kextls.dll $(B)/kexnotls.dll $(B)/kexnt.dll $(B)/kexver.dll $(SB)/stub_dlls.txt $(B)/iso/TESTS/
 	cp vxd_alias/kexalias.vxd $(B)/iso/TESTS/KEXALIAS.VXD
+	cp vxd_sbx/kxsbx.vxd $(B)/iso/TESTS/KXSBX.VXD
 	[ ! -f $(B)/ucrttest.exe ] || cp $(B)/ucrttest.exe $(B)/iso/TESTS/
 	printf '@echo off\r\nkextest stress\r\n' > $(B)/iso/TESTS/STRESS.BAT
 	[ -z "$(WIN10_DLLS)" ] || { mkdir -p $(B)/iso/WIN10 && for f in DWrite TextShaping ucrtbase; do [ ! -f $(WIN10_DLLS)/$$f.dll ] || cp $(WIN10_DLLS)/$$f.dll $(B)/iso/WIN10/; done; cp $(WIN10_DLLS)/ucrtbase.dll $(B)/iso/TESTS/; }   # Windows 10 DLLs supplied by the builder (KEXSETUP installs them) - private test CD only
 	sed 's/$$/\r/' README_ISO.TXT > $(B)/iso/README.TXT
+	cp certs/cacert.pem $(B)/iso/SYSTEM/CACERT.PEM   # Mozilla root list via curl (MPL 2.0) - KEXSETUP adds it to the ROOT store
 	[ -z "$(ISO_NOTES)" ] || sed 's/$$/\r/' $(ISO_NOTES) >> $(B)/iso/README.TXT   # optional extra test notes for a test CD
 	if command -v xorriso >/dev/null; then xorriso -as mkisofs -J -r -V KEXNG -o $(B)/kexng.iso $(B)/iso; \
 	elif command -v genisoimage >/dev/null; then genisoimage -quiet -J -r -V KEXNG -o $(B)/kexng.iso $(B)/iso; \
@@ -382,4 +498,9 @@ vxd:
 	  wcc386 -q -wx -s -zls -mf -DVXD32 -fpi87 -ei -oeatxhn -wcd=303 -5s -fp5 -fo=kexalias.obj kexalias.c && \
 	  PATH=$(WATCOM)/binl64:$$PATH WATCOM=$(WATCOM) wlink op quiet @kexalias.lnk && \
 	  (test -x fixlink.bin || gcc -O2 fixlink.c -o fixlink.bin) && ./fixlink.bin -vxd32 kexalias.vxd
+# KXSBX.VXD (M5 sandbox layer 3, ring 0) - same toolchain; the built kxsbx.vxd is kept in vxd_sbx/
+	cd vxd_sbx && PATH=$(WATCOM)/binl64:$$PATH INCLUDE=$(WATCOM)/h:$(WATCOM)/h/nt:../vxd_alias WATCOM=$(WATCOM) \
+	  wcc386 -q -wx -s -zls -mf -DVXD32 -fpi87 -ei -oeatxhn -wcd=303 -5s -fp5 -fo=kxsbx.obj kxsbx.c && \
+	  PATH=$(WATCOM)/binl64:$$PATH WATCOM=$(WATCOM) wlink op quiet @kxsbx.lnk && \
+	  (test -x ../vxd_alias/fixlink.bin || gcc -O2 ../vxd_alias/fixlink.c -o ../vxd_alias/fixlink.bin) && ../vxd_alias/fixlink.bin -vxd32 kxsbx.vxd
 .PHONY: vxd

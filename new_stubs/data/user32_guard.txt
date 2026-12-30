@@ -58,9 +58,9 @@ ChildWindowFromPointEx 16
 ClientToScreen 8
 ClipCursor 4
 CloseClipboard 0
-CloseDesktop 4
+# CloseDesktop 4   (M5 S5a: token_ext.c - window stations and desktops)
 CloseWindow 4
-CloseWindowStation 4
+# CloseWindowStation 4   (M5 S5a: token_ext.c - window stations and desktops)
 CopyAcceleratorTableA 12
 CopyAcceleratorTableW 12
 CopyIcon 4
@@ -71,8 +71,8 @@ CreateAcceleratorTableA 8
 CreateAcceleratorTableW 8
 CreateCaret 16
 CreateCursor 28
-CreateDesktopA 24
-CreateDesktopW 24
+# CreateDesktopA 24   (M5 S5a: token_ext.c - window stations and desktops)
+# CreateDesktopW 24   (M5 S5a: token_ext.c - window stations and desktops)
 CreateDialogIndirectParamA 20
 CreateDialogIndirectParamW 20
 CreateDialogParamA 20
@@ -87,8 +87,8 @@ CreateMenu 0
 CreatePopupMenu 0
 CreateWindowExA 48
 CreateWindowExW 48
-CreateWindowStationA 16
-CreateWindowStationW 16
+# CreateWindowStationA 16   (M5 S5a: token_ext.c - window stations and desktops)
+# CreateWindowStationW 16   (M5 S5a: token_ext.c - window stations and desktops)
 DdeAbandonTransaction 12
 DdeAccessData 8
 DdeAddData 16
@@ -127,7 +127,6 @@ DefFrameProcA 20
 DefFrameProcW 20
 DefMDIChildProcA 16
 DefMDIChildProcW 16
-DefWindowProcA 16
 DeferWindowPos 32
 DeleteMenu 12
 DestroyAcceleratorTable 4
@@ -183,8 +182,6 @@ EnumClipboardFormats 4
 EnumDesktopWindows 12
 EnumDesktopsA 12
 EnumDesktopsW 12
-EnumDisplayDevicesA 16
-EnumDisplayDevicesW 16
 EnumDisplayMonitors 16
 EnumDisplaySettingsA 12
 EnumDisplaySettingsExA 16
@@ -292,7 +289,7 @@ GetOpenClipboardWindow 0
 GetParent 4
 GetPriorityClipboardFormat 8
 GetProcessDefaultLayout 4
-GetProcessWindowStation 0
+# GetProcessWindowStation 0   (M5 S5a: token_ext.c - window stations and desktops)
 GetPropA 8
 GetPropW 8
 GetQueueStatus 4
@@ -308,14 +305,14 @@ GetSystemMenu 8
 GetSystemMetrics 4
 GetTabbedTextExtentA 20
 GetTabbedTextExtentW 20
-GetThreadDesktop 4
+# GetThreadDesktop 4   (M5 S5a: token_ext.c - window stations and desktops)
 GetTitleBarInfo 8
 GetTopWindow 4
 GetUpdateRect 12
 GetUpdateRgn 12
-GetUserObjectInformationA 20
-GetUserObjectInformationW 20
-GetUserObjectSecurity 20
+# GetUserObjectInformationA 20   (M5 S5a: token_ext.c - window stations and desktops)
+# GetUserObjectInformationW 20   (M5 S5a: token_ext.c - window stations and desktops)
+# GetUserObjectSecurity 20   (M5 S5a: token_ext.c - window stations and desktops)
 GetWindow 8
 GetWindowContextHelpId 4
 GetWindowDC 4
@@ -371,7 +368,6 @@ IsDlgButtonChecked 8
 IsIconic 4
 IsMenu 4
 IsRectEmpty 4
-IsWindow 4
 IsWindowEnabled 4
 IsWindowUnicode 4
 IsWindowVisible 4
@@ -396,7 +392,6 @@ LoadMenuIndirectA 4
 LoadMenuIndirectW 4
 LoadMenuW 8
 LoadStringA 16
-LoadStringW 16
 LockWindowStation 4
 LockWindowUpdate 4
 LookupIconIdFromDirectory 8
@@ -429,8 +424,8 @@ OemToCharBuffW 12
 OemToCharW 8
 OffsetRect 12
 OpenClipboard 4
-OpenDesktopA 16
-OpenDesktopW 16
+# OpenDesktopA 16   (M5 S5a: token_ext.c - window stations and desktops)
+# OpenDesktopW 16   (M5 S5a: token_ext.c - window stations and desktops)
 OpenIcon 4
 OpenInputDesktop 12
 OpenWindowStationA 12
@@ -515,7 +510,7 @@ SetMessageExtraInfo 4
 SetMessageQueue 4
 SetParent 8
 SetProcessDefaultLayout 4
-SetProcessWindowStation 4
+# SetProcessWindowStation 4   (M5 S5a: token_ext.c - window stations and desktops)
 SetPropA 12
 SetPropW 12
 SetRect 20
@@ -527,11 +522,11 @@ SetShellWindow 4
 SetSysColors 12
 SetSysColorsTemp 12
 SetSystemCursor 8
-SetThreadDesktop 4
+# SetThreadDesktop 4   (M5 S5a: token_ext.c - window stations and desktops)
 SetTimer 16
 SetUserObjectInformationA 16
 SetUserObjectInformationW 16
-SetUserObjectSecurity 12
+# SetUserObjectSecurity 12   (M5 S5a: token_ext.c - window stations and desktops)
 SetWinEventHook 28
 SetWindowContextHelpId 8
 SetWindowLongA 12
@@ -539,7 +534,6 @@ SetWindowLongW 12
 SetWindowPlacement 8
 SetWindowPos 28
 SetWindowTextA 8
-SetWindowTextW 8
 SetWindowWord 12
 SetWindowsHookA 8
 SetWindowsHookExA 16

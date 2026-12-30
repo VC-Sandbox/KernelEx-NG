@@ -1,0 +1,18 @@
+/* gdipwmf.c - KernelEx-NG probe: GdipEmfToWmfBits: sizes, results, headers, the drawing. Needs a folder C:\MFO.
+ *   GDIPWMF.EXE microsoft.dll ours.dll
+ * The log is C:\GFIX.TXT. build: i686-w64-mingw32-gcc -O1 -w -s -o GDIPWMF.EXE gdipwmf.c -lgdi32 -lole32 */
+#include <windows.h>
+#include <stdio.h>
+typedef struct { UINT32 ver; void *cb; BOOL a, b; } GSI; typedef struct { float x,y,w,h; } RF;
+#define P(g,n) ((int (WINAPI *)())GetProcAddress(g,#n))
+#define G(n) P(g,n)
+static DWORD F(float f){ return *(DWORD*)&f; } static HMODULE gg[2]; static FILE*o;
+static HENHMETAFILE mk(HMODULE g,int k){ HENHMETAFILE h=0; HDC dc=GetDC(0); if(k<2){ RECT f={0,0,5000,3000}; HDC d=CreateEnhMetaFileA(0,0,k?&f:0,0); HPEN p=CreatePen(0,5,255); SelectObject(d,CreateSolidBrush(0xff8000)); Rectangle(d,10,10,200,100); SelectObject(d,p); Ellipse(d,50,30,150,90); return CloseEnhMetaFile(d); }
+ { void*m=0,*gr=0,*b=0,*p=0; RF f={0,0,200,120}; int e=G(GdipRecordMetafile)(dc,k==3||k==5?5:4,k<4?&f:0,2,0,&m); G(GdipGetImageGraphicsContext)(m,&gr); G(GdipCreateSolidFill)(0xffff8000,&b); G(GdipFillRectangleI)(gr,b,10,10,190,90); G(GdipCreatePen1)(0xff0000ff,F(5),2,&p); G(GdipDrawEllipseI)(gr,p,50,30,100,60); { void*b2; G(GdipCreateSolidFill)(0x8000ff00,&b2); G(GdipFillEllipseI)(gr,b2,100,20,60,90); } G(GdipDeleteGraphics)(gr); G(GdipGetHemfFromMetafile)(m,&h); return h; } }
+int main(int c,char**v){ GSI si={1}; ULONG_PTR t; int i,k,j,fl; BITMAPINFO bi={0}; HDC h=CreateCompatibleDC(0); DWORD*px; o=fopen("C:\\GFIX.TXT","wb"); SetErrorMode(0x8003); bi.bmiHeader.biSize=40;bi.bmiHeader.biWidth=300;bi.bmiHeader.biHeight=-200;bi.bmiHeader.biPlanes=1;bi.bmiHeader.biBitCount=32; SelectObject(h,CreateDIBSection(h,&bi,0,(void**)&px,0,0));
+ for(i=0;i<2;i++){gg[i]=LoadLibraryA(v[1+i]);P(gg[i],GdiplusStartup)(&t,&si,0);}
+ for(k=0;k<6;k++){ for(fl=0;fl<8;fl++) for(i=0;i<2;i++){ HMODULE g=gg[i]; HENHMETAFILE e=mk(gg[0],k); ENHMETAHEADER eh; UINT n,n2; static BYTE b[400000]; int cnt=0,x0=999,y0=999,x1=-1,y1=-1; DWORD s=0; GetEnhMetaFileHeader(e,sizeof eh,&eh); if(fl==0&&!i)fprintf(o,"--- %d frame %ld %ld %ld %ld bounds %ld %ld %ld %ld rec %lu\n",k,eh.rclFrame.left,eh.rclFrame.top,eh.rclFrame.right,eh.rclFrame.bottom,eh.rclBounds.left,eh.rclBounds.top,eh.rclBounds.right,eh.rclBounds.bottom,eh.nRecords);
+   n=G(GdipEmfToWmfBits)(e,0,0,8,fl); n2=G(GdipEmfToWmfBits)(e,sizeof b,b,8,fl); fprintf(o,"%d fl%d %s %u/%u short %u",k,fl,i?"our":"ms ",n,n2,G(GdipEmfToWmfBits)(e,n-1,b+200000,8,fl)); if(n2>18){ int at=*(DWORD*)b==0x9AC6CDD7?22:0; HMETAFILE w=SetMetaFileBitsEx(n2-at,b+at); fprintf(o," %s",at?"placeable":""); if(at)fprintf(o," box %d %d %d %d inch %d cs %04x",*(short*)(b+6),*(short*)(b+8),*(short*)(b+10),*(short*)(b+12),*(WORD*)(b+14),*(WORD*)(b+20)); fprintf(o," rec:"); { int q=at+18,z=0; while(q<(int)n2&&z++<14){ fprintf(o," %04x/%lu",*(WORD*)(b+q+4),*(DWORD*)(b+q)); if(*(WORD*)(b+q+4)==0x20b||*(WORD*)(b+q+4)==0x20c)fprintf(o,"(%d,%d)",*(short*)(b+q+8),*(short*)(b+q+6)); if(*(DWORD*)(b+q)<3)break; q+=2**(DWORD*)(b+q);} }
+    PatBlt(h,0,0,300,200,WHITENESS); SaveDC(h); SetMapMode(h,8); SetWindowExtEx(h,300,200,0); SetViewportExtEx(h,300,200,0); PlayMetaFile(h,w); RestoreDC(h,-1); GdiFlush(); for(j=0;j<60000;j++)if((px[j]&0xffffff)!=0xffffff){int x=j%300,y=j/300;cnt++;s=s*31+px[j]; if(x<x0)x0=x;if(x>x1)x1=x;if(y<y0)y0=y;if(y>y1)y1=y;} fprintf(o," | px %d box %d,%d,%d,%d sum %08lx",cnt,x0,y0,x1,y1,s); DeleteMetaFile(w);
+    if(fl==0){ char nm[40]; FILE*q; sprintf(nm,"C:\\MFO\\W%d%c.RAW",k,i?'O':'M'); q=fopen(nm,"wb"); fwrite(px,1,240000,q); fclose(q);} } fprintf(o,"\n"); fflush(o); DeleteEnhMetaFile(e); } }
+ fclose(o); ExitProcess(0); }

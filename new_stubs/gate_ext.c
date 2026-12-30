@@ -26,7 +26,7 @@ FARPROC kex_prev_impl(const char *dll, const char *name);   /* gdiguard_ext.c */
 
 volatile LONG kex_gate_state;                  /* 0 not decided, 1 Windows 9x program, 2 modern program */
 static FARPROC *g_prev;                        /* per gate: the function without kexnt (lazily) */
-static int g_why;                              /* for the KEXCRASH note: 1 subsystem, 2 profile, 3 marker, 4 override, 5 .NET, 6 inherited profile */
+static int g_why;                              /* for the KEXCRASH note: 1 subsystem, 2 profile, 3 marker, 4 override, 5 .NET, 6 inherited profile, 7 RUNDLL32 with a newer Windows' .cpl */
 static int g_clr;                              /* build 132: the EXE is a .NET program */
 int kex_gate_is_clr(void) { return g_clr; }
 
@@ -62,22 +62,36 @@ static BOOL wild(const char *p, const char *s)
 
 /* the KernelEx rule for an EXE path (upper case): 0 none, 1 a Windows 9x configuration, 2 an NT profile.
  * *noinh = its AppSettings\Flags value has LDR_NO_INHERIT (16). */
-static int profile_rule(const char *exe, BOOL *noinh)
+static char g_conf[32];   /* build 189: the NT profile that made this a modern process (own or inherited rule) */
+static int profile_rule_c(const char *exe, BOOL *noinh, char *confout);
+static int profile_rule(const char *exe, BOOL *noinh) { return profile_rule_c(exe, noinh, NULL); }
+static int nt_conf(const char *conf)
+{
+    return (lstrcmpA(conf, "DCFG1") && lstrcmpA(conf, "WIN95") && lstrcmpA(conf, "WIN98") &&
+            lstrcmpA(conf, "WINME") && lstrcmpA(conf, "NOHEAP") &&
+            lstrcmpA(conf, "WIN98VER")) ? 2 : 1;           /* build 149: Default mode + version API (Java): a 9x program stays one */
+}
+static int profile_rule_c(const char *exe, BOOL *noinh, char *confout)
 {
     HKEY k; DWORD i, nl, dl, t; char nm[MAX_PATH], ex[MAX_PATH], conf[64]; int r = 0;
     if (noinh) *noinh = FALSE;
     if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\AppSettings\\Configs", 0, KEY_QUERY_VALUE, &k) == ERROR_SUCCESS) {
         for (i = 0; !r; i++) {
             nl = sizeof(nm); dl = sizeof(conf) - 1;
+            if (!i) {                                      /* build 216: the exact path first, as core/SettingsDB.cpp does */
+                if (RegQueryValueExA(k, exe, NULL, &t, (BYTE *)conf, &dl) != ERROR_SUCCESS || t != REG_SZ) dl = 0;
+                conf[dl < sizeof(conf) ? dl : sizeof(conf) - 1] = 0;
+                if (dl > 1) { upc(conf); r = nt_conf(conf); if (r == 2 && confout) lstrcpynA(confout, conf, sizeof(g_conf)); break; }
+                nl = sizeof(nm); dl = sizeof(conf) - 1;
+            }
             if (RegEnumValueA(k, i, nm, &nl, NULL, &t, (BYTE *)conf, &dl) != ERROR_SUCCESS) break;
             if (t != REG_SZ) continue;
             conf[dl < sizeof(conf) ? dl : sizeof(conf) - 1] = 0;
             if (!ExpandEnvironmentStringsA(nm, ex, MAX_PATH)) continue;
             upc(ex); upc(conf);
             if (lstrcmpA(ex, exe) && !wild(ex, exe)) continue;
-            r = (lstrcmpA(conf, "DCFG1") && lstrcmpA(conf, "WIN95") && lstrcmpA(conf, "WIN98") &&
-                 lstrcmpA(conf, "WINME") && lstrcmpA(conf, "NOHEAP") &&
-                 lstrcmpA(conf, "WIN98VER")) ? 2 : 1;   /* build 149: Default mode + version API (Java): a 9x program stays one */
+            r = nt_conf(conf);
+            if (r == 2 && confout) lstrcpynA(confout, conf, sizeof(g_conf));
         }
         RegCloseKey(k);
     }
@@ -139,14 +153,98 @@ static BOOL inherited_nt_profile(void)
         CloseHandle(sn);
         if (!parent || !exe[0]) return FALSE;              /* no living parent: KernelEx's defaults */
         upc(exe);
-        switch (profile_rule(exe, &noinh)) {
-        case 2: return !noinh;
+        switch (profile_rule_c(exe, &noinh, g_conf)) {
+        case 2: if (noinh) g_conf[0] = 0; return !noinh;
         case 1: return FALSE;
         }
         if (noinh) return FALSE;
         pid = parent;                                      /* no rule: it ran with its own parent's settings */
     }
     return FALSE;
+}
+
+/* build 217: a Control Panel item made for newer Windows. Such items run inside Windows 98's RUNDLL32.EXE (shell32.dll,Control_RunDLL
+ * <file.cpl>), a Windows 9x process, so everything the item loads went without kexnt: the Mail item of Office 2010
+ * (MLCFG32.CPL -> OLMAPI32.DLL) said "Your system needs more memory or system resources". RUNDLL32 counts as a modern program when
+ * the .cpl on its command line is built for Windows NT 5 or later and lies outside the Windows folders. */
+static BOOL newer_cpl(const char *exe)
+{
+    const char *c = GetCommandLineA(), *p; char f[MAX_PATH], full[MAX_PATH], *fp; BYTE b[1024]; HANDLE h; DWORD n = 0, o; int i, q; BOOL r = FALSE;
+    static const char fn[] = "CONTROL_RUNDLL";
+    for (p = exe + lstrlenA(exe); p > exe && p[-1] != '\\'; p--) ;
+    if (lstrcmpA(p, "RUNDLL32.EXE") || !c) return FALSE;
+    for (p = c; *p; p++) {
+        for (i = 0; fn[i] && ((p[i] >= 'a' && p[i] <= 'z') ? p[i] - 32 : p[i]) == fn[i]; i++) ;
+        if (!fn[i]) break;
+    }
+    if (!*p) return FALSE;
+    for (p += i; *p && *p != ' ' && *p != '\t'; p++) ;                             /* ..._RunDLLA, _RunDLLAsUser */
+    while (*p == ' ' || *p == '\t') p++;
+    if ((q = *p == '"') != 0) p++;
+    for (i = 0; *p && i < MAX_PATH - 1 && (q ? *p != '"' : *p != ','); ) f[i++] = *p++;
+    while (i && f[i - 1] == ' ') i--;
+    f[i] = 0;
+    if (!f[0] || !SearchPathA(NULL, f, ".cpl", MAX_PATH, full, &fp)) return FALSE;
+    upc(full);
+    if (in_windows_dirs(full)) return FALSE;
+    if ((h = CreateFileA(full, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL)) == INVALID_HANDLE_VALUE) return FALSE;
+    if (ReadFile(h, b, sizeof(b), &n, NULL) && n >= 64 && *(WORD *)b == IMAGE_DOS_SIGNATURE &&
+        (o = (DWORD)((IMAGE_DOS_HEADER *)b)->e_lfanew) <= n - 64 && n - o >= sizeof(IMAGE_NT_HEADERS32) - sizeof(((IMAGE_OPTIONAL_HEADER32 *)0)->DataDirectory) &&
+        *(DWORD *)(b + o) == IMAGE_NT_SIGNATURE)
+        r = ((IMAGE_NT_HEADERS32 *)(b + o))->OptionalHeader.MajorSubsystemVersion >= 5;
+    CloseHandle(h);
+    return r;
+}
+
+/* build 216: an EXE custom action of a Windows Installer package. Windows Installer 2.0 writes it to TEMP\\MSIxxxx.TMP and starts
+ * it from there, where the rule *\\MSI*.TMP = WIN98VER (Java's custom action DLLs) applies: started from KEXMSI (Windows 10),
+ * Microsoft Edge's setup ran in plain Windows 98 mode and said it needs Windows 2000 SP4. Such a program runs with the
+ * configuration of the process that installs the package, as on Windows: just before the start that process gives the exact path
+ * its own NT profile through KernelEx's core (an exact path goes before a wildcard), and the child, which has read it by
+ * then, removes the entry again. Inside Windows 98's own msiexec (no NT profile) nothing changes. */
+typedef void (__cdecl *T_SETMS)(const char *, const char *, DWORD);
+typedef void (__cdecl *T_RESETMS)(const char *);
+static char g_msitmp[MAX_PATH];
+static BOOL is_msitmp(const char *p)
+{
+    const char *b = p; int n;
+    for (; *p; p++) if (*p == '\\') b = p + 1;
+    n = lstrlenA(b);
+    return n > 7 && b[0] == 'M' && b[1] == 'S' && b[2] == 'I' && !lstrcmpA(b + n - 4, ".TMP");
+}
+static void msitmp_forget(const char *exe)
+{
+    T_RESETMS r = (T_RESETMS)(void *)GetProcAddress(GetModuleHandleA("KERNELEX.DLL"), "kexResetModuleSettings");
+    if (r) r(exe);
+}
+void kex_msitmp_before(const char *path)                   /* procspawn_ext.c, before every CreateProcess of a modern process */
+{
+    char exe[MAX_PATH], me[MAX_PATH], conf[sizeof(g_conf)]; BOOL noinh; int r; T_SETMS s;
+    if (g_msitmp[0]) { msitmp_forget(g_msitmp); g_msitmp[0] = 0; }      /* the last one, if its child never got that far */
+    if (!path || !path[0]) return;
+    lstrcpynA(exe, path, MAX_PATH); upc(exe);
+    if (!is_msitmp(exe) || !GetModuleFileNameA(NULL, me, MAX_PATH)) return;
+    upc(me); lstrcpynA(conf, g_conf, sizeof(conf));
+    r = profile_rule_c(me, &noinh, g_conf);
+    if (!r && !in_windows_dirs(me) && inherited_nt_profile()) r = 2;
+    if (r == 2 && g_conf[0] && (s = (T_SETMS)(void *)GetProcAddress(GetModuleHandleA("KERNELEX.DLL"), "kexSetModuleSettings")) != NULL) {
+        void kex_crashnote(const char *what, DWORD a, DWORD b, DWORD c, DWORD d);
+        s(exe, g_conf, 0); lstrcpyA(g_msitmp, exe);
+        kex_crashnote("--- MSI custom action program: runs with this process's KernelEx configuration", 0, 0, 0, 0);
+        kex_crashnote(g_conf, 0, 0, 0, 0);
+    }
+    lstrcpynA(g_conf, conf, sizeof(g_conf));
+}
+void kex_msitmp_child(void)                                /* kexnt.c, process attach */
+{
+    char me[MAX_PATH]; HKEY k; DWORD t, n = 0; BOOL mine = FALSE;
+    if (!GetModuleFileNameA(NULL, me, MAX_PATH)) return;
+    upc(me);
+    if (!is_msitmp(me)) return;
+    if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\AppSettings\\Configs", 0, KEY_QUERY_VALUE, &k) == ERROR_SUCCESS) {
+        mine = RegQueryValueExA(k, me, NULL, &t, NULL, &n) == ERROR_SUCCESS; RegCloseKey(k);
+    }
+    if (mine) msitmp_forget(me);
 }
 
 static LONG decide(void)
@@ -173,8 +271,9 @@ static LONG decide(void)
     if (st == 1 && GetModuleFileNameA(NULL, exe, MAX_PATH)) {
         BOOL noinh; int r;
         upc(exe);
-        if ((r = profile_rule(exe, &noinh)) == 2) { g_why = 2; st = 2; }
+        if ((r = profile_rule_c(exe, &noinh, g_conf)) == 2) { g_why = 2; st = 2; }
         else if (!r && !in_windows_dirs(exe) && inherited_nt_profile()) { g_why = 6; st = 2; }
+        else if (!r && newer_cpl(exe)) { lstrcpyA(g_conf, "WINXPSP3"); g_why = 7; st = 2; }
     }
     return st;
 }
@@ -219,29 +318,78 @@ static T_LLA p_lla; static T_LLW p_llw; static T_LLEA p_llea; static T_LLEW p_ll
 static BOOL has_dir_a(LPCSTR n) { for (; n && *n; n++) if (*n == '\\' || *n == '/' || *n == ':') return TRUE; return FALSE; }
 static BOOL has_dir_w(LPCWSTR n) { for (; n && *n; n++) if (*n == L'\\' || *n == L'/' || *n == L':') return TRUE; return FALSE; }
 static BOOL retry_err(void) { DWORD e = GetLastError(); return e == ERROR_DLL_NOT_FOUND || e == ERROR_MOD_NOT_FOUND; }
+/* build 205: the thread that is loading a DLL for a module built for Windows NT 5+ (subsystem version 5.0 or later)
+ * inside a Windows 98 program. Measured: Explorer loads Office 2010's Web Folders extension MSONSEXT.DLL (subsystem 5.1);
+ * it loads UxTheme.DLL, ignores a failed load and jumps through its unfilled function table (Explorer: invalid page fault
+ * at 0000:00000007). KernelEx's uxtheme.dll refuses a dynamic load in Windows 98 programs; it asks KexNtCallerLoad and
+ * loads for such a caller. A Windows 98 module calling LoadLibrary is not affected. */
+static volatile DWORD g_ntload_tid; static volatile LONG g_ntload_depth;
+static BOOL caller_is_nt5(void *ret)
+{
+    MEMORY_BASIC_INFORMATION mb; BYTE *b; IMAGE_NT_HEADERS *nt;
+    if (!ret || !VirtualQuery(ret, &mb, sizeof mb) || !mb.AllocationBase) return FALSE;
+    b = (BYTE *)mb.AllocationBase;
+    if (IsBadReadPtr(b, 0x40) || ((IMAGE_DOS_HEADER *)b)->e_magic != IMAGE_DOS_SIGNATURE) return FALSE;
+    nt = (IMAGE_NT_HEADERS *)(b + ((IMAGE_DOS_HEADER *)b)->e_lfanew);
+    if (IsBadReadPtr(nt, sizeof *nt) || nt->Signature != IMAGE_NT_SIGNATURE) return FALSE;
+    return nt->OptionalHeader.MajorSubsystemVersion >= 5;
+}
+#define NTLOAD_BEGIN(ret) BOOL ntl = caller_is_nt5(ret); DWORD ntl_prev = 0; \
+    if (ntl) { ntl_prev = g_ntload_tid; g_ntload_tid = GetCurrentThreadId(); InterlockedIncrement((LONG *)&g_ntload_depth); }
+#define NTLOAD_END() if (ntl) { InterlockedDecrement((LONG *)&g_ntload_depth); g_ntload_tid = ntl_prev; }
+BOOL KEXAPI kex_KexNtCallerLoad(void) { return g_ntload_depth > 0 && g_ntload_tid == GetCurrentThreadId(); }
+/* A DLL built for Windows Vista or later with static TLS, about to be loaded into a Windows 98 program (Steam's overlay in a game for Windows 98:
+ * page fault at its first thread-safe static). Windows 98 sets up static TLS only for the modules a program starts with; kexnt does it for later
+ * ones (tls_ext.c kex_tls_foreign), but sleeps in such a program. It is woken for this DLL; the program's own calls still go to Windows 98
+ * (probes/latetls.c). */
+static void modern_tls_dll(LPCSTR n)
+{
+    static BOOL awake; char p[MAX_PATH], *fp; BYTE h[0x400]; DWORD got = 0, e = GetLastError(); HANDLE f; IMAGE_NT_HEADERS32 *nt; void kex_ent_ensure(void);
+    if (awake || !n || !SearchPathA(NULL, n, ".dll", MAX_PATH, p, &fp)) { SetLastError(e); return; }
+    f = CreateFileA(p, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    if (f != INVALID_HANDLE_VALUE) {
+        if (ReadFile(f, h, sizeof(h), &got, NULL) && got == sizeof(h) && *(WORD *)h == IMAGE_DOS_SIGNATURE && *(DWORD *)(h + 0x3C) <= sizeof(h) - sizeof(*nt)) {
+            nt = (IMAGE_NT_HEADERS32 *)(h + *(DWORD *)(h + 0x3C));
+            if (nt->Signature == IMAGE_NT_SIGNATURE && nt->OptionalHeader.Magic == IMAGE_NT_OPTIONAL_HDR32_MAGIC && nt->OptionalHeader.MajorOperatingSystemVersion >= 6 &&
+                nt->OptionalHeader.NumberOfRvaAndSizes > IMAGE_DIRECTORY_ENTRY_TLS && nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_TLS].VirtualAddress) awake = TRUE;
+        }
+        CloseHandle(f);
+    }
+    if (awake) { kex_full_init(); kex_ent_ensure(); }
+    SetLastError(e);
+}
+static void modern_tls_dll_w(LPCWSTR n) { char a[MAX_PATH]; if (n && WideCharToMultiByte(CP_ACP, 0, n, -1, a, MAX_PATH, NULL, NULL)) modern_tls_dll(a); }
 static HMODULE WINAPI g9_LoadLibraryExA(LPCSTR n, HANDLE f, DWORD fl)
 {
-    HMODULE h = p_llea(n, f, fl); DWORD e;
+    HMODULE h; DWORD e; NTLOAD_BEGIN(__builtin_return_address(0))
+    if (!(fl & 0x63)) modern_tls_dll(n);
+    h = p_llea(n, f, fl);
     if (!h && has_dir_a(n) && !(fl & 0x0A) && retry_err()) { e = GetLastError(); if (!(h = p_llea(n, f, fl | 8))) SetLastError(e); }
-    return h;
+    NTLOAD_END() return h;
 }
 static HMODULE WINAPI g9_LoadLibraryA(LPCSTR n)
 {
-    HMODULE h = p_lla(n); DWORD e;
+    HMODULE h; DWORD e; NTLOAD_BEGIN(__builtin_return_address(0))
+    modern_tls_dll(n);
+    h = p_lla(n);
     if (!h && has_dir_a(n) && retry_err() && p_llea) { e = GetLastError(); if (!(h = p_llea(n, NULL, 8))) SetLastError(e); }
-    return h;
+    NTLOAD_END() return h;
 }
 static HMODULE WINAPI g9_LoadLibraryExW(LPCWSTR n, HANDLE f, DWORD fl)
 {
-    HMODULE h = p_llew(n, f, fl); DWORD e;
+    HMODULE h; DWORD e; NTLOAD_BEGIN(__builtin_return_address(0))
+    if (!(fl & 0x63)) modern_tls_dll_w(n);
+    h = p_llew(n, f, fl);
     if (!h && has_dir_w(n) && !(fl & 0x0A) && retry_err()) { e = GetLastError(); if (!(h = p_llew(n, f, fl | 8))) SetLastError(e); }
-    return h;
+    NTLOAD_END() return h;
 }
 static HMODULE WINAPI g9_LoadLibraryW(LPCWSTR n)
 {
-    HMODULE h = p_llw(n); DWORD e;
+    HMODULE h; DWORD e; NTLOAD_BEGIN(__builtin_return_address(0))
+    modern_tls_dll_w(n);
+    h = p_llw(n);
     if (!h && has_dir_w(n) && retry_err() && p_llew) { e = GetLastError(); if (!(h = p_llew(n, NULL, 8))) SetLastError(e); }
-    return h;
+    NTLOAD_END() return h;
 }
 static FARPROC loadlib_9x(const char *name, FARPROC prev)
 {
@@ -255,11 +403,55 @@ static FARPROC loadlib_9x(const char *name, FARPROC prev)
     p_llew = (T_LLEW)(void *)prev; return (FARPROC)g9_LoadLibraryExW;
 }
 
-void *__cdecl kexgate_resolve(int i)
+/* build 154: Windows 9x programs get the MSLU rule of kex_ntdll9x_gpa too (ntfacade_ext.c). In such a process the
+ * gate sends GetProcAddress to KernelEx's own resolver, which applies the caller's API configuration - and every
+ * configuration contains kexnt's NTDLL functions. Microsoft's Layer for Unicode asks GetProcAddress(ntdll,
+ * "LdrUnloadDll") to decide whether it runs on NT; since build 152 published LdrUnloadDll (for XP's update.exe) the
+ * answer was yes, MSLU passed its W calls to the "real" W functions, KernelEx sent those back into MSLU, and the
+ * thread died in a stack fault. Measured 2026-12-06: Mypal's setup (a Windows 9x program), "SETUP caused a stack
+ * fault in module UNICOWS.DLL" in unicows!wsprintfW calling USER32!wsprintfW; with build 151 it runs.
+ * KernelEx's GetProcAddress picks the API configuration by its caller's return address, so the previous implementation
+ * is entered by a jump with the caller's frame as it was (a C wrapper made kexnt the caller: no KernelEx functions). */
+FARPROC WINAPI kex_ntdll9x_gpa(HMODULE h, LPCSTR name, void *ra);   /* ntfacade_ext.c */
+void *kex_g9_gpa_prev;
+extern char g9_GetProcAddress[] __asm__("_g9_GetProcAddress");
+__asm__(".text\n"
+        "_g9_GetProcAddress:\n"
+        "    pushl (%esp)\n"                   /* return address */
+        "    pushl 12(%esp)\n"                 /* name */
+        "    pushl 12(%esp)\n"                 /* module */
+        "    call _kex_ntdll9x_gpa@12\n"
+        "    cmpl $-1, %eax\n"
+        "    je 1f\n"
+        "    ret $8\n"
+        "1:  jmp *_kex_g9_gpa_prev\n");
+
+/* Modern DLLs inside a Windows 98 program (Steam puts its overlay and steamclient.dll into every game). The gate decides for the program; for
+ * these DLLs it decides by the caller: a call that returns into one of them gets kexnt's function, the program's own calls stay Windows 98's.
+ * Without it steamclient.dll stopped in its start-up inside Plants vs. Zombies (no completion port: "m_hIOCP"). The list is kept by the DLL-entry
+ * hook (veh_ext.c), which runs once modern_tls_dll() has woken kexnt; a program without such a DLL never gets past the first test. */
+static struct { DWORD lo, hi; } g_mdll[64]; static volatile LONG g_mdll_n;
+void kex_gate_dll(BYTE *base, const IMAGE_NT_HEADERS32 *nt, BOOL come)
+{
+    int i; DWORD lo = (DWORD)(ULONG_PTR)base;
+    if (kex_gate_state != 1 || lo >= 0x80000000UL) return;
+    if (come) {
+        if (nt->OptionalHeader.MajorOperatingSystemVersion < 6) return;
+        for (i = 0; i < 64; i++) if (!g_mdll[i].hi || g_mdll[i].lo == lo) { g_mdll[i].lo = lo; g_mdll[i].hi = lo + nt->OptionalHeader.SizeOfImage; if (i >= g_mdll_n) InterlockedExchange((LONG *)&g_mdll_n, i + 1); return; }
+    } else for (i = 0; i < g_mdll_n; i++) if (g_mdll[i].hi && g_mdll[i].lo == lo) g_mdll[i].hi = 0;
+}
+static BOOL from_modern_dll(DWORD ret)
+{
+    int i;
+    for (i = 0; i < g_mdll_n; i++) if (ret >= g_mdll[i].lo && ret < g_mdll[i].hi) return TRUE;
+    return FALSE;
+}
+void *__cdecl kexgate_resolve(int i, DWORD ret)
 {
     FARPROC p;
     if (i < 0 || i >= kexgate_count) return NULL;
     if (kex_gate_decide() == 2) return (void *)kexgate_tab[i].real;
+    if (g_mdll_n && from_modern_dll(ret)) return (void *)kexgate_tab[i].real;
     if (g_prev && (p = g_prev[i]) != NULL) return (void *)p;
     if (always_kexnt(i)) { if (g_prev) g_prev[i] = (FARPROC)kexgate_tab[i].real; return (void *)kexgate_tab[i].real; }
     if (!g_prev) {
@@ -267,6 +459,11 @@ void *__cdecl kexgate_resolve(int i)
         if (t && InterlockedCompareExchange((volatile LONG *)&g_prev, (LONG)(ULONG_PTR)t, 0) != 0) HeapFree(GetProcessHeap(), 0, t);
     }
     if (g_prev && (p = g_prev[i]) != NULL) return (void *)p;
+    if (kexgate_tab[i].name[0] == '#') {   /* build 217: an ordinal that is another function on Windows 98 (WINSPOOL 201-204) */
+        const char *d; WORD o = 0;
+        for (d = kexgate_tab[i].name + 1; *d; d++) o = (WORD)(o * 10 + (*d - '0'));
+        p = kex_sysproc(kexgate_tab[i].dll, (LPCSTR)(ULONG_PTR)o);
+    } else
     p = kex_prev_impl(kexgate_tab[i].dll, kexgate_tab[i].name);
     {   /* build 131: a "previous" implementation inside kexnt itself is kexnt too (regsvr32 registering K-Lite's
          * VSFilter: FlsAlloc ran with kexnt never started -> page fault on its uninitialised lock) */
@@ -275,7 +472,10 @@ void *__cdecl kexgate_resolve(int i)
         if (p && (BYTE *)p >= b && (BYTE *)p < b + sz) p = NULL;
     }
     if (!p) { kex_full_init(); p = (FARPROC)kexgate_tab[i].real; }   /* exists only in kexnt */
-    else if (!lstrcmpiA(kexgate_tab[i].dll, "KERNEL32.DLL")) p = loadlib_9x(kexgate_tab[i].name, p);
+    else if (!lstrcmpiA(kexgate_tab[i].dll, "KERNEL32.DLL")) {
+        if (!lstrcmpA(kexgate_tab[i].name, "GetProcAddress")) { kex_g9_gpa_prev = (void *)p; p = (FARPROC)(void *)g9_GetProcAddress; }   /* build 154 */
+        else p = loadlib_9x(kexgate_tab[i].name, p);
+    }
     if (g_prev) g_prev[i] = p;
     return (void *)p;
 }
@@ -288,9 +488,10 @@ __asm__(".text\n"
         ".globl _kexgate_slow\n_kexgate_slow:\n"
         "  pushfl\n"
         "  pushl %eax\n  pushl %ecx\n  pushl %edx\n"
-        "  pushl 16(%esp)\n"
+        "  pushl 20(%esp)\n"               /* the return address: who calls */
+        "  pushl 20(%esp)\n"
         "  call _kexgate_resolve\n"
-        "  addl $4, %esp\n"
+        "  addl $8, %esp\n"
         "  movl %eax, 16(%esp)\n"          /* the index slot now holds the target */
         "  popl %edx\n  popl %ecx\n  popl %eax\n"
         "  popfl\n"
@@ -302,6 +503,15 @@ VOID KEXAPI kex_KexGateInfo(PDWORD state, PDWORD why)
     LONG s = kex_gate_decide();
     if (state) *state = (DWORD)s;
     if (why) *why = (DWORD)g_why;
+}
+
+/* build 189: the name of the NT profile (KernelEx configuration) that made this process modern - its own rule or the
+ * one it inherited - or "" (no such rule: an NT-built EXE, a .NET program, ...). kexver.c answers the version calls of
+ * an MSI custom action (WIN98VER rule *\MSI*.TMP) in a modern process with this profile (Office 2007's ProcessBranding). */
+VOID KEXAPI kex_KexGateProfile(LPSTR buf, DWORD cb)
+{
+    kex_gate_decide();
+    if (buf && cb) lstrcpynA(buf, g_conf, (int)cb);
 }
 
 /* build 132: what Windows XP's loader does for an EXE with a CLR header before it starts the process: it calls

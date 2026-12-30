@@ -4,6 +4,8 @@
  * fail with a proper error code (never silent garbage).
  */
 #include "kernel32_ext.h"
+VOID WINAPI kex_GetSystemTimeAsFileTime(LPFILETIME f);     /* time_ext.c: no DOS call under KERNEL32's lock */
+#define GetSystemTimeAsFileTime kex_GetSystemTimeAsFileTime
 
 /* ---------------- 64-bit tick count (Win98 GetTickCount wraps after 49.7 days) ------------- */
 static volatile LONGLONG g_tick_state;   /* high 32 = wrap count, low 32 = last raw tick */
@@ -50,6 +52,24 @@ BOOL KEXAPI kex_IsWow64Process2(HANDLE hProcess, USHORT *pProcessMachine, USHORT
     return TRUE;
 }
 
+/* build 216: WOW64 file system redirection. 32-bit Windows 10 exports these from KERNEL32 and, with no WOW64 there,
+ * fails them with ERROR_INVALID_FUNCTION (Wow64EnableWow64FsRedirection returns FALSE the same way). Microsoft Edge's
+ * setup (MicrosoftEdgeUpdateSetup, subsystem 5.1) imports the first two statically: Windows 98 refused to start it
+ * (CreateProcess error 31 = missing import; KEXIMP: KERNEL32!Wow64DisableWow64FsRedirection / ...Revert... MISSING),
+ * so the Edge MSI stopped with error 1721. */
+BOOL KEXAPI kex_Wow64DisableWow64FsRedirection(PVOID *old)
+{
+    (void)old; SetLastError(ERROR_INVALID_FUNCTION); return FALSE;
+}
+BOOL KEXAPI kex_Wow64RevertWow64FsRedirection(PVOID old)
+{
+    (void)old; SetLastError(ERROR_INVALID_FUNCTION); return FALSE;
+}
+BOOLEAN KEXAPI kex_Wow64EnableWow64FsRedirection(BOOLEAN enable)
+{
+    (void)enable; SetLastError(ERROR_INVALID_FUNCTION); return FALSE;
+}
+
 /* ---------------- Critical sections ----------------
  * Win98 CRITICAL_SECTION is a wrapper around a K32 object; spin counts are
  * meaningless on a uniprocessor kernel, so we validate and ignore them.
@@ -71,9 +91,12 @@ BOOL KEXAPI kex_InitializeCriticalSectionAndSpinCount(LPCRITICAL_SECTION cs, DWO
     return cs_init_spin(cs, __builtin_return_address(0));
 }
 
+/* Build 186: like NT, only the reserved bits of the flag byte (0xE0000000) are refused. Low bits are ignored: libcurl 8
+ * initialises its TLS session cache lock with InitializeCriticalSectionEx(m, 0, 1); refusing that left the section
+ * uninitialised and curl's next EnterCriticalSection hit KernelEx's critical-section check (access violation). */
 BOOL KEXAPI kex_InitializeCriticalSectionEx(LPCRITICAL_SECTION cs, DWORD spin, DWORD flags)
 {
-    if (flags & ~CS_VALID_FLAGS) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    if (flags & 0xFF000000UL & ~CS_VALID_FLAGS) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
     if (spin & 0xFF000000UL)     { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
     return cs_init_spin(cs, __builtin_return_address(0));
 }

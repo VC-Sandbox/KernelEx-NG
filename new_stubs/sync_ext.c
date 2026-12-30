@@ -192,6 +192,38 @@ VOID KEXAPI kex_WakeByAddressAll(PVOID Address)    { if (Address) kex_unpark(Add
 
 VOID KEXAPI kex_InitializeSRWLock(PSRWLOCK l) { l->Ptr = NULL; }
 
+/* SRW lock wanted by the last thread of a process that is already exiting (2026-12-12). Windows 98's ExitProcess
+ * ends every other thread first and then runs DLL_PROCESS_DETACH in the exiting one; when a DLL's detach code
+ * acquires an SRW lock that one of the ended threads held, nothing can ever release it: the thread parked forever,
+ * the process stayed listed with one thread, TerminateProcess from outside did nothing (98 ignores it once the
+ * process is terminating) and Windows could not shut down. Seen with Chromium (browser stuck in an SRW acquire
+ * from CHROME.DLL+71a4151 during exit, VM 98d run cu_r6), reproduced by probes/exitdet.c mode 9/s. NT does not
+ * wait on locks abandoned by threads ended at process exit (XP skipped critical-section waits during shutdown,
+ * Vista+ ends the process). Here the lock is taken over instead of parking, so DLL detach goes on and ExitProcess
+ * finishes; no other thread exists that could see the lock. Only when PDB+20h has the terminating flag and
+ * PDB+2Ch (thread count) is 1. KexNG\SrwExitTake=0: park as before (A/B). */
+void kex_crashnote(const char *what, DWORD a, DWORD b, DWORD c, DWORD d);   /* crashlog_ext.c */
+static int srw_exiting_alone(volatile LONG *p)
+{
+    static LONG on = -1, noted;
+    BYTE *pdb;
+    __asm__ volatile("movl %%fs:0x30, %0" : "=r"(pdb));
+    if (!pdb || IsBadReadPtr(pdb, 0x30)) return 0;
+    if (!(*(volatile DWORD *)(pdb + 0x20) & 0x10000000UL) || *(volatile WORD *)(pdb + 0x2C) != 1) return 0;
+    if (on < 0) {
+        HKEY hk; DWORD v = 1, n = sizeof(v);
+        if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\KexNG", 0, KEY_QUERY_VALUE, &hk) == ERROR_SUCCESS) {
+            if (RegQueryValueExA(hk, "SrwExitTake", NULL, NULL, (BYTE *)&v, &n) != ERROR_SUCCESS) v = 1;
+            RegCloseKey(hk);
+        }
+        on = v != 0;
+    }
+    if (on && InterlockedIncrement(&noted) <= 8)
+        kex_crashnote("SRW lock held by a thread Windows ended at process exit: taken over by the exiting thread (lock, value, caller)",
+                      (DWORD)(ULONG_PTR)p, (DWORD)*p, (DWORD)(ULONG_PTR)__builtin_return_address(0), 0);
+    return (int)on;
+}
+
 VOID KEXAPI kex_AcquireSRWLockExclusive(PSRWLOCK l)
 {
     volatile LONG *p = SRW_P(l);
@@ -199,6 +231,7 @@ VOID KEXAPI kex_AcquireSRWLockExclusive(PSRWLOCK l)
     for (;;) {
         LONG v = *p;
         if (!(v & ~SRW_WAIT)) { if (CAS(p, v, v | SRW_EXCL)) return; continue; }
+        if (srw_exiting_alone(p)) { __sync_fetch_and_or(p, SRW_EXCL); return; }
         if (!(v & SRW_WAIT)) { if (!CAS(p, v, v | SRW_WAIT)) continue; v |= SRW_WAIT; }
         park_forever_k(p, v, 1);
     }
@@ -210,6 +243,7 @@ VOID KEXAPI kex_AcquireSRWLockShared(PSRWLOCK l)
     for (;;) {
         LONG v = *p;
         if (!(v & SRW_EXCL)) { if (CAS(p, v, v + SRW_SH)) return; continue; }
+        if (srw_exiting_alone(p)) { __sync_fetch_and_add(p, SRW_SH); return; }
         if (!(v & SRW_WAIT)) { if (!CAS(p, v, v | SRW_WAIT)) continue; v |= SRW_WAIT; }
         park_forever_k(p, v, 2);
     }

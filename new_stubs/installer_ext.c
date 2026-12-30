@@ -17,6 +17,7 @@
  *   NtShutdownSystem(action)   0 shut down, 1 restart, 2 power off - through USER32 ExitWindowsEx with EWX_FORCE
  *                              (NtShutdownSystem does not ask programs either). Logged in KEXCRASH. */
 #include "kexnt_common.h"
+WCHAR *kex_wcpyn(WCHAR *d, const WCHAR *s, int n);          /* sysdll_ext.c; lstrcpynW is a stub on Windows 98 */
 
 void kex_crashnote(const char *what, DWORD a, DWORD b, DWORD c, DWORD d);   /* crashlog_ext.c */
 
@@ -40,6 +41,18 @@ ULONG KEXAPI kex_ControlTraceW(ULONGLONG handle, LPCWSTR name, PVOID props, ULON
 { (void)handle; (void)name; (void)props; (void)code; return ERROR_ACCESS_DENIED; }
 ULONG KEXAPI kex_ControlTraceA(ULONGLONG handle, LPCSTR name, PVOID props, ULONG code)
 { (void)handle; (void)name; (void)props; (void)code; return ERROR_ACCESS_DENIED; }
+/* build 214: StopTrace = ControlTrace(EVENT_TRACE_CONTROL_STOP). Office 2010 SP2's OUTLOOK.EXE and OLMAPI32.DLL import
+ * StopTraceW; without it Outlook does not start (CreateProcess error 31), the original 2010 version does not use it. */
+ULONG KEXAPI kex_StopTraceW(ULONGLONG handle, LPCWSTR name, PVOID props) { return kex_ControlTraceW(handle, name, props, 1); }
+ULONG KEXAPI kex_StopTraceA(ULONGLONG handle, LPCSTR name, PVOID props) { return kex_ControlTraceA(handle, name, props, 1); }
+/* reading event traces (Steam's service: SteamService.dll imports them): there are none */
+ULONGLONG KEXAPI kex_OpenTraceA(PVOID log) { (void)log; SetLastError(ERROR_ACCESS_DENIED); return ~(ULONGLONG)0; }   /* INVALID_PROCESSTRACE_HANDLE */
+ULONGLONG KEXAPI kex_OpenTraceW(PVOID log) { (void)log; SetLastError(ERROR_ACCESS_DENIED); return ~(ULONGLONG)0; }
+ULONG KEXAPI kex_ProcessTrace(PVOID handles, ULONG n, PVOID from, PVOID to) { (void)handles; (void)n; (void)from; (void)to; return ERROR_INVALID_HANDLE; }
+ULONG KEXAPI kex_CloseTrace(ULONGLONG handle) { (void)handle; return ERROR_INVALID_HANDLE; }
+/* a 32-bit Windows has no registry reflection: XP x64's own answer for a key it does not concern is success */
+LONG KEXAPI kex_RegDisableReflectionKey(HKEY k) { (void)k; return ERROR_SUCCESS; }
+LONG KEXAPI kex_RegEnableReflectionKey(HKEY k) { (void)k; return ERROR_SUCCESS; }
 ULONG KEXAPI kex_EnableTrace(ULONG enable, ULONG flags, ULONG level, LPCGUID guid, ULONGLONG session)
 { (void)enable; (void)flags; (void)level; (void)guid; (void)session; return ERROR_ACCESS_DENIED; }
 ULONG KEXAPI kex_EnumerateTraceGuids(PVOID *props, ULONG count, PULONG got)
@@ -95,8 +108,8 @@ BOOLEAN KEXAPI kex_GetComputerObjectNameA(int format, LPSTR name, PULONG size)
 typedef struct { LPCWSTR data; int type; DWORD order; UINT status; } KEX_MSIPATCHSEQINFOW;
 static void msi_note(int i, const char *what)
 {
-    static volatile LONG seen[12];
-    if (i >= 0 && i < 12 && !InterlockedExchange((LONG *)&seen[i], 1))
+    static volatile LONG seen[16];
+    if (i >= 0 && i < 16 && !InterlockedExchange((LONG *)&seen[i], 1))
         kex_crashnote(what, 0, 0, 0, 0);
 }
 
@@ -111,14 +124,14 @@ UINT KEXAPI kex_MsiEnumProductsExW(LPCWSTR product, LPCWSTR sid, DWORD ctx, DWOR
     if (product) {
         T_QS qs = (T_QS)(void *)kex_sysproc("MSI.DLL", "MsiQueryProductStateW");
         if (index || !qs || qs(product) < 1 /* INSTALLSTATE_ADVERTISED */) return ERROR_NO_MORE_ITEMS;
-        lstrcpynW(buf, product, 39);
+        kex_wcpyn(buf, product, 39);
     } else {
         T_EP ep = (T_EP)(void *)kex_sysproc("MSI.DLL", "MsiEnumProductsW");
         UINT r;
         if (!ep) return ERROR_NO_MORE_ITEMS;
         if ((r = ep(index, buf)) != ERROR_SUCCESS) return r;
     }
-    if (code) lstrcpynW(code, buf, 39);
+    if (code) kex_wcpyn(code, buf, 39);
     if (got_ctx) *got_ctx = MSICTX_MACHINE;
     if (sid_len) { if (got_sid && *sid_len) got_sid[0] = 0; *sid_len = 0; }
     return ERROR_SUCCESS;
@@ -186,6 +199,76 @@ UINT KEXAPI kex_MsiSourceListAddSourceExA(LPCSTR code, LPCSTR sid, DWORD ctx, DW
     if (!f) f = (T_SLASA)(void *)kex_sysproc("MSI.DLL", "MsiSourceListAddSourceA");
     if (!f) return ERROR_CALL_NOT_IMPLEMENTED;
     return f(code, NULL, 0, src);
+}
+
+/* MsiSourceListEnumSourcesA/W (Windows Installer 3.0, msi.dll #263/#264; build 205). Office 2010's OSETUP.DLL imports
+ * #264 statically, so setup said "A required ...\OSETUP.DLL cannot be loaded" (KEXIMP: msi.dll!#264 missing).
+ * Windows Installer 2.0 keeps a product's sources under HKCR\Installer\Products\<packed product code>\SourceList:
+ * subkey Net (network/folder sources) and URL, values "1", "2", ... = the sources in order. MSISOURCETYPE_NETWORK (1) or
+ * MSISOURCETYPE_URL (2) picks the list; dwIndex counts from 0. Patches (MSICODE_PATCH) are unknown to 2.0. Returns as
+ * documented: ERROR_NO_MORE_ITEMS past the end, ERROR_MORE_DATA (needed length without the terminator in *pcch) for a
+ * short buffer, ERROR_UNKNOWN_PRODUCT for a product with no registration. */
+#define K_MSISOURCETYPE_NETWORK 1UL
+#define K_MSISOURCETYPE_URL     2UL
+static BOOL msi_pack_guid(const char *g, char out[33])
+{
+    static const int ord[32] = { 8,7,6,5,4,3,2,1, 13,12,11,10, 18,17,16,15, 21,20,23,22, 26,25,28,27,30,29,32,31,34,33,36,35 };
+    int i;
+    if (!g || lstrlenA(g) != 38 || g[0] != '{' || g[37] != '}' || g[9] != '-' || g[14] != '-' || g[19] != '-' || g[24] != '-') return FALSE;
+    for (i = 0; i < 32; i++) {
+        char c = g[ord[i]];
+        if (!((c >= '0' && c <= '9') || (c >= 'A' && c <= 'F') || (c >= 'a' && c <= 'f'))) return FALSE;
+        out[i] = (c >= 'a' && c <= 'f') ? (char)(c - 32) : c;
+    }
+    out[32] = 0;
+    return TRUE;
+}
+/* the source as ANSI text; returns an error code or ERROR_SUCCESS */
+static UINT msi_source_get(const char *code, DWORD opt, DWORD index, char *val, DWORD cap)
+{
+    char packed[33], key[160], name[16]; HKEY k; DWORD t, n = cap; LONG r;
+    if (opt & K_MSICODE_PATCH) return ERROR_UNKNOWN_PATCH;
+    if (!msi_pack_guid(code, packed)) return ERROR_INVALID_PARAMETER;
+    lstrcpyA(key, "Installer\\Products\\"); lstrcatA(key, packed);
+    if (RegOpenKeyExA(HKEY_CLASSES_ROOT, key, 0, KEY_READ, &k) != ERROR_SUCCESS) return ERROR_UNKNOWN_PRODUCT;
+    RegCloseKey(k);
+    lstrcatA(key, (opt & K_MSISOURCETYPE_URL) ? "\\SourceList\\URL" : "\\SourceList\\Net");
+    if (RegOpenKeyExA(HKEY_CLASSES_ROOT, key, 0, KEY_READ, &k) != ERROR_SUCCESS) return ERROR_NO_MORE_ITEMS;
+    {   DWORD v = index + 1; int i = 15; name[i] = 0; do { name[--i] = (char)('0' + v % 10); v /= 10; } while (v && i); lstrcpyA(name, name + i); }
+    r = RegQueryValueExA(k, name, NULL, &t, (BYTE *)val, &n);
+    RegCloseKey(k);
+    if (r != ERROR_SUCCESS || (t != REG_SZ && t != REG_EXPAND_SZ)) return ERROR_NO_MORE_ITEMS;
+    val[cap - 1] = 0;
+    if (t == REG_EXPAND_SZ) { char tmp[MAX_PATH * 2]; if (ExpandEnvironmentStringsA(val, tmp, sizeof(tmp)) && lstrlenA(tmp) < (int)cap) lstrcpyA(val, tmp); }
+    return ERROR_SUCCESS;
+}
+UINT KEXAPI kex_MsiSourceListEnumSourcesA(LPCSTR code, LPCSTR sid, DWORD ctx, DWORD opt, DWORD index, LPSTR src, LPDWORD pcch)
+{
+    char val[MAX_PATH * 2]; UINT r; int len;
+    (void)sid; (void)ctx;
+    msi_note(12, "MSI: MsiSourceListEnumSources (Windows Installer 3) -> product SourceList of Windows Installer 2.0");
+    if (!code || (src && !pcch) || !(opt & (K_MSISOURCETYPE_NETWORK | K_MSISOURCETYPE_URL))) return ERROR_INVALID_PARAMETER;
+    if ((r = msi_source_get(code, opt, index, val, sizeof(val))) != ERROR_SUCCESS) return r;
+    len = lstrlenA(val);
+    if (!pcch) return ERROR_SUCCESS;
+    if (!src || *pcch <= (DWORD)len) { *pcch = (DWORD)len; return src ? ERROR_MORE_DATA : ERROR_SUCCESS; }
+    lstrcpyA(src, val); *pcch = (DWORD)len;
+    return ERROR_SUCCESS;
+}
+UINT KEXAPI kex_MsiSourceListEnumSourcesW(LPCWSTR code, LPCWSTR sid, DWORD ctx, DWORD opt, DWORD index, LPWSTR src, LPDWORD pcch)
+{
+    char acode[40], val[MAX_PATH * 2]; WCHAR wval[MAX_PATH * 2]; UINT r; int len;
+    (void)sid; (void)ctx;
+    msi_note(12, "MSI: MsiSourceListEnumSources (Windows Installer 3) -> product SourceList of Windows Installer 2.0");
+    if (!code || (src && !pcch) || !(opt & (K_MSISOURCETYPE_NETWORK | K_MSISOURCETYPE_URL))) return ERROR_INVALID_PARAMETER;
+    if (!WideCharToMultiByte(CP_ACP, 0, code, -1, acode, sizeof(acode), NULL, NULL)) return ERROR_INVALID_PARAMETER;
+    if ((r = msi_source_get(acode, opt, index, val, sizeof(val))) != ERROR_SUCCESS) return r;
+    len = MultiByteToWideChar(CP_ACP, 0, val, -1, wval, MAX_PATH * 2) - 1;
+    if (len < 0) return ERROR_FUNCTION_FAILED;
+    if (!pcch) return ERROR_SUCCESS;
+    if (!src || *pcch <= (DWORD)len) { *pcch = (DWORD)len; return src ? ERROR_MORE_DATA : ERROR_SUCCESS; }
+    lstrcpyW(src, wval); *pcch = (DWORD)len;
+    return ERROR_SUCCESS;
 }
 
 /* MsiSetExternalUIRecord (Windows Installer 3.1) on top of Windows Installer 2.0's string UI (build 125).
@@ -360,17 +443,15 @@ UINT KEXAPI kex_MsiRemovePatchesA(LPCSTR list, LPCSTR product, int type, LPCSTR 
 /* MsiApplyPatch(patch, install package or NULL, INSTALLTYPE_DEFAULT, command line) per list entry */
 UINT KEXAPI kex_MsiApplyMultiplePatchesW(LPCWSTR list, LPCWSTR product, LPCWSTR props)
 {
-    typedef UINT (WINAPI *T_AP)(LPCWSTR, LPCWSTR, int, LPCWSTR);
-    T_AP ap = (T_AP)(void *)kex_sysproc("MSI.DLL", "MsiApplyPatchW");
+    UINT KEXAPI kex_MsiApplyPatchW(LPCWSTR patch, LPCWSTR pkg, int type, LPCWSTR cmd);   /* build 214: with its conversion for 2.0 */
     WCHAR one[MAX_PATH]; UINT r = ERROR_SUCCESS; int n;
     (void)product;   /* MSI 2.0 applies a patch to every product it targets */
     msi_note(7, "MSI: MsiApplyMultiplePatchesW (Windows Installer 3) -> Windows Installer 2.0 MsiApplyPatchW per patch");
     if (!list || !*list) return ERROR_INVALID_PARAMETER;
-    if (!ap) return ERROR_CALL_NOT_IMPLEMENTED;
     while (*list && r == ERROR_SUCCESS) {
         for (n = 0; list[n] && list[n] != L';' && n < MAX_PATH - 1; n++) one[n] = list[n];
         one[n] = 0; list += n; if (*list == L';') list++;
-        if (n) r = ap(one, NULL, 0, props);
+        if (n) r = kex_MsiApplyPatchW(one, NULL, 0, props);
     }
     return r;
 }
@@ -492,4 +573,76 @@ LONG KEXAPI kex_RtlGetVersion(OSVERSIONINFOW *v)
         v->szCSDVersion[i] = 0;
     }
     return 0;
+}
+
+/* build 168: what OpenJDK 17/21 (Eclipse Temurin, BellSoft Liberica, x86) link against. Measured: Temurin 17's
+ * bin\client\jvm.dll "linked to missing export KERNEL32.DLL:VirtualAllocExNuma" -> java.exe exit 6; the import scan of
+ * both packages adds GetNumaNodeProcessorMask (jvm.dll 17/21), GetProcessGroupAffinity + RaiseFailFastException
+ * (jvm.dll 21) and FindFirstStreamW/FindNextStreamW (nio.dll). Answered as Windows answers on a machine with one NUMA
+ * node, one processor group and FAT volumes (no alternate data streams). */
+LPVOID KEXAPI kex_VirtualAllocEx(HANDLE, LPVOID, SIZE_T, DWORD, DWORD);                                   /* mem_ext.c */
+LPVOID KEXAPI kex_VirtualAllocExNuma(HANDLE hp, LPVOID a, SIZE_T n, DWORD type, DWORD prot, DWORD node)
+{
+    if (node != 0 && node != 0xFFFFFFFFUL /* NUMA_NO_PREFERRED_NODE */) { SetLastError(ERROR_INVALID_PARAMETER); return NULL; }
+    return kex_VirtualAllocEx(hp, a, n, type, prot);
+}
+BOOL KEXAPI kex_GetNumaNodeProcessorMask(UCHAR node, PULONGLONG mask)
+{
+    DWORD_PTR pm = 1, sm = 1;
+    if (!mask) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    if (node != 0) { *mask = 0; SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    if (!GetProcessAffinityMask(GetCurrentProcess(), &pm, &sm) || !sm) sm = 1;
+    *mask = (ULONGLONG)sm;
+    return TRUE;
+}
+BOOL KEXAPI kex_GetProcessGroupAffinity(HANDLE hp, PUSHORT count, PUSHORT groups)
+{
+    if (!count) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    if (*count < 1 || !groups) { *count = 1; SetLastError(ERROR_INSUFFICIENT_BUFFER); return FALSE; }
+    *count = 1; groups[0] = 0;
+    return TRUE;
+}
+VOID KEXAPI kex_RaiseFailFastException(PEXCEPTION_RECORD rec, PCONTEXT ctx, DWORD flags)
+{
+    void kex_crashnote(const char *what, DWORD a, DWORD b, DWORD c, DWORD d);
+    DWORD code = rec && !IsBadReadPtr(rec, sizeof(DWORD) * 4) ? rec->ExceptionCode : 0xC0000602UL /* STATUS_FAIL_FAST_EXCEPTION */;
+    kex_crashnote("RaiseFailFastException: process ends at once, as on NT (code, address, flags, caller)", code,
+                  rec && !IsBadReadPtr(rec, sizeof(EXCEPTION_RECORD)) ? (DWORD)(ULONG_PTR)rec->ExceptionAddress : 0, flags,
+                  (DWORD)(ULONG_PTR)__builtin_return_address(0));
+    TerminateProcess(GetCurrentProcess(), code);
+}
+HANDLE KEXAPI kex_FindFirstStreamW(LPCWSTR name, int level, LPVOID data, DWORD flags)
+{
+    char a[MAX_PATH * 2];
+    if (!name || !data || level != 0 /* FindStreamInfoStandard */ || flags) { SetLastError(ERROR_INVALID_PARAMETER); return INVALID_HANDLE_VALUE; }
+    if (!WideCharToMultiByte(CP_ACP, 0, name, -1, a, sizeof(a), NULL, NULL)) { SetLastError(ERROR_FILENAME_EXCED_RANGE); return INVALID_HANDLE_VALUE; }
+    if (GetFileAttributesA(a) == INVALID_FILE_ATTRIBUTES) return INVALID_HANDLE_VALUE;   /* the file's own error */
+    SetLastError(ERROR_HANDLE_EOF);                                                         /* FAT: no named streams */
+    return INVALID_HANDLE_VALUE;
+}
+BOOL KEXAPI kex_FindNextStreamW(HANDLE h, LPVOID data) { SetLastError(ERROR_HANDLE_EOF); return FALSE; }
+
+/* build 190: MsiIsProductElevatedA/W (Windows Installer 3.0). Office 2007's Setup Controller asks it (by ordinal 215) for the
+ * installed suite in maintenance mode ("Change" / "Enter a Product Key") and at every program start (user info setup);
+ * Windows Installer 2.0 exports it there but on Windows 9x it is a stub: the call failed with 120 and Setup ended with 30050 ("Exception caught:
+ * MsiAPICallFailure", SetupExe log). Windows 98 has no privilege separation: a product installed per machine counts as
+ * installed with full rights, as an administrator's per-machine install does on Windows XP. */
+UINT KEXAPI kex_MsiIsProductElevatedW(LPCWSTR product, BOOL *elevated)
+{
+    typedef int (WINAPI *T_QS)(LPCWSTR);
+    T_QS qs = (T_QS)(void *)kex_sysproc("MSI.DLL", "MsiQueryProductStateW"); int st;
+    msi_note(11, "MSI: MsiIsProductElevated (Windows Installer 3) answered from the product state (Windows Installer 2.0)");
+    if (!product || !elevated) return ERROR_INVALID_PARAMETER;
+    if (!qs) return ERROR_UNKNOWN_PRODUCT;
+    st = qs(product);
+    if (st < 1 /* not advertised or installed */) return ERROR_UNKNOWN_PRODUCT;
+    *elevated = st == 5 /* INSTALLSTATE_DEFAULT */;
+    return ERROR_SUCCESS;
+}
+UINT KEXAPI kex_MsiIsProductElevatedA(LPCSTR product, BOOL *elevated)
+{
+    WCHAR w[39];
+    if (!product || !elevated) return ERROR_INVALID_PARAMETER;
+    if (!MultiByteToWideChar(CP_ACP, 0, product, -1, w, 39)) return ERROR_INVALID_PARAMETER;
+    return kex_MsiIsProductElevatedW(w, elevated);
 }

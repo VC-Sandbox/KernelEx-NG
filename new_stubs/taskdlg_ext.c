@@ -237,3 +237,70 @@ HRESULT KEXAPI kex_TaskDialog(HWND parent, HINSTANCE inst, LPCWSTR title, LPCWST
     c.pszWindowTitle = title; c.pszMainInstruction = instr; c.pszContent = content; c.pszMainIcon = icon;
     return kex_TaskDialogIndirect(&c, pnButton, NULL, NULL);
 }
+
+/* build 156: SysLink for modern programs. On XP and later the SysLink control comes with COMCTL32 6 (a program's
+ * manifest selects it, and COMCTL32 6 registers all its classes at load). Windows 98's COMCTL32 5.81 has none;
+ * KernelEx's own InitCommonControlsEx (kexbases comctl32/newclassreg.c) registers its SysLink only when asked for
+ * ICC_LINK_CLASS (0x8000) or one particular flag mix. Measured 2026-12-06 (user's machine, KEXCRASH_setup.LOG): the
+ * .NET 4.0 setup's UI (SetupUi.dll) calls InitCommonControlsEx(0xFF); when a system requirement is not met it shows
+ * dialog 111 of SetupResources.dll (RichEdit20W + SysLink), which could not be created, and the setup ended at once
+ * with 5100 and no message ("splash screen, then nothing"). Here a modern program's InitCommonControlsEx also asks
+ * for the link class - only when the previous implementation is KernelEx's (Windows 98's COMCTL32 fails the whole
+ * call on a flag it does not know). Windows 9x programs keep KernelEx's behaviour (the gate). */
+typedef struct { DWORD dwSize, dwICC; } kex_iccx;
+typedef BOOL (WINAPI *T_ICCX)(const kex_iccx *);
+BOOL KEXAPI kex_InitCommonControlsEx(const kex_iccx *p)
+{
+    static T_ICCX prev; static int prev_ok = -1;
+    if (!prev) prev = (T_ICCX)(void *)kex_prev_impl("COMCTL32.DLL", "InitCommonControlsEx");
+    if (!prev) { SetLastError(ERROR_PROC_NOT_FOUND); return FALSE; }
+    if (prev_ok < 0) {   /* the link class can be added only if the previous implementation is not COMCTL32's own */
+        MEMORY_BASIC_INFORMATION m; HMODULE cc = GetModuleHandleA("COMCTL32.DLL");
+        prev_ok = !(cc && VirtualQuery((LPCVOID)prev, &m, sizeof(m)) && (HMODULE)m.AllocationBase == cc);
+    }
+    if (p && prev_ok && p->dwSize == sizeof(kex_iccx) && !(p->dwICC & 0x8000)) {
+        kex_iccx q = *p; BOOL ok;
+        q.dwICC |= 0x8000;
+        ok = prev(&q);
+        {   static LONG n; if (InterlockedIncrement(&n) == 1) kex_crashnote("InitCommonControlsEx: SysLink class registered too, as COMCTL32 6 has it (classes asked for, result)", p->dwICC, (DWORD)ok, 0, 0); }
+        return ok;
+    }
+    return prev(p);
+}
+
+/* Office 2010 (2026-12-20): COMCTL32's window subclass functions by name. Windows 98's COMCTL32 (5.81) has them, exported
+ * by ordinal only (410 SetWindowSubclass, 411 GetWindowSubclass, 412 RemoveWindowSubclass, 413 DefSubclassProc); COMCTL32
+ * 6, which a program with a common-controls manifest gets on Windows XP, also names them. MSO.DLL asks
+ * GetProcAddress(comctl32, "SetWindowSubclass"), got NULL, and could not subclass Word's or Outlook's main window - Office
+ * then kept Windows' own caption instead of drawing its title bar (probes/subcls.c: names NULL, ordinals present).
+ * The names lead to the same functions of Windows' COMCTL32. */
+static FARPROC cc_ord(int ord)
+{
+    HMODULE c = GetModuleHandleA("COMCTL32.DLL");
+    if (!c) c = LoadLibraryA("COMCTL32.DLL");
+    return c ? GetProcAddress(c, (LPCSTR)(ULONG_PTR)ord) : NULL;
+}
+typedef BOOL (WINAPI *T_SWS)(HWND, void *, UINT_PTR, DWORD_PTR);
+typedef BOOL (WINAPI *T_GWS)(HWND, void *, UINT_PTR, DWORD_PTR *);
+typedef BOOL (WINAPI *T_RWS)(HWND, void *, UINT_PTR);
+typedef LRESULT (WINAPI *T_DSP)(HWND, UINT, WPARAM, LPARAM);
+BOOL KEXAPI kex_SetWindowSubclass(HWND w, void *proc, UINT_PTR id, DWORD_PTR data)
+{
+    static T_SWS f; if (!f && !(f = (T_SWS)(void *)cc_ord(410))) { SetLastError(ERROR_PROC_NOT_FOUND); return FALSE; }
+    return f(w, proc, id, data);
+}
+BOOL KEXAPI kex_GetWindowSubclass(HWND w, void *proc, UINT_PTR id, DWORD_PTR *data)
+{
+    static T_GWS f; if (!f && !(f = (T_GWS)(void *)cc_ord(411))) { SetLastError(ERROR_PROC_NOT_FOUND); return FALSE; }
+    return f(w, proc, id, data);
+}
+BOOL KEXAPI kex_RemoveWindowSubclass(HWND w, void *proc, UINT_PTR id)
+{
+    static T_RWS f; if (!f && !(f = (T_RWS)(void *)cc_ord(412))) { SetLastError(ERROR_PROC_NOT_FOUND); return FALSE; }
+    return f(w, proc, id);
+}
+LRESULT KEXAPI kex_DefSubclassProc(HWND w, UINT m, WPARAM wp, LPARAM lp)
+{
+    static T_DSP f; if (!f && !(f = (T_DSP)(void *)cc_ord(413))) return 0;
+    return f(w, m, wp, lp);
+}

@@ -11,6 +11,8 @@
  * Everything else asked of CoCreateInstance goes to the previous implementation unchanged.
  */
 #include "kexnt_common.h"
+WCHAR *kex_wcpyn(WCHAR *d, const WCHAR *s, int n);          /* sysdll_ext.c; lstrcpynW is a stub on Windows 98 */
+int kex_wcmp(const WCHAR *a, const WCHAR *b, int nocase);   /* sysdll_ext.c; lstrcmpW / lstrcmpiW are stubs on Windows 98 */
 
 void kex_crashnote(const char *what, DWORD a, DWORD b, DWORD c, DWORD d);   /* crashlog_ext.c */
 FARPROC kex_prev_impl(const char *dll, const char *name);                   /* gdiguard_ext.c */
@@ -102,7 +104,7 @@ static HRESULT WINAPI si_compare(SItem *t, SItem *o, DWORD hint, int *order)
     if (!o || !order) return E_INVALIDARG_;
     hr = ((HRESULT (WINAPI *)(void *, DWORD, WCHAR **))o->vt[5])(o, 0x80058000, &op);
     if (FAILED(hr)) return hr;
-    *order = lstrcmpiW(t->path, op); co_free_(op);
+    *order = kex_wcmp(t->path, op, 1); co_free_(op);
     return *order ? S_FALSE : S_OK;
 }
 static SItem *item_new(const WCHAR *path)
@@ -343,7 +345,7 @@ static HRESULT WINAPI fd_show(FDlg *t, HWND owner)
     f = (T_GFN)(void *)kex_prev_impl("COMDLG32.DLL", t->save ? "GetSaveFileNameW" : "GetOpenFileNameW");
     if (!f) return E_FAIL_;
     if (!(buf = (WCHAR *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, BUFN * sizeof(WCHAR)))) return E_OUTOFMEMORY_;
-    if (t->name) lstrcpynW(buf, t->name, BUFN);
+    if (t->name) kex_wcpyn(buf, t->name, BUFN);
     init = t->folder ? t->folder : t->deffolder;
     {   /* build 69: the name box came up empty in Chrome - what were we given? */
         char l[3 * MAX_PATH], a[MAX_PATH];
@@ -381,9 +383,9 @@ static HRESULT WINAPI fd_show(FDlg *t, HWND owner)
             if ((a = arr_new(n)) != NULL) {
                 WCHAR full[MAX_PATH * 2];
                 for (p = buf + lstrlenW(buf) + 1, i = 0; *p && i < n; p += lstrlenW(p) + 1, i++) {
-                    lstrcpynW(full, buf, MAX_PATH); k = lstrlenW(full);
+                    kex_wcpyn(full, buf, MAX_PATH); k = lstrlenW(full);
                     if (k && full[k - 1] != '\\') full[k++] = '\\';
-                    lstrcpynW(full + k, p, MAX_PATH);
+                    kex_wcpyn(full + k, p, MAX_PATH);
                     if ((a->it[a->n] = item_new(full)) != NULL) a->n++;
                 }
                 set_results(t, a);
@@ -499,9 +501,10 @@ static void vt_init(void)
  * A small queue of move / copy / rename / delete operations carried out with the plain file functions. */
 static const GUID CLSID_FileOperation_ = {0x3AD05575,0x8857,0x4850,{0x92,0x77,0x11,0xB8,0x5B,0xDB,0x8E,0x09}};
 static const GUID IID_IFileOperation_  = {0x947AAB5F,0x0A5C,0x4C13,{0xB4,0xD6,0x4B,0xF7,0x83,0x6F,0xC9,0xF8}};
-#define FOP_MAX 16
+/* build 215: the queue grows. It held 16 operations and the 17th MoveItem / CopyItem / DeleteItem returned E_OUTOFMEMORY, so a
+ * program that queues a whole selection of files before PerformOperations failed. */
 typedef struct { int kind; WCHAR *src, *dst; } FOpItem;            /* kind 1 move/rename, 2 copy, 3 delete */
-typedef struct FOp { void **vt; LONG ref; DWORD flags; int n; FOpItem it[FOP_MAX]; BOOL aborted; } FOp;
+typedef struct FOp { void **vt; LONG ref; DWORD flags; int n, cap; FOpItem *it; BOOL aborted; } FOp;
 static void *g_fop_vt[23];
 static HRESULT WINAPI fop_qi(FOp *t, const GUID *iid, void **out)
 {
@@ -514,7 +517,7 @@ static void fop_clear(FOp *t) { int i; for (i = 0; i < t->n; i++) { wfree(t->it[
 static ULONG WINAPI fop_release(FOp *t)
 {
     LONG r = InterlockedDecrement(&t->ref);
-    if (!r) { fop_clear(t); HeapFree(GetProcessHeap(), 0, t); }
+    if (!r) { fop_clear(t); if (t->it) HeapFree(GetProcessHeap(), 0, t->it); HeapFree(GetProcessHeap(), 0, t); }
     return (ULONG)r;
 }
 static HRESULT WINAPI fop_advise(FOp *t, void *sink, DWORD *cookie) { if (cookie) *cookie = 1; return S_OK; }
@@ -535,7 +538,13 @@ static WCHAR *wjoin(const WCHAR *dir, const WCHAR *name)
 static const WCHAR *wbase(const WCHAR *p) { const WCHAR *b = p; for (; *p; p++) if (*p == '\\' || *p == '/') b = p + 1; return b; }
 static HRESULT fop_add(FOp *t, int kind, WCHAR *src, WCHAR *dst)
 {
-    if (!src || (kind != 3 && !dst) || t->n >= FOP_MAX) { wfree(src); wfree(dst); return src ? E_OUTOFMEMORY_ : E_INVALIDARG_; }
+    if (!src || (kind != 3 && !dst)) { wfree(src); wfree(dst); return src ? E_OUTOFMEMORY_ : E_INVALIDARG_; }
+    if (t->n >= t->cap) {
+        int c = t->cap ? t->cap * 2 : 16;
+        FOpItem *p = (FOpItem *)(t->it ? HeapReAlloc(GetProcessHeap(), 0, t->it, c * sizeof(*p)) : HeapAlloc(GetProcessHeap(), 0, c * sizeof(*p)));
+        if (!p) { wfree(src); wfree(dst); return E_OUTOFMEMORY_; }
+        t->it = p; t->cap = c;
+    }
     t->it[t->n].kind = kind; t->it[t->n].src = src; t->it[t->n].dst = dst; t->n++;
     return S_OK;
 }
@@ -639,11 +648,60 @@ static HRESULT dialog_new(int save, const GUID *riid, void **out)
     return hr;
 }
 
+/* build 189: CLSID_GlobalOptions / IGlobalOptions (COM's process-wide options, Windows XP SP2+). Google Chrome's updater
+ * stops at CHECK(SUCCEEDED(DisableCOMExceptionHandling())) (chrome/updater/updater.cc, util/win_util.cc) when the class
+ * is missing: CoCreateInstance -> REGDB_E_CLASSNOTREG on Windows 98. One process-wide object: Set records the value and
+ * Query returns it (defaults as on Windows: 0 for every property). Windows 98's COM has no such switches, so nothing
+ * else changes: its own exception handling stays as it is. KexNG\NoGlobalOptions=1: class not registered (A/B). */
+static const GUID CLSID_GlobalOptions_ = { 0x0000034B, 0, 0, { 0xC0, 0, 0, 0, 0, 0, 0, 0x46 } };
+static const GUID IID_IGlobalOptions_ = { 0x0000015B, 0, 0, { 0xC0, 0, 0, 0, 0, 0, 0, 0x46 } };
+typedef struct { void **vt; } GOpt;
+static ULONG_PTR g_gopt_val[8];
+static void *g_gopt_vt[5];
+static GOpt g_gopt = { g_gopt_vt };
+static HRESULT WINAPI gopt_qi(GOpt *t, const GUID *riid, void **out)
+{
+    if (!out) return E_INVALIDARG_;
+    if (riid && (same(riid, &IID_IUnknown_) || same(riid, &IID_IGlobalOptions_))) { *out = t; return S_OK; }
+    *out = NULL; return E_NOINTERFACE_;
+}
+static ULONG WINAPI gopt_addref(GOpt *t) { (void)t; return 2; }        /* static object, lives as long as the process */
+static ULONG WINAPI gopt_release(GOpt *t) { (void)t; return 1; }
+static HRESULT WINAPI gopt_set(GOpt *t, DWORD prop, ULONG_PTR val)
+{
+    (void)t;
+    if (prop < 1 || prop >= 8) return E_INVALIDARG_;
+    g_gopt_val[prop] = val;
+    { static LONG n; if (InterlockedIncrement(&n) <= 10) kex_crashnote("IGlobalOptions::Set by kexnt (property, value; recorded only)", prop, (DWORD)val, 0, 0); }
+    return S_OK;
+}
+static HRESULT WINAPI gopt_query(GOpt *t, DWORD prop, ULONG_PTR *val)
+{
+    (void)t;
+    if (!val) return E_INVALIDARG_;
+    if (prop < 1 || prop >= 8) return E_INVALIDARG_;
+    *val = g_gopt_val[prop]; return S_OK;
+}
+static int gopt_off(void)
+{
+    static LONG off = -1;
+    if (off < 0) {
+        HKEY hk; DWORD v = 0, n = sizeof(v);
+        if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\KexNG", 0, KEY_QUERY_VALUE, &hk) == ERROR_SUCCESS) {
+            if (RegQueryValueExA(hk, "NoGlobalOptions", NULL, NULL, (BYTE *)&v, &n) != ERROR_SUCCESS) v = 0;
+            RegCloseKey(hk);
+        }
+        off = v != 0;
+    }
+    return (int)off;
+}
+
 typedef HRESULT (WINAPI *T_CCI)(const GUID *, void *, DWORD, const GUID *, void **);
 extern const GUID kex_CLSID_ApplicationAssociationRegistration;   /* assoc_ext.c */
 HRESULT kex_assocreg_new(const GUID *riid, void **out);
 extern const GUID kex_CLSID_ShellLink;   /* assoc_ext.c */
 HRESULT kex_shelllink_wrap(void *real, const GUID *riid, void **out);
+HRESULT kex_svc_com_create(const GUID *clsid, void *outer, DWORD ctx, const GUID *riid, void **out, void *prevfn, HRESULT hr);
 HRESULT KEXAPI kex_CoCreateInstance(const GUID *clsid, void *outer, DWORD ctx, const GUID *riid, void **out)
 {
     static T_CCI prev;
@@ -667,6 +725,20 @@ HRESULT KEXAPI kex_CoCreateInstance(const GUID *clsid, void *outer, DWORD ctx, c
         if (prev2 && (void *)prev2 != (void *)kex_CoCreateInstance &&
             SUCCEEDED(hr = prev2(clsid, NULL, ctx, &IID_IUnknown_, (void **)&real)) && real)
             return kex_shelllink_wrap(real, riid, out);
+    }
+    {   /* Office 2010: Outlook's CLSID_ManualResetEvent (comsync_ext.c) */
+        BOOL kex_comsync_create(const GUID *clsid, void *outer, const GUID *riid, void **out, HRESULT *hr);
+        HRESULT hr; if (kex_comsync_create(clsid, outer, riid, out, &hr)) return hr; }
+    if (same(clsid, &CLSID_GlobalOptions_) && !gopt_off()) {             /* build 189: see gopt_set */
+        if (!out) return E_INVALIDARG_;
+        *out = NULL;
+        if (outer) return (HRESULT)0x80040110L;
+        if (!g_gopt_vt[0]) {
+            g_gopt_vt[1] = (void *)gopt_addref; g_gopt_vt[2] = (void *)gopt_release;
+            g_gopt_vt[3] = (void *)gopt_set; g_gopt_vt[4] = (void *)gopt_query;
+            g_gopt_vt[0] = (void *)gopt_qi;
+        }
+        return gopt_qi(&g_gopt, riid, out);
     }
     if (same(clsid, &kex_CLSID_ApplicationAssociationRegistration)) {   /* build 132: assoc_ext.c */
         if (!out) return E_INVALIDARG_;
@@ -694,6 +766,51 @@ HRESULT KEXAPI kex_CoCreateInstance(const GUID *clsid, void *outer, DWORD ctx, c
             static LONG n; if (InterlockedIncrement(&n) <= 20) kex_crashnote("CoCreateInstance: retried without the context bits Windows 98 does not know (first result, context, second result)", (DWORD)hr, ctx, (DWORD)h2, 0);
             hr = h2;
         } else if (FAILED(hr)) { static LONG nf; if (InterlockedIncrement(&nf) <= 20) kex_crashnote("CoCreateInstance FAILED (result, context, CLSID first part)", (DWORD)hr, ctx, clsid ? clsid->Data1 : 0, 0); }
+        /* build 206: a class served by a recorded NT service (AppID LocalService): svcrun_ext.c starts the service */
+        if (hr == REGDB_E_CLASSNOTREG) hr = kex_svc_com_create(clsid, outer, ctx, riid, out, (void *)prev, hr);
         return hr;
     }
 }
+
+/* build 183: Qt 5's Windows platform plugin (qwindows.dll, Prism Launcher 7.2 Legacy) imports these Vista/7 shell
+ * functions statically - the plugin could not load ("no Qt platform plugin could be initialized"). */
+HRESULT KEXAPI kex_SHGetKnownFolderPath(const GUID *id, DWORD flags, HANDLE token, PWSTR *path);   /* sysdll_ext.c */
+/* a folder id list from a path: the desktop folder's ParseDisplayName (Windows 98 has no SHParseDisplayName) */
+HRESULT kex_pidl_of_path(PCWSTR path, void **pidl)   /* also edge_ext.c */
+{
+    typedef HRESULT (WINAPI *T_GDF)(void **);
+    T_GDF gdf = (T_GDF)(void *)kex_sysproc("SHELL32.DLL", "SHGetDesktopFolder"); void *df = NULL; ULONG eaten = 0; HRESULT hr;
+    *pidl = NULL;
+    if (!gdf || FAILED(gdf(&df)) || !df) return E_FAIL_;
+    /* IShellFolder::ParseDisplayName = vtable slot 3 (hwnd, bind ctx, name, eaten, pidl, attributes) */
+    hr = ((HRESULT (WINAPI *)(void *, HWND, void *, LPWSTR, ULONG *, void **, ULONG *))(*(void ***)df)[3])(df, NULL, NULL, (LPWSTR)path, &eaten, pidl, NULL);
+    ((ULONG (WINAPI *)(void *))(*(void ***)df)[2])(df);
+    return hr;
+}
+HRESULT KEXAPI kex_SHGetKnownFolderIDList(const GUID *id, DWORD flags, HANDLE token, void **pidl)
+{
+    PWSTR p = NULL; HRESULT hr;
+    if (!pidl) return E_INVALIDARG_;
+    *pidl = NULL;
+    if (FAILED(hr = kex_SHGetKnownFolderPath(id, flags, token, &p))) return hr;
+    hr = kex_pidl_of_path(p, pidl);
+    co_free_(p);
+    return hr;
+}
+HRESULT KEXAPI kex_SHCreateItemFromIDList(const void *pidl, const GUID *riid, void **out)
+{
+    typedef BOOL (WINAPI *T_GPA)(const void *, LPSTR);
+    T_GPA gp = (T_GPA)(void *)kex_sysproc("SHELL32.DLL", "SHGetPathFromIDListA"); char a[MAX_PATH]; WCHAR w[MAX_PATH];
+    if (!out) return E_INVALIDARG_;
+    *out = NULL;
+    if (!pidl || !gp) return E_INVALIDARG_;
+    a[0] = 0;
+    if (!gp(pidl, a) || !a[0]) return E_FAIL_;                   /* only file system items (no virtual folders) */
+    MultiByteToWideChar(CP_ACP, 0, a, -1, w, MAX_PATH);
+    return kex_SHCreateItemFromParsingName(w, NULL, riid, out);
+}
+/* the notification-area icon's rectangle: unknown here (Qt then uses the cursor position) */
+HRESULT KEXAPI kex_Shell_NotifyIconGetRect(const void *ident, RECT *r) { (void)ident; if (r) r->left = r->top = r->right = r->bottom = 0; return E_FAIL_; }
+/* SHGetImageList (SHELL32 #727, Windows XP): no system image list object here; callers fall back to SHGetFileInfo */
+HRESULT KEXAPI kex_SHGetImageList(int list, const GUID *riid, void **out) { if (out) *out = NULL; return E_NOTIMPL_; }
+/* SHCreateFileExtractIconW (SHELL32 #743 on Windows XP, by name from Vista on): office14_ext.c */

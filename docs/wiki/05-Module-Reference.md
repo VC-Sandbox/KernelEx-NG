@@ -104,7 +104,7 @@ GetProcAddress with the caller's return address untouched (KernelEx picks the AP
 the caller's address, core/thunks.cpp ExportFromNameDynamic_thunk).
 ```
 
-### `tls_ext.c` (376 lines)
+### `tls_ext.c` (402 lines)
 
 ```text
 tls_ext.c - KernelEx-NG: static (implicit, __declspec(thread) / thread_local) TLS for DLLs loaded
@@ -132,6 +132,11 @@ that also covers the DLLs a loaded DLL pulls in through its imports.
 Windows runs a DLL's entry point inside LoadLibrary. When kexnt's DLL-entry hook is live (veh_ext.c),
 kex_tls_early sets the module up just before its DLL_PROCESS_ATTACH, as NT does; otherwise (hook not
 installable) the setup happens after LoadLibrary returns.
+
+Build 200: DLLs that Windows' own LoadLibrary loads (OLE32 creating a DirectShow filter in Windows Media Player -
+K-Lite's VSFILTER.DLL) never pass through kexnt's LoadLibrary. When the DLL-entry hook is live, kex_tls_foreign
+sets those up before their DllMain too, if they were not in the module snapshot (also taken when the hook goes
+live). Not covered: such a DLL in a Windows 98 program before any modern DLL has switched the hook on.
 ```
 
 ### `reloc_ext.c` (114 lines)
@@ -236,7 +241,8 @@ Measured (Firefox 52.9 ESR as installed by its setup, KEXCRASH_firefox.LOG): "Co
 LoadLibrary(xul.dll) error 31, "linked to missing export KERNEL32.DLL:CreateActCtxW". GPA.EXE over all 804
 imports of firefox.exe / xul / mozglue / nss3 / lgpllibs: missing were CreateActCtxW, ActivateActCtx,
 DeactivateActCtx, ReleaseActCtx (KERNEL32), SHParseDisplayName (SHELL32, already in sysdll_ext.c), CoGetContextToken, CoGetInterceptor,
-CoGetInterceptorFromTypeInfo (OLE32); VerSetConditionMask / VerifyVersionInfo come from the version profiles.
+CoGetInterceptorFromTypeInfo (OLE32); VerSetConditionMask / VerifyVersionInfo come from the version profiles
+(Default mode: kexnt's ver98_ext.c, the real Windows 98 for NT-built modules - build 182).
 
 Activation contexts select side-by-side assemblies; Windows 98 has none, so every DLL load finds the one copy
 there is. A context is accepted (a small object with a reference count), activating it changes nothing and
@@ -1354,4 +1360,5 @@ Between Suspend and Resume the sampler only calls GetThreadContext - no heap, no
 | `third_party/mingw-crt486/` | MinGW start-up code compiled for the 486 |
 | `vxd_alias/` | `KEXALIAS.VXD`, the ring-0 helper for second section views |
 | `psapi/`, `userenv/`, `audio/` | replacement DLLs built here (psapi, userenv, `kexaudio.dll` for Core Audio on waveIn/waveOut) |
+| `oledb/`, `wordbrk/` | COM pieces Windows 98 lacks, registered by KEXSETUP only where nothing else is: `kexoledb.dll` (proxies for OLE DB 2.5 row objects between processes, Office 2010's Clip Organizer) and `kexwbrk.dll` (a language-neutral `IWordBreaker`, Outlook 2010's search box) |
 | `tests/` | kextest, kexsetup, kexdbg and the other tools (see [Testing](08-Testing-and-Debugging.md)) |

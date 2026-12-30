@@ -268,3 +268,88 @@ BOOL KEXAPI kex_DeleteTimerQueueTimer(HANDLE queue, HANDLE timer, HANDLE ev)
     if (r) SetEvent(ev);
     return r;
 }
+
+/* build 208: DeleteTimerQueueEx(queue, INVALID_HANDLE_VALUE) - wait until the queue is gone. KernelEx 4.5.2's version
+ * (kexbasen ThreadPool.c) creates an event, stores it in the queue, has the queue's thread finish it (FinishTimerQueue
+ * signals the event, then TerminateTimerQueue frees the queue) and after the wait reads timerqueue->CompletionEvent again
+ * to close it - from the freed queue. Office 2010's licensing service (OSPPSVC) deletes its timer queue this way when
+ * it stops; at Windows shutdown it crashed in kexbasen.dll+725c (reading the freed queue) and its crash box held the
+ * shutdown (measured in the test VM). Here the event is our own: KernelEx gets a real handle (then it neither waits nor
+ * reads the queue again), and kexnt waits for it and closes it. NULL and a caller's event go on unchanged. */
+typedef BOOL (WINAPI *T_DTQE)(HANDLE, HANDLE);
+BOOL KEXAPI kex_DeleteTimerQueueEx(HANDLE queue, HANDLE ev)
+{
+    static T_DTQE prev; HANDLE own; BOOL r;
+    if (!prev) prev = (T_DTQE)(void *)kex_prev_impl("KERNEL32.DLL", "DeleteTimerQueueEx");
+    if (!prev || (void *)prev == (void *)kex_DeleteTimerQueueEx) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
+    if (ev != INVALID_HANDLE_VALUE || !queue) return prev(queue, ev);
+    if (!(own = CreateEventA(NULL, TRUE, FALSE, NULL))) return prev(queue, ev);
+    r = prev(queue, own);
+    if (r) WaitForSingleObject(own, INFINITE);
+    CloseHandle(own);
+    return r;
+}
+
+/* ---- build 194: the same object twice in a wait-any.
+ * Windows NT accepts an object more than once in WaitForMultipleObjects(Ex) when bWaitAll is FALSE (only a wait-all
+ * with duplicates fails); Windows 98 fails every such call with ERROR_INVALID_PARAMETER (probe DUPWAIT: a semaphore
+ * and its DuplicateHandle copy, or the same handle twice -> WAIT_FAILED 87; distinct objects -> 258). Office 2007's
+ * MSO.DLL job queue puts the handle each waiting job watches into its worker's list, and two jobs watched duplicates
+ * of one semaphore (MSO+1fa65: events 1dc/134, semaphore handles 314/31c = object c1d38180). Its worker then got
+ * WAIT_FAILED at once, forever, and never ran a queued job: OneNote hung on close and when its Activation Wizard was
+ * cancelled (the main thread waits for such a job, ONMain+12bf9).
+ * Only when Windows fails a wait-any with 87: wait again on each object once and report the caller's first index of
+ * the object that ended the wait (NT, too, reports the lowest signalled index). */
+BYTE *kex_k32_object(HANDLE h, int type);   /* chrome_ext.c */
+static BYTE *any_object(HANDLE h)
+{
+    int t; BYTE *o;
+    for (t = 1; t < 0x18; t++) if ((o = kex_k32_object(h, t)) != NULL) return o;
+    return NULL;
+}
+typedef DWORD (WINAPI *T_WFMOEX)(DWORD, const HANDLE *, BOOL, DWORD, BOOL);
+/* each object of h[] once into u[], its first index into first[] (both MAXIMUM_WAIT_OBJECTS); 0 = there is no duplicate */
+DWORD kex_wait_distinct(DWORD n, const HANDLE *h, HANDLE *u, DWORD *first)
+{
+    BYTE *uo[MAXIMUM_WAIT_OBJECTS]; DWORD nu = 0, i, k;
+    if (n > MAXIMUM_WAIT_OBJECTS) return 0;
+    for (i = 0; i < n; i++) {
+        BYTE *o = any_object(h[i]);
+        for (k = 0; k < nu; k++) if (o && uo[k] == o) break;
+        if (k < nu) continue;                              /* a further copy of an object already in the list */
+        u[nu] = h[i]; uo[nu] = o; first[nu] = i; nu++;
+    }
+    return nu == n ? 0 : nu;
+}
+static DWORD wait_dedup(T_WFMOEX f, DWORD n, const HANDLE *h, DWORD ms, BOOL alert)
+{
+    HANDLE u[MAXIMUM_WAIT_OBJECTS]; DWORD first[MAXIMUM_WAIT_OBJECTS], r, nu = kex_wait_distinct(n, h, u, first);
+    if (!nu) { SetLastError(ERROR_INVALID_PARAMETER); return WAIT_FAILED; }   /* no duplicates: Windows' answer */
+    {   static LONG nl; if (InterlockedIncrement(&nl) <= 5) kex_trace("WaitForMultipleObjects: same object twice in a wait-any, waiting on each once (count, distinct)", n, nu, 0, 0); }
+    r = f(nu, u, FALSE, ms, alert);
+    if (r < WAIT_OBJECT_0 + nu) return WAIT_OBJECT_0 + first[r - WAIT_OBJECT_0];
+    if (r >= WAIT_ABANDONED_0 && r < WAIT_ABANDONED_0 + nu) return WAIT_ABANDONED_0 + first[r - WAIT_ABANDONED_0];
+    return r;
+}
+static T_WFMOEX real_wfmoex(void)
+{
+    static T_WFMOEX f;
+    if (!f) f = (T_WFMOEX)(void *)kex_prev_impl("KERNEL32.DLL", "WaitForMultipleObjectsEx");
+    return f;
+}
+DWORD KEXAPI kex_WaitForMultipleObjectsEx(DWORD n, const HANDLE *h, BOOL all, DWORD ms, BOOL alert)
+{
+    T_WFMOEX f = real_wfmoex(); DWORD r;
+    if (!f) return WaitForMultipleObjectsEx(n, h, all, ms, alert);
+    r = f(n, h, all, ms, alert);
+    if (r == WAIT_FAILED && !all && n > 1 && h && GetLastError() == ERROR_INVALID_PARAMETER) r = wait_dedup(f, n, h, ms, alert);
+    return r;
+}
+DWORD KEXAPI kex_WaitForMultipleObjects(DWORD n, const HANDLE *h, BOOL all, DWORD ms)
+{
+    T_WFMOEX f = real_wfmoex(); DWORD r;
+    if (!f) return WaitForMultipleObjects(n, h, all, ms);
+    r = f(n, h, all, ms, FALSE);
+    if (r == WAIT_FAILED && !all && n > 1 && h && GetLastError() == ERROR_INVALID_PARAMETER) r = wait_dedup(f, n, h, ms, FALSE);
+    return r;
+}

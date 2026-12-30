@@ -91,10 +91,33 @@ static HANDLE lock_event(NTCS *c)
 }
 VOID KEXAPI kex_InitializeCriticalSection(LPCRITICAL_SECTION cs) { kex_cs_init(cs, __builtin_return_address(0)); }
 
+/* build 179: a critical section that was never initialized but holds NT's static initializer - DebugInfo -1 (or 0),
+ * LockCount -1, RecursionCount, OwningThread and LockSemaphore 0 - is a free lock on NT (its event is made on first
+ * contention). KernelEx's EnterCriticalSection checks for Windows 98's type byte (4) and raises an access violation
+ * for anything else (KEXBASES+1c70). Measured: Basilisk on x.com, "invalid page fault in module KEXBASES.DLL at
+ * 0167:bfa41cbe" - XUL.DLL+16684e0 enters a static section in xul's data (file bytes FF FF FF FF FF FF FF FF 00..) and
+ * then checks a one-time-init flag. Such a section is made a Windows 98 one on its first use, once, under a lock. */
+void kex_crashnote(const char *what, DWORD a, DWORD b, DWORD c, DWORD d);
+static volatile LONG g_adopt_lk;
+static BOOL nt_static(const DWORD *d) { return (d[0] == 0xFFFFFFFFUL || d[0] == 0) && d[1] == 0xFFFFFFFFUL && !d[2] && !d[3] && !d[4]; }
+static void adopt_static(LPCRITICAL_SECTION cs)
+{
+    const DWORD *d = (const DWORD *)cs;
+    if (!cs || *(const BYTE *)cs == 4 || IsBadReadPtr(cs, 24) || !nt_static(d)) return;
+    kex_spin_acquire(&g_adopt_lk);
+    if (*(volatile BYTE *)cs != 4 && nt_static(d)) {
+        static LONG n;
+        prev_void(0, "InitializeCriticalSection", cs);
+        if (InterlockedIncrement(&n) <= 10) kex_crashnote("critical section with NT's static initializer made a Windows 98 one at its first use (address, caller, -, -)",
+                                                          (DWORD)(ULONG_PTR)cs, (DWORD)(ULONG_PTR)__builtin_return_address(0), 0, 0);
+    }
+    InterlockedExchange(&g_adopt_lk, 0);
+}
+
 VOID KEXAPI kex_EnterCriticalSection(LPCRITICAL_SECTION cs)
 {
     NTCS *c = (NTCS *)cs; DWORD tid;
-    if (!IS_NT(c)) { prev_void(1, "EnterCriticalSection", cs); return; }
+    if (!IS_NT(c)) { adopt_static(cs); prev_void(1, "EnterCriticalSection", cs); return; }
     tid = GetCurrentThreadId();
     if (InterlockedIncrement(&c->LockCount) == 0) { c->OwningThread = tid; c->RecursionCount = 1; return; }
     if (c->OwningThread == tid) { c->RecursionCount++; return; }
@@ -105,7 +128,7 @@ VOID KEXAPI kex_EnterCriticalSection(LPCRITICAL_SECTION cs)
 BOOL KEXAPI kex_TryEnterCriticalSection(LPCRITICAL_SECTION cs)
 {
     NTCS *c = (NTCS *)cs; DWORD tid;
-    if (!IS_NT(c)) { static T_TCS f; if (!f) f = (T_TCS)(void *)kex_prev_impl("KERNEL32.DLL", "TryEnterCriticalSection"); return f ? f(cs) : FALSE; }
+    if (!IS_NT(c)) { static T_TCS f; adopt_static(cs); if (!f) f = (T_TCS)(void *)kex_prev_impl("KERNEL32.DLL", "TryEnterCriticalSection"); return f ? f(cs) : FALSE; }
     tid = GetCurrentThreadId();
     if (InterlockedCompareExchange(&c->LockCount, 0, -1) == -1) { c->OwningThread = tid; c->RecursionCount = 1; return TRUE; }
     if (c->OwningThread == tid) { InterlockedIncrement(&c->LockCount); c->RecursionCount++; return TRUE; }

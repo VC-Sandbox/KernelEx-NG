@@ -50,13 +50,31 @@ static GHO find_get_handle_object(void)
  * lookup leaked a reference: pipe ends never died (kextest [named pipes], round 15:43) and thread/process
  * objects looked up by GetThreadId & co. were never freed. The caller's handle keeps the object alive, so the
  * pointer stays valid after the release. */
+/* 2026-12-12: how much of the object must be readable. Callers read process and thread databases up to +40h; for
+ * every other type only the header (type byte, reference count) is used. Checking 40h for an event made the lookup
+ * fail when the small event object lay at the end of a committed kernel-heap page (pipe_ext.c note "why 3"):
+ * CreateNamedPipe / the client open then failed with error 8 and Chromium's browser died (platform_channel.cc:71). */
+static UINT k32_min_size(int type)
+{
+    static LONG old = -1;                                       /* KexNG\K32ObjCheck40=1: 40h for every type (A/B) */
+    if (type == K32OBJ_PROCESS || type == K32OBJ_THREAD) return 0x40;
+    if (old < 0) {
+        HKEY hk; DWORD v = 0, n = sizeof(v);
+        if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\KexNG", 0, KEY_QUERY_VALUE, &hk) == ERROR_SUCCESS) {
+            if (RegQueryValueExA(hk, "K32ObjCheck40", NULL, NULL, (BYTE *)&v, &n) != ERROR_SUCCESS) v = 0;
+            RegCloseKey(hk);
+        }
+        old = v != 0;
+    }
+    return old ? 0x40 : 4;
+}
 static BYTE *k32_object(HANDLE h, int type)
 {
     GHO gho = kex_is_win9x() ? find_get_handle_object() : NULL;
     BYTE *o = gho ? (BYTE *)gho(h, K32_HANDLETYPE(type), 0) : NULL;
     if (!o) return NULL;
     if (!IsBadWritePtr(o, 4)) __atomic_fetch_sub((volatile WORD *)(o + 2), (WORD)1, __ATOMIC_SEQ_CST);
-    return (!IsBadReadPtr(o, 0x40) && o[0] == type) ? o : NULL;
+    return (!IsBadReadPtr(o, k32_min_size(type)) && o[0] == type) ? o : NULL;
 }
 
 /* build 94: is the process behind handle ph still able to take part in a handle operation? Windows 98 frees a
@@ -77,6 +95,18 @@ int kex_process_alive(HANDLE ph)
 
 /* For pipe_ext.c: K32 object of a handle (type-checked), or NULL. */
 BYTE *kex_k32_object(HANDLE h, int type) { return k32_object(h, type); }
+/* Diagnostics only (pipe_ext.c failure notes): why k32_object(h, type) gave NULL. 1 = not Windows 98 / no lookup routine,
+ * 2 = Windows' lookup refused the handle for that type, 3 = object not readable, 0x100 + type byte = another object type. */
+DWORD kex_k32_object_why(HANDLE h, int type)
+{
+    GHO gho = kex_is_win9x() ? find_get_handle_object() : NULL;
+    BYTE *o = gho ? (BYTE *)gho(h, K32_HANDLETYPE(type), 0) : NULL;
+    if (!gho) return 1;
+    if (!o) return 2;
+    if (!IsBadWritePtr(o, 4)) __atomic_fetch_sub((volatile WORD *)(o + 2), (WORD)1, __ATOMIC_SEQ_CST);
+    if (IsBadReadPtr(o, k32_min_size(type))) return 3;
+    return o[0] == type ? 0 : 0x100 + o[0];
+}
 
 static BYTE *cur_tdb(void) { BYTE *t; __asm__ volatile("movl %%fs:0x18, %0" : "=r"(t)); return t - 8; }
 static BYTE *cur_pdb(void) { BYTE *p; __asm__ volatile("movl %%fs:0x30, %0" : "=r"(p)); return p; }
@@ -195,11 +225,14 @@ BOOL KEXAPI kex_GetFileInformationByHandleEx(HANDLE h, int cls, LPVOID buf, DWOR
         BOOL kex_pipe_name(HANDLE h, char *out, int cb);
         char n[MAX_PATH]; int k, len;
         struct { DWORD len; WCHAR name[1]; } *fn = buf;
+        { static LONG kc; void kex_crashnote(const char *what, DWORD a, DWORD b, DWORD c, DWORD d);   /* build 189 diagnostics */
+          if (InterlockedIncrement(&kc) <= 5) kex_crashnote("GetFileInformationByHandleEx(FileNameInfo) asked (handle, size, -, -)", (DWORD)(ULONG_PTR)h, size, 0, 0); }
         if (!kex_pipe_name(h, n, sizeof(n))) {
             static LONG k; DWORD KEXAPI kex_GetFileType(HANDLE h); void kex_crashnote(const char *what, DWORD a, DWORD b, DWORD c, DWORD d);
             if (InterlockedIncrement(&k) <= 10)   /* build 131: Supermium's crashpad handler stops here (FATAL) */
                 kex_crashnote("GetFileInformationByHandleEx(FileNameInfo): no pipe name for this handle (handle, kexnt file type, Windows file type, -)",
                               (DWORD)(ULONG_PTR)h, kex_GetFileType(h), GetFileType(h), 0);
+            { void kex_pipe_why(HANDLE h); if (k <= 10) kex_pipe_why(h); }   /* build 189: why (pipe_ext.c) */
             SetLastError(ERROR_NOT_SUPPORTED); return FALSE; }
         len = lstrlenA(n) + 1;                                       /* + the leading backslash */
         if (size < 4 + (DWORD)len * 2) { SetLastError(ERROR_MORE_DATA); return FALSE; }
@@ -323,6 +356,10 @@ BOOL KEXAPI kex_FindNextVolumeA(HANDLE h, LPSTR name, DWORD cch)  { SetLastError
 BOOL KEXAPI kex_FindVolumeClose(HANDLE h) { return TRUE; }
 BOOL KEXAPI kex_GetVolumeNameForVolumeMountPointW(LPCWSTR mp, LPWSTR name, DWORD cch) { SetLastError(ERROR_NOT_SUPPORTED); return FALSE; }
 BOOL KEXAPI kex_GetVolumeNameForVolumeMountPointA(LPCSTR mp, LPSTR name, DWORD cch)   { SetLastError(ERROR_NOT_SUPPORTED); return FALSE; }
+/* After build 220: Unity games built with il2cpp import it (Among Us 2026, GameAssembly.dll; Windows 98 then refuses the whole DLL, error 31).
+ * FAT has no mounted folders, so no path is one: NT's answer for an ordinary folder, ERROR_NOT_A_REPARSE_POINT. */
+BOOL KEXAPI kex_DeleteVolumeMountPointW(LPCWSTR mp) { SetLastError(mp && *mp ? 4390 /* ERROR_NOT_A_REPARSE_POINT */ : ERROR_INVALID_PARAMETER); return FALSE; }
+BOOL KEXAPI kex_DeleteVolumeMountPointA(LPCSTR mp)  { SetLastError(mp && *mp ? 4390 : ERROR_INVALID_PARAMETER); return FALSE; }
 BOOL KEXAPI kex_GetVolumePathNamesForVolumeNameW(LPCWSTR vol, LPWSTR names, DWORD cch, PDWORD ret)
 {
     if (ret) *ret = 0;
@@ -474,6 +511,8 @@ NTSTATUS kex_status_from_win32(DWORD e)
     case ERROR_MORE_DATA: return STATUS_BUFFER_OVERFLOW;
     case ERROR_NOT_SUPPORTED: case ERROR_CALL_NOT_IMPLEMENTED: return STATUS_NOT_SUPPORTED;
     case ERROR_IO_PENDING: return STATUS_PENDING_K;
+    case 1655: return (NTSTATUS)0xC0000604L;   /* ERROR_DYNAMIC_CODE_BLOCKED -> STATUS_DYNAMIC_CODE_BLOCKED (M5 S6 ACG) */
+    case 577: return (NTSTATUS)0xC0000428L;          /* ERROR_INVALID_IMAGE_HASH -> STATUS_INVALID_IMAGE_HASH (M5 S6 signed-only) */
     default: return STATUS_UNSUCCESSFUL;
     }
 }
@@ -500,6 +539,15 @@ ULONG KEXAPI kex_RtlNtStatusToDosError(NTSTATUS s)
     case 0xC00000BB: case 0xC0000002: return ERROR_NOT_SUPPORTED;
     case 0xC0000003: return ERROR_INVALID_PARAMETER;
     case 0xC0000004: return ERROR_BAD_LENGTH;
+    /* the other statuses kexnt itself returns, as NT's table has them (unknown ones: 317, as NT) */
+    case 0xC0000001: return ERROR_GEN_FAILURE;
+    case 0xC000000B: return ERROR_INVALID_PARAMETER;
+    case 0xC0000024: return ERROR_INVALID_HANDLE;
+    case 0xC0000033: return ERROR_INVALID_NAME;
+    case 0xC00000BA: return ERROR_ACCESS_DENIED;
+    case 0xC0000103: return ERROR_DIRECTORY;
+    case 0xC0000428: return 577;    /* ERROR_INVALID_IMAGE_HASH */
+    case 0xC0000604: return 1655;   /* ERROR_DYNAMIC_CODE_BLOCKED */
     case 0x103: return ERROR_IO_PENDING;
     default: return ERROR_MR_MID_NOT_FOUND;
     }
@@ -622,9 +670,9 @@ static FPEBTAB *fpeb_table(void)
         HANDLE x = CreateMutexA(NULL, FALSE, "KXNT_FOREIGN_PEB_LOCK");
         FPEBTAB *t = m ? (FPEBTAB *)MapViewOfFile(m, FILE_MAP_ALL_ACCESS, 0, 0, 0) : NULL;
         if (t && x) {
-            WaitForSingleObject(x, INFINITE);
+            kex_xlock(x, INFINITE);
             if (t->magic != 0x4250464BUL || t->version != 1) { memset(t, 0, sizeof(*t)); t->magic = 0x4250464BUL; t->version = 1; }
-            ReleaseMutex(x);
+            kex_xunlock(x);
             g_fpeb_mx = x; g_fpeb = t;                   /* the mapping stays for the life of the process */
         }
     }
@@ -635,7 +683,7 @@ static PVOID fpeb_put(DWORD pid, DWORD base)
 {
     FPEBTAB *t = fpeb_table(); FPEB *e = NULL; BYTE *own; int i;
     if (!t || !pid || !base) return NULL;
-    WaitForSingleObject(g_fpeb_mx, INFINITE);
+    kex_xlock(g_fpeb_mx, INFINITE);
     for (i = 0; i < FPEB_N && !e; i++) if (t->e[i].pid == pid) e = &t->e[i];
     for (i = 0; i < FPEB_N && !e; i++) if (!t->e[i].pid) e = &t->e[i];
     if (!e) { e = &t->e[0]; for (i = 1; i < FPEB_N; i++) if (t->e[i].tick < e->tick) e = &t->e[i]; }   /* oldest */
@@ -644,16 +692,33 @@ static PVOID fpeb_put(DWORD pid, DWORD base)
     if (own) { memcpy(e->peb + 0x64, own + 0x64, 8); memcpy(e->peb + 0xA4, own + 0xA4, 0x10); }   /* CPUs, flags, OS version */
     *(DWORD *)(e->peb + 0x08) = base;                    /* ImageBaseAddress */
     e->pid = pid; e->base = base; e->tick = GetTickCount();
-    ReleaseMutex(g_fpeb_mx);
+    kex_xunlock(g_fpeb_mx);
     return e->peb;
+}
+/* M5 (mem_ext.c kex_WriteProcessMemory): a write into the PEB record this table gave for process pid. Chromium's broker
+ * clears pShimData (PEB+1E8h) of a suspended sandboxed child (sandbox_policy_base.cc ApplyZeroAppShimToSuspendedProcess)
+ * and refuses to start it when the write fails (SBOX_ERROR_DISABLING_APPHELP, 72 - measured with KexNG\HwBreak).
+ * The record is the PEB kexnt reported for that process, so the write goes there; nothing else in the shared arena. */
+BOOL kex_fpeb_write(DWORD pid, LPVOID a, LPCVOID buf, SIZE_T n)
+{
+    FPEBTAB *t = fpeb_table(); int i; BOOL ok = FALSE;
+    if (!t || !pid || !n || !buf) return FALSE;
+    kex_xlock(g_fpeb_mx, INFINITE);
+    for (i = 0; i < FPEB_N; i++)
+        if (t->e[i].pid == pid && (BYTE *)a >= t->e[i].peb && (BYTE *)a + n <= t->e[i].peb + FPEB_SZ &&
+            (BYTE *)a >= t->e[i].peb + 0x10) {                    /* the header fields kexnt fills are not the caller's */
+            memcpy(a, buf, n); ok = TRUE; break;
+        }
+    kex_xunlock(g_fpeb_mx);
+    return ok;
 }
 static PVOID fpeb_get(DWORD pid)
 {
     FPEBTAB *t = fpeb_table(); int i; PVOID r = NULL;
     if (!t) return NULL;
-    WaitForSingleObject(g_fpeb_mx, INFINITE);
+    kex_xlock(g_fpeb_mx, INFINITE);
     for (i = 0; i < FPEB_N; i++) if (t->e[i].pid == pid) { r = t->e[i].peb; break; }
-    ReleaseMutex(g_fpeb_mx);
+    kex_xunlock(g_fpeb_mx);
     if (!r) {   /* not started through kexnt: its EXE from Toolhelp (first module whose path is the process's EXE) */
         HANDLE s = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0); PROCESSENTRY32 pe; char exe[MAX_PATH] = "";
         if (s != INVALID_HANDLE_VALUE) {
@@ -669,10 +734,15 @@ static PVOID fpeb_get(DWORD pid)
     }
     return r;
 }
-/* procspawn_ext.c: a child kexnt just created - its EXE base from the EXE's own header (Windows 98 never moves an EXE) */
-void kex_fpeb_note_child(DWORD pid, HANDLE ph, const char *exe)
+/* procspawn_ext.c: a child kexnt just created - its EXE base from the EXE's own header (Windows 98 never moves an EXE).
+ * build 215: the child's memory is not read any more to confirm the "MZ" there. Windows 98 does a ReadProcessMemory of another
+ * process on one of that process's own threads, as a kernel callback; the child, just started, was often loading that very page
+ * (the first page of its EXE) from disk. The callback then waited for the page and the page for the thread under the callback:
+ * the child hung for good, unkillable, and whoever waited for it too (ngen's workers in the setup of .NET 4.0, about one start
+ * in 100; seen in the ring-0 stacks of both sides, in the released build 214 as well). */
+void kex_fpeb_note_child(DWORD pid, const char *exe)
 {
-    char full[MAX_PATH], *fp; HANDLE f; BYTE h[0x200]; DWORD n = 0, base = 0; BYTE mz[2];
+    char full[MAX_PATH], *fp; HANDLE f; BYTE h[0x200]; DWORD n = 0, base = 0;
     if (!pid || !exe || !exe[0]) return;
     if (!SearchPathA(NULL, exe, ".exe", MAX_PATH, full, &fp)) lstrcpynA(full, exe, MAX_PATH);
     f = CreateFileA(full, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
@@ -682,8 +752,7 @@ void kex_fpeb_note_child(DWORD pid, HANDLE ph, const char *exe)
         if (o > 0 && o + 0x38 < (LONG)n && *(DWORD *)(h + o) == IMAGE_NT_SIGNATURE) base = *(DWORD *)(h + o + 0x34);
     }
     CloseHandle(f);
-    if (base && ph && ReadProcessMemory(ph, (LPCVOID)(ULONG_PTR)base, mz, 2, &n) && mz[0] == 'M' && mz[1] == 'Z')
-        fpeb_put(pid, base);
+    if (base) fpeb_put(pid, base);
 }
 
 NTSTATUS KEXAPI kex_NtQueryInformationProcess(HANDLE process, ULONG cls, PVOID buf, ULONG len, PULONG retlen)
@@ -698,8 +767,63 @@ NTSTATUS KEXAPI kex_NtQueryInformationProcess(HANDLE process, ULONG cls, PVOID b
         if (len != sizeof(*b)) return STATUS_INFO_LENGTH_MISMATCH;
         memset(b, 0, sizeof(*b));
         { DWORD kex_pid_nt(DWORD real); b->exit = STILL_ACTIVE; b->affinity = 1; b->prio = 8; b->pid = kex_pid_nt(pid); }   /* build 131: NT-style id */
+        {   /* build 189: InheritedFromUniqueProcessId from Windows 98's Toolhelp (th32ParentProcessID), NT-style like the
+             * process list (ntdll_ext.c). It was 0: Google Chrome's updater (base::GetParentProcessId) then stopped at
+             * CHECK(process_id) in GetCommandLineForPid (chrome/updater/util/win_util.cc). KexNG\NoParentPid=1: 0 (A/B). */
+            static LONG off = -1;
+            if (off < 0) {
+                HKEY hk; DWORD v = 0, n = sizeof(v);
+                if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\KexNG", 0, KEY_QUERY_VALUE, &hk) == ERROR_SUCCESS) {
+                    if (RegQueryValueExA(hk, "NoParentPid", NULL, NULL, (BYTE *)&v, &n) != ERROR_SUCCESS) v = 0;
+                    RegCloseKey(hk);
+                }
+                off = v != 0;
+            }
+            if (!off) {
+                PROCESSENTRY32 pe; HANDLE sn = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+                if (sn != INVALID_HANDLE_VALUE) {
+                    DWORD kex_pid_nt(DWORD real);
+                    pe.dwSize = sizeof(pe);
+                    if (Process32First(sn, &pe)) do {
+                        if (pe.th32ProcessID == pid) { if (pe.th32ParentProcessID) b->ppid = kex_pid_nt(pe.th32ParentProcessID); break; }
+                    } while (Process32Next(sn, &pe));
+                    CloseHandle(sn);
+                }
+            }
+        }
         if (self) b->peb = kex_KexGetNtPeb(NULL, NULL, NULL);
-        else b->peb = fpeb_get(pid);                              /* build 131: other processes (see fpeb_table) */
+        else {
+            /* build 168 (W1): Crashpad's handler reads the crashed browser's PEB -> ProcessParameters -> CommandLine and
+             * PEB -> Ldr (crashpad util/win/process_info.cc ReadProcessData). The build-131 record has only ImageBase, so
+             * the snapshot failed (browser ended with 0xFFFF7002 "snapshot failed", no dump). A process kexnt runs in has
+             * its emulated PEB inside its own kexnt.dll - at the same address as ours (kexnt has a fixed image base, as
+             * ntdll on NT). Used when that process's copy really is set up there: its Ldr and ProcessParameters point at
+             * the same kexnt addresses as ours and its ImageBase matches the record. Otherwise (e.g. a child still
+             * suspended before kexnt ran in it) the build-131 record as before. */
+            void kex_peb_layout(PVOID *peb, PVOID *ldr, PVOID *params);   /* peb_ext.c */
+            PVOID own, ldr, prm; BYTE *f = (BYTE *)fpeb_get(pid), rp[0x14]; DWORD n = 0;
+            kex_peb_layout(&own, &ldr, &prm);
+            b->peb = f;
+            if (ReadProcessMemory(process, own, rp, sizeof(rp), &n) && n == sizeof(rp) &&
+                *(PVOID *)(rp + 0x0C) == ldr && *(PVOID *)(rp + 0x10) == prm &&
+                *(DWORD *)(rp + 0x08) && (!f || *(DWORD *)(rp + 0x08) == *(DWORD *)(f + 0x08)))
+                b->peb = own;
+        }
+        return STATUS_SUCCESS;
+    }
+    case 20: case 58: {                                           /* ProcessHandleCount / ProcessHandleTable (M5, SandboxEnforce=1) */
+        int kex_handle_list(HANDLE h, DWORD *out, DWORD max), kex_tok_on(void), c;  /* sysinfo_ext.c */
+        if (!kex_tok_on()) return STATUS_INVALID_INFO_CLASS;
+        if ((c = kex_handle_list(process, NULL, 0)) < 0) return STATUS_INVALID_HANDLE_K;
+        if (cls == 20) {
+            if (retlen) *retlen = sizeof(ULONG);
+            if (len < sizeof(ULONG) || !buf) return STATUS_INFO_LENGTH_MISMATCH;
+            *(ULONG *)buf = (ULONG)c; return STATUS_SUCCESS;
+        }
+        if (retlen) *retlen = (ULONG)c * sizeof(ULONG);
+        if (!buf || len < (ULONG)c * sizeof(ULONG)) return STATUS_INFO_LENGTH_MISMATCH;
+        c = kex_handle_list(process, (DWORD *)buf, len / sizeof(ULONG));
+        if (retlen) *retlen = (ULONG)c * sizeof(ULONG);
         return STATUS_SUCCESS;
     }
     case 7:                                                       /* ProcessDebugPort */
@@ -772,6 +896,35 @@ static const char *nt_type_name(HANDLE h, BYTE t)
     default: return NULL;
     }
 }
+static int obj_name_off(void)
+{
+    static LONG off = -1;
+    if (off < 0) {
+        HKEY hk; DWORD v = 0, n = sizeof(v);
+        if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\KexNG", 0, KEY_QUERY_VALUE, &hk) == ERROR_SUCCESS) {
+            if (RegQueryValueExA(hk, "NoObjectFileName", NULL, NULL, (BYTE *)&v, &n) != ERROR_SUCCESS) v = 0;
+            RegCloseKey(hk);
+        }
+        off = v != 0;
+    }
+    return (int)off;
+}
+/* NT name of a file / folder handle kexnt saw opened: "\Device\HarddiskVolumeN\..."; length in WCHARs, 0 = unknown */
+static ULONG file_nt_name(HANDLE h, WCHAR *out, ULONG cap)
+{
+    BOOL kex_fpath_get(HANDLE h, char *buf, DWORD cb); BOOL kex_dir_path_of(HANDLE h, char *out);
+    DWORD KEXAPI kex_QueryDosDeviceA(LPCSTR name, LPSTR buf, DWORD cap);
+    char p[MAX_PATH + 8], dev[64], drv[3], full[MAX_PATH + 72]; int n;
+    if (!kex_fpath_get(h, p, MAX_PATH) && !kex_dir_path_of(h, p)) return 0;
+    if (!(((p[0] | 32) >= 'a' && (p[0] | 32) <= 'z') && p[1] == ':' && p[2] == '\\')) return 0;
+    drv[0] = p[0]; drv[1] = ':'; drv[2] = 0;
+    if (!kex_QueryDosDeviceA(drv, dev, sizeof(dev)) || dev[0] != '\\') return 0;
+    if (lstrlenA(dev) + lstrlenA(p + 2) >= (int)sizeof(full)) return 0;
+    lstrcpyA(full, dev); lstrcatA(full, p + 2);
+    n = lstrlenA(full); if (n > 1 && full[n - 1] == '\\' && p[3]) full[n - 1] = 0;   /* no trailing \ except the root */
+    n = MultiByteToWideChar(CP_ACP, 0, full, -1, out, (int)cap);
+    return n > 1 ? (ULONG)(n - 1) : 0;
+}
 NTSTATUS KEXAPI kex_NtQueryObject(HANDLE h, ULONG cls, PVOID buf, ULONG len, PULONG retlen)
 {
     BYTE t = 0; DWORD acc = 0; BOOL inh = FALSE, ok;
@@ -812,11 +965,20 @@ NTSTATUS KEXAPI kex_NtQueryObject(HANDLE h, ULONG cls, PVOID buf, ULONG len, PUL
         b[2] = 1; b[3] = 2;                     /* HandleCount, PointerCount */
         return STATUS_SUCCESS;
     }
-    case 1: {                                   /* OBJECT_NAME_INFORMATION: no name */
-        WORD *u = (WORD *)buf;
-        if (retlen) *retlen = 8;
-        if (len < 8 || !buf) return STATUS_INFO_LENGTH_MISMATCH;
-        u[0] = 0; u[1] = 0; *(void **)(u + 2) = NULL;
+    case 1: {                                   /* OBJECT_NAME_INFORMATION */
+        WORD *u = (WORD *)buf; WCHAR w[MAX_PATH + 48]; ULONG n = 0, need;
+        /* build 206: a file or folder kexnt knows the path of gets NT's name, "\Device\HarddiskVolumeN\dir\file" (the
+         * device as kex_QueryDosDeviceA names the drive). Chromium's sandbox (signed_policy.cc GenerateRules, via
+         * win_utils.cc GetPathFromHandle) builds the rule that lets a code-integrity process load chrome_elf.dll from
+         * this name; an empty name made AddStringMatch fail, AllowExtraDll return SBOX_ERROR_BAD_PARAMS, and Google
+         * Chrome abandoned every renderer launch (no page ever drew). KexNG\NoObjectFileName=1: no name, as before. */
+        if (!obj_name_off()) n = file_nt_name(h, w, MAX_PATH + 48);
+        need = 8 + (n ? (n + 1) * 2 : 0);
+        if (retlen) *retlen = need;
+        if (len < need || !buf) return STATUS_INFO_LENGTH_MISMATCH;
+        if (!n) { u[0] = 0; u[1] = 0; *(void **)(u + 2) = NULL; return STATUS_SUCCESS; }
+        memcpy((BYTE *)buf + 8, w, (n + 1) * 2);
+        u[0] = (WORD)(n * 2); u[1] = (WORD)((n + 1) * 2); *(void **)(u + 2) = (BYTE *)buf + 8;
         return STATUS_SUCCESS;
     }
     case 2: {                                   /* OBJECT_TYPE_INFORMATION: UNICODE_STRING + 22 ULONGs, then the name */

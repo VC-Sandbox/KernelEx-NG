@@ -1,0 +1,12 @@
+LIBRARY MSFTEDIT.DLL
+EXPORTS
+    CreateTextServices=CreateTextServices@12 @1
+    IID_IRichEditOle @2 DATA
+    IID_IRichEditOleCallback @3 DATA
+    IID_ITextHost @4 DATA
+    IID_ITextHost2 @5 DATA
+    IID_ITextServices @6 DATA
+    REExtendedRegisterClass=REExtendedRegisterClass@0 @7
+    RichEdit10ANSIWndProc=RichEdit10ANSIWndProc@16 @8
+    RichEditANSIWndProc=RichEditANSIWndProc@16 @9
+    ShutdownTextServices=ShutdownTextServices@4 @10

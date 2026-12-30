@@ -19,14 +19,7 @@
  */
 #include "kexnt_common.h"
 
-typedef struct {
-    DWORD major, minor, build;
-    WORD  sp_major, sp_minor;
-    BYTE  product_type;              /* VER_NT_WORKSTATION 1 / VER_NT_SERVER 3 */
-    WORD  suite;
-    DWORD product_info;              /* GetProductInfo */
-    const char *csd;
-} kex_profile;
+#include "verinfo_impl.h"
 
 #define WS VER_NT_WORKSTATION
 #define SV VER_NT_SERVER
@@ -53,7 +46,6 @@ static const kex_profile PROFILES[] = {
 };
 #define NPROF (sizeof(PROFILES) / sizeof(PROFILES[0]))
 
-#define STATUS_REVISION_MISMATCH_K ((NTSTATUS)0xC0000059L)
 
 /* ---------------------------------------------------------------- common implementations */
 static DWORD get_version(const kex_profile *p)
@@ -92,92 +84,6 @@ static BOOL get_version_ex(const kex_profile *p, void *vi, BOOL wide)
     return TRUE;
 }
 
-static int cmp_values(DWORD left, DWORD right, BYTE cond)
-{
-    switch (cond) {
-    case VER_EQUAL:         return left == right;
-    case VER_GREATER:       return left > right;
-    case VER_GREATER_EQUAL: return left >= right;
-    case VER_LESS:          return left < right;
-    case VER_LESS_EQUAL:    return left <= right;
-    }
-    return -1;                                   /* invalid condition */
-}
-
-static BYTE field_cond(ULONGLONG mask, DWORD type_bit)
-{
-    int i = 0;
-    while (!(type_bit & 1)) { type_bit >>= 1; i++; }
-    return (BYTE)((mask >> (i * 3)) & 7);
-}
-
-/* RtlVerifyVersionInfo semantics (as documented and as implemented by Wine/ReactOS). Input fields are
- * the common prefix of OSVERSIONINFOEXA/W (dwMajor..dwPlatformId, then wSP*, wSuite, wProductType). */
-static NTSTATUS verify_version(const kex_profile *p, DWORD major, DWORD minor, DWORD build, DWORD platform,
-                               WORD spmaj, WORD spmin, WORD suite, BYTE ptype, DWORD type, ULONGLONG mask)
-{
-    BYTE c;
-    if (!type || !mask) return STATUS_INVALID_PARAMETER;
-    if (type & VER_PRODUCT_TYPE) {
-        c = field_cond(mask, VER_PRODUCT_TYPE);
-        if (cmp_values(p->product_type, ptype, c) <= 0) return STATUS_REVISION_MISMATCH_K;
-    }
-    if (type & VER_SUITENAME) {
-        c = field_cond(mask, VER_SUITENAME);
-        if (c == VER_AND) { if ((p->suite & suite) != suite) return STATUS_REVISION_MISMATCH_K; }
-        else if (c == VER_OR) { if (!(p->suite & suite) && suite) return STATUS_REVISION_MISMATCH_K; }
-        else return STATUS_INVALID_PARAMETER;
-    }
-    if (type & VER_PLATFORMID) {
-        c = field_cond(mask, VER_PLATFORMID);
-        if (cmp_values(p->product_type ? VER_PLATFORM_WIN32_NT : VER_PLATFORM_WIN32_WINDOWS, platform, c) <= 0)
-            return STATUS_REVISION_MISMATCH_K;   /* product type 0 = the real Windows 98 (profile 16) */
-    }
-    if (type & VER_BUILDNUMBER) {
-        c = field_cond(mask, VER_BUILDNUMBER);
-        if (cmp_values(p->build, build, c) <= 0) return STATUS_REVISION_MISMATCH_K;
-    }
-    if (type & (VER_MAJORVERSION | VER_MINORVERSION | VER_SERVICEPACKMAJOR | VER_SERVICEPACKMINOR)) {
-        /* hierarchical: major, then minor, then SP major, then SP minor; each with its own condition
-         * (a field without one uses the previous field's), stop at the first field that differs */
-        static const DWORD bits[4] = { VER_MAJORVERSION, VER_MINORVERSION, VER_SERVICEPACKMAJOR, VER_SERVICEPACKMINOR };
-        DWORD sysv[4], reqv[4];
-        BYTE last = 0;
-        int i, r;
-        sysv[0] = p->major; sysv[1] = p->minor; sysv[2] = p->sp_major; sysv[3] = p->sp_minor;
-        reqv[0] = major; reqv[1] = minor; reqv[2] = spmaj; reqv[3] = spmin;
-        for (i = 0; i < 4; i++) {
-            if (!(type & bits[i])) continue;
-            c = field_cond(mask, bits[i]);
-            if (!c) c = last;
-            last = c;
-            r = cmp_values(sysv[i], reqv[i], c);
-            if (r < 0) return STATUS_INVALID_PARAMETER;
-            if (!r) return STATUS_REVISION_MISMATCH_K;
-            if (sysv[i] != reqv[i] || c == VER_GREATER || c == VER_LESS) break;   /* decided at this level */
-        }
-    }
-    return STATUS_SUCCESS;
-}
-
-static BOOL verify_version_ex(const kex_profile *p, const void *vi, BOOL wide, DWORD type, ULONGLONG mask)
-{
-    NTSTATUS s;
-    if (!vi) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
-    if (wide) {
-        const OSVERSIONINFOEXW *v = (const OSVERSIONINFOEXW *)vi;
-        s = verify_version(p, v->dwMajorVersion, v->dwMinorVersion, v->dwBuildNumber, v->dwPlatformId,
-                           v->wServicePackMajor, v->wServicePackMinor, v->wSuiteMask, v->wProductType, type, mask);
-    } else {
-        const OSVERSIONINFOEXA *v = (const OSVERSIONINFOEXA *)vi;
-        s = verify_version(p, v->dwMajorVersion, v->dwMinorVersion, v->dwBuildNumber, v->dwPlatformId,
-                           v->wServicePackMajor, v->wServicePackMinor, v->wSuiteMask, v->wProductType, type, mask);
-    }
-    if (s == STATUS_SUCCESS) return TRUE;
-    SetLastError(s == STATUS_REVISION_MISMATCH_K ? ERROR_OLD_WIN_VERSION : ERROR_BAD_ARGUMENTS);
-    return FALSE;
-}
-
 static NTSTATUS rtl_get_version(const kex_profile *p, void *vi)
 {
     DWORD size = vi ? *(DWORD *)vi : 0;
@@ -193,15 +99,49 @@ static BOOL get_product_info(const kex_profile *p, DWORD maj, DWORD min, DWORD s
     return TRUE;
 }
 
+/* build 207: the Universal CRT (ucrtbase 10.0.2xxxx, shipped beside Basilisk/Mypal, Temurin ... or in SYSTEM) asks ONE
+ * question once, at its start: VerifyVersionInfoW(>= 10.0). Yes -> it keeps its per-thread data pointer in the Windows 10
+ * TEB at +0xFE8 (ReservedForCrt; ucrtbase+a9601/a95ef read fs:[18h]+0xFE8) and skips FlsGetValue. Windows 98's thread
+ * block is a few hundred bytes, so every such read faults (Basilisk in Windows 10/11 mode: "invalid page fault in
+ * UCRTBASE.DLL", EDX = TIB, fault address TIB+0xFE8; the Windows 8.1 and XP SP3 profiles answer no and take the
+ * FlsGetValue path, which is why only they ran). The answer is "no" for the CRT's own call and only for it: the program
+ * and every other module still see Windows 10/11. */
+#ifndef ERROR_OLD_WIN_VERSION
+#define ERROR_OLD_WIN_VERSION 1150
+#endif
+static int ucrt_caller(void *ra)
+{
+    static void *last_base; static int last_is;
+    MEMORY_BASIC_INFORMATION m; char f[MAX_PATH], *b, *p;
+    if (!VirtualQuery(ra, &m, sizeof(m)) || !m.AllocationBase) return 0;
+    if (m.AllocationBase == last_base) return last_is;
+    last_is = 0;
+    if (GetModuleFileNameA((HMODULE)m.AllocationBase, f, MAX_PATH)) {
+        for (b = p = f; *p; p++) if (*p == '\\' || *p == ':') b = p + 1;
+        last_is = (b[0] | 0x20) == 'u' && (b[1] | 0x20) == 'c' && (b[2] | 0x20) == 'r' && (b[3] | 0x20) == 't' &&
+                  (b[4] | 0x20) == 'b' && (b[5] | 0x20) == 'a' && (b[6] | 0x20) == 's' && (b[7] | 0x20) == 'e' && b[8] == '.';
+    }
+    last_base = m.AllocationBase;
+    return last_is;
+}
+static BOOL ucrt_teb_probe(const kex_profile *p, DWORD major, void *ra)
+{
+    if (p->major < 10 || major < 10 || !ucrt_caller(ra)) return FALSE;
+    SetLastError(ERROR_OLD_WIN_VERSION);
+    return TRUE;
+}
+
 /* ---------------------------------------------------------------- one stdcall set per profile */
 #define PROFILE_FUNCS(i)                                                                                         \
 static DWORD WINAPI GetVersion_##i(void) { return get_version(&PROFILES[i]); }                                  \
 static BOOL WINAPI GetVersionExA_##i(LPOSVERSIONINFOA v) { return get_version_ex(&PROFILES[i], v, FALSE); }     \
 static BOOL WINAPI GetVersionExW_##i(LPOSVERSIONINFOW v) { return get_version_ex(&PROFILES[i], v, TRUE); }      \
 static BOOL WINAPI VerifyVersionInfoA_##i(LPOSVERSIONINFOEXA v, DWORD t, ULONGLONG m)                           \
-    { return verify_version_ex(&PROFILES[i], v, FALSE, t, m); }                                                  \
+    { if (v && ucrt_teb_probe(&PROFILES[i], v->dwMajorVersion, __builtin_return_address(0))) return FALSE;       \
+      return verify_version_ex(&PROFILES[i], v, FALSE, t, m); }                                                  \
 static BOOL WINAPI VerifyVersionInfoW_##i(LPOSVERSIONINFOEXW v, DWORD t, ULONGLONG m)                           \
-    { return verify_version_ex(&PROFILES[i], v, TRUE, t, m); }                                                   \
+    { if (v && ucrt_teb_probe(&PROFILES[i], v->dwMajorVersion, __builtin_return_address(0))) return FALSE;       \
+      return verify_version_ex(&PROFILES[i], v, TRUE, t, m); }                                                   \
 static BOOL WINAPI GetProductInfo_##i(DWORD a, DWORD b, DWORD c, DWORD d, PDWORD t)                             \
     { return get_product_info(&PROFILES[i], a, b, c, d, t); }                                                    \
 static NTSTATUS WINAPI RtlGetVersion_##i(PVOID v) { return rtl_get_version(&PROFILES[i], v); }                  \
@@ -220,7 +160,8 @@ static VOID WINAPI RtlGetNtVersionNumbers_##i(PDWORD maj, PDWORD min, PDWORD bui
 }
 PROFILE_FUNCS(0) PROFILE_FUNCS(1) PROFILE_FUNCS(2) PROFILE_FUNCS(3) PROFILE_FUNCS(4)
 PROFILE_FUNCS(5) PROFILE_FUNCS(6) PROFILE_FUNCS(7) PROFILE_FUNCS(8) PROFILE_FUNCS(9)
-PROFILE_FUNCS(10) PROFILE_FUNCS(11) PROFILE_FUNCS(12) PROFILE_FUNCS(13) PROFILE_FUNCS(14) PROFILE_FUNCS(15)
+PROFILE_FUNCS(10) PROFILE_FUNCS(11) PROFILE_FUNCS(12) PROFILE_FUNCS(13) PROFILE_FUNCS(14)
+/* profile 15 (WINXPSP3) is written out after profile 16: the .NET Framework inside a Windows 98 process sees 98 */
 
 /* ---------------------------------------------------------------- profile 16: the real Windows 98 (build 149)
  * KernelEx's Default mode hides VerifyVersionInfo and VerSetConditionMask so that Windows 98 programs see exactly
@@ -240,9 +181,89 @@ static const kex_profile *real98(void)
     }
     return &g_real98;
 }
-static DWORD WINAPI GetVersion_16(void) { return GetVersion(); }
-static BOOL WINAPI GetVersionExA_16(LPOSVERSIONINFOA v) { return GetVersionExA(v); }
-static BOOL WINAPI GetVersionExW_16(LPOSVERSIONINFOW v)
+/* build 168: Java 9 and later run only on the NT platform. KEXSETUP gives Java's launchers and tools this profile (right
+ * for Java 7/8, which support Windows 98); Eclipse Temurin JDK 17 then stopped at once: "fatal error: Unknown platform"
+ * (os_windows.cpp:4017, "Windows 4.10" in its error report). When the process's program is a Java 9+ launcher, this
+ * profile answers as Windows 8.1 (profile 4), in every module of that process; Java 7/8 and all other WIN98VER users keep
+ * the real Windows 98. A Java 9+ launcher: jli.dll (the launcher library) beside the program and "..\lib\modules" (the
+ * runtime image of Java 9 and later; Java 7/8 have lib\rt.jar) - java.exe, javaw.exe, javac.exe, jshell.exe, ... of
+ * any vendor. Not Windows 10: the UCRT Temurin 17 ships (ucrtbase 10.0.26100.1742) asks VerifyVersionInfoW(>= 10.0) and
+ * then keeps per-thread data in the Windows 10 TEB at +0xFE8 (code at ucrtbase+a980f/a9821, gate flag set at +7e9ed);
+ * Windows 98's thread block is far shorter -> access violation in every DLL_THREAD_ATTACH (measured: UCRTBASE+a9828
+ * reading TIB+0xFE8). */
+static int java9_runtime(char *path, int dirlen, const char *up)   /* path[0..dirlen) = "...\bin\" or "...\bin\server\" */
+{
+    DWORD a;
+    lstrcpyA(path + dirlen, up);
+    a = GetFileAttributesA(path);
+    return a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY);
+}
+static int dir_of(char *path, HMODULE m)
+{
+    char *b, *p;
+    if (!GetModuleFileNameA(m, path, MAX_PATH)) return -1;
+    for (b = p = path; *p; p++) if (*p == '\\' || *p == '/' || *p == ':') b = p + 1;
+    return (int)(b - path);
+}
+/* build 184: also a program that runs Java inside its own process (jpackage, exe4j, WinRun4J ... launchers: MyApp.exe
+ * loads runtime\bin\server\jvm.dll and calls JNI_CreateJavaVM). Its EXE has no jli.dll beside it, so Temurin 17 saw
+ * Windows 98: "fatal error: Unknown platform" (probe jembed.c). Now a loaded jvm.dll whose runtime has the Java 9+
+ * image (..\..\lib\modules from bin\server or bin\client) counts too. Decided once jvm.dll is loaded; before that
+ * only the EXE test answers (the profile reaches this code only from java launchers and jvm.dll's own modules). */
+static int java9_process(void)
+{
+    static int v = -1;
+    if (v < 0) {
+        char path[MAX_PATH + 32]; int dirlen; HMODULE j;
+        if ((dirlen = dir_of(path, NULL)) >= 0 && java9_runtime(path, dirlen, "jli.dll")
+            && java9_runtime(path, dirlen, "..\\lib\\modules")) return v = 1;
+        if (!(j = GetModuleHandleA("jvm.dll"))) return 0;                 /* not decided yet */
+        v = (dirlen = dir_of(path, j)) >= 0 && java9_runtime(path, dirlen, "..\\..\\lib\\modules");
+    }
+    return v;
+}
+/* build 189: an MSI custom action (rule *\MSI*.TMP -> this profile) inside a MODERN process answers as that process.
+ * Office 2007's setup.exe (profile WINXPSP3) runs Windows Installer in its own process; its ProcessBranding action
+ * (OCFXCA, extracted to TEMP\MSIxxxx.TMP) asked GetVersion, got Windows 98 (probe gvexe.c: EXE 0a280105, the TMP DLL
+ * c0000a04), took its Windows 9x string path and failed "XmlSignature Verification failed for branding.xml" -> 1603.
+ * Custom actions inside Windows 98's own msiexec (Java's) keep the real Windows 98, as do Java's own modules. */
+static const char *const PNAMES[] = { "WIN7", "WIN2K8R2", "WIN8", "WIN2K12", "WIN81", "WIN2K12R2", "WIN10_1511",
+    "WIN10_1607", "WIN2K16", "WIN10_1809", "WIN2K19", "WIN10_21H2", "WIN2K22", "WIN11", "WIN2K25", "WINXPSP3" };
+static FARPROC kexnt_proc(const char *n);
+static int process_modern(void);
+static int msi_ca(void *ra)
+{
+    MEMORY_BASIC_INFORMATION m; char f[MAX_PATH], *b, *p; int n;
+    if (!VirtualQuery(ra, &m, sizeof(m)) || !m.AllocationBase) return 0;
+    if (!(n = (int)GetModuleFileNameA((HMODULE)m.AllocationBase, f, MAX_PATH))) return 0;
+    for (b = p = f; *p; p++) { if (*p == '\\' || *p == ':') b = p + 1; else if (*p >= 'a' && *p <= 'z') *p -= 32; }
+    return n > 7 && b[0] == 'M' && b[1] == 'S' && b[2] == 'I' && lstrlenA(b) > 7 && !lstrcmpA(b + lstrlenA(b) - 4, ".TMP");
+}
+static int host_profile(void)
+{
+    static int h = -2;
+    if (h == -2) {
+        typedef VOID (WINAPI *T_GP)(LPSTR, DWORD); T_GP gp; char c[32] = ""; int i;
+        h = -1;
+        if (process_modern() && (gp = (T_GP)(void *)kexnt_proc("KexGateProfile"))) {
+            gp(c, sizeof(c));
+            for (i = 0; i < (int)(sizeof(PNAMES) / sizeof(PNAMES[0])) && i < (int)NPROF; i++)
+                if (!lstrcmpiA(c, PNAMES[i])) { h = i; break; }
+        }
+    }
+    return h;
+}
+/* the profile a WIN98VER caller answers with: -1 = the real Windows 98 */
+static int pick(void *ra)
+{
+    if (java9_process()) return 4;
+    return msi_ca(ra) ? host_profile() : -1;
+}
+static DWORD WINAPI GetVersion_16(void)
+    { int i = pick(__builtin_return_address(0)); return i >= 0 ? get_version(&PROFILES[i]) : GetVersion(); }
+static BOOL WINAPI GetVersionExA_16(LPOSVERSIONINFOA v)
+    { int i = pick(__builtin_return_address(0)); return i >= 0 ? get_version_ex(&PROFILES[i], v, FALSE) : GetVersionExA(v); }
+static BOOL real98_versionexw(LPOSVERSIONINFOW v)
 {
     OSVERSIONINFOEXA a; DWORD size = v ? v->dwOSVersionInfoSize : 0;
     if (size != sizeof(OSVERSIONINFOW) && size != sizeof(OSVERSIONINFOEXW)) { SetLastError(ERROR_INSUFFICIENT_BUFFER); return FALSE; }
@@ -257,24 +278,114 @@ static BOOL WINAPI GetVersionExW_16(LPOSVERSIONINFOW v)
     }
     return TRUE;
 }
-static BOOL WINAPI VerifyVersionInfoA_16(LPOSVERSIONINFOEXA v, DWORD t, ULONGLONG m) { return verify_version_ex(real98(), v, FALSE, t, m); }
-static BOOL WINAPI VerifyVersionInfoW_16(LPOSVERSIONINFOEXW v, DWORD t, ULONGLONG m) { return verify_version_ex(real98(), v, TRUE, t, m); }
+static BOOL WINAPI GetVersionExW_16(LPOSVERSIONINFOW v)
+    { int i = pick(__builtin_return_address(0)); return i >= 0 ? get_version_ex(&PROFILES[i], v, TRUE) : real98_versionexw(v); }
+static BOOL WINAPI VerifyVersionInfoA_16(LPOSVERSIONINFOEXA v, DWORD t, ULONGLONG m)
+    { int i = pick(__builtin_return_address(0)); return verify_version_ex(i >= 0 ? &PROFILES[i] : real98(), v, FALSE, t, m); }
+static BOOL WINAPI VerifyVersionInfoW_16(LPOSVERSIONINFOEXW v, DWORD t, ULONGLONG m)
+    { int i = pick(__builtin_return_address(0)); return verify_version_ex(i >= 0 ? &PROFILES[i] : real98(), v, TRUE, t, m); }
 static BOOL WINAPI GetProductInfo_16(DWORD a, DWORD b, DWORD c, DWORD d, PDWORD t)
-    { (void)a; (void)b; (void)c; (void)d; if (t) *t = 0; SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
-static NTSTATUS WINAPI RtlGetVersion_16(PVOID v) { return GetVersionExW_16((LPOSVERSIONINFOW)v) ? STATUS_SUCCESS : STATUS_INVALID_PARAMETER; }
+{
+    int i = pick(__builtin_return_address(0));
+    if (i >= 0) return get_product_info(&PROFILES[i], a, b, c, d, t);
+    (void)a; (void)b; (void)c; (void)d; if (t) *t = 0; SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE;
+}
+static NTSTATUS WINAPI RtlGetVersion_16(PVOID v)
+{
+    int i = pick(__builtin_return_address(0));
+    if (i >= 0) return rtl_get_version(&PROFILES[i], v);
+    return real98_versionexw((LPOSVERSIONINFOW)v) ? STATUS_SUCCESS : STATUS_INVALID_PARAMETER;
+}
 static NTSTATUS WINAPI RtlVerifyVersionInfo_16(PVOID v, ULONG t, ULONGLONG m)
 {
+    int i = pick(__builtin_return_address(0));
     const OSVERSIONINFOEXW *w = (const OSVERSIONINFOEXW *)v;
     if (!w) return STATUS_INVALID_PARAMETER;
-    return verify_version(real98(), w->dwMajorVersion, w->dwMinorVersion, w->dwBuildNumber, w->dwPlatformId,
-                          w->wServicePackMajor, w->wServicePackMinor, w->wSuiteMask, w->wProductType, t, m);
+    return verify_version(i >= 0 ? &PROFILES[i] : real98(), w->dwMajorVersion, w->dwMinorVersion, w->dwBuildNumber,
+                          w->dwPlatformId, w->wServicePackMajor, w->wServicePackMinor, w->wSuiteMask, w->wProductType, t, m);
 }
 static VOID WINAPI RtlGetNtVersionNumbers_16(PDWORD maj, PDWORD min, PDWORD build)
 {
-    const kex_profile *p = real98();
+    int i = pick(__builtin_return_address(0));
+    const kex_profile *p = i >= 0 ? &PROFILES[i] : real98();
     if (maj) *maj = p->major;
     if (min) *min = p->minor;
-    if (build) *build = p->build;
+    if (build) *build = p->build | (i >= 0 ? 0xF0000000UL : 0);
+}
+
+/* ---------------------------------------------------------------- profile 15: Windows XP SP3 (build 132)
+ * 2026-12-19: KEXSETUP's module rules give the .NET Framework's own DLLs (*\MICROSOFT.NET\FRAMEWORK\*,
+ * *\MICROSOFT.NET\ASSEMBLY\*, *\MSCOREE.DLL) this profile, for .NET programs - modern processes, where kexnt
+ * repairs the CLR's NT-only thread-block reads. A Windows 98 program that loads the CLR in-process got it too: the
+ * DirectX 9.0c (December 2006) setup installs Managed DirectX through fusion/mscorwks 2.0, which, told "Windows XP",
+ * read its thread data at fs:[0xE10 + slot * 4] (NT's TEB TlsSlots) - general protection fault in DXSETUP on a real
+ * Windows 98 SE PC. .NET 2.0 supports Windows 98; inside a Windows 98 process its modules now get the real Windows 98
+ * (as profile 16 answers), so it runs as designed there. Every other WINXPSP3 caller is unchanged. */
+static int clr_module(void *ra)
+{
+    /* Only the runtimes that support Windows 9x get the truth: CLR 1.x/2.0 (Framework\v1.*, v2.0.*, and the v3.x
+     * folders that run on CLR 2.0) and the 2.0 loader SYSTEM\mscoree.dll. The .NET 4 loader shim (an mscoree.dll that
+     * exports CLRCreateInstance), its mscoreei.dll in Framework\v4.0.30319 and the .NET 4 assembly cache keep Windows
+     * XP: they do not run on Windows 9x and stop the process when told so - measured in the VM (.NET 4.8 installed):
+     * with every .NET module on Windows 98, DXSETUP ended right at its CLR version query (exit code 0xBAD1BAD1). */
+    MEMORY_BASIC_INFORMATION m; char f[MAX_PATH], *p; int n;
+    if (!VirtualQuery(ra, &m, sizeof(m)) || !m.AllocationBase) return 0;
+    if (!(n = (int)GetModuleFileNameA((HMODULE)m.AllocationBase, f, MAX_PATH))) return 0;
+    for (p = f; *p; p++) if (*p >= 'a' && *p <= 'z') *p -= 32;
+    for (p = f; p + 27 <= f + n; p++)
+        if (!memcmp(p, "\\MICROSOFT.NET\\FRAMEWORK\\V", 26))
+            return p[26] == '1' || p[26] == '2' || p[26] == '3';
+    if (n >= 12 && !lstrcmpA(f + n - 12, "\\MSCOREE.DLL"))
+        return GetProcAddress((HMODULE)m.AllocationBase, "CLRCreateInstance") == NULL;
+    return 0;
+}
+/* 15 = Windows XP SP3, -1 = the real Windows 98 */
+static int pick15(void *ra) { return !process_modern() && clr_module(ra) ? -1 : 15; }
+static DWORD WINAPI GetVersion_15(void)
+    { int i = pick15(__builtin_return_address(0)); return i >= 0 ? get_version(&PROFILES[i]) : GetVersion(); }
+static BOOL WINAPI GetVersionExA_15(LPOSVERSIONINFOA v)
+    { int i = pick15(__builtin_return_address(0)); return i >= 0 ? get_version_ex(&PROFILES[i], v, FALSE) : GetVersionExA(v); }
+static BOOL WINAPI GetVersionExW_15(LPOSVERSIONINFOW v)
+    { int i = pick15(__builtin_return_address(0)); return i >= 0 ? get_version_ex(&PROFILES[i], v, TRUE) : real98_versionexw(v); }
+static BOOL WINAPI VerifyVersionInfoA_15(LPOSVERSIONINFOEXA v, DWORD t, ULONGLONG m)
+{
+    int i = pick15(__builtin_return_address(0));
+    if (i >= 0 && v && ucrt_teb_probe(&PROFILES[i], v->dwMajorVersion, __builtin_return_address(0))) return FALSE;
+    return verify_version_ex(i >= 0 ? &PROFILES[i] : real98(), v, FALSE, t, m);
+}
+static BOOL WINAPI VerifyVersionInfoW_15(LPOSVERSIONINFOEXW v, DWORD t, ULONGLONG m)
+{
+    int i = pick15(__builtin_return_address(0));
+    if (i >= 0 && v && ucrt_teb_probe(&PROFILES[i], v->dwMajorVersion, __builtin_return_address(0))) return FALSE;
+    return verify_version_ex(i >= 0 ? &PROFILES[i] : real98(), v, TRUE, t, m);
+}
+static BOOL WINAPI GetProductInfo_15(DWORD a, DWORD b, DWORD c, DWORD d, PDWORD t)
+{
+    int i = pick15(__builtin_return_address(0));
+    if (i >= 0) return get_product_info(&PROFILES[i], a, b, c, d, t);
+    (void)a; (void)b; (void)c; (void)d; if (t) *t = 0; SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE;
+}
+static NTSTATUS WINAPI RtlGetVersion_15(PVOID v)
+{
+    int i = pick15(__builtin_return_address(0));
+    if (i >= 0) return rtl_get_version(&PROFILES[i], v);
+    return real98_versionexw((LPOSVERSIONINFOW)v) ? STATUS_SUCCESS : STATUS_INVALID_PARAMETER;
+}
+static NTSTATUS WINAPI RtlVerifyVersionInfo_15(PVOID v, ULONG t, ULONGLONG m)
+{
+    int i = pick15(__builtin_return_address(0));
+    const OSVERSIONINFOEXW *w = (const OSVERSIONINFOEXW *)v;
+    if (!w) return STATUS_INVALID_PARAMETER;
+    return verify_version(i >= 0 ? &PROFILES[i] : real98(), w->dwMajorVersion, w->dwMinorVersion, w->dwBuildNumber,
+                          w->dwPlatformId, w->wServicePackMajor, w->wServicePackMinor, w->wSuiteMask, w->wProductType, t, m);
+}
+static VOID WINAPI RtlGetNtVersionNumbers_15(PDWORD maj, PDWORD min, PDWORD build)
+{
+    int i = pick15(__builtin_return_address(0));
+    const kex_profile *p = i >= 0 ? &PROFILES[i] : real98();
+    if (maj) *maj = p->major;
+    if (min) *min = p->minor;
+    if (build) *build = p->build | (i >= 0 ? 0xF0000000UL : 0);
 }
 
 /* Profile 16 also has CreateProcessAsUserA/W (ADVAPI32): Windows 98 has one user and no tokens, so the child is made

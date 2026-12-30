@@ -11,6 +11,8 @@
  * against QueryPerformanceCounter since kexnt attached. Only documented behaviour, nothing taken from Windows. */
 #include <windows.h>
 #include <tlhelp32.h>
+VOID WINAPI kex_GetSystemTimeAsFileTime(LPFILETIME f);     /* time_ext.c: no DOS call under KERNEL32's lock */
+#define GetSystemTimeAsFileTime kex_GetSystemTimeAsFileTime
 
 FARPROC kex_prev_impl(const char *dll, const char *name);   /* gdiguard_ext.c */
 #define KEXAPI WINAPI

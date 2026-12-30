@@ -193,7 +193,7 @@ static void exe_of(const char *app, const char *cmd, char *out, int cb)
     else for (q = cmd; *q && *q != ' ' && *q != '\t' && n < cb - 1; q++) out[n++] = *q;
     out[n] = 0;
 }
-void kex_fpeb_note_child(DWORD pid, HANDLE ph, const char *exe);   /* chrome_ext.c */
+void kex_fpeb_note_child(DWORD pid, const char *exe);   /* chrome_ext.c */
 static void note_child_w(LPCWSTR app, LPCWSTR cmd, LPPROCESS_INFORMATION pi)
 {
     char a[MAX_PATH], c[MAX_PATH * 2], e[MAX_PATH];
@@ -202,25 +202,154 @@ static void note_child_w(LPCWSTR app, LPCWSTR cmd, LPPROCESS_INFORMATION pi)
     if (cmd) WideCharToMultiByte(CP_ACP, 0, cmd, -1, c, sizeof(c), NULL, NULL);
     a[sizeof(a) - 1] = c[sizeof(c) - 1] = 0;
     exe_of(a, c, e, sizeof(e));
-    kex_fpeb_note_child(pi->dwProcessId, pi->hProcess, e);
+    kex_fpeb_note_child(pi->dwProcessId, e);
 }
 
+/* M5: the other creation attributes Chromium's broker passes (measured with Chromium 159: job list 0x2000D, child process
+ * policy 0x2000E, component filter 0x2001A), honoured with KexNG\SandboxEnforce=1:
+ *   - job list: the child joins each job before it runs (started suspended; a failed join ends it and CreateProcess
+ *     fails with that error, as on NT). Without this the sandboxed children were outside Chromium's job: no
+ *     kill-on-close, no limits.
+ *   - child process policy RESTRICTED / RESTRICTED_UNLESS_SECURE: the child's own CreateProcess* fails with
+ *     ERROR_CHILD_PROCESS_BLOCKED (367). Enforced in kexnt's CreateProcess paths; routes below kexnt (WinExec and
+ *     ShellExecute through Windows 98's own code, int 21h exec) are S3's (KXSBX.VXD).
+ *   - component filter COMPONENT_KTM: Windows 98 has no transaction manager (kexnt's KTM exports fail), nothing to block. */
+#define PTA_JOB_LIST     0x0002000D
+#define PTA_CHILD_POLICY 0x0002000E
+#define K_ERROR_CHILD_PROCESS_BLOCKED 367
+#define PTA_SEC_CAPS     0x00020009          /* build 216: AppContainer (SECURITY_CAPABILITIES), and its "less privileged" opt-out */
+#define PTA_AAP_POLICY   0x0002000F
+typedef struct { PSID sid; SID_AND_ATTRIBUTES *caps; DWORD ncaps, res; } SECCAPS;
+typedef struct { const HANDLE *jobs; int njobs; int has_cp; DWORD cp; const SECCAPS *sc; int lpac; } SPAWNATTR;
+BOOL kex_tok_child_lowbox(DWORD child_pid, const void *sid, DWORD n, const SID_AND_ATTRIBUTES *caps, int lpac);   /* token_ext.c */
+int kex_tok_on(void); BOOL kex_tok_child_policy(DWORD child_pid, DWORD flags); int kex_tok_child_blocked(void);   /* token_ext.c */
+BOOL KEXAPI kex_AssignProcessToJobObject(HANDLE job, HANDLE proc);                                             /* job_ext.c */
+static int spawn_attrs(const void *si, DWORD flags, SIZE_T base, SPAWNATTR *a)   /* 1 = something to do after creation */
+{
+    LPPROC_THREAD_ATTRIBUTE_LIST al; SIZE_T sz = 0; const DWORD *v;
+    memset(a, 0, sizeof(*a));
+    if (!kex_tok_on() || !(flags & EXTENDED_STARTUPINFO_PRESENT) || *(const DWORD *)si < base + sizeof(void *)) return 0;
+    al = *(LPPROC_THREAD_ATTRIBUTE_LIST *)((const BYTE *)si + base);
+    if ((a->jobs = (const HANDLE *)kex_ProcThreadAttributeFind(al, PTA_JOB_LIST, &sz))) a->njobs = (int)(sz / sizeof(HANDLE));
+    if ((v = (const DWORD *)kex_ProcThreadAttributeFind(al, PTA_CHILD_POLICY, &sz)) && sz >= 4) { a->has_cp = 1; a->cp = *v; }
+    if ((a->sc = (const SECCAPS *)kex_ProcThreadAttributeFind(al, PTA_SEC_CAPS, &sz)) && (sz < 12 || !a->sc->sid)) a->sc = NULL;
+    if ((v = (const DWORD *)kex_ProcThreadAttributeFind(al, PTA_AAP_POLICY, &sz)) && sz >= 4) a->lpac = *v & 1;
+    return a->njobs > 0 || a->has_cp || a->sc != NULL;
+}
+static DWORD spawn_apply(const SPAWNATTR *a, PROCESS_INFORMATION *pi)   /* child still suspended; 0 = ok, else the error */
+{
+    int i; DWORD e = 0;
+    for (i = 0; i < a->njobs && !e; i++) if (!kex_AssignProcessToJobObject(a->jobs[i], pi->hProcess)) e = GetLastError() ? GetLastError() : ERROR_ACCESS_DENIED;
+    /* the raw Windows 98 id: CreateProcessW reaches KernelEx's CreateProcessW, which calls kexnt's CreateProcessA - that
+     * one already returns the NT-style id (pid_ext.c) */
+    {   DWORD kex_pid_real(DWORD id);
+        if (!e && a->has_cp && !kex_tok_child_policy(kex_pid_real(pi->dwProcessId), a->cp)) e = ERROR_NOT_ENOUGH_MEMORY; }
+    if (!e && a->sc) {
+        DWORD kex_pid_real(DWORD id); static LONG n;
+        if (!kex_tok_child_lowbox(kex_pid_real(pi->dwProcessId), a->sc->sid, a->sc->ncaps, a->sc->caps, a->lpac)) e = ERROR_INVALID_PARAMETER;
+        if (InterlockedIncrement(&n) <= 10) kex_crashnote("--- CreateProcess in an AppContainer (capabilities, less privileged, error, child)", a->sc->ncaps, (DWORD)a->lpac, e, pi->dwProcessId);
+    }
+    {   static LONG n;
+        if (InterlockedIncrement(&n) <= 20) kex_crashnote("--- CreateProcess attributes applied (jobs joined, child process policy, error, child)", (DWORD)a->njobs, a->has_cp ? a->cp : 0xFFFFFFFF, e, pi->dwProcessId); }
+    if (e) { TerminateProcess(pi->hProcess, e); CloseHandle(pi->hThread); CloseHandle(pi->hProcess); memset(pi, 0, sizeof(*pi)); }
+    return e;
+}
+DWORD kex_job_spawn_check(DWORD cflags, int *join); void kex_job_spawn_join(HANDLE child_ph, DWORD child_raw);   /* job_ext.c */
+static int child_blocked(void)
+{
+    if (!kex_tok_on() || !kex_tok_child_blocked()) return 0;
+    {   static LONG n; if (InterlockedIncrement(&n) <= 10) kex_crashnote("--- sandbox: CreateProcess refused, child process policy (caller, -, -, -)", (DWORD)(ULONG_PTR)__builtin_return_address(0), 0, 0, 0); }
+    SetLastError(K_ERROR_CHILD_PROCESS_BLOCKED);
+    return 1;
+}
+
+BOOL kex_std_pipes(BOOL inherit, DWORD flags_si, HANDLE in, HANDLE out, HANDLE err);   /* pipe_ext.c (build 183) */
+void kex_std_pass(HANDLE proc, DWORD pid, HANDLE in, HANDLE out, HANDLE err);
+int kex_tok_on(void); int kex_tok_spawn_begin(void); void kex_tok_spawn_end(BOOL ok, DWORD child_pid); BOOL kex_tok_spawn_as(HANDLE tok);   /* token_ext.c (M5 S1) */
+void kex_uo_spawn_desktop(const WCHAR *name); int kex_uo_spawn_pending(void); void kex_uo_spawn_end(BOOL ok, DWORD child_pid);   /* token_ext.c (M5 S5a) */
+/* Build 220: "\\?\C:\..." as program, first word of the command line or working folder. Windows 98 does not know the
+ * prefix (error 2): Steam starts its SteamService.exe that way, which installs the runtimes a game needs. */
+static LPCWSTR no_prefix_w(LPCWSTR p)
+{ return p && !IsBadReadPtr(p, 14) && p[0] == '\\' && p[1] == '\\' && p[2] == '?' && p[3] == '\\' && p[4] && p[5] == ':' ? p + 4 : NULL; }
+static LPCSTR no_prefix_a(LPCSTR p)
+{ return p && !IsBadReadPtr(p, 7) && p[0] == '\\' && p[1] == '\\' && p[2] == '?' && p[3] == '\\' && p[4] && p[5] == ':' ? p + 4 : NULL; }
+void kex_crashnote_text(const char *t);
+/* A .cmd file as program: Windows NT runs it with its command interpreter, Windows 98 has none. "<Windows>\KERNELEX\KEXCMD.EXE" (kexcmd.c)
+ * runs it. A new command line (heap), NULL = not a .cmd file or no KEXCMD.EXE. */
+static char *cmdfile_a(LPCSTR app, LPCSTR cmd)
+{
+    const char *f = app, *e = NULL, *rest = ""; char k[MAX_PATH + 16], *o; int n, i;
+    if (!f) {
+        if (!cmd || IsBadStringPtrA(cmd, 32768)) return NULL;
+        if (*cmd == '"') { f = cmd + 1; for (e = f; *e && *e != '"'; e++) ; rest = *e ? e + 1 : e; }
+        else {   /* unquoted: up to ".cmd" before a blank or the end */
+            f = cmd; for (i = 0; cmd[i]; i++) if (cmd[i] == '.' && (cmd[i + 1] | 32) == 'c' && (cmd[i + 2] | 32) == 'm' && (cmd[i + 3] | 32) == 'd' && (!cmd[i + 4] || cmd[i + 4] == ' ')) { e = cmd + i + 4; break; }
+            if (!e) return NULL;
+            rest = e;
+        }
+    } else {
+        if (IsBadStringPtrA(app, 32768)) return NULL;
+        e = f + lstrlenA(f);
+        if (cmd && !IsBadStringPtrA(cmd, 32768)) { int q = 0; for (rest = cmd; *rest && (q || *rest != ' '); rest++) if (*rest == '"') q = !q; }
+    }
+    if (e - f < 5 || e - f >= MAX_PATH || e[-4] != '.' || (e[-3] | 32) != 'c' || (e[-2] | 32) != 'm' || (e[-1] | 32) != 'd') return NULL;
+    lstrcpynA(k, f, (int)(e - f) + 1); if (GetFileAttributesA(k) == INVALID_FILE_ATTRIBUTES) return NULL;
+    n = (int)GetWindowsDirectoryA(k, MAX_PATH - 24); if (n <= 0 || n >= MAX_PATH - 24) return NULL;
+    lstrcatA(k, k[n - 1] == '\\' ? "KERNELEX\\KEXCMD.EXE" : "\\KERNELEX\\KEXCMD.EXE");
+    if (GetFileAttributesA(k) == INVALID_FILE_ATTRIBUTES) return NULL;
+    if (!(o = (char *)HeapAlloc(GetProcessHeap(), 0, lstrlenA(k) + (e - f) + lstrlenA(rest) + 8))) return NULL;
+    lstrcpyA(o, "\""); lstrcatA(o, k); lstrcatA(o, "\" \""); n = lstrlenA(o); lstrcpynA(o + n, f, (int)(e - f) + 1); lstrcatA(o, "\""); lstrcatA(o, rest);
+    {   static LONG c; if (InterlockedIncrement(&c) <= 5) { kex_crashnote("CreateProcess of a .cmd file: run by KEXCMD.EXE (-, -, -, -)", 0, 0, 0, 0); kex_crashnote_text(o); } }
+    return o;
+}
+static WCHAR *cmdfile_w(LPCWSTR app, LPCWSTR cmd)
+{
+    char *a = NULL, *c = NULL, *o = NULL; WCHAR *w = NULL; int n; LPCWSTR p = app ? app : cmd;
+    if (!p || IsBadStringPtrW(p, 32768)) return NULL;
+    for (; *p; p++) if (p[0] == '.' && (p[1] | 32) == 'c' && (p[2] | 32) == 'm' && (p[3] | 32) == 'd') break;
+    if (!*p) return NULL;
+    if (app && (n = WideCharToMultiByte(CP_ACP, 0, app, -1, NULL, 0, NULL, NULL)) > 0 && (a = (char *)HeapAlloc(GetProcessHeap(), 0, n))) WideCharToMultiByte(CP_ACP, 0, app, -1, a, n, NULL, NULL);
+    if (cmd && !IsBadStringPtrW(cmd, 32768) && (n = WideCharToMultiByte(CP_ACP, 0, cmd, -1, NULL, 0, NULL, NULL)) > 0 && (c = (char *)HeapAlloc(GetProcessHeap(), 0, n))) WideCharToMultiByte(CP_ACP, 0, cmd, -1, c, n, NULL, NULL);
+    if ((app ? a : c) != NULL) o = cmdfile_a(a, c);
+    if (o && (n = MultiByteToWideChar(CP_ACP, 0, o, -1, NULL, 0)) > 0 && (w = (WCHAR *)HeapAlloc(GetProcessHeap(), 0, n * sizeof(WCHAR)))) MultiByteToWideChar(CP_ACP, 0, o, -1, w, n);
+    if (a) HeapFree(GetProcessHeap(), 0, a);
+    if (c) HeapFree(GetProcessHeap(), 0, c);
+    if (o) HeapFree(GetProcessHeap(), 0, o);
+    return w;
+}
 BOOL KEXAPI kex_CreateProcessW(LPCWSTR app, LPWSTR cmd, LPSECURITY_ATTRIBUTES pa, LPSECURITY_ATTRIBUTES ta,
                                BOOL inherit, DWORD flags, LPVOID env, LPCWSTR dir, LPSTARTUPINFOW si,
                                LPPROCESS_INFORMATION pi)
 {
     static T_CPW cp;
     STARTUPINFOW s; char *aenv = NULL; BOOL r; DWORD e;
-    const HANDLE *keep = NULL; int nkeep = 0, hidden = 0; BOOL narrowed = FALSE; WCHAR *mcmd = NULL;
-    WCHAR lk_ab[MAX_PATH], lk_db[MAX_PATH];
+    const HANDLE *keep = NULL; int nkeep = 0, hidden = 0; BOOL narrowed = FALSE, stdp; WCHAR *mcmd = NULL;
+    WCHAR lk_ab[MAX_PATH], lk_db[MAX_PATH]; SPAWNATTR sa; int sa_x, jn = 0;
     if (!cp) cp = (T_CPW)(void *)kex_prev_impl("KERNEL32.DLL", "CreateProcessW");
     if (!cp) { SetLastError(ERROR_PROC_NOT_FOUND); return FALSE; }
     if (!kex_is_win9x()) return cp(app, cmd, pa, ta, inherit, flags, env, dir, si, pi);
     if (!si) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    {   LPCWSTR na = no_prefix_w(app), nd = no_prefix_w(dir), nc = !app && cmd ? no_prefix_w(cmd + (*cmd == '"')) : NULL;
+        if (na) app = na;
+        if (nd) dir = nd;
+        if (nc) {                                         /* a copy: the caller's buffer stays as it is */
+            WCHAR *c = (WCHAR *)HeapAlloc(GetProcessHeap(), 0, (lstrlenW(cmd) + 1) * sizeof(WCHAR)); int q = *cmd == '"';
+            if (!c) { SetLastError(ERROR_NOT_ENOUGH_MEMORY); return FALSE; }
+            c[0] = '"'; lstrcpyW(c + q, nc);
+            r = kex_CreateProcessW(NULL, c, pa, ta, inherit, flags, env, dir, si, pi); e = GetLastError();
+            HeapFree(GetProcessHeap(), 0, c); SetLastError(e); return r;
+        } }
+    {   WCHAR *c = cmdfile_w(app, cmd);                    /* the interpreter in place of the .cmd file */
+        if (c) { r = kex_CreateProcessW(NULL, c, pa, ta, inherit, flags, env, dir, si, pi); e = GetLastError(); HeapFree(GetProcessHeap(), 0, c); SetLastError(e); return r; } }
+    if (child_blocked()) return FALSE;                    /* M5: child process policy */
+    { DWORD je = kex_job_spawn_check(flags, &jn); if (je) { SetLastError(je); return FALSE; } }   /* M5: the caller's job */
+    {   BOOL kex_mv_relaunch_w(LPCWSTR, LPCWSTR, LPCWSTR, DWORD, LPPROCESS_INFORMATION); if (kex_mv_relaunch_w(app, cmd, dir, flags, pi)) return TRUE; }   /* fpath_ext.c: a program that replaced its own file */
+    sa_x = spawn_attrs(si, flags, sizeof(STARTUPINFOW), &sa) | jn;
     memset(&s, 0, sizeof(s));
     memcpy(&s, si, si->cb && si->cb < sizeof(s) ? si->cb : sizeof(s));
     s.cb = sizeof(s);
     if (s.lpDesktop && !s.lpDesktop[0]) s.lpDesktop = NULL;
+    if (s.lpDesktop && kex_tok_on()) { kex_uo_spawn_desktop(s.lpDesktop); s.lpDesktop = NULL; }   /* M5 S5a: the desktop is kexnt's; Windows 98 has one */
     if ((flags & CREATE_UNICODE_ENVIRONMENT) && env) {
         if (!(aenv = env_to_ansi((const WCHAR *)env))) { SetLastError(ERROR_NOT_ENOUGH_MEMORY); return FALSE; }
         env = aenv;
@@ -244,9 +373,32 @@ BOOL KEXAPI kex_CreateProcessW(LPCWSTR app, LPWSTR cmd, LPSECURITY_ATTRIBUTES pa
         while (g_launch_init != 2) Sleep(1);
         EnterCriticalSection(&g_launch_cs);
         hidden = narrow_inherit(keep, nkeep);
+        {   /* build 189 diagnostics: each listed handle's table entry (inheritable? which object type) */
+            static LONG kd; int q;
+            for (q = 0; q < nkeep && InterlockedIncrement(&kd) <= 24; q++) {
+                HTE *he = entry(keep[q]);
+                kex_crashnote("CreateProcess handle list entry (handle, flags, object, object type)", (DWORD)(ULONG_PTR)keep[q],
+                              he ? he->flags : 0xFFFFFFFF, he ? (DWORD)(ULONG_PTR)he->obj : 0, he && he->obj ? *(BYTE *)he->obj : 0);
+            }
+        }
     }
-    r = cp(app, cmd, pa, ta, inherit, flags, env, dir, &s, pi);
-    e = GetLastError();
+    stdp = kex_std_pipes(inherit, s.dwFlags, s.hStdInput, s.hStdOutput, s.hStdError);   /* build 183 */
+    {   /* M5 S1 (token_ext.c): the image needs execute access; a child with a token starts suspended until it is registered */
+        int tk = kex_tok_spawn_begin();
+        if (tk < 0) { r = FALSE; e = ERROR_ACCESS_DENIED; if (kex_uo_spawn_pending()) kex_uo_spawn_end(FALSE, 0); }
+        else {
+            if (kex_uo_spawn_pending()) tk |= 2;          /* M5 S5a: a desktop to record before the child runs */
+            if (sa_x) tk |= 4;                            /* M5: jobs / child process policy before the child runs */
+            r = cp(app, cmd, pa, ta, inherit, (stdp || tk) ? flags | CREATE_SUSPENDED : flags, env, dir, &s, pi);
+            e = GetLastError();
+            if (tk & 1) kex_tok_spawn_end(r, r ? pi->dwProcessId : 0);
+            if (tk & 2) kex_uo_spawn_end(r, r ? pi->dwProcessId : 0);
+            if (r && jn) { DWORD kex_pid_real(DWORD id); kex_job_spawn_join(pi->hProcess, kex_pid_real(pi->dwProcessId)); }   /* M5: joins the caller's job */
+            if (r && (tk & 4) && (e = spawn_apply(&sa, pi)) != 0) r = FALSE;
+            if (r && stdp) kex_std_pass(pi->hProcess, pi->dwProcessId, s.hStdInput, s.hStdOutput, s.hStdError);
+            if (r && (stdp || tk) && !(flags & CREATE_SUSPENDED)) ResumeThread(pi->hThread);
+        }
+    }
     if (narrowed) {
         static LONG k;
         restore_inherit(hidden);
@@ -288,7 +440,7 @@ BOOL KEXAPI kex_CreateProcessAsUserW(HANDLE tok, LPCWSTR app, LPWSTR cmd, LPSECU
                                      BOOL inherit, DWORD flags, LPVOID env, LPCWSTR dir, LPSTARTUPINFOW si,
                                      LPPROCESS_INFORMATION pi)
 {
-    (void)tok;
+    if (kex_tok_on() && tok) kex_tok_spawn_as(tok);   /* M5 S1: the child's primary token (token_ext.c) */
     return kex_CreateProcessW(app, cmd, pa, ta, inherit, flags, env, dir, si, pi);
 }
 BOOL KEXAPI kex_CreateProcessAsUserA(HANDLE tok, LPCSTR app, LPSTR cmd, LPSECURITY_ATTRIBUTES pa, LPSECURITY_ATTRIBUTES ta,
@@ -300,15 +452,32 @@ BOOL KEXAPI kex_CreateProcessA(LPCSTR app, LPSTR cmd, LPSECURITY_ATTRIBUTES pa, 
                                LPPROCESS_INFORMATION pi)
 {
     static T_CPA cp;
-    STARTUPINFOA s; char *aenv = NULL, *mcmd = NULL; BOOL r; DWORD e; char lk_ab[MAX_PATH], lk_db[MAX_PATH];
+    STARTUPINFOA s; char *aenv = NULL, *mcmd = NULL; BOOL r; DWORD e; char lk_ab[MAX_PATH], lk_db[MAX_PATH]; SPAWNATTR sa; int sa_x, jn = 0;
     if (!cp) cp = (T_CPA)(void *)kex_prev_impl("KERNEL32.DLL", "CreateProcessA");
     if (!cp) { SetLastError(ERROR_PROC_NOT_FOUND); return FALSE; }
     if (!kex_is_win9x()) return cp(app, cmd, pa, ta, inherit, flags, env, dir, si, pi);
     if (!si) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    {   LPCSTR na = no_prefix_a(app), nd = no_prefix_a(dir), nc = !app && cmd ? no_prefix_a(cmd + (*cmd == '"')) : NULL;
+        if (na) app = na;
+        if (nd) dir = nd;
+        if (nc) {                                         /* a copy: the caller's buffer stays as it is */
+            char *c = (char *)HeapAlloc(GetProcessHeap(), 0, (lstrlenA(cmd) + 1) * sizeof(char)); int q = *cmd == '"';
+            if (!c) { SetLastError(ERROR_NOT_ENOUGH_MEMORY); return FALSE; }
+            c[0] = '"'; lstrcpyA(c + q, nc);
+            r = kex_CreateProcessA(NULL, c, pa, ta, inherit, flags, env, dir, si, pi); e = GetLastError();
+            HeapFree(GetProcessHeap(), 0, c); SetLastError(e); return r;
+        } }
+    {   char *c = cmdfile_a(app, cmd);                    /* the interpreter in place of the .cmd file */
+        if (c) { r = kex_CreateProcessA(NULL, c, pa, ta, inherit, flags, env, dir, si, pi); e = GetLastError(); HeapFree(GetProcessHeap(), 0, c); SetLastError(e); return r; } }
+    if (child_blocked()) return FALSE;                    /* M5: child process policy */
+    { DWORD je = kex_job_spawn_check(flags, &jn); if (je) { SetLastError(je); return FALSE; } }   /* M5: the caller's job */
+    {   BOOL kex_mv_relaunch(LPCSTR, LPCSTR, LPCSTR, DWORD, LPPROCESS_INFORMATION); if (kex_mv_relaunch(app, cmd, dir, flags, pi)) return TRUE; }   /* fpath_ext.c: a program that replaced its own file */
+    sa_x = spawn_attrs(si, flags, sizeof(STARTUPINFOA), &sa) | jn;
     memset(&s, 0, sizeof(s));
     memcpy(&s, si, si->cb && si->cb < sizeof(s) ? si->cb : sizeof(s));
     s.cb = sizeof(s);
     if (s.lpDesktop && !s.lpDesktop[0]) s.lpDesktop = NULL;
+    if (s.lpDesktop && kex_tok_on()) { WCHAR wd[MAX_PATH]; if (MultiByteToWideChar(CP_ACP, 0, s.lpDesktop, -1, wd, MAX_PATH)) kex_uo_spawn_desktop(wd); s.lpDesktop = NULL; }   /* M5 S5a */
     if ((flags & CREATE_UNICODE_ENVIRONMENT) && env) {
         if (!(aenv = env_to_ansi((const WCHAR *)env))) { SetLastError(ERROR_NOT_ENOUGH_MEMORY); return FALSE; }
         env = aenv;
@@ -319,9 +488,23 @@ BOOL KEXAPI kex_CreateProcessA(LPCSTR app, LPSTR cmd, LPSECURITY_ATTRIBUTES pa, 
     {   /* build 149: program and working folder through junctions / symbolic links (link_ext.c) */
         char *kex_link_proc_a(LPCSTR, LPCSTR, LPCSTR, char *, char *, LPCSTR *, LPCSTR *); char *lc;
         if ((lc = kex_link_proc_a(app, cmd, dir, lk_ab, lk_db, &app, &dir)) != NULL) { if (mcmd) HeapFree(GetProcessHeap(), 0, mcmd); cmd = mcmd = lc; } }
-    r = cp(app, cmd, pa, ta, inherit, flags, env, dir, &s, pi);
-    e = GetLastError();
-    if (r && pi) { DWORD kex_pid_nt(DWORD); char x[MAX_PATH]; exe_of(app, cmd, x, sizeof(x)); kex_fpeb_note_child(pi->dwProcessId, pi->hProcess, x); pi->dwProcessId = kex_pid_nt(pi->dwProcessId); }   /* build 131 */
+    {   BOOL stdp = kex_std_pipes(inherit, s.dwFlags, s.hStdInput, s.hStdOutput, s.hStdError);   /* build 183 */
+        int tk = kex_tok_spawn_begin();                                                         /* M5 S1 (token_ext.c) */
+        if (tk < 0) { r = FALSE; e = ERROR_ACCESS_DENIED; if (kex_uo_spawn_pending()) kex_uo_spawn_end(FALSE, 0); }
+        else {
+            if (kex_uo_spawn_pending()) tk |= 2;          /* M5 S5a: a desktop to record before the child runs */
+            if (sa_x) tk |= 4;                            /* M5: jobs / child process policy before the child runs */
+            { void kex_msitmp_before(const char *path); char x[MAX_PATH]; exe_of(app, cmd, x, sizeof(x)); kex_msitmp_before(x); }   /* build 216 (gate_ext.c) */
+            r = cp(app, cmd, pa, ta, inherit, (stdp || tk) ? flags | CREATE_SUSPENDED : flags, env, dir, &s, pi);
+            e = GetLastError();
+            if (tk & 1) kex_tok_spawn_end(r, r ? pi->dwProcessId : 0);
+            if (tk & 2) kex_uo_spawn_end(r, r ? pi->dwProcessId : 0);
+            if (r && jn) { DWORD kex_pid_real(DWORD id); kex_job_spawn_join(pi->hProcess, kex_pid_real(pi->dwProcessId)); }   /* M5: joins the caller's job */
+            if (r && (tk & 4) && (e = spawn_apply(&sa, pi)) != 0) r = FALSE;
+            if (r && stdp) kex_std_pass(pi->hProcess, pi->dwProcessId, s.hStdInput, s.hStdOutput, s.hStdError);
+            if (r && (stdp || tk) && !(flags & CREATE_SUSPENDED)) ResumeThread(pi->hThread);
+        } }
+    if (r && pi) { DWORD kex_pid_nt(DWORD); char x[MAX_PATH]; exe_of(app, cmd, x, sizeof(x)); kex_fpeb_note_child(pi->dwProcessId, x); pi->dwProcessId = kex_pid_nt(pi->dwProcessId); }   /* build 131 */
     if (aenv) HeapFree(GetProcessHeap(), 0, aenv);
     if (mcmd) HeapFree(GetProcessHeap(), 0, mcmd);
     SetLastError(e);
@@ -344,10 +527,18 @@ BOOL kex_handle_facts(HANDLE h, BYTE *type, DWORD *access, BOOL *inherit)
     return TRUE;
 }
 
+/* build 175 (W2): the Windows 98 kernel object behind a handle (NULL if none) - shm_ext.c checks that a handle value it
+ * recorded access for still names the same object (another process may have closed it with DUPLICATE_CLOSE_SOURCE). */
+void *kex_handle_obj(HANDLE h)
+{
+    HTE *e = entry(h);
+    return e ? e->obj : NULL;
+}
+
 BOOL KEXAPI kex_CreateProcessAsUserA(HANDLE tok, LPCSTR app, LPSTR cmd, LPSECURITY_ATTRIBUTES pa, LPSECURITY_ATTRIBUTES ta,
                                      BOOL inherit, DWORD flags, LPVOID env, LPCSTR dir, LPSTARTUPINFOA si,
                                      LPPROCESS_INFORMATION pi)
 {
-    (void)tok;                                       /* build 131: see kex_CreateProcessAsUserW */
+    if (kex_tok_on() && tok) kex_tok_spawn_as(tok);  /* M5 S1; build 131: see kex_CreateProcessAsUserW */
     return kex_CreateProcessA(app, cmd, pa, ta, inherit, flags, env, dir, si, pi);
 }

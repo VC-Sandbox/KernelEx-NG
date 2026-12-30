@@ -200,10 +200,34 @@ DWORD kex_discard_private(LPVOID addr, SIZE_T n)
 }
 DWORD kex_discard_mb(void) { return (DWORD)g_disc_mb; }
 
-LPVOID KEXAPI kex_VirtualAlloc(LPVOID a, SIZE_T n, DWORD type, DWORD prot)
+/* build 169 (W3): KexNG\CommitLimitError (default on) and the VMM's committed bytes (System Monitor counter) */
+static BOOL commit_limit_on(void)
+{
+    static LONG on = -1;
+    if (on < 0) {
+        HKEY hk; DWORD v = 1, n = sizeof(v);
+        if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\KexNG", 0, KEY_QUERY_VALUE, &hk) == ERROR_SUCCESS) {
+            if (RegQueryValueExA(hk, "CommitLimitError", NULL, NULL, (BYTE *)&v, &n) != ERROR_SUCCESS) v = 1;
+            RegCloseKey(hk);
+        }
+        on = v != 0;
+    }
+    return on != 0;
+}
+static DWORD vmm_commit_mb(void)
+{
+    HKEY k; DWORD v = 0, t, n = sizeof(v);
+    if (RegOpenKeyExA(HKEY_DYN_DATA, "PerfStats\\StatData", 0, KEY_READ, &k) == ERROR_SUCCESS) {
+        RegQueryValueExA(k, "VMM\\cpgCommit", NULL, &t, (BYTE *)&v, &n); RegCloseKey(k);
+    }
+    return v >> 20;
+}
+
+static LPVOID va_impl(LPVOID a, SIZE_T n, DWORD type, DWORD prot)
 {
     LPVOID r; DWORD p = fix_protect(prot);
     MEM_TRACE("VirtualAlloc", (DWORD)(ULONG_PTR)a, (DWORD)n, type, prot);
+    {   int kex_mitig_acg_alloc(DWORD); if (kex_mitig_acg_alloc(prot)) return NULL; }   /* M5 S6: ACG (mitig_ext.c) */
     /* MEM_RESET / MEM_RESET_UNDO are hints that change nothing, so they are answered before the arena rule:
      * Chromium resets pages of shared-memory views, which live in the 9x shared arena
      * (discardable_shared_memory.cc:468 CHECKs the result, build 19). kex_VirtualQuery knows KEXALIAS views. */
@@ -234,7 +258,7 @@ LPVOID KEXAPI kex_VirtualAlloc(LPVOID a, SIZE_T n, DWORD type, DWORD prot)
         }
         kex_trace("  refused: shared/system arena", 0, 0, 0, 0);
         {   static LONG nr; void kex_crashnote(const char *what, DWORD a, DWORD b, DWORD c, DWORD d);
-            if (InterlockedIncrement(&nr) <= 10) kex_crashnote("VirtualAlloc refused in the shared arena (address, size, type, in own view)",
+            if (InterlockedIncrement(&nr) <= 40) kex_crashnote("VirtualAlloc refused in the shared arena (address, size, type, in own view)",
                                                               (DWORD)(ULONG_PTR)a, (DWORD)n, type, kex_shm_in_view(a, n)); }
         SetLastError(ERROR_INVALID_ADDRESS); return NULL;
     }
@@ -286,7 +310,8 @@ LPVOID KEXAPI kex_VirtualAlloc(LPVOID a, SIZE_T n, DWORD type, DWORD prot)
         }
         {   /* build 60: "Array buffer allocation failed" in Chrome - address space or memory? the crash log says */
             static LONG nf; void kex_crashnote(const char *what, DWORD a, DWORD b, DWORD c, DWORD d);
-            if (kex_peb_active() && InterlockedIncrement(&nf) <= 30) {
+            static LONG nf2;   /* a separate budget for blocks under 32 MB (the 1 GB tries used up the first one) */
+            if (kex_peb_active() && (n >= (32u << 20) ? InterlockedIncrement(&nf) <= 30 : InterlockedIncrement(&nf2) <= 60)) {
                 DWORD free_total = 0, free_max = 0, at = 0x10000; MEMORY_BASIC_INFORMATION m;
                 while (at < SHARED_ARENA && VirtualQuery((LPCVOID)(ULONG_PTR)at, &m, sizeof(m)) >= sizeof(m) && m.RegionSize) {
                     if (m.State == MEM_FREE) { free_total += (DWORD)m.RegionSize; if (m.RegionSize > free_max) free_max = (DWORD)m.RegionSize; }
@@ -339,12 +364,44 @@ LPVOID KEXAPI kex_VirtualAlloc(LPVOID a, SIZE_T n, DWORD type, DWORD prot)
                 }
             }
         }
+        /* build 169 (W3): Windows 98 answers a commit refused for lack of RAM + swap file with ERROR_NOT_ENOUGH_MEMORY (8),
+         * the same code as a full address space (probes/commitx.c: three processes holding 2 GB each, the second failed
+         * at 4090 MB system commit with 8; a single process at its 2 GB address limit also gets 8). NT says
+         * ERROR_COMMITMENT_LIMIT (1455) for the first - and 32-bit Chromium's PartitionAlloc recovers only from that one
+         * (page_allocator_internals_win.h: retry, then end a background renderer); any other code is a crash. So when a
+         * modern program's MEM_COMMIT fails with 8 although the address space is there - committing inside its own
+         * reservation, or a reservation of the same size succeeds right now - the answer is 1455.
+         * KexNG\CommitLimitError=0 restores Windows 98's code (A/B). */
+        if (kex_peb_active() && (type & MEM_COMMIT) && le == ERROR_NOT_ENOUGH_MEMORY && commit_limit_on()) {
+            BOOL space = FALSE; MEMORY_BASIC_INFORMATION m1, m2;
+            if (a && !(type & MEM_RESERVE))
+                space = VirtualQuery(a, &m1, sizeof(m1)) && VirtualQuery((BYTE *)a + n - 1, &m2, sizeof(m2)) &&
+                        m1.State != MEM_FREE && m2.State != MEM_FREE && m1.AllocationBase && m1.AllocationBase == m2.AllocationBase;
+            else {
+                LPVOID t = VirtualAlloc(a, n, MEM_RESERVE, PAGE_NOACCESS);
+                if (t) { VirtualFree(t, 0, MEM_RELEASE); space = TRUE; }
+            }
+            if (space) {
+                static LONG nc; void kex_crashnote(const char *what, DWORD a, DWORD b, DWORD c, DWORD d);
+                if (InterlockedIncrement(&nc) <= 20) kex_crashnote("VirtualAlloc: commit limit reached (RAM + swap file) - ERROR_COMMITMENT_LIMIT as on NT (address, size, type, VMM commit MB)",
+                                                                  (DWORD)(ULONG_PTR)a, (DWORD)n, type, vmm_commit_mb());
+                SetLastError(1455 /* ERROR_COMMITMENT_LIMIT */); return NULL;
+            }
+        }
         SetLastError(le);
     }
     return r;
 }
+/* M5 S6: Windows 98 keeps no execute bit, so mitig_ext.c remembers which blocks were made executable (for ACG) */
+void kex_mitig_exec_note(LPVOID a, SIZE_T n, DWORD prot); void kex_mitig_exec_forget(LPVOID a);
+LPVOID KEXAPI kex_VirtualAlloc(LPVOID a, SIZE_T n, DWORD type, DWORD prot)
+{
+    LPVOID r = va_impl(a, n, type, prot);
+    if (r && (prot & 0xF0) && (type & MEM_COMMIT)) { DWORD le = GetLastError(); kex_mitig_exec_note(r, n, prot); SetLastError(le); }
+    return r;
+}
 
-BOOL KEXAPI kex_VirtualFree(LPVOID a, SIZE_T n, DWORD type)
+static BOOL vf_impl(LPVOID a, SIZE_T n, DWORD type)
 {
     BOOL r;
     MEM_TRACE("VirtualFree", (DWORD)(ULONG_PTR)a, (DWORD)n, type, 0);
@@ -361,7 +418,30 @@ BOOL KEXAPI kex_VirtualFree(LPVOID a, SIZE_T n, DWORD type)
     }
     r = VirtualFree(a, n, type);
     if (r && (type & MEM_RELEASE)) res_del((DWORD)(ULONG_PTR)a);          /* build 121 */
+    if (!r && (type & MEM_DECOMMIT) && a && n) {
+        /* build 168: decommitting pages of the calling thread's own stack (the counterpart of kex_VirtualAlloc and
+         * kex_VirtualProtect there): Windows 98 owns its stack pages and refuses; NT decommits. HotSpot 17 decommits
+         * its 16 KB guard zone when a thread ends ("Attempt to deallocate stack guard pages failed" at every thread
+         * exit). The pages stay as they are. */
+        DWORD le = GetLastError(); MEMORY_BASIC_INFORMATION s1, s2; LPCVOID me = __builtin_frame_address(0); NT_TIB *tib;
+        __asm__ __volatile__("movl %%fs:0x18, %0" : "=r"(tib));
+        if (VirtualQuery(a, &s1, sizeof(s1)) && VirtualQuery(me, &s2, sizeof(s2)) && s1.AllocationBase &&
+            s1.AllocationBase == s2.AllocationBase && (BYTE *)a + n <= (BYTE *)tib->StackBase) {
+            static LONG ns;
+            if (InterlockedIncrement(&ns) <= 10) kex_crashnote("VirtualFree MEM_DECOMMIT of the thread's own stack: acknowledged, Windows 98 keeps its stack pages (address, size, state, stack base)",
+                                                              (DWORD)(ULONG_PTR)a, (DWORD)n, s1.State, (DWORD)(ULONG_PTR)s2.AllocationBase);
+            SetLastError(ERROR_SUCCESS);
+            return TRUE;
+        }
+        SetLastError(le);
+    }
     if (!r) kex_trace("  -> FALSE", GetLastError(), 0, 0, 0);
+    return r;
+}
+BOOL KEXAPI kex_VirtualFree(LPVOID a, SIZE_T n, DWORD type)
+{
+    BOOL r = vf_impl(a, n, type);
+    if (r && (type & MEM_RELEASE)) { DWORD le = GetLastError(); kex_mitig_exec_forget(a); SetLastError(le); }
     return r;
 }
 
@@ -374,10 +454,11 @@ static BOOL own_view(LPCVOID a)
     return VirtualQuery(a, &m, sizeof(m)) && m.AllocationBase && kex_shm_in_view(m.AllocationBase, 1);
 }
 
-BOOL KEXAPI kex_VirtualProtect(LPVOID a, SIZE_T n, DWORD prot, PDWORD old)
+static BOOL vp_impl(LPVOID a, SIZE_T n, DWORD prot, PDWORD old)
 {
     BOOL r; DWORD p = fix_protect(prot), dummy;
     MEM_TRACE("VirtualProtect", (DWORD)(ULONG_PTR)a, (DWORD)n, prot, 0);
+    {   int kex_mitig_acg_protect(LPVOID, SIZE_T, DWORD); if (kex_mitig_acg_protect(a, n, prot)) return FALSE; }   /* M5 S6: ACG */
     /* build 147: the program's own view of a PE file is no shared Windows DLL even though it starts with MZ. Measured
      * (KEXTRACE_mscorsvw, ngen): MapViewOfFile of the new native image -> 84ED0000, VirtualProtect on it refused here
      * with ERROR_INVALID_ADDRESS -> "Failed to install image to native image cache" (0x800701E7), no native images. */
@@ -400,7 +481,31 @@ BOOL KEXAPI kex_VirtualProtect(LPVOID a, SIZE_T n, DWORD prot, PDWORD old)
     }
     if (kex_bigsec_owns(a, n)) return kex_bigsec_protect(a, n, p, old ? old : &dummy);   /* see veh_ext.c */
     r = VirtualProtect(a, n, p, old ? old : &dummy);
-    if (!r) kex_trace("  -> FALSE", GetLastError(), 0, 0, 0);
+    if (!r) {
+        /* build 168: pages of the calling thread's own stack that Windows 98 has not committed yet. kex_VirtualAlloc
+         * reports MEM_COMMIT there as done (Windows 98 commits stack pages itself as the stack grows), so protecting
+         * them must not fail either. Measured: HotSpot 17 commits the lowest 16 KB of a new thread's stack and makes
+         * it its guard zone (PAGE_READWRITE | PAGE_GUARD); the refusal ended every JVM with "memory to guard stack
+         * pages" (stackOverflow.cpp:106). The pages stay Windows 98's growing stack: no guard page there. */
+        DWORD le = GetLastError(); MEMORY_BASIC_INFORMATION s1, s2; LPCVOID me = __builtin_frame_address(0);
+        if (a && n && VirtualQuery(a, &s1, sizeof(s1)) && s1.State == MEM_RESERVE && VirtualQuery(me, &s2, sizeof(s2)) &&
+            s1.AllocationBase && s1.AllocationBase == s2.AllocationBase && (BYTE *)a + n <= (BYTE *)s1.BaseAddress + s1.RegionSize) {
+            static LONG ns;
+            if (InterlockedIncrement(&ns) <= 10) kex_crashnote("VirtualProtect of the thread's own uncommitted stack: acknowledged, Windows 98 grows the stack there (address, size, protection, stack base)",
+                                                              (DWORD)(ULONG_PTR)a, (DWORD)n, prot, (DWORD)(ULONG_PTR)s2.AllocationBase);
+            if (old) *old = PAGE_READWRITE;
+            SetLastError(ERROR_SUCCESS);
+            return TRUE;
+        }
+        kex_trace("  -> FALSE", le, 0, 0, 0);
+        SetLastError(le);
+    }
+    return r;
+}
+BOOL KEXAPI kex_VirtualProtect(LPVOID a, SIZE_T n, DWORD prot, PDWORD old)
+{
+    BOOL r = vp_impl(a, n, prot, old);
+    if (r) { DWORD le = GetLastError(); kex_mitig_exec_note(a, n, prot); SetLastError(le); }
     return r;
 }
 
@@ -477,7 +582,16 @@ DWORD kex_stack_usable_base(DWORD alloc)
     if (here < alloc || here >= (DWORD)(ULONG_PTR)tib->StackBase || (DWORD)(ULONG_PTR)tib->StackBase - alloc <= KEX_STACK_DEAD * 2) return alloc;
     /* the region must BE this thread's stack (the EXE image below the stack also passes the range test) */
     if (!VirtualQuery(&me, &me, sizeof(me)) || (DWORD)(ULONG_PTR)me.AllocationBase != alloc) return alloc;
-    return alloc + KEX_STACK_DEAD;
+    /* build 154: never less than 1 MB when the region holds 1 MB. Mozilla's GetWindowsStackSize also checks
+     * MOZ_RELEASE_ASSERT(stackSize >= 1 MB) - NT's smallest default stack. Mypal 29 reserves exactly 1 MB; Windows 98
+     * makes that region 0x110000, and the usable start left 0xFE000: Mypal stopped at start ("Couldn't load XPCOM",
+     * then "exception 03H in module XUL.DLL" - the assert at XUL+4bdff3, the text MOZ_RELEASE_ASSERT(stackSize >= ...)
+     * at ECX; measured 2026-12-06, builds 150-153). Reported from StackBase - 1 MB, Mozilla's JS limit (base + 40 KB)
+     * still ends 0x8000 above the last usable byte; a larger stack (Pale Moon 35) keeps the full correction. */
+    {   DWORD top = (DWORD)(ULONG_PTR)tib->StackBase, ub = alloc + KEX_STACK_DEAD;
+        if (top - ub < 0x100000UL && top - alloc >= 0x100000UL) ub = top - 0x100000UL;
+        return ub;
+    }
 }
 static void stack_usable(LPCVOID a, PMEMORY_BASIC_INFORMATION m)
 {
@@ -507,11 +621,74 @@ SIZE_T KEXAPI kex_VirtualQuery(LPCVOID a, PMEMORY_BASIC_INFORMATION m, SIZE_T n)
     return r;
 }
 
+/* ---- build 217: functions that look into another process, when that process has ended.
+ * Windows 98's VirtualQueryEx and VirtualProtectEx take KERNEL32's lock, fetch the first thread of the process and read through it without
+ * asking whether there is one. A process that has ended has none: page fault in the caller at KERNEL32+152e5 with the lock held, and
+ * Windows stood still when the caller's crash handler then waited for the Win16 lock (Chromium's crash handler looking at a child that had
+ * just ended; probes/deadproc.c tries all such functions, only these two fault). The question is asked under the same lock, which is
+ * kept until the call is over: the process cannot lose its last thread in between. NT fails with ERROR_ACCESS_DENIED.
+ * A process that is just ending by itself: ExitProcess marks it, then waits for this lock, while the call waits for its thread. Windows' own
+ * function hangs there (probes/conkill.c ask); a marked one is refused here, which leaves the moment between our look and the call. */
+typedef void (WINAPI *SYSLEVEL)(void *);
+static SYSLEVEL g_k32_enter, g_k32_leave; static BYTE *g_k32_lock;
+BYTE *kex_k32_object(HANDLE h, int type); int kex_process_alive(HANDLE ph);           /* chrome_ext.c */
+FARPROC kex_k32_ordinal(DWORD ord);                                                    /* fade_ext.c */
+static BOOL k32_lock_found(void)
+{
+    static volatile LONG st;                             /* 0 not yet, 1 there, 2 not there */
+    if (!st) {
+        const BYTE *q = (const BYTE *)kex_sysproc("KERNEL32.DLL", "VirtualQueryEx"); BYTE *l = NULL; SYSLEVEL a, b; LONG ok = 2;
+        /* push ebp / mov eax,[lock] / mov ebp,esp: the lock VirtualQueryEx itself takes */
+        if (kex_is_win9x() && q && !IsBadReadPtr(q, 16) && q[0] == 0x55 && q[1] == 0xA1 && q[6] == 0x8B && q[7] == 0xEC && !IsBadReadPtr(*(void *const *)(q + 2), 4)) l = **(BYTE **const *)(q + 2);
+        a = (SYSLEVEL)kex_k32_ordinal(97); b = (SYSLEVEL)kex_k32_ordinal(98);           /* _EnterSysLevel, _LeaveSysLevel */
+        if (l && a && b && !IsBadReadPtr(l, 24) && l[0] == 4) { g_k32_lock = l; g_k32_enter = a; g_k32_leave = b; ok = 1; }
+        InterlockedExchange((LONG *)&st, ok);
+    }
+    return st == 1;
+}
+/* 1 = may be called (KERNEL32's lock is held if *locked: give it back with target_leave), 0 = the process has ended */
+static int target_enter(HANDLE h, BOOL *locked)
+{
+    BYTE *p, *th; DWORD *list; int ok = 1;
+    *locked = FALSE;
+    if (h == GetCurrentProcess()) return 1;
+    if (!k32_lock_found()) return kex_process_alive(h) != 0;
+    g_k32_enter(g_k32_lock); *locked = TRUE;
+    if ((p = kex_k32_object(h, 6)) != NULL && !IsBadReadPtr(p, 0x54)) {                   /* not a process handle: Windows' answer */
+        list = *(DWORD **)(p + 0x50);                                                     /* its threads: first node, thread record at +8 */
+        th = list && !IsBadReadPtr(list, 12) && list[0] && !IsBadReadPtr((void *)(ULONG_PTR)list[0], 12) ? *(BYTE **)(ULONG_PTR)(list[0] + 8) : NULL;
+        ok = th && !IsBadReadPtr(th, 0x58) && *(DWORD *)(th + 0x54);                      /* its ring-0 thread */
+    }
+    /* ExitProcess has begun there (it sets this bit, then waits for the lock we hold): the ring-0 half of the call waits for that thread to
+     * run, for ever, and all of Windows with it. Our own process is allowed: this thread is running. */
+    { BYTE *me; __asm__ volatile("movl %%fs:0x30, %0" : "=r"(me)); if (ok && p && p != me && !IsBadReadPtr(p, 0x54) && (p[0x22] & 0x80)) ok = 0; }
+    if (!ok) { g_k32_leave(g_k32_lock); *locked = FALSE; }
+    return ok;
+}
+static void target_leave(BOOL locked) { if (locked) { DWORD e = GetLastError(); g_k32_leave(g_k32_lock); SetLastError(e); } }
+static SIZE_T query_ex(HANDLE h, LPCVOID a, PMEMORY_BASIC_INFORMATION m, SIZE_T n)
+{
+    BOOL l; SIZE_T r;
+    if (!target_enter(h, &l)) { SetLastError(ERROR_ACCESS_DENIED); return 0; }
+    r = VirtualQueryEx(h, a, m, n); target_leave(l);
+    return r;
+}
+static BOOL protect_ex(HANDLE h, LPVOID a, SIZE_T n, DWORD prot, PDWORD old)
+{
+    BOOL l, r; DWORD was = 0;
+    if (!target_enter(h, &l)) { SetLastError(ERROR_ACCESS_DENIED); return FALSE; }
+    /* not the caller's pointer: Windows writes through it after giving back the lock once, and an exception for a bad one would leave us with ours held */
+    r = VirtualProtectEx(h, a, n, prot, &was); target_leave(l);
+    if (r) *old = was;
+    return r;
+}
+static BOOL has_ended(HANDLE h) { BOOL l; if (!target_enter(h, &l)) { SetLastError(ERROR_ACCESS_DENIED); return TRUE; } target_leave(l); return FALSE; }
+
 SIZE_T KEXAPI kex_VirtualQueryEx(HANDLE h, LPCVOID a, PMEMORY_BASIC_INFORMATION m, SIZE_T n)
 {
     kex_trace("VirtualQueryEx", (DWORD)(ULONG_PTR)h, (DWORD)(ULONG_PTR)a, (DWORD)n, 0);
     if (kex_peb_active() && (ULONG_PTR)a >= SYS_ARENA) { SetLastError(ERROR_INVALID_PARAMETER); return 0; }
-    { SIZE_T r = VirtualQueryEx(h, a, m, n);
+    { SIZE_T r = query_ex(h, a, m, n);
       if (m && h == GetCurrentProcess()) fix_type(a, m, r);
       return r; }
 }
@@ -519,7 +696,10 @@ SIZE_T KEXAPI kex_VirtualQueryEx(HANDLE h, LPCVOID a, PMEMORY_BASIC_INFORMATION 
 BOOL KEXAPI kex_ReadProcessMemory(HANDLE h, LPCVOID a, LPVOID buf, SIZE_T n, SIZE_T *done)
 {
     kex_trace("ReadProcessMemory", (DWORD)(ULONG_PTR)h, (DWORD)(ULONG_PTR)a, (DWORD)n, 0);
-    if (kex_peb_active() && ((ULONG_PTR)a >= SYS_ARENA || (ULONG_PTR)a + n > SYS_ARENA || (ULONG_PTR)a + n < (ULONG_PTR)a)) {
+    /* build 168: also NT's never-mapped first 64 KB - on Windows 98 it is the DOS memory every process can read, so
+     * Crashpad read a NULL ProcessParameters pointer of another process as "valid" garbage instead of failing */
+    if (kex_peb_active() && ((ULONG_PTR)a >= SYS_ARENA || (ULONG_PTR)a + n > SYS_ARENA || (ULONG_PTR)a + n < (ULONG_PTR)a ||
+                             ((ULONG_PTR)a < 0x10000 && n))) {
         if (done) *done = 0;
         SetLastError(ERROR_PARTIAL_COPY); return FALSE;
     }
@@ -584,6 +764,7 @@ LPVOID KEXAPI kex_VirtualAllocEx(HANDLE hp, LPVOID a, SIZE_T n, DWORD type, DWOR
     DWORD pid = kex_process_id(hp); LPVOID r;
     if (!pid) { SetLastError(ERROR_INVALID_HANDLE); return NULL; }
     if (pid == GetCurrentProcessId()) return kex_VirtualAlloc(a, n, type, prot);
+    if (has_ended(hp)) return NULL;                               /* build 217: a block for a process that is gone */
     if (a) {                                                     /* inside a block this process gave the target */
         if (xb_find((DWORD)(ULONG_PTR)a, (DWORD)n, pid) < 0) { SetLastError(ERROR_INVALID_ADDRESS); return NULL; }
         return VirtualAlloc(a, n, type & (MEM_COMMIT | MEM_RESERVE), fix_protect(prot));
@@ -616,8 +797,9 @@ BOOL KEXAPI kex_VirtualProtectEx(HANDLE hp, LPVOID a, SIZE_T n, DWORD prot, PDWO
     if (!old) old = &tmp;
     if (pid == GetCurrentProcessId()) return kex_VirtualProtect(a, n, prot, old);
     if (xb_find((DWORD)(ULONG_PTR)a, (DWORD)n, pid) >= 0) return VirtualProtect(a, n, fix_protect(prot), old);
-    if (VirtualProtectEx(hp, a, n, fix_protect(prot), old)) return TRUE;
-    if (!VirtualQueryEx(hp, a, &m, sizeof(m)) || m.State != MEM_COMMIT) { SetLastError(ERROR_INVALID_ADDRESS); return FALSE; }
+    if (protect_ex(hp, a, n, fix_protect(prot), old)) return TRUE;
+    if (has_ended(hp)) return FALSE;
+    if (!query_ex(hp, a, &m, sizeof(m)) || m.State != MEM_COMMIT) { SetLastError(ERROR_INVALID_ADDRESS); return FALSE; }
     *old = m.Protect;                                               /* unchanged: see above */
     return TRUE;
 }
@@ -627,8 +809,25 @@ BOOL KEXAPI kex_WriteProcessMemory(HANDLE h, LPVOID a, LPCVOID buf, SIZE_T n, SI
     kex_trace("WriteProcessMemory", (DWORD)(ULONG_PTR)h, (DWORD)(ULONG_PTR)a, (DWORD)n, 0);
     if (kex_peb_active() && ((ULONG_PTR)a >= SHARED_ARENA || (ULONG_PTR)a + n > SHARED_ARENA) &&
         !((ULONG_PTR)a < SYS_ARENA && xb_find((DWORD)(ULONG_PTR)a, (DWORD)n, kex_process_id(h)) >= 0)) {   /* build 131 */
+        BOOL kex_fpeb_write(DWORD pid, LPVOID a, LPCVOID buf, SIZE_T n);   /* chrome_ext.c: the PEB record of that process */
+        if (kex_fpeb_write(kex_process_id(h), a, buf, n)) { if (done) *done = n; SetLastError(ERROR_SUCCESS); return TRUE; }
+        {   static LONG nr; if (InterlockedIncrement(&nr) <= 10)
+                kex_crashnote("WriteProcessMemory refused: shared arena (process, address, size, caller)", kex_process_id(h), (DWORD)(ULONG_PTR)a, (DWORD)n, (DWORD)(ULONG_PTR)__builtin_return_address(0)); }
         if (done) *done = 0;
         SetLastError(ERROR_NOACCESS); return FALSE;
+    }
+    {   /* M5 S2: what a broker writes into another process (Chromium's sandbox patches ntdll functions this way) */
+        static LONG nw; DWORD pid = kex_process_id(h);
+        if (pid && pid != GetCurrentProcessId() && kex_peb_active() && InterlockedIncrement(&nw) <= 60) {
+            MEMORY_BASIC_INFORMATION m; char f[MAX_PATH], t[160]; int k, sl = -1; DWORD w0 = 0;
+            t[0] = 0;
+            if (n >= 4 && !IsBadReadPtr(buf, 4)) w0 = *(const DWORD *)buf;
+            if (VirtualQuery(a, &m, sizeof(m)) && m.AllocationBase && m.Type == MEM_IMAGE && GetModuleFileNameA((HMODULE)m.AllocationBase, f, MAX_PATH)) {
+                for (k = 0; f[k]; k++) if (f[k] == '\\') sl = k;
+                lstrcpyA(t, "WriteProcessMemory into a module of another process (process, offset, size, first DWORD): "); lstrcpynA(t + lstrlenA(t), f + sl + 1, 40);
+                kex_crashnote(t, pid, (DWORD)((ULONG_PTR)a - (ULONG_PTR)m.AllocationBase), (DWORD)n, w0);
+            } else kex_crashnote("WriteProcessMemory into another process (process, address, size, first DWORD)", pid, (DWORD)(ULONG_PTR)a, (DWORD)n, w0);
+        }
     }
     return WriteProcessMemory(h, a, buf, n, done);
 }
@@ -639,8 +838,10 @@ BOOL KEXAPI kex_SetThreadContext(HANDLE t, const CONTEXT *c) { kex_trace("SetThr
 DWORD KEXAPI kex_SuspendThread(HANDLE t) { kex_trace("SuspendThread", (DWORD)(ULONG_PTR)t, 0, 0, 0); return SuspendThread(t); }
 DWORD KEXAPI kex_ResumeThread(HANDLE t) { kex_trace("ResumeThread", (DWORD)(ULONG_PTR)t, 0, 0, 0); return ResumeThread(t); }
 DWORD kex_pid_real(DWORD id);   /* pid_ext.c */
-HANDLE KEXAPI kex_OpenProcess(DWORD acc, BOOL inh, DWORD pid) { HANDLE r; kex_trace("OpenProcess", acc, pid, 0, 0); r = OpenProcess(acc, inh, kex_pid_real(pid)); kex_trace("  ->", (DWORD)(ULONG_PTR)r, r ? 0 : GetLastError(), 0, 0); return r; }
-BOOL KEXAPI kex_DeviceIoControl(HANDLE h, DWORD code, LPVOID in, DWORD nin, LPVOID out, DWORD nout, LPDWORD ret, LPOVERLAPPED ov)
+BOOL kex_tok_check_process(DWORD real_pid, DWORD desired);   /* token_ext.c (M5 S1) */
+int kex_ntroute_open_pt(int thread, DWORD access, BOOL inh, DWORD id, HANDLE *out);   /* ntroute_ext.c (M5 S2) */
+HANDLE KEXAPI kex_OpenProcess(DWORD acc, BOOL inh, DWORD pid) { HANDLE r; kex_trace("OpenProcess", acc, pid, 0, 0); if (kex_ntroute_open_pt(0, acc, inh, pid, &r)) return r; if (!kex_tok_check_process(kex_pid_real(pid), acc)) return NULL; r = OpenProcess(acc, inh, kex_pid_real(pid)); kex_trace("  ->", (DWORD)(ULONG_PTR)r, r ? 0 : GetLastError(), 0, 0); return r; }
+BOOL KEXAPI kex_DeviceIoControl_0(HANDLE h, DWORD code, LPVOID in, DWORD nin, LPVOID out, DWORD nout, LPDWORD ret, LPOVERLAPPED ov)
 {
     BOOL ok; int kex_link_ioctl(HANDLE h, DWORD code, LPVOID in, DWORD nin, LPVOID out, DWORD nout, LPDWORD ret, BOOL *ok);
     kex_trace("DeviceIoControl", (DWORD)(ULONG_PTR)h, code, nin, nout);

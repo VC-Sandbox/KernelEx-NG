@@ -137,22 +137,61 @@ static BOOL is_mslu(BYTE *base)
 }
 static int caller_9x(void *ra)
 {
-    static void *last; static int last_r;
-    MEMORY_BASIC_INFORMATION m; BYTE *b; IMAGE_NT_HEADERS *nt; int r;
+    /* build 155: one word for the cache (module base | result in bit 0; bases are 64 KB aligned). Two words could be
+     * read half-updated by another thread - since build 154 every thread of a Windows 9x program can come here. */
+    static volatile LONG cache;
+    MEMORY_BASIC_INFORMATION m; BYTE *b; IMAGE_NT_HEADERS *nt; int r; LONG c;
     if (!VirtualQuery(ra, &m, sizeof(m)) || !(b = (BYTE *)m.AllocationBase)) return 0;
-    if (b == last) return last_r;
+    c = cache;
+    if ((BYTE *)(ULONG_PTR)(c & ~1L) == b) return (int)(c & 1);
     if (IsBadReadPtr(b, 0x40) || ((IMAGE_DOS_HEADER *)b)->e_magic != IMAGE_DOS_SIGNATURE) return 0;
     nt = (IMAGE_NT_HEADERS *)(b + ((IMAGE_DOS_HEADER *)b)->e_lfanew);
     if (IsBadReadPtr(nt, sizeof(*nt)) || nt->Signature != IMAGE_NT_SIGNATURE) return 0;
     r = nt->OptionalHeader.MajorSubsystemVersion < 5 && b < (BYTE *)0x80000000UL && is_mslu(b) ? 1 : 0;
-    last_r = r; last = b;
+    InterlockedExchange(&cache, (LONG)(ULONG_PTR)b | r);
     return r;
 }
 #define FACADE_FOR_CALLER (!caller_9x(__builtin_return_address(0)))
+/* After build 218: programs built for both Windows 98 and NT carry the same test in their own code (unicows.lib). Microsoft's Visual C++ 2008
+ * runtime setup (9.0.30729.5677, install.exe) walks the export table itself, found LdrUnloadDll in the facade and then took W functions straight from
+ * Windows 98's KERNEL32: GetEnvironmentStringsW returned NULL, "R6009 - not enough space for environment". Both copies of the test (UNICOWS.DLL
+ * and install.exe, compared 2026-12-28) ask with the same constant, "ntdll.dll" directly followed by "LdrUnloadDll": such a query gets Windows
+ * 98's NTDLL, and the layer goes on with UNICOWS.DLL as on a plain Windows 98. */
+static BOOL mslu_query(LPCSTR n)
+{
+    static const char k[25] = "ntdll.dll\0\0\0LdrUnloadDll";
+    return !IsBadReadPtr(n, sizeof(k)) && !memcmp(n, k, sizeof(k));
+}
 
 /* GetProcAddress (knowndll_ext.c) from a module built for Windows 9x on Windows 98's NTDLL: only what that NTDLL itself
  * exports. KernelEx's GetProcAddress applies the caller's API configuration, which includes kexnt's NTDLL functions -
  * MSLU then found LdrUnloadDll and took Windows 98 for NT (see above). Returns (FARPROC)-1 when not such a lookup. */
+/* build 182: the module that contains ra was built for Windows 9x (PE subsystem version below 5) */
+static int built_for_9x(void *ra)
+{
+    MEMORY_BASIC_INFORMATION m; BYTE *b; IMAGE_NT_HEADERS *nt;
+    if (!VirtualQuery(ra, &m, sizeof(m)) || !(b = (BYTE *)m.AllocationBase)) return 0;
+    if (IsBadReadPtr(b, 0x40) || ((IMAGE_DOS_HEADER *)b)->e_magic != IMAGE_DOS_SIGNATURE) return 0;
+    nt = (IMAGE_NT_HEADERS *)(b + ((IMAGE_DOS_HEADER *)b)->e_lfanew);
+    if (IsBadReadPtr(nt, sizeof(*nt)) || nt->Signature != IMAGE_NT_SIGNATURE) return 0;
+    if (nt->OptionalHeader.MajorSubsystemVersion >= 5) return 0;
+    /* build 207: KernelEx-NG's own API-set DLLs are built for 4.0 too, but they look functions up for the NT-built module
+     * that imported them. Basilisk's ucrtbase.dll (10.0.26100) imports VerifyVersionInfoW from
+     * api-ms-win-core-kernel32-legacy-l1-1-1; the thunk's GetProcAddress got "not found" from the rule below and the
+     * program ended at start (a real Windows 98 SE PC). They export KexApiSetInfo (as KexApiSetInfo@0). */
+    {   DWORD rva = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT].VirtualAddress, i, *nm;
+        IMAGE_EXPORT_DIRECTORY *e;
+        if (rva && nt->OptionalHeader.NumberOfRvaAndSizes > IMAGE_DIRECTORY_ENTRY_EXPORT) {
+            e = (IMAGE_EXPORT_DIRECTORY *)(b + rva); nm = (DWORD *)(b + e->AddressOfNames);
+            for (i = 0; i < e->NumberOfNames && i < 4096; i++) {   /* exported as "KexApiSetInfo@0" (stdcall, .def) */
+                const char *x = (const char *)(b + nm[i]), *k = "KexApiSetInfo";
+                while (*k && *x == *k) { x++; k++; }
+                if (!*k && (!*x || *x == '@')) return 0;
+            }
+        }
+    }
+    return 1;
+}
 FARPROC WINAPI kex_ntdll9x_gpa(HMODULE h, LPCSTR name, void *ra)
 {
     BYTE *b; IMAGE_NT_HEADERS32 *nt; IMAGE_EXPORT_DIRECTORY *e; DWORD rva, i, *nm, *fn; WORD *ord;
@@ -166,6 +205,13 @@ FARPROC WINAPI kex_ntdll9x_gpa(HMODULE h, LPCSTR name, void *ra)
      * in its first layout pass). Measured 2026-12-06: bisected to this one export, the probe at clr+0x165B26. */
     if (h && h == real && (ULONG_PTR)name >= 0x10000 &&
         (!lstrcmpA(name, "NtSetSystemInformation") || !lstrcmpA(name, "ZwSetSystemInformation"))) {
+        SetLastError(ERROR_PROC_NOT_FOUND); return NULL;
+    }
+    /* build 182: VerifyVersionInfoA/W exist in Default mode for NT-built modules (ver98_ext.c); a module built for
+     * Windows 9x that looks them up gets "not found", as from Windows 98's KERNEL32 (Windows Installer 2.0 decides
+     * NT or 9x that way) */
+    if (h && (ULONG_PTR)name >= 0x10000 && (!lstrcmpA(name, "VerifyVersionInfoA") || !lstrcmpA(name, "VerifyVersionInfoW")) &&
+        h == GetModuleHandleA("KERNEL32.DLL") && built_for_9x(ra)) {
         SetLastError(ERROR_PROC_NOT_FOUND); return NULL;
     }
     if (!h || h != real || !caller_9x(ra)) return (FARPROC)(LONG_PTR)-1;
@@ -193,18 +239,30 @@ typedef DWORD (WINAPI *T_GMFW)(HMODULE, LPWSTR, DWORD);
 typedef BOOL (WINAPI *T_FL)(HMODULE);
 #define PREV(T, v, name) static T v; if (!v) v = (T)(void *)kex_prev_impl("KERNEL32.DLL", name)
 
+/* build 216: every NT 6.1+ process has KERNELBASE.DLL loaded, and programs take its functions with
+ * GetProcAddress(GetModuleHandle("kernelbase.dll"), ...) without checking the handle (Microsoft Edge's sandbox:
+ * AppContainerRegisterSid). KERNEL32 answers for it here; a real module of that name wins. LoadLibrary is unchanged. */
+static BOOL kbase_a(LPCSTR n) { return !lstrcmpiA(n, "kernelbase.dll") || !lstrcmpiA(n, "kernelbase"); }
+static BOOL kbase_w(LPCWSTR n) { char a[16]; int i; for (i = 0; i < 15 && n[i]; i++) a[i] = n[i] < 128 ? (char)n[i] : '?'; a[i] = 0; return !n[i] && kbase_a(a); }
+#define KBASE(h, is) if (!(h) && n && HIWORD(n) && kex_peb_active() && is(n)) (h) = GetModuleHandleA("KERNEL32.DLL")
 HMODULE KEXAPI kex_GetModuleHandleA(LPCSTR n)
 {
     PREV(T_GMHA, p, "GetModuleHandleA");
-    if (n && kex_peb_active() && ntdll_name(n) && FACADE_FOR_CALLER && facade()) return (HMODULE)g_fac;
-    return p ? p(n) : NULL;
+    if (n && kex_peb_active() && ntdll_name(n) && !mslu_query(n) && FACADE_FOR_CALLER && facade()) return (HMODULE)g_fac;
+    {   HMODULE h = p ? p(n) : NULL; KBASE(h, kbase_a);
+        if (!h && n && HIWORD(n) && (n[0] | 32) == 'k' && !lstrcmpiA(n, "KERNEL32.DLL")) {   /* never on NT; a program's C runtime can loop for ever on it */
+            void kex_crashnote(const char *, DWORD, DWORD, DWORD, DWORD); static LONG k; DWORD e = GetLastError();
+            if (InterlockedIncrement(&k) <= 3) kex_crashnote("KERNEL32.DLL not found by GetModuleHandle (previous function, error, fs:[30h], caller)", (DWORD)(ULONG_PTR)p, e, __readfsdword(0x30), (DWORD)(ULONG_PTR)__builtin_return_address(0));
+            SetLastError(e);
+        }
+        return h; }
 }
 HMODULE KEXAPI kex_GetModuleHandleW(LPCWSTR n)
 {
     PREV(T_GMHW, p, "GetModuleHandleW");
     if (n && kex_peb_active() && ntdll_name_w(n) && FACADE_FOR_CALLER && facade()) return (HMODULE)g_fac;
     if (!p) { SetLastError(ERROR_PROC_NOT_FOUND); return NULL; }
-    return p(n);
+    { HMODULE h = p(n); KBASE(h, kbase_w); return h; }
 }
 BOOL KEXAPI kex_GetModuleHandleExA(DWORD f, LPCSTR n, HMODULE *out)
 {
@@ -222,11 +280,68 @@ BOOL KEXAPI kex_GetModuleHandleExW(DWORD f, LPCWSTR n, HMODULE *out)
 }
 DWORD kex_climg_name(HMODULE h, char *buf, DWORD len);   /* climg_ext.c */
 BOOL kex_climg_free(HMODULE h);
+/* build 206: the file system's own case, as NT returns it. Windows 98's GetModuleFileName gives the path in capitals
+ * (probes/gmfn.c: "C:\\GMFN TEST\\MIXED CASE.EXE" for C:\\Gmfn Test\\Mixed Case.exe). Chromium's FilePath::IsParent
+ * compares components case-sensitively: Google Chrome's uninstaller did not recognise its own folder as part of the
+ * installation, tried to delete the folder it runs from, and stopped with chrome.exe left. Each component is spelled
+ * as FindFirstFile has it; results cached per module. KexNG\\NoModuleNameCase=1: Windows 98's capitals (A/B). */
+static int mcase_off(void)
+{
+    static LONG off = -1;
+    if (off < 0) {
+        HKEY hk; DWORD v = 0, n = sizeof(v);
+        if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\KexNG", 0, KEY_QUERY_VALUE, &hk) == ERROR_SUCCESS) {
+            if (RegQueryValueExA(hk, "NoModuleNameCase", NULL, NULL, (BYTE *)&v, &n) != ERROR_SUCCESS) v = 0;
+            RegCloseKey(hk);
+        }
+        off = v != 0;
+    }
+    return (int)off;
+}
+static struct { HMODULE h; char up[MAX_PATH]; char real[MAX_PATH]; } g_mcase[48];
+static volatile LONG g_mcase_n, g_mcase_lock;
+static void true_case(char *path)
+{
+    char work[MAX_PATH]; int i, n = lstrlenA(path), start;
+    if (n < 3 || n >= MAX_PATH || path[1] != ':' || path[2] != '\\') return;
+    lstrcpyA(work, path);
+    if (work[0] >= 'a' && work[0] <= 'z') work[0] -= 32;
+    for (start = 3; start < n; ) {
+        WIN32_FIND_DATAA fd; HANDLE h; char save; int end = start, k;
+        while (end < n && work[end] != '\\') end++;
+        save = work[end]; work[end] = 0;
+        h = FindFirstFileA(work, &fd);
+        work[end] = save;
+        if (h == INVALID_HANDLE_VALUE) return;
+        FindClose(h);
+        k = lstrlenA(fd.cFileName);
+        if (k != end - start || CompareStringA(LOCALE_SYSTEM_DEFAULT, NORM_IGNORECASE, fd.cFileName, k, work + start, k) != CSTR_EQUAL) return;
+        for (i = 0; i < k; i++) work[start + i] = fd.cFileName[i];
+        start = end + 1;
+    }
+    lstrcpyA(path, work);
+}
+static DWORD case_fix(HMODULE h, char *buf, DWORD r, DWORD len)
+{
+    int i, n; char tmp[MAX_PATH];
+    if (!r || r >= len || r >= MAX_PATH || mcase_off()) return r;
+    n = g_mcase_n; if (n > 48) n = 48;
+    for (i = 0; i < n; i++) if (g_mcase[i].h == h && !lstrcmpA(g_mcase[i].up, buf)) { lstrcpyA(buf, g_mcase[i].real); return r; }
+    lstrcpyA(tmp, buf); true_case(tmp);
+    if (lstrlenA(tmp) != (int)r) return r;
+    kex_spin_acquire(&g_mcase_lock);
+    if (g_mcase_n < 48) { i = g_mcase_n; g_mcase[i].h = h; lstrcpyA(g_mcase[i].up, buf); lstrcpyA(g_mcase[i].real, tmp); InterlockedIncrement(&g_mcase_n); }
+    InterlockedExchange(&g_mcase_lock, 0);
+    lstrcpyA(buf, tmp);
+    return r;
+}
 DWORD KEXAPI kex_GetModuleFileNameA(HMODULE h, LPSTR buf, DWORD len)
 {
     PREV(T_GMFA, p, "GetModuleFileNameA");
     {   DWORD r = kex_climg_name(h, buf, len); if (r != (DWORD)-1) return r; }
-    return p ? p(kex_ntdll_real(h), buf, len) : 0;
+    if (!p) return 0;
+    {   DWORD r = p(kex_ntdll_real(h), buf, len), le = GetLastError();
+        r = case_fix(h, buf, r, len); SetLastError(le); return r; }
 }
 DWORD KEXAPI kex_GetModuleFileNameW(HMODULE h, LPWSTR buf, DWORD len)
 {
@@ -241,6 +356,14 @@ DWORD KEXAPI kex_GetModuleFileNameW(HMODULE h, LPWSTR buf, DWORD len)
             return (DWORD)(n - 1);
         } }
     if (!p) { SetLastError(ERROR_PROC_NOT_FOUND); return 0; }
+    {   char a[MAX_PATH]; DWORD r = kex_GetModuleFileNameA(h, a, MAX_PATH), le = GetLastError(); int n;   /* build 206: see case_fix */
+        if (r && r < MAX_PATH && !mcase_off() && (n = MultiByteToWideChar(CP_ACP, 0, a, -1, NULL, 0)) > 0) {
+            if (!buf || !len) return 0;
+            if ((DWORD)n > len) { MultiByteToWideChar(CP_ACP, 0, a, -1, buf, (int)len); buf[len - 1] = 0; SetLastError(ERROR_INSUFFICIENT_BUFFER); return len; }
+            MultiByteToWideChar(CP_ACP, 0, a, -1, buf, n); SetLastError(le);
+            return (DWORD)(n - 1);
+        }
+    }
     return p(kex_ntdll_real(h), buf, len);
 }
 /* build 149: forwarder targets keep a reference, as on NT. KernelEx resolves a forwarded export
@@ -307,9 +430,12 @@ BOOL KEXAPI kex_FreeLibrary(HMODULE h)
     PREV(T_FL, p, "FreeLibrary");
     if (g_fac && h == (HMODULE)g_fac) return TRUE;     /* the facade is never "loaded" */
     if (kex_climg_free(h)) return TRUE;                   /* climg_ext.c: an assembly mapped without its entry point */
+    {   BOOL kex_dataload_free(HMODULE); if (kex_dataload_free(h)) return TRUE; }   /* dataload_ext.c: a data container in private memory */
+    {   BOOL kex_bigdata_free(HMODULE h); if (kex_bigdata_free(h)) return TRUE; }   /* loader_ext.c: a data file kept in private memory */
     if (!p) return FALSE;
     fwd_pin_target(h);
-    {   BOOL r = p(h); DWORD e = GetLastError(); void kex_sd_module_freed(void);
+    {   BOOL r = p(h); DWORD e = GetLastError(); void kex_sd_module_freed(void); void kex_hold_end(void);
+        kex_hold_end();                                    /* bigheap_ext.c: task blocks held for the unloaded DLL (build 217) */
         if (r) kex_sd_module_freed();                      /* sharedel_ext.c: renamed/deleted files of loaded DLLs (build 152) */
         SetLastError(e); return r; }
 }

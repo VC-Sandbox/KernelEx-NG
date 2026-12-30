@@ -5,6 +5,8 @@ api-ms-win-core-winrt-l1-1-0 RoInitialize kexnt
 api-ms-win-core-winrt-l1-1-0 RoUninitialize kexnt
 api-ms-win-core-winrt-l1-1-0 RoActivateInstance kexnt
 api-ms-win-core-winrt-l1-1-0 RoGetActivationFactory kexnt
+api-ms-win-core-winrt-l1-1-0 RoRegisterActivationFactories kexnt
+api-ms-win-core-winrt-l1-1-0 RoRevokeActivationFactories kexnt
 #dep api-ms-win-core-winrt-string-l1-1-0 kexnt WindowsCreateString
 api-ms-win-core-winrt-string-l1-1-0 WindowsCreateString kexnt
 api-ms-win-core-winrt-string-l1-1-0 WindowsCreateStringReference kexnt
@@ -14,9 +16,11 @@ api-ms-win-core-winrt-string-l1-1-0 WindowsGetStringRawBuffer kexnt
 api-ms-win-core-winrt-string-l1-1-0 WindowsGetStringLen kexnt
 api-ms-win-core-winrt-string-l1-1-0 WindowsIsStringEmpty kexnt
 api-ms-win-core-winrt-string-l1-1-0 WindowsCompareStringOrdinal kexnt
+api-ms-win-core-winrt-string-l1-1-0 WindowsStringHasEmbeddedNull kexnt
 #dep api-ms-win-core-winrt-error-l1-1-0 kexnt RoOriginateErrorW
 api-ms-win-core-winrt-error-l1-1-0 RoOriginateErrorW kexnt
 api-ms-win-core-winrt-error-l1-1-0 RoOriginateError kexnt
+api-ms-win-core-winrt-error-l1-1-0 RoFailFastWithErrorContext kexnt
 #dep api-ms-win-core-winrt-error-l1-1-1 kexnt RoOriginateLanguageException
 api-ms-win-core-winrt-error-l1-1-1 RoOriginateLanguageException kexnt
 api-ms-win-core-winrt-error-l1-1-1 RoOriginateErrorW kexnt

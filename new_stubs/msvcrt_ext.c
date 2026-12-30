@@ -299,3 +299,90 @@ double __cdecl kex_c_wtof(const WCHAR *s)
     b[sizeof(b) - 1] = 0;
     return f(b);
 }
+
+/* build 183: _stat64 (MSVCRT 7+; Windows 98's msvcrt.dll 6.0 has _stati64 with 32-bit times). ATLauncher's starter
+ * (a MinGW program, subsystem 4.0) imports it: "CreateProcess error 31". Layouts as in the C runtime's sys/stat.h:
+ * _stati64 = 48 bytes (times 32-bit at 32/36/40), _stat64 = 56 bytes (times 64-bit at 32/40/48). */
+typedef int (__cdecl *T_STATI64)(const char *, void *);
+int __cdecl kex_c__stat64(const char *path, void *out)
+{
+    static T_STATI64 f; BYTE s[48]; int r;
+    if (!f && !(f = (T_STATI64)(void *)crtp("_stati64"))) return -1;
+    if (!out) return f(path, out);
+    if ((r = f(path, s)) != 0) return r;
+    CopyMemory(out, s, 32);                                    /* dev, ino, mode, nlink, uid, gid, rdev, size */
+    ((LONGLONG *)out)[4] = (LONGLONG)(ULONG)((DWORD *)s)[8];   /* atime */
+    ((LONGLONG *)out)[5] = (LONGLONG)(ULONG)((DWORD *)s)[9];   /* mtime */
+    ((LONGLONG *)out)[6] = (LONGLONG)(ULONG)((DWORD *)s)[10];  /* ctime */
+    return 0;
+}
+
+/* build 206: _wcstoi64 / _wcstoui64 (msvcrt 7+). Office 2010's licensing client OSPPCEXT.DLL imports them from the
+ * system msvcrt.dll; Windows 98's msvcrt.dll (6.x) has neither. As documented: leading white space, optional sign,
+ * base 0 (prefix 0x -> 16, 0 -> 8, else 10) or 2..36, optional 0x for base 16; *end = the first character not used
+ * (or the start when nothing was converted); overflow saturates (_I64_MAX / _I64_MIN, _UI64_MAX). */
+static unsigned __int64 wcsto64(const wchar_t *s, wchar_t **end, int base, int *neg, int *ovf, int *any)
+{
+    const wchar_t *p = s; unsigned __int64 v = 0, lim; int d;
+    *neg = 0; *ovf = 0; *any = 0;
+    if (!s || base < 0 || base == 1 || base > 36) { if (end) *end = (wchar_t *)s; return 0; }
+    while (*p == L' ' || (*p >= 9 && *p <= 13)) p++;
+    if (*p == L'-') { *neg = 1; p++; } else if (*p == L'+') p++;
+    if ((base == 0 || base == 16) && p[0] == L'0' && (p[1] == L'x' || p[1] == L'X')) { p += 2; base = 16; }
+    else if (base == 0) base = (p[0] == L'0') ? 8 : 10;
+    lim = (~(unsigned __int64)0) / (unsigned)base;
+    for (;; p++) {
+        if (*p >= L'0' && *p <= L'9') d = *p - L'0';
+        else if (*p >= L'a' && *p <= L'z') d = *p - L'a' + 10;
+        else if (*p >= L'A' && *p <= L'Z') d = *p - L'A' + 10;
+        else break;
+        if (d >= base) break;
+        *any = 1;
+        if (v > lim || v * base > ~(unsigned __int64)0 - (unsigned)d) *ovf = 1; else v = v * base + d;
+    }
+    if (end) *end = (wchar_t *)(*any ? p : s);
+    return v;
+}
+__int64 __cdecl kex_c_wcstoi64(const wchar_t *s, wchar_t **end, int base)
+{
+    int neg, ovf, any; unsigned __int64 v = wcsto64(s, end, base, &neg, &ovf, &any);
+    if (ovf || (!neg && v > 0x7FFFFFFFFFFFFFFFULL)) return neg ? (__int64)0x8000000000000000ULL : 0x7FFFFFFFFFFFFFFFLL;
+    if (neg && v > 0x8000000000000000ULL) return (__int64)0x8000000000000000ULL;
+    return neg ? -(__int64)v : (__int64)v;
+}
+/* After build 220: _strtoi64 (msvcrt 7+). Half-Life 2's font libraries (libxml2-2.dll, libfontconfig-1.dll) import it from the
+ * system msvcrt.dll; without it Windows 98 refuses vguimatsurface.dll and the game ends at once. Same rules as above;
+ * overflow also sets errno = ERANGE, as documented. */
+__int64 __cdecl kex_c_strtoi64(const char *s, char **end, int base)
+{
+    const unsigned char *p = (const unsigned char *)s; unsigned __int64 v = 0, lim, max; int d, neg = 0, any = 0, ovf = 0;
+    if (!s || base < 0 || base == 1 || base > 36) { if (end) *end = (char *)s; return 0; }
+    while (*p == ' ' || (*p >= 9 && *p <= 13)) p++;
+    if (*p == '-') { neg = 1; p++; } else if (*p == '+') p++;
+    if ((base == 0 || base == 16) && p[0] == '0' && (p[1] == 'x' || p[1] == 'X')) { p += 2; base = 16; }
+    else if (base == 0) base = (p[0] == '0') ? 8 : 10;
+    lim = (~(unsigned __int64)0) / (unsigned)base; max = neg ? 0x8000000000000000ULL : 0x7FFFFFFFFFFFFFFFULL;
+    for (;; p++) {
+        if (*p >= '0' && *p <= '9') d = *p - '0';
+        else if (*p >= 'a' && *p <= 'z') d = *p - 'a' + 10;
+        else if (*p >= 'A' && *p <= 'Z') d = *p - 'A' + 10;
+        else break;
+        if (d >= base) break;
+        any = 1;
+        if (v > lim || v * base > ~(unsigned __int64)0 - (unsigned)d) ovf = 1; else v = v * base + d;
+    }
+    if (end) *end = (char *)(any ? (const char *)p : s);
+    if (ovf || v > max) {
+        typedef int *(__cdecl *T_ERRNO)(void); HMODULE m = GetModuleHandleA("msvcrt.dll");
+        T_ERRNO f = m ? (T_ERRNO)(void *)GetProcAddress(m, "_errno") : NULL;
+        if (f) *f() = 34;   /* ERANGE */
+        return (__int64)max;
+    }
+    return neg ? (__int64)(0 - v) : (__int64)v;
+}
+unsigned __int64 __cdecl kex_c_wcstoui64(const wchar_t *s, wchar_t **end, int base)
+{
+    int neg, ovf, any; unsigned __int64 v = wcsto64(s, end, base, &neg, &ovf, &any);
+    if (ovf) return ~(unsigned __int64)0;
+    return neg ? (unsigned __int64)(-(__int64)v) : v;
+}

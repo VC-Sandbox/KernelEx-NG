@@ -80,11 +80,32 @@ static const char *strip_ns(const char *n)
  * next allocation that needs a slot loops forever: the whole VM froze during .NET 4.8 setup's ngen. */
 BOOL kex_fpath_get(HANDLE h, char *buf, DWORD cb);   /* fpath_ext.c */
 int kex_fview_access(HANDLE h);                      /* fview_ext.c: 2 = opened read-only */
+static int exec_name_off(void)
+{
+    static LONG off = -1;
+    if (off < 0) {
+        HKEY hk; DWORD v = 0, n = sizeof(v);
+        if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\KexNG", 0, KEY_QUERY_VALUE, &hk) == ERROR_SUCCESS) {
+            if (RegQueryValueExA(hk, "NoExecSectionName", NULL, NULL, (BYTE *)&v, &n) != ERROR_SUCCESS) v = 0;
+            RegCloseKey(hk);
+        }
+        off = v != 0;
+    }
+    return (int)off;
+}
 static LPCSTR ro_share_name(HANDLE file, DWORD protect, DWORD size_hi, DWORD size_lo, char *buf)
 {
     char path[MAX_PATH + 8]; DWORD hi = 0, lo, hash = 2166136261u, i, pid = 0; FILETIME wt;
     BY_HANDLE_FILE_INFORMATION fi;
-    if (file == INVALID_HANDLE_VALUE || !file || (protect & 0xFF) != PAGE_READONLY || size_hi) return NULL;
+    if (file == INVALID_HANDLE_VALUE || !file || size_hi) return NULL;
+    /* build 206: read-only EXECUTABLE mappings too (PAGE_EXECUTE / PAGE_EXECUTE_READ, as SEC_IMAGE sections are made).
+     * Google Chrome's sandbox makes an unnamed SEC_IMAGE PAGE_EXECUTE section of chrome_elf.dll - already loaded in the
+     * browser - for every code-integrity renderer it starts (signed_policy.cc). probes/secexec.c: 4 such sections of a
+     * loaded DLL in one process left the VMM free count 2 above its real free slots (2 more when the process exited
+     * without closing them); the VM froze in the VMM allocator after Chrome had run (EIP C0034B8E, count 2 > 0 slots).
+     * KexNG\NoExecSectionName=1: only PAGE_READONLY gets the name, as before. */
+    if ((protect & 0xFF) != PAGE_READONLY &&
+        (exec_name_off() || ((protect & 0xFF) != PAGE_EXECUTE && (protect & 0xFF) != PAGE_EXECUTE_READ))) return NULL;
     if (kex_fview_access(file) != 2) return NULL;                    /* only handles we saw opened read-only */
     lo = GetFileSize(file, &hi);
     if (lo == 0xFFFFFFFF || hi || !lo || (size_lo && size_lo != lo)) return NULL;
@@ -111,10 +132,98 @@ static LPCSTR ro_share_name(HANDLE file, DWORD protect, DWORD size_hi, DWORD siz
     return buf;
 }
 
-HANDLE KEXAPI kex_CreateFileMappingA(HANDLE file, LPSECURITY_ATTRIBUTES sa, DWORD protect,
-                                     DWORD size_hi, DWORD size_lo, LPCSTR name)
+/* build 206: a read-only mapping of a file handle this process got from ANOTHER process becomes a private copy.
+ * Windows 98 frees a VMM memory-object slot twice when CreateFileMapping runs in several processes on one open file
+ * (one file object handed around) while one of them has a mapping. Measured on plain Windows 98 (probes/xdup.c, no
+ * kexnt): parent maps, 2 children CreateFileMapping the inherited handle -> VMM free count 1 above its real free
+ * slots, 4 children -> 3; children opening the file again themselves -> exact; children making views of the parent's
+ * MAPPING handle -> exact. A shared name does not help (tried: every process used one name, the count was still off;
+ * the CreateFileMapping call itself is the trigger). Google Chrome's browser maps font files and duplicates the same
+ * handles into every renderer, which maps them; the double free was caught at the VMM free (vmharness/dfree2.py)
+ * while such a file mapping object (a 252224-byte font) was destroyed, and the VM froze in the VMM allocator after a
+ * few Chrome sessions or hung at restart. "From another process" = kexnt never saw this handle opened here (no path,
+ * no CreateFile record); files up to 16 MB, PAGE_READONLY / PAGE_EXECUTE_READ, not SEC_IMAGE. The copy is a page-file
+ * section filled through the handle. KexNG\\NoForeignCopy=1: map the handle as before (A/B). */
+static DWORD kexng_dword(const char *value, DWORD def)
 {
-    SECURITY_ATTRIBUTES s98, *ps = NULL; HANDLE h; DWORD e; char shared[64]; LPCSTR use = strip_ns(name);
+    HKEY hk; DWORD v = def, n = sizeof(v);
+    if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\KexNG", 0, KEY_QUERY_VALUE, &hk) == ERROR_SUCCESS) {
+        if (RegQueryValueExA(hk, value, NULL, NULL, (BYTE *)&v, &n) != ERROR_SUCCESS) v = def;
+        RegCloseKey(hk);
+    }
+    return v;
+}
+static int foreign_copy_off(void) { static LONG off = -1; if (off < 0) off = kexng_dword("NoForeignCopy", 0) != 0; return (int)off; }
+static int map_trace_on(void) { static LONG on = -1; if (on < 0) on = kexng_dword("MapTrace", 0) != 0; return (int)on; }   /* diagnostics */
+static BOOL foreign_copy_wanted(HANDLE file, DWORD protect, DWORD size_hi, DWORD size_lo)
+{
+    char p[8 + MAX_PATH]; DWORD hi = 0, lo;
+    if (foreign_copy_off() || !file || file == INVALID_HANDLE_VALUE || size_hi || (protect & SEC_IMAGE)) return FALSE;
+    if ((protect & 0xFF) != PAGE_READONLY && (protect & 0xFF) != PAGE_EXECUTE_READ) return FALSE;
+    if (kex_fview_access(file) || kex_fpath_get(file, p, MAX_PATH)) return FALSE;       /* opened in this process */
+    if (GetFileType(file) != FILE_TYPE_DISK) return FALSE;
+    lo = GetFileSize(file, &hi);
+    if (lo == 0xFFFFFFFF || hi || !lo || lo > (16u << 20) || (size_lo && size_lo > lo)) return FALSE;
+    return TRUE;
+}
+static HANDLE foreign_copy(HANDLE file, LPSECURITY_ATTRIBUTES ps, DWORD size_lo)
+{
+    void kex_fpos_lock(HANDLE h); void kex_fpos_unlock(HANDLE h); void kex_crashnote(const char *what, DWORD a, DWORD b, DWORD c, DWORD d);
+    DWORD hi = 0, lo = GetFileSize(file, &hi), n = size_lo ? size_lo : lo, done = 0, got, pos; HANDLE m; BYTE *v; BOOL ok = TRUE;
+    if (!(m = CreateFileMappingA(INVALID_HANDLE_VALUE, ps, PAGE_READWRITE, 0, n, NULL))) return NULL;
+    if (!(v = (BYTE *)MapViewOfFile(m, FILE_MAP_WRITE, 0, 0, n))) { CloseHandle(m); return NULL; }
+    kex_fpos_lock(file);
+    pos = SetFilePointer(file, 0, NULL, FILE_CURRENT);
+    if (SetFilePointer(file, 0, NULL, FILE_BEGIN) != 0) ok = FALSE;
+    while (ok && done < n) {
+        if (!ReadFile(file, v + done, n - done > 0x10000 ? 0x10000 : n - done, &got, NULL) || !got) ok = FALSE;
+        else done += got;
+    }
+    if (pos != 0xFFFFFFFF) SetFilePointer(file, (LONG)pos, NULL, FILE_BEGIN);
+    kex_fpos_unlock(file);
+    UnmapViewOfFile(v);
+    if (!ok) { CloseHandle(m); return NULL; }
+    {   static LONG k; if (InterlockedIncrement(&k) <= 10) kex_crashnote("read-only mapping of a file handle from another process: private copy (VMM double free on Windows 98) (mapping, bytes, -, -)", (DWORD)(ULONG_PTR)m, n, 0, 0); }
+    return m;
+}
+
+/* build 218: a file handle of its own for each further writable mapping of a file. Windows 98: two mapping objects made from one file handle, both with a
+ * view; when the second one is given back, the program's handle is destroyed with it (GetFileType 0, error 6) while the file stays open inside Windows:
+ * nobody can delete it or open it exclusively any more until Windows is restarted (probes/growmap.c, the same with KERNEL32's own functions).
+ * Outlook 2010 grows the journal of its mail file that way, 64 KB at a time: after mail had been fetched and Outlook closed, "The file ... .pst cannot be
+ * opened" (80040111) at every later start. NULL: map the program's handle as before. */
+static HANDLE second_handle(HANDLE file, DWORD protect)
+{
+    BOOL kex_fpath_mapped(HANDLE h); BOOL kex_fpath_get(HANDLE h, char *buf, DWORD cb); char p[MAX_PATH]; HANDLE f; BY_HANDLE_FILE_INFORMATION a, b;
+    if (!file || file == INVALID_HANDLE_VALUE || (protect & SEC_IMAGE) || ((protect & 0xFF) != PAGE_READWRITE && (protect & 0xFF) != PAGE_EXECUTE_READWRITE)) return NULL;
+    if (!kex_fpath_mapped(file) || !kex_fpath_get(file, p, sizeof(p))) return NULL;
+    f = CreateFileA(p, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    if (f == INVALID_HANDLE_VALUE) return NULL;                      /* opened without sharing */
+    if (GetFileInformationByHandle(file, &a) && GetFileInformationByHandle(f, &b) && a.dwVolumeSerialNumber == b.dwVolumeSerialNumber &&
+        a.nFileIndexLow == b.nFileIndexLow && a.nFileIndexHigh == b.nFileIndexHigh) return f;
+    CloseHandle(f);                                                  /* renamed meanwhile: that name is another file now */
+    return NULL;
+}
+static HANDLE create_mapping_a(HANDLE file, LPSECURITY_ATTRIBUTES sa, DWORD protect, DWORD size_hi, DWORD size_lo, LPCSTR name);
+HANDLE kex_tok_after_create(HANDLE h, int kind, LPSECURITY_ATTRIBUTES sa, BOOL named, DWORD access);   /* token_ext.c (M5 S1) */
+HANDLE KEXAPI kex_CreateFileMappingA_0(HANDLE file, LPSECURITY_ATTRIBUTES sa, DWORD protect,
+                                     DWORD size_hi, DWORD size_lo, LPCSTR name)
+{ return kex_tok_after_create(create_mapping_a(file, sa, protect, size_hi, size_lo, name), 4, sa, name && *name, SECTION_ALL_ACCESS); }
+static HANDLE create_mapping_a(HANDLE file, LPSECURITY_ATTRIBUTES sa, DWORD protect, DWORD size_hi, DWORD size_lo, LPCSTR name)
+{
+    SECURITY_ATTRIBUTES s98, *ps = NULL; HANDLE h; DWORD e; char shared[64], pns[MAX_PATH + 32]; LPCSTR use; int copied = 0;
+    /* build 208: an empty name means "no name" on NT - every call makes a new section. Windows 98 takes "" as a name,
+     * so the second CreateFileMapping("") opened the first section (ERROR_ALREADY_EXISTS). Mypal 78 creates all its
+     * freezeable shared memory with L"" (UA style sheets 450 KB, string bundles, prefs): each opened the first one
+     * (251 KB), the 450 KB view failed with error 8 and a string bundle read another section's bytes -> crash at
+     * start (probes/emptyname.c; events, mutexes and semaphores with "" are already new objects on 98). */
+    if (name && !*name) {
+        static LONG ne; void kex_crashnote(const char *what, DWORD a, DWORD b, DWORD c, DWORD d);
+        if (InterlockedIncrement(&ne) <= 3) kex_crashnote("CreateFileMapping with an empty name: unnamed, as on NT (size, file 1 = page file, -, -)",
+                                                          size_lo, file == INVALID_HANDLE_VALUE ? 1 : 0, 0, 0);
+        name = NULL;
+    }
+    { LPCSTR kex_pns_a(LPCSTR n, char *b, int cb); use = strip_ns(kex_pns_a(name, pns, sizeof(pns))); }   /* build 216: private namespaces */
     if (sa) { s98.nLength = sizeof(s98); s98.lpSecurityDescriptor = NULL; s98.bInheritHandle = sa->bInheritHandle; ps = &s98; }
     if (!name && ro_share_name(file, protect, size_hi, size_lo, shared)) use = shared;
     /* build 92: a mapping bigger than its file grows the file - NT fills the new part with zeros, 98 does not */
@@ -128,7 +237,14 @@ HANDLE KEXAPI kex_CreateFileMappingA(HANDLE file, LPSECURITY_ATTRIBUTES sa, DWOR
         kex_fpos_unlock(file);
     }
     SetLastError(ERROR_SUCCESS);
-    h = CreateFileMappingA(file, ps, fix_protect(protect), size_hi, size_lo, use);
+    h = NULL;
+    if (!name && foreign_copy_wanted(file, protect, size_hi, size_lo) && (h = foreign_copy(file, ps, size_lo))) { copied = 1; use = NULL; }
+    if (!h) {
+        HANDLE own = use ? NULL : second_handle(file, protect); DWORD le;
+        SetLastError(ERROR_SUCCESS);
+        h = CreateFileMappingA(own ? own : file, ps, fix_protect(protect), size_hi, size_lo, use);
+        if (own) { le = GetLastError(); CloseHandle(own); SetLastError(le); }
+    }
     if (use == shared) {
         DWORD le = GetLastError();
         static LONG n; if (InterlockedIncrement(&n) <= 8) {
@@ -145,6 +261,10 @@ HANDLE KEXAPI kex_CreateFileMappingA(HANDLE file, LPSECURITY_ATTRIBUTES sa, DWOR
         else SetLastError(ERROR_SUCCESS);           /* the caller asked for an unnamed mapping: never "already exists" */
     }
     e = GetLastError();
+    if (h && (protect & SEC_IMAGE)) {   /* M5 S6: ProcessSignaturePolicy as a location rule (mitig_ext.c) */
+        int kex_mitig_sig_section(HANDLE file);
+        if (kex_mitig_sig_section(file)) { CloseHandle(h); SetLastError(577); return NULL; }
+    }
     if (h) {
         void kex_fview_section(HANDLE sec, HANDLE file, DWORD protect);   /* fview_ext.c */
         int kex_imgsec_created(HANDLE sec, HANDLE file, DWORD protect);  /* imgsec_ext.c: SEC_IMAGE -> image layout views */
@@ -154,7 +274,16 @@ HANDLE KEXAPI kex_CreateFileMappingA(HANDLE file, LPSECURITY_ATTRIBUTES sa, DWOR
             InterlockedIncrement((LONG *)&g_n_create);
             if (e != ERROR_ALREADY_EXISTS) sec_created(h, size_lo, (DWORD)(ULONG_PTR)__builtin_frame_address(0));
         }
-        if (!name) kex_fview_section(h, file, protect);
+        if (!name && !copied) kex_fview_section(h, file, protect);
+        if (file != INVALID_HANDLE_VALUE && map_trace_on()) {   /* build 206 diagnostics: KexNG\MapTrace=1 */
+            void kex_crashlog_text(const char *s); char t[MAX_PATH + 96];
+            static const char hx[] = "0123456789ABCDEF"; DWORD v[4]; int k, b, o;
+            v[0] = GetCurrentProcessId(); v[1] = (DWORD)(ULONG_PTR)h; v[2] = protect; v[3] = ((DWORD)kex_fview_access(file) << 28) | (GetFileSize(file, NULL) & 0x0FFFFFFF);
+            lstrcpyA(t, copied ? "map COPY     " : use == shared ? "map named-ro " : use ? "map named    " : "map UNNAMED  "); o = lstrlenA(t);
+            for (k = 0; k < 4; k++) { for (b = 28; b >= 0; b -= 4) t[o++] = hx[(v[k] >> b) & 15]; t[o++] = ' '; }
+            t[o] = 0; if (!kex_fpath_get(file, t + o, MAX_PATH)) lstrcpyA(t + o, "(path unknown)");
+            kex_crashlog_text(t);
+        }
         SetLastError(e == ERROR_ALREADY_EXISTS ? ERROR_ALREADY_EXISTS : ERROR_SUCCESS);
     }
     else {
@@ -169,7 +298,7 @@ HANDLE KEXAPI kex_CreateFileMappingA(HANDLE file, LPSECURITY_ATTRIBUTES sa, DWOR
     return h;
 }
 
-HANDLE KEXAPI kex_CreateFileMappingW(HANDLE file, LPSECURITY_ATTRIBUTES sa, DWORD protect,
+HANDLE KEXAPI kex_CreateFileMappingW_0(HANDLE file, LPSECURITY_ATTRIBUTES sa, DWORD protect,
                                      DWORD size_hi, DWORD size_lo, LPCWSTR name)
 {
     char buf[MAX_PATH * 2], *a = NULL;
@@ -179,7 +308,7 @@ HANDLE KEXAPI kex_CreateFileMappingW(HANDLE file, LPSECURITY_ATTRIBUTES sa, DWOR
         }
         a = buf;
     }
-    return kex_CreateFileMappingA(file, sa, protect, size_hi, size_lo, a);
+    return kex_CreateFileMappingA_0(file, sa, protect, size_hi, size_lo, a);
 }
 
 /* ---------------------------------------------------------------- section handle access (2026-11-02)
@@ -196,7 +325,27 @@ HANDLE KEXAPI kex_CreateFileMappingW(HANDLE file, LPSECURITY_ATTRIBUTES sa, DWOR
 #define K_SECTION_MAP_READ    0x0004
 #define K_SECTION_MAP_EXECUTE 0x0008
 #define K_SECTION_ALL         0x000F001FUL
-typedef struct { HANDLE h; DWORD access; } KSECH;
+/* build 175 (W2): each entry also keeps the kernel object the handle named when it was recorded. Another process can
+ * close a handle here without kexnt seeing it (Chromium's broker takes handles out of a child with
+ * DuplicateHandle(child, h, ..., DUPLICATE_CLOSE_SOURCE)); Windows then reuses the value for the next handle, and a stale
+ * entry gives that one the old access - a writable region then fails Chromium's "is it read-only?" check. An entry whose
+ * object differs is dropped. KexNG\\SechObjCheck=0 = old behaviour (A/B). */
+typedef struct { HANDLE h; DWORD access; void *obj; } KSECH;
+void *kex_handle_obj(HANDLE h);                    /* procspawn_ext.c */
+void kex_crashnote(const char *what, DWORD a, DWORD b, DWORD c, DWORD d);
+static int sech_objcheck(void)
+{
+    static LONG on = -1;
+    if (on < 0) {
+        HKEY hk; DWORD v = 1, n = sizeof(v);
+        if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\KexNG", 0, KEY_QUERY_VALUE, &hk) == ERROR_SUCCESS) {
+            if (RegQueryValueExA(hk, "SechObjCheck", NULL, NULL, (BYTE *)&v, &n) != ERROR_SUCCESS) v = 1;
+            RegCloseKey(hk);
+        }
+        on = v != 0;
+    }
+    return (int)on;
+}
 static KSECH g_sech[512];
 static CRITICAL_SECTION g_sech_cs; static volatile LONG g_sech_init;
 static void sech_lock(void)
@@ -211,10 +360,11 @@ static void sech_set(HANDLE h, DWORD access)
     if (!h) return;
     sech_lock();
     for (i = 0; i < 512; i++) {
-        if (g_sech[i].h == h) { g_sech[i].access = access; LeaveCriticalSection(&g_sech_cs); return; }
+        if (g_sech[i].h == h) { g_sech[i].access = access; g_sech[i].obj = kex_handle_obj(h); LeaveCriticalSection(&g_sech_cs); return; }
         if (!g_sech[i].h && free_slot < 0) free_slot = i;
     }
-    if (free_slot >= 0) { g_sech[free_slot].h = h; g_sech[free_slot].access = access; }
+    if (free_slot >= 0) { g_sech[free_slot].h = h; g_sech[free_slot].access = access; g_sech[free_slot].obj = kex_handle_obj(h); }
+    else { static LONG k; if (InterlockedIncrement(&k) <= 3) kex_crashnote("section access table full: handle not recorded (handle, access, -, -)", (DWORD)(ULONG_PTR)h, access, 0, 0); }
     LeaveCriticalSection(&g_sech_cs);
 }
 static BOOL sech_get(HANDLE h, DWORD *access)
@@ -222,7 +372,16 @@ static BOOL sech_get(HANDLE h, DWORD *access)
     int i; BOOL r = FALSE;
     if (!g_sech_init || !h) return FALSE;
     sech_lock();
-    for (i = 0; i < 512; i++) if (g_sech[i].h == h) { *access = g_sech[i].access; r = TRUE; break; }
+    for (i = 0; i < 512; i++) if (g_sech[i].h == h) {
+        void *o = kex_handle_obj(h);
+        if (o != g_sech[i].obj) {
+            static LONG k; if (InterlockedIncrement(&k) <= 20)
+                kex_crashnote("section access entry is stale: the handle now names another object (handle, recorded access, old object, new object)",
+                              (DWORD)(ULONG_PTR)h, g_sech[i].access, (DWORD)(ULONG_PTR)g_sech[i].obj, (DWORD)(ULONG_PTR)o);
+            if (sech_objcheck()) { g_sech[i].h = NULL; break; }
+        }
+        *access = g_sech[i].access; r = TRUE; break;
+    }
     LeaveCriticalSection(&g_sech_cs);
     return r;
 }
@@ -270,10 +429,14 @@ static BOOL is_self_process(HANDLE p)
     return p == GetCurrentProcess() || p == (HANDLE)(LONG_PTR)-1;
 }
 
+HANDLE kex_tok_after_open(HANDLE h, int kind, DWORD access);   /* token_ext.c (M5 S1) */
+HANDLE kex_tok_after_create(HANDLE h, int kind, LPSECURITY_ATTRIBUTES sa, BOOL named, DWORD access);
 HANDLE KEXAPI kex_OpenFileMappingA(DWORD access, BOOL inherit, LPCSTR name)
 {
-    HANDLE h = OpenFileMappingA(access, inherit, strip_ns(name));
+    char pns[MAX_PATH + 32]; LPCSTR kex_pns_a(LPCSTR n, char *b, int cb);
+    HANDLE h = kex_tok_after_open(OpenFileMappingA(access, inherit, strip_ns(kex_pns_a(name, pns, sizeof(pns)))), 4, access);
     if (h) sech_set(h, section_rights(access));
+    else if (name && name[0] && GetLastError() == ERROR_INVALID_NAME) SetLastError(ERROR_FILE_NOT_FOUND);   /* NT (w10_ext.c) */
     return h;
 }
 HANDLE KEXAPI kex_OpenFileMappingW(DWORD access, BOOL inherit, LPCWSTR name)
@@ -293,6 +456,13 @@ BOOL KEXAPI kex_DuplicateHandle(HANDLE sp, HANDLE h, HANDLE tp, LPHANDLE out, DW
     DWORD granted = 0, want; BOOL known, r; BOOL fdisk = FALSE; char fdisk_path[MAX_PATH];
     if (!dh) dh = (T_DH)(void *)kex_prev_impl("KERNEL32.DLL", "DuplicateHandle");
     if (!dh) dh = (T_DH)(void *)DuplicateHandle;
+    { BOOL kex_alias_is_dev(HANDLE h); if ((opts & DUPLICATE_CLOSE_SOURCE) && is_self_process(sp) && kex_alias_is_dev(h)) { SetLastError(ERROR_INVALID_HANDLE); return FALSE; } }   /* build 217, as CloseHandle */
+    {   /* M5 S6: strict handle checks - a source handle of this process that Windows does not know */
+        int kex_mitig_strict(void); void kex_mitig_invalid_handle(HANDLE); void *kex_handle_obj(HANDLE);
+        if (kex_mitig_strict() && is_self_process(sp) && h != (HANDLE)(ULONG_PTR)0xCAFE && h != GetCurrentProcess() &&
+            h != GetCurrentThread() && h != (HANDLE)(LONG_PTR)-1 && h != (HANDLE)(LONG_PTR)-2 && !kex_handle_obj(h))
+            kex_mitig_invalid_handle(h);
+    }
     if (h == (HANDLE)(ULONG_PTR)0xCAFE) {   /* build 131: kexnt's token placeholder (nttoken_ext.c / KernelEx's token
                                               * stubs) - its copy is the placeholder again (Chromium sandbox: RestrictedToken) */
         if (!out || IsBadWritePtr(out, sizeof(*out))) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
@@ -315,7 +485,10 @@ BOOL KEXAPI kex_DuplicateHandle(HANDLE sp, HANDLE h, HANDLE tp, LPHANDLE out, DW
     known = is_self_process(sp) && (sech_get(h, &granted) || table_section_access(h, &granted));
     want = (opts & DUPLICATE_SAME_ACCESS) ? granted : section_rights(access);
     if (known && !(opts & DUPLICATE_SAME_ACCESS) && ((want & 0xFFFF) & ~(granted & 0xFFFF))) {
-        if (opts & DUPLICATE_CLOSE_SOURCE) { kex_section_forget(h); CloseHandle(h); }   /* NT closes it anyway */
+        {   static LONG k; if (InterlockedIncrement(&k) <= 20)   /* build 175 (W2) */
+                kex_crashnote("DuplicateHandle of a section refused: wider access than the handle has, as on NT (handle, granted, wanted, options)",
+                              (DWORD)(ULONG_PTR)h, granted, want, opts); }
+        if (opts & DUPLICATE_CLOSE_SOURCE) { void kex_imgsec_forget(HANDLE s); kex_section_forget(h); kex_imgsec_forget(h); CloseHandle(h); }   /* NT closes it anyway */
         SetLastError(ERROR_ACCESS_DENIED);
         return FALSE;
     }
@@ -328,7 +501,12 @@ BOOL KEXAPI kex_DuplicateHandle(HANDLE sp, HANDLE h, HANDLE tp, LPHANDLE out, DW
     {   /* build 82: pipe ends handed to other processes (Chromium/ipcz introductions) - with the outcome */
         BOOL kex_pipe_end_info(HANDLE h, char *out, int cb, int *server); char nm[48]; int srv = 0;
         BOOL pe = is_self_process(sp) && !is_self_process(tp) && kex_pipe_end_info(h, nm, sizeof(nm), &srv);
+        BOOL kex_async_file(HANDLE h); void kex_async_copy(HANDLE from, HANDLE to); void kex_async_close(HANDLE h); BOOL as = is_self_process(sp) && kex_async_file(h);
         r = dh(sp, h, tp, out, access, inherit, opts);
+        if (r && out && is_self_process(sp) && is_self_process(tp)) {          /* build 218: a copy is a file opened for overlapped I/O too */
+            if (as) kex_async_copy(h, *out); else kex_async_close(*out);
+            if (as && (opts & DUPLICATE_CLOSE_SOURCE) && *out != h) kex_async_close(h);
+        }
         if (pe || (!r && (!is_self_process(tp) || !is_self_process(sp)))) {
             static LONG k; char t[200]; DWORD le = GetLastError();
             if (InterlockedIncrement(&k) <= 60) {
@@ -412,8 +590,12 @@ static LONG view_add(void *a, DWORD h, DWORD off, DWORD n, DWORD ebp)
         g_views[free_slot].addr = a; g_views[free_slot].count = 1; g_views[free_slot].exposed = 0;
         g_views[free_slot].bytes = n;
         if (!n || kex_trace_enabled()) {   /* build 138: n = 0 maps the whole section - its size is needed by kex_shm_in_view */
-            MEMORY_BASIC_INFORMATION m;
-            if (VirtualQuery(a, &m, sizeof(m)) && m.RegionSize) g_views[free_slot].bytes = (DWORD)m.RegionSize;
+            /* build 217: all regions of the view, not only the first one. A SEC_RESERVE section whose first pages the other
+             * process has committed already has a short first region: commits behind it were refused as "not in a view of
+             * this program" (Clip Organizer 2010 and MDAC's shared rowset memory: 0x8007000E after every added clip). */
+            MEMORY_BASIC_INFORMATION m; DWORD t = 0; void *base = NULL;     /* of a view at an offset: a - offset, not a */
+            while (VirtualQuery((BYTE *)a + t, &m, sizeof(m)) && m.RegionSize && m.State != MEM_FREE && (!t || m.AllocationBase == base)) { base = m.AllocationBase; t += (DWORD)m.RegionSize; }
+            if (t) g_views[free_slot].bytes = t;
         }
         if (kex_trace_enabled()) {
             view_stack(ebp, g_views[free_slot].st);
@@ -564,6 +746,9 @@ static HANDLE alias_dev(void)
     }
     return g_alias_dev;
 }
+/* CloseHandle (sec_ext.c), NtClose (ntreg_ext.c), DUPLICATE_CLOSE_SOURCE (above): since version 7 the VxD removes a process's second views when this handle is closed (that is how it
+ * learns that the process has ended), so a program's stray CloseHandle of a number it no longer owns must not reach it. */
+BOOL kex_alias_is_dev(HANDLE h) { return h && h != INVALID_HANDLE_VALUE && h == g_alias_dev; }
 /* KEXALIAS.VXD version (IOCTL 3), 0 if unknown */
 static DWORD alias_version(void)
 {
@@ -579,30 +764,38 @@ static DWORD alias_version(void)
 /* A new address for the view `r` (already counted in g_views), or NULL. */
 static void *alias_view(void *r, SIZE_T want)
 {
-    MEMORY_BASIC_INFORMATION m; DWORD in[2], o[2] = {0, 0}, out, got = 0; BYTE *src; DWORD bytes; int i;
+    MEMORY_BASIC_INFORMATION m; DWORD in[2], o[2] = {0, 0}, out, got = 0; BYTE *src, *ab; DWORD bytes; int i;
     HANDLE d = alias_dev();
     if (d == INVALID_HANDLE_VALUE || !VirtualQuery(r, &m, sizeof(m)) || !m.AllocationBase) return NULL;
-    src = (BYTE *)m.AllocationBase;
+    src = ab = (BYTE *)m.AllocationBase;
+    /* Office 2010: a view at a file offset. Windows 98 reports the whole file section as the allocation (Outlook's
+     * VBE7.DLL views at offset 0x260000: AllocationBase = section start, the 0x260000 bytes before the view reserved
+     * and PAGE_NOACCESS), so the walk below counted 0 bytes and the second view failed (error 8, "OLE registration
+     * error"). Such a view is aliased from its own first page; KEXALIAS needs only a page-aligned source. */
+    if ((BYTE *)r > src && VirtualQuery(src, &m, sizeof(m)) == sizeof(m) && m.State != MEM_COMMIT && IsBadReadPtr(src, 1))
+        src = (BYTE *)((ULONG_PTR)r & ~(ULONG_PTR)0xFFF);
     {   /* build 38c: the whole allocation - Windows 98 splits a section's VirtualQuery regions where its pages differ
          * (touched / not yet touched), so one RegionSize can be just 4 KB (kextest: second view sized 4096).
          * build 39: committed pages only - reserved pages cannot be locked, the alias failed.
          * build 41: pages of the view the program asked for that Windows still shows as not committed are read once
          * (Windows commits them on first touch), then counted - kextest got a 24 KB alias of a 32 KB view. Only up to
          * the requested size (whole view: at most 1 MB), so a huge section is never faulted in. */
-        BYTE *p = src, *lim = (BYTE *)r + (want ? want : 0x100000);
-        bytes = 0;
-        while (VirtualQuery(p, &m, sizeof(m)) == sizeof(m) && m.RegionSize && m.AllocationBase == src && m.State != MEM_FREE) {
+        BYTE *p, *lim = (BYTE *)r + (want ? want : 0x100000), *rp = (BYTE *)((ULONG_PTR)r & ~(ULONG_PTR)0xFFF);
+      again:
+        p = src; bytes = 0;
+        while (VirtualQuery(p, &m, sizeof(m)) == sizeof(m) && m.RegionSize && m.AllocationBase == ab && m.State != MEM_FREE) {
             if (m.State != MEM_COMMIT) {
                 BYTE *e = p + m.RegionSize, *q;
                 if (p >= lim) break;
                 if (e > lim) e = lim;
                 for (q = p; q < e; q += 4096) if (IsBadReadPtr(q, 1)) break;
-                if (VirtualQuery(p, &m, sizeof(m)) != sizeof(m) || m.State != MEM_COMMIT || m.AllocationBase != src) break;
+                if (VirtualQuery(p, &m, sizeof(m)) != sizeof(m) || m.State != MEM_COMMIT || m.AllocationBase != ab) break;
                 kex_trace("KEXALIAS: touched pages to commit them", (DWORD)(ULONG_PTR)p, (DWORD)m.RegionSize, 0, 0);
             }
             bytes += (DWORD)m.RegionSize; p += m.RegionSize;
         }
-        if (!bytes) return NULL;
+        if ((BYTE *)r >= src + bytes && src != rp) { src = rp; goto again; }   /* an unreadable gap before the view */
+        if (!bytes || (BYTE *)r >= src + bytes) return NULL;
     }
     in[0] = (DWORD)(ULONG_PTR)src; in[1] = bytes;
     if (!DeviceIoControl(d, 1, in, sizeof(in), o, sizeof(o), &got, NULL) || !(out = o[0]) || !o[1]) {
@@ -708,7 +901,7 @@ BOOL kex_alias_query(LPCVOID a, PMEMORY_BASIC_INFORMATION m)
     return r;
 }
 
-LPVOID KEXAPI kex_MapViewOfFileEx(HANDLE h, DWORD access, DWORD hi, DWORD lo, SIZE_T n, LPVOID base)
+LPVOID KEXAPI kex_MapViewOfFileEx_0(HANDLE h, DWORD access, DWORD hi, DWORD lo, SIZE_T n, LPVOID base)
 {
     typedef LPVOID (WINAPI *T_MVX)(HANDLE, DWORD, DWORD, DWORD, SIZE_T, LPVOID);
     static T_MVX f;
@@ -717,6 +910,7 @@ LPVOID KEXAPI kex_MapViewOfFileEx(HANDLE h, DWORD access, DWORD hi, DWORD lo, SI
     if (!f) f = (T_MVX)(void *)MapViewOfFileEx;
     {   LPVOID kex_imgsec_map(HANDLE sec, DWORD access, DWORD hi, DWORD lo, SIZE_T n, LPVOID base, BOOL *ours);   /* imgsec_ext.c */
         BOOL ours; r = kex_imgsec_map(h, access, hi, lo, n, base, &ours); if (ours) return r; }
+    {   int kex_mitig_acg_map(DWORD); if (kex_mitig_acg_map(access)) return NULL; }   /* M5 S6: ACG - not an image section */
     {   /* fview_ext.c (build 149): copy/read view at a requested address below 2 GB -> a private copy exactly there */
         LPVOID kex_fview_map_at(HANDLE sec, DWORD access, DWORD hi, DWORD lo, SIZE_T n, LPVOID base, BOOL *ours);
         BOOL ours; r = kex_fview_map_at(h, access, hi, lo, n, base, &ours); if (ours) return r; }
@@ -751,6 +945,19 @@ LPVOID KEXAPI kex_MapViewOfFileEx(HANDLE h, DWORD access, DWORD hi, DWORD lo, SI
          * and only if no other handed-out view shares its 64 KB window (Chromium unmaps AlignDown(view, 64 KB)) */
         if (c == 1 && try_expose(r)) return r;
         if ((a = alias_view(r, n)) != NULL) return a;           /* 64 KB-aligned alias of its own */
+        /* build 217: the first view of a SEC_RESERVE section whose pages are still reserved cannot be aliased (nothing to
+         * lock), but its address is this view's alone; it only shares its 64 KB window with another view. It is handed out
+         * as it is. Failing it (error 8, probes/rsvview.c: 8 of 12) depended on where Windows 98 happened to place it: Outlook
+         * 2010's MAPI heap is such a section, and now and then "Cannot start Microsoft Outlook" was the answer. */
+        if (c == 1) {
+            MEMORY_BASIC_INFORMATION rm; int k, got = 0;
+            if (VirtualQuery(r, &rm, sizeof(rm)) == sizeof(rm) && rm.State == MEM_RESERVE) {
+                sech_lock();
+                for (k = 0; k < NVIEWS; k++) if (g_views[k].addr == r) { g_views[k].exposed = 1; got = 1; break; }
+                LeaveCriticalSection(&g_sech_cs);
+                if (got) return r;
+            }
+        }
         /* no alias: an address that is not this view's alone would break the program later; fail the map instead,
          * as NT does when it runs out of address space */
         if (kex_view_release(r) == 0 || kex_shm_refcounted()) kex_real_unmap(r);   /* build 37: give the real map back */
@@ -763,9 +970,9 @@ LPVOID KEXAPI kex_MapViewOfFileEx(HANDLE h, DWORD access, DWORD hi, DWORD lo, SI
     }
     return r;
 }
-LPVOID KEXAPI kex_MapViewOfFile(HANDLE h, DWORD access, DWORD hi, DWORD lo, SIZE_T n)
+LPVOID KEXAPI kex_MapViewOfFile_0(HANDLE h, DWORD access, DWORD hi, DWORD lo, SIZE_T n)
 {
-    return kex_MapViewOfFileEx(h, access, hi, lo, n, NULL);
+    return kex_MapViewOfFileEx_0(h, access, hi, lo, n, NULL);
 }
 
 /* ---------------------------------------------------------------- build 37: report helpers for crashlog_ext.c */

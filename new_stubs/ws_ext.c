@@ -28,7 +28,7 @@ typedef char *(WSAAPI *T_NTOA)(struct in_addr);
 #define BS16(x) ((USHORT)((((x) & 0xFF) << 8) | (((x) >> 8) & 0xFF)))
 #define BS32(x) ((((x) & 0xFFUL) << 24) | (((x) & 0xFF00UL) << 8) | (((x) >> 8) & 0xFF00UL) | (((x) >> 24) & 0xFFUL))
 static FARPROC ws(const char *n) { return kex_sysproc("WS2_32.DLL", n); }
-static struct hostent *dns_fallback(const char *name);
+static struct hostent *dns_fallback(const char *name, BOOL *silent);
 
 static void trace_name(const char *tag, const char *name, DWORD a, DWORD b, DWORD c)
 {
@@ -60,6 +60,50 @@ VOID KEXAPI kex_freeaddrinfo(struct addrinfo *ai)
         HeapFree(GetProcessHeap(), 0, ai);
         ai = n;
     }
+}
+
+/* build 217: a name no DNS server answered for. Windows 98 asks for 17 s (1.5 + 2.5 + 4.5 + 8.5) and begins again at the
+ * next lookup of the same name. Windows XP's DNS client is documented to answer "failed" at once for 30 s after such a
+ * failure (NetFailureCacheTime; not measured). Programs try a name again and again: SharePoint Workspace 2010 looks its
+ * account server up twice per attempt with a lock held that its window needs when it closes. So the failure is
+ * remembered for 30 s, for that name, in this process - when both are true: Windows itself took SILENT_MS or more to say no,
+ * and kexnt's own query after it (dns_fallback) was sent and got no reply of any kind from any DNS server. A name that
+ * only kexnt's query finds is found as before; a server's "no such name" or "server failure" is a reply. */
+#define SILENT_MS 10000      /* a "no such name" from a server comes in ms, plus 2.3 s for the NetBIOS broadcast */
+#define SILENT_KEEP 30000
+static struct { char name[256]; DWORD tick, err; } g_silent[16];
+static volatile LONG g_silent_lock;
+/* with a limit: the owner can be a thread the program killed; then nothing is remembered */
+static BOOL silent_lock(void) { return kex_spin_try(&g_silent_lock, 2000); }
+static DWORD silent_known(const char *name)              /* the error to give, 0 = look it up */
+{
+    DWORD i, e = 0, now = GetTickCount();
+    if (!name || !*name) return 0;
+    if (!silent_lock()) return 0;
+    for (i = 0; i < 16 && !e; i++)
+        if (g_silent[i].name[0] && now - g_silent[i].tick < SILENT_KEEP && !lstrcmpiA(g_silent[i].name, name)) e = g_silent[i].err;
+    InterlockedExchange((LONG *)&g_silent_lock, 0);
+    if (e) trace_name("dns: no server answered for this name less than 30 s ago", name, e, 0, 0);
+    return e;
+}
+static void silent_note(const char *name, DWORD err)
+{
+    DWORD i, k = 0, now = GetTickCount();
+    if (!name || !*name || !err || lstrlenA(name) >= (int)sizeof(g_silent[0].name)) return;
+    if (!silent_lock()) return;
+    for (i = 0; i < 16; i++) {                           /* its old entry, else a free one, else the oldest */
+        if (!lstrcmpiA(g_silent[i].name, name)) { k = i; break; }
+        if (g_silent[k].name[0] && (!g_silent[i].name[0] || now - g_silent[i].tick > now - g_silent[k].tick)) k = i;
+    }
+    lstrcpyA(g_silent[k].name, name); g_silent[k].tick = now; g_silent[k].err = err;
+    InterlockedExchange((LONG *)&g_silent_lock, 0);
+}
+/* Windows' lookup, begun at t0, failed with err: kexnt's own. NULL = nothing found either */
+static struct hostent *second_lookup(const char *name, DWORD t0, DWORD err)
+{
+    DWORD took = GetTickCount() - t0; BOOL silent = FALSE; struct hostent *h = dns_fallback(name, &silent);
+    if (!h && silent && took >= SILENT_MS) silent_note(name, err);
+    return h;
 }
 
 INT KEXAPI kex_getaddrinfo(PCSTR node, PCSTR service, const struct addrinfo *hints, struct addrinfo **res)
@@ -95,8 +139,10 @@ INT KEXAPI kex_getaddrinfo(PCSTR node, PCSTR service, const struct addrinfo *hin
         if (a != INADDR_NONE || !strcmp(node, "255.255.255.255")) addrs[naddr++] = a;
         else if (flags & AI_NUMERICHOST) return WSAHOST_NOT_FOUND;
         else {
-            struct hostent *h = ghbn(node);
-            if (!h) { DWORD e0 = gle ? (DWORD)gle() : 0; if (!(h = dns_fallback(node))) SetLastError(e0); }
+            DWORD t0 = GetTickCount(), e0 = silent_known(node);
+            struct hostent *h = e0 ? NULL : ghbn(node);
+            if (e0) SetLastError(e0);
+            else if (!h) { e0 = gle ? (DWORD)gle() : 0; if (!(h = second_lookup(node, t0, e0))) SetLastError(e0); }
             if (!h) { rc = gle ? gle() : WSAHOST_NOT_FOUND; trace_name("getaddrinfo failed", node, rc, 0, 0);
                       return rc == WSATRY_AGAIN || rc == WSANO_RECOVERY || rc == WSANO_DATA ? rc : WSAHOST_NOT_FOUND; }
             if (h->h_addrtype != AF_INET || h->h_length != 4) return WSANO_DATA;
@@ -233,12 +279,13 @@ static int dns_skip(const unsigned char *m, int len, int o)
     return -1;
 }
 
-/* one A lookup; fills addr[] (network order), returns count, 0 = not found, -1 = no answer at all */
-static int dns_query(const char *name, ULONG *addr, int max, DWORD *server_used)
+/* one A lookup; fills addr[] (network order), returns count, 0 = not found, -1 = no usable answer.
+ * *silent: every query went out and nothing at all came back (no reply, no error either) */
+static int dns_query(const char *name, ULONG *addr, int max, DWORD *server_used, BOOL *silent)
 {
     T_SOCK0 sk = (T_SOCK0)(void *)w1(23); T_SENDTO st = (T_SENDTO)(void *)w1(20); T_RECVFROM rf = (T_RECVFROM)(void *)w1(17);
     T_SELECT sel = (T_SELECT)(void *)w1(18); T_CLOSE cl = (T_CLOSE)(void *)w1(3);
-    unsigned char q[300], r[1500]; int ql = 12, nl, ns, srv, tries, result = -1;
+    unsigned char q[300], r[1500]; int ql = 12, nl, ns, srv, tries, result = -1, heard = 0;
     ULONG servers[4]; USHORT id = (USHORT)(GetTickCount() ^ (GetCurrentThreadId() << 3));
     const char *p = name; SOCKET s;
     if (!sk || !st || !rf || !sel || !cl) return -1;
@@ -263,14 +310,14 @@ static int dns_query(const char *name, ULONG *addr, int max, DWORD *server_used)
         for (srv = 0; srv < ns && result < 0; srv++) {
             struct sockaddr_in to; fd_set fs; struct timeval tv; DWORD t0 = GetTickCount();
             memset(&to, 0, sizeof(to)); to.sin_family = AF_INET; to.sin_port = BS16(53); to.sin_addr.s_addr = servers[srv];
-            if (st(s, (const char *)q, ql, 0, (struct sockaddr *)&to, sizeof(to)) != ql) continue;
+            if (st(s, (const char *)q, ql, 0, (struct sockaddr *)&to, sizeof(to)) != ql) { heard = 1; continue; }
             for (;;) {
                 struct sockaddr_in from; int fl = sizeof(from), n, o, an, qd, k, rc;
                 DWORD el = GetTickCount() - t0;
                 if (el >= 2000) break;
                 FD_ZERO(&fs); FD_SET(s, &fs); tv.tv_sec = (long)(2000 - el) / 1000; tv.tv_usec = (long)((2000 - el) % 1000) * 1000;
-                if (sel(0, &fs, NULL, NULL, &tv) <= 0) break;
-                n = rf(s, (char *)r, sizeof(r), 0, (struct sockaddr *)&from, &fl);
+                if ((n = sel(0, &fs, NULL, NULL, &tv)) <= 0) { if (n < 0) heard = 1; break; }
+                n = rf(s, (char *)r, sizeof(r), 0, (struct sockaddr *)&from, &fl); heard = 1;
                 if (n < 12 || r[0] != q[0] || r[1] != q[1] || !(r[2] & 0x80)) continue;   /* not our answer */
                 rc = r[3] & 15;
                 if (server_used) *server_used = BS32(servers[srv]);
@@ -293,6 +340,7 @@ static int dns_query(const char *name, ULONG *addr, int max, DWORD *server_used)
             }
         }
     cl(s);
+    if (silent) *silent = !heard;
     return result;
 }
 
@@ -353,7 +401,7 @@ static void ns_diag(void)
     HeapFree(GetProcessHeap(), 0, buf);
 }
 
-static struct hostent *dns_fallback(const char *name)
+static struct hostent *dns_fallback(const char *name, BOOL *silent)
 {
     DNSHE *e; int n, i; DWORD srv = 0;
     static LONG next, diag;
@@ -365,7 +413,7 @@ static struct hostent *dns_fallback(const char *name)
     e = &g_dns_ring[(DWORD)InterlockedIncrement(&next) % DNS_RING];
     n = hosts_lookup(name, e->addr, DNS_MAXADDR);
     if (n > 0) srv = 0xFFFFFFFFUL;                       /* answered from the HOSTS file */
-    else n = dns_query(name, e->addr, DNS_MAXADDR, &srv);
+    else n = dns_query(name, e->addr, DNS_MAXADDR, &srv, silent);
     trace_name("dns: kexnt lookup", name, (DWORD)n, n > 0 ? BS32(e->addr[0]) : 0, srv);
     if (n <= 0) return NULL;
     lstrcpynA(e->name, name, sizeof(e->name));
@@ -379,7 +427,7 @@ static struct hostent *dns_fallback(const char *name)
 /* exported for KEXTEST: kexnt's own lookup of one name, IPv4 address in host order (0 = none) */
 DWORD KEXAPI kex_KexDnsLookup(const char *name)
 {
-    ULONG a[DNS_MAXADDR]; DWORD srv = 0; int n = dns_query(name, a, DNS_MAXADDR, &srv);
+    ULONG a[DNS_MAXADDR]; DWORD srv = 0; int n = dns_query(name, a, DNS_MAXADDR, &srv, NULL);
     return n > 0 ? BS32(a[0]) : 0;
 }
 
@@ -401,13 +449,15 @@ static LONG g_ws_socks, g_ws_conns;
 static struct hostent *ghbn_traced(const char *tag, T_GHBN real, T_WSAGLE gle, const char *name)
 {
     struct hostent *h; DWORD t0 = GetTickCount();
+    DWORD known;
     if (!real) { trace_name(tag, name, 0xDEAD, 0, 0); return NULL; }
+    if ((known = silent_known(name)) != 0) { SetLastError(known); return NULL; }     /* build 217 */
     h = real(name);
     if (kex_prof_enabled()) kex_prof_sock(5, 0, (LONG)(GetTickCount() - t0));
     if (!h) {
         DWORD err = gle ? (DWORD)gle() : 0;
         trace_name(tag, name, 0, err, 0);
-        if ((h = dns_fallback(name))) return h;
+        if ((h = second_lookup(name, t0, err))) return h;
         SetLastError(err);
     }
     else trace_name(tag, name, 1, (h->h_addr_list && h->h_addr_list[0]) ? BS32(*(ULONG *)h->h_addr_list[0]) : 0, (DWORD)h->h_addrtype);
@@ -540,8 +590,9 @@ BOOL kex_sock_axresult(LPWSAOVERLAPPED ov, LPDWORD n, BOOL *ok);
 int KEXAPI kex_WSARecvFrom(SOCKET s, LPWSABUF b, DWORD nb, LPDWORD got, LPDWORD fl, struct sockaddr *from, LPINT fromlen,
                            LPWSAOVERLAPPED ov, LPWSAOVERLAPPED_COMPLETION_ROUTINE cr)
 {
-    static T_WRF f; static volatile LONG n; int on, r, e; DWORD t0 = GetTickCount();
+    static T_WRF f; static volatile LONG n; int on, r, e; DWORD t0 = GetTickCount(), cnt = 0;
     if (!f) f = (T_WRF)ws("WSARecvFrom");
+    if (ov && !got) got = &cnt;                                /* NT: optional with an OVERLAPPED; Windows 98: WSAEINVAL (probes/connex.c) */
     on = ws_t_enter(&n, "WSARecvFrom", (DWORD)s, nb ? b->len : 0, (DWORD)(ULONG_PTR)ov, (DWORD)(ULONG_PTR)cr); t0 = GetTickCount();
     { SOCKET rs = kex_sock_real(s); KOV k; kex_sock_ov_pre(s, ov, (LPVOID)cr, &k);
       r = f(rs, b, nb, got, fl, from, fromlen, ov, cr); e = r ? WS_ERR() : 0;
@@ -553,8 +604,9 @@ int KEXAPI kex_WSARecvFrom(SOCKET s, LPWSABUF b, DWORD nb, LPDWORD got, LPDWORD 
 int KEXAPI kex_WSASendTo(SOCKET s, LPWSABUF b, DWORD nb, LPDWORD sent, DWORD fl, const struct sockaddr *to, int tolen,
                          LPWSAOVERLAPPED ov, LPWSAOVERLAPPED_COMPLETION_ROUTINE cr)
 {
-    static T_WSTO f; static volatile LONG n; int on, r, e; DWORD t0 = GetTickCount();
+    static T_WSTO f; static volatile LONG n; int on, r, e; DWORD t0 = GetTickCount(), cnt = 0;
     if (!f) f = (T_WSTO)ws("WSASendTo");
+    if (ov && !sent) sent = &cnt;                                /* NT: optional with an OVERLAPPED; Windows 98: WSAEINVAL (probes/connex.c) */
     on = ws_t_enter(&n, "WSASendTo", (DWORD)s, nb ? b->len : 0, (DWORD)(ULONG_PTR)ov, (DWORD)(ULONG_PTR)cr); t0 = GetTickCount();
     { SOCKET rs = kex_sock_real(s); KOV k; kex_sock_ov_pre(s, ov, (LPVOID)cr, &k);
       r = f(rs, b, nb, sent, fl, to, tolen, ov, cr); e = r ? WS_ERR() : 0;
@@ -565,8 +617,9 @@ int KEXAPI kex_WSASendTo(SOCKET s, LPWSABUF b, DWORD nb, LPDWORD sent, DWORD fl,
 }
 int KEXAPI kex_WSARecv(SOCKET s, LPWSABUF b, DWORD nb, LPDWORD got, LPDWORD fl, LPWSAOVERLAPPED ov, LPWSAOVERLAPPED_COMPLETION_ROUTINE cr)
 {
-    static T_WR f; static volatile LONG n; int on, r, e; DWORD t0 = GetTickCount();
+    static T_WR f; static volatile LONG n; int on, r, e; DWORD t0 = GetTickCount(), cnt = 0;
     if (!f) f = (T_WR)ws("WSARecv");
+    if (ov && !got) got = &cnt;                                /* NT: optional with an OVERLAPPED; Windows 98: WSAEINVAL (probes/connex.c) */
     on = ws_t_enter(&n, "WSARecv", (DWORD)s, nb ? b->len : 0, (DWORD)(ULONG_PTR)ov, (DWORD)(ULONG_PTR)cr); t0 = GetTickCount();
     { SOCKET rs = kex_sock_real(s); KOV k; kex_sock_ov_pre(s, ov, (LPVOID)cr, &k);
       r = f(rs, b, nb, got, fl, ov, cr); e = r ? WS_ERR() : 0;
@@ -577,8 +630,9 @@ int KEXAPI kex_WSARecv(SOCKET s, LPWSABUF b, DWORD nb, LPDWORD got, LPDWORD fl, 
 }
 int KEXAPI kex_WSASend(SOCKET s, LPWSABUF b, DWORD nb, LPDWORD sent, DWORD fl, LPWSAOVERLAPPED ov, LPWSAOVERLAPPED_COMPLETION_ROUTINE cr)
 {
-    static T_WS f; static volatile LONG n; int on, r, e; DWORD t0 = GetTickCount();
+    static T_WS f; static volatile LONG n; int on, r, e; DWORD t0 = GetTickCount(), cnt = 0;
     if (!f) f = (T_WS)ws("WSASend");
+    if (ov && !sent) sent = &cnt;                                /* NT: optional with an OVERLAPPED; Windows 98: WSAEINVAL (probes/connex.c) */
     on = ws_t_enter(&n, "WSASend", (DWORD)s, nb ? b->len : 0, (DWORD)(ULONG_PTR)ov, (DWORD)(ULONG_PTR)cr); t0 = GetTickCount();
     { SOCKET rs = kex_sock_real(s); KOV k; kex_sock_ov_pre(s, ov, (LPVOID)cr, &k);
       r = f(rs, b, nb, sent, fl, ov, cr); e = r ? WS_ERR() : 0;
@@ -597,12 +651,15 @@ BOOL KEXAPI kex_WSAGetOverlappedResult(SOCKET s, LPWSAOVERLAPPED ov, LPDWORD n, 
     if (!r) WS_SETERR(e);
     return r;
 }
+void kex_evsel_note(SOCKET real, long mask);   /* sock_ext.c */
+int kex_select_real(fd_set *rd, fd_set *wr, fd_set *ex, const struct timeval *tv);
 int KEXAPI kex_WSAEventSelect(SOCKET s, HANDLE ev, long mask)
 {
     static T_WES f; static volatile LONG c; int on, r, e; DWORD t0 = GetTickCount();
     if (!f) f = (T_WES)ws("WSAEventSelect");
     on = ws_t_enter(&c, "WSAEventSelect", (DWORD)s, (DWORD)(ULONG_PTR)ev, (DWORD)mask, 0); t0 = GetTickCount();
     r = f(kex_sock_real(s), ev, mask); e = r ? WS_ERR() : 0;
+    if (!r) kex_evsel_note(kex_sock_real(s), mask);          /* select() after WSAEventSelect (sock_ext.c, build 186) */
     ws_t_leave(on, "WSAEventSelect", (DWORD)r, (DWORD)e, t0, 0);
     if (r) WS_SETERR(e);
     return r;
@@ -623,7 +680,12 @@ int KEXAPI kex_WSAEnumNetworkEvents(SOCKET s, HANDLE ev, LPWSANETWORKEVENTS ne)
  * when no provider for the family is installed; the caller then simply treats IPv6 as unavailable.
  * Without protocol info the call goes through WSASocketA, the path every Win98 program uses. */
 typedef SOCKET (WSAAPI *T_WSOCKA)(int, int, int, LPWSAPROTOCOL_INFOA, GROUP, DWORD);
+/* WSA_FLAG_NO_HANDLE_INHERIT (Windows 7 SP1): Windows 98 answers WSAEINVAL. The socket is made without it and then marked. */
+#define WSF_NOINHERIT 0x80
+static void ws_noinherit(SOCKET r, DWORD fl) { if (r != INVALID_SOCKET && (fl & WSF_NOINHERIT)) SetHandleInformation((HANDLE)r, HANDLE_FLAG_INHERIT, 0); }
 static int ws_family_ok(int af) { return af == AF_INET || af == AF_UNSPEC; }
+BOOL kex_tok_check_fixed(int kind, DWORD desired);   /* token_ext.c (M5 S1): network = kind 8 */
+#define TOK_NET_DENIED() (!kex_tok_check_fixed(8, GENERIC_READ | GENERIC_WRITE))
 SOCKET KEXAPI kex_WSASocketW(int af, int type, int proto, LPWSAPROTOCOL_INFOW pi, GROUP g, DWORD fl)
 {
     static T_WSOCKW f; static T_WSOCKA fa; static volatile LONG c; int on, e; SOCKET r; DWORD t0 = GetTickCount();
@@ -631,9 +693,10 @@ SOCKET KEXAPI kex_WSASocketW(int af, int type, int proto, LPWSAPROTOCOL_INFOW pi
     if (!fa) fa = (T_WSOCKA)ws("WSASocketA");
     on = ws_t_enter(&c, "WSASocketW", (DWORD)af, (DWORD)type, (DWORD)proto, fl); t0 = GetTickCount();
     if (!ws_family_ok(af) || (pi && !ws_family_ok(pi->iAddressFamily))) { r = INVALID_SOCKET; e = WSAEAFNOSUPPORT; }
+    else if (TOK_NET_DENIED()) { r = INVALID_SOCKET; e = WSAEACCES; }
     else {
-        r = (!pi && fa) ? fa(af, type, proto, NULL, g, fl) : f(af, type, proto, pi, g, fl);
-        e = (r == INVALID_SOCKET) ? WS_ERR() : 0;
+        r = (!pi && fa) ? fa(af, type, proto, NULL, g, fl & ~WSF_NOINHERIT) : f(af, type, proto, pi, g, fl & ~WSF_NOINHERIT);
+        e = (r == INVALID_SOCKET) ? WS_ERR() : 0; ws_noinherit(r, fl);
         if (r != INVALID_SOCKET && type == SOCK_STREAM) tcp_tune(r);
     }
     ws_t_leave(on, "WSASocketW", (DWORD)r, (DWORD)e, t0, 0);
@@ -646,7 +709,8 @@ SOCKET KEXAPI kex_WSASocketA(int af, int type, int proto, LPWSAPROTOCOL_INFOA pi
     if (!fa) fa = (T_WSOCKA)ws("WSASocketA");
     on = ws_t_enter(&c, "WSASocketA", (DWORD)af, (DWORD)type, (DWORD)proto, fl); t0 = GetTickCount();
     if (!ws_family_ok(af) || (pi && !ws_family_ok(pi->iAddressFamily)) || !fa) { r = INVALID_SOCKET; e = WSAEAFNOSUPPORT; }
-    else { r = fa(af, type, proto, pi, g, fl); e = (r == INVALID_SOCKET) ? WS_ERR() : 0; }
+    else if (TOK_NET_DENIED()) { r = INVALID_SOCKET; e = WSAEACCES; }
+    else { r = fa(af, type, proto, pi, g, fl & ~WSF_NOINHERIT); e = (r == INVALID_SOCKET) ? WS_ERR() : 0; ws_noinherit(r, fl); }
     ws_t_leave(on, "WSASocketA", (DWORD)r, (DWORD)e, t0, 0);
     if (e) WS_SETERR(e);
     return r;
@@ -658,6 +722,7 @@ SOCKET KEXAPI kex_ws2_socket(int af, int type, int proto)
     if (!f) f = (T_SOCK)ws("socket");
     on = ws_t_enter(&c, "socket", (DWORD)af, (DWORD)type, (DWORD)proto, 0); t0 = GetTickCount();
     if (!ws_family_ok(af) || !f) { r = INVALID_SOCKET; e = WSAEAFNOSUPPORT; }
+    else if (TOK_NET_DENIED()) { r = INVALID_SOCKET; e = WSAEACCES; }
     else {
         r = f(af, type, proto); e = (r == INVALID_SOCKET) ? WS_ERR() : 0;
         if (r != INVALID_SOCKET && type == SOCK_STREAM) tcp_tune(r);
@@ -666,6 +731,8 @@ SOCKET KEXAPI kex_ws2_socket(int af, int type, int proto)
     if (e) WS_SETERR(e);
     return r;
 }
+/* M5 S1: socket by name (programs that import it by name; Chromium uses the ordinal above) - the same function */
+SOCKET KEXAPI kex_socket(int af, int type, int proto) { return kex_ws2_socket(af, type, proto); }
 
 /* build 129: getsockname on a CONNECTED UDP socket. Chromium finds "the address this machine uses for the internet"
  * by connecting a UDP socket to a public address and asking getsockname (P2P GetDefaultLocalAddress, used by WebRTC
@@ -821,7 +888,7 @@ int KEXAPI kex_WSAPoll(WSAPOLLFD_K *fds, ULONG n, INT timeout)
         ex->fd_array[ex->fd_count++] = s;
     }
     if (timeout >= 0) { tv.tv_sec = timeout / 1000; tv.tv_usec = (timeout % 1000) * 1000; }
-    r = sel(0, rd->fd_count ? rd : NULL, wr->fd_count ? wr : NULL, ex, timeout >= 0 ? &tv : NULL);
+    r = kex_select_real(rd->fd_count ? rd : NULL, wr->fd_count ? wr : NULL, ex, timeout >= 0 ? &tv : NULL);   /* build 186 */
     if (r == SOCKET_ERROR) { HeapFree(GetProcessHeap(), 0, rd); return SOCKET_ERROR; }
     for (i = 0; i < n; i++) {
         SOCKET s = kex_sock_real(fds[i].fd); u_int j;

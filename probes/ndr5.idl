@@ -1,0 +1,20 @@
+/* probes/ndr5.idl - an RPC interface compiled with widl into the NT 5 NDR format (stub Version 0x50002, Oi2 header
+ * extensions, 6-byte correlation descriptors, FC_RANGE) - what MIDL 6 /robust writes, e.g. Office 2007's OSE
+ * interfaces. Used by probes/ndr5.c to test kexnt's translation for Windows 98's RPCRT4 (ndr5_ext.c). */
+[ uuid(6b3c1f52-9a1e-4d8b-8f2a-3c5d7e9f1a2b), version(1.0) ]
+interface KexNdr5
+{
+    typedef struct { long n; [size_is(n)] long *a; [string] wchar_t *name; [range(0, 9)] long r; } KN_BOGUS;
+    typedef struct { long n; [size_is(n)] long a[]; } KN_CONF;
+    typedef [switch_type(long)] union { [case(1)] long l; [case(2)] short s; [case(3)] KN_BOGUS *b; } KN_UNION;
+
+    long Ping([in] handle_t h, [in] long x);
+    long Twice([in] handle_t h, [in] long x, [out] long *y);
+    long StrLen([in] handle_t h, [in, string] const wchar_t *s, [out] long *n);
+    long Sum([in] handle_t h, [in] long n, [in, size_is(n)] const long *a, [out] long *s);
+    long Range([in] handle_t h, [in, range(0, 100)] long v, [in, out] long *w);
+    long Bogus([in] handle_t h, [in] KN_BOGUS *b, [out] long *total);
+    long Conf([in] handle_t h, [in] KN_CONF *c);
+    long Union([in] handle_t h, [in] long k, [in, switch_is(k)] KN_UNION *u);
+    long Fill([in] handle_t h, [in] long n, [out, size_is(n)] long *a, [out, string, size_is(64)] wchar_t *s);
+}

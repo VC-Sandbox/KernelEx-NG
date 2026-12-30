@@ -18,8 +18,10 @@
  *     Windows 98's HKLM\Software\Microsoft\Windows\CurrentVersion\Fonts (DirectWrite reads the NT key)
  */
 #include "kexnt_common.h"
+#include <tlhelp32.h>
 
 void kex_trace(const char *what, DWORD a, DWORD b, DWORD c, DWORD d);
+FARPROC kex_prev_impl(const char *dll, const char *name);   /* gdiguard_ext.c */
 DWORD KEXAPI kex_GetThreadId(HANDLE thread);
 
 /* ---------------------------------------------------------------- named objects */
@@ -29,6 +31,8 @@ static const char *ns_name(LPCWSTR w, char *a, int cb)
     if (!w) return NULL;
     if (!WideCharToMultiByte(CP_ACP, 0, w, -1, a, cb, NULL, NULL)) { a[0] = 0; return a; }
     a[cb - 1] = 0;
+    {   LPCSTR kex_pns_a(LPCSTR name, char *buf, int cb); char t[MAX_PATH + 32];     /* build 216: private namespaces */
+        if (kex_pns_a(a, t, sizeof(t)) == t) { lstrcpynA(a, t, cb); return a; } }
     p = a;                                                    /* strip Local\ / Global\ */
     if ((p[0] | 32) == 'l' && (p[1] | 32) == 'o' && (p[2] | 32) == 'c' && (p[3] | 32) == 'a' && (p[4] | 32) == 'l' && p[5] == '\\') p += 6;
     else if ((p[0] | 32) == 'g' && (p[1] | 32) == 'l' && (p[2] | 32) == 'o' && (p[3] | 32) == 'b' && (p[4] | 32) == 'a' && (p[5] | 32) == 'l' && p[6] == '\\') p += 7;
@@ -44,16 +48,46 @@ static const char *ns_nameA(LPCSTR s, char *a, int cb)
     w[MAX_PATH - 1] = 0;
     return ns_name(w, a, cb);
 }
+/* M5 S1: an existing named object is opened with the access asked for; a new one keeps its descriptor (token_ext.c) */
+HANDLE kex_tok_after_create(HANDLE h, int kind, LPSECURITY_ATTRIBUTES sa, BOOL named, DWORD access);
 HANDLE KEXAPI kex_CreateMutexExW(LPSECURITY_ATTRIBUTES sa, LPCWSTR name, DWORD flags, DWORD access)
-{ char n[MAX_PATH]; (void)access; return CreateMutexA(sa, (flags & 1) != 0, ns_name(name, n, sizeof(n))); }
+{ char n[MAX_PATH]; return kex_tok_after_create(CreateMutexA(sa, (flags & 1) != 0, ns_name(name, n, sizeof(n))), 2, sa, name && *name, access); }
 HANDLE KEXAPI kex_CreateMutexExA(LPSECURITY_ATTRIBUTES sa, LPCSTR name, DWORD flags, DWORD access)
-{ char n[MAX_PATH]; (void)access; return CreateMutexA(sa, (flags & 1) != 0, ns_nameA(name, n, sizeof(n))); }
+{ char n[MAX_PATH]; return kex_tok_after_create(CreateMutexA(sa, (flags & 1) != 0, ns_nameA(name, n, sizeof(n))), 2, sa, name && *name, access); }
 HANDLE KEXAPI kex_CreateSemaphoreExW(LPSECURITY_ATTRIBUTES sa, LONG init, LONG max, LPCWSTR name, DWORD flags, DWORD access)
-{ char n[MAX_PATH]; (void)flags; (void)access; return CreateSemaphoreA(sa, init, max, ns_name(name, n, sizeof(n))); }
+{ char n[MAX_PATH]; (void)flags; return kex_tok_after_create(CreateSemaphoreA(sa, init, max, ns_name(name, n, sizeof(n))), 3, sa, name && *name, access); }
 HANDLE KEXAPI kex_CreateEventExW(LPSECURITY_ATTRIBUTES sa, LPCWSTR name, DWORD flags, DWORD access)
-{ char n[MAX_PATH]; (void)access; return CreateEventA(sa, (flags & 1) != 0, (flags & 2) != 0, ns_name(name, n, sizeof(n))); }
+{ char n[MAX_PATH]; return kex_tok_after_create(CreateEventA(sa, (flags & 1) != 0, (flags & 2) != 0, ns_name(name, n, sizeof(n))), 1, sa, name && *name, access); }
 HANDLE KEXAPI kex_CreateEventExA(LPSECURITY_ATTRIBUTES sa, LPCSTR name, DWORD flags, DWORD access)
-{ char n[MAX_PATH]; (void)access; return CreateEventA(sa, (flags & 1) != 0, (flags & 2) != 0, ns_nameA(name, n, sizeof(n))); }
+{ char n[MAX_PATH]; return kex_tok_after_create(CreateEventA(sa, (flags & 1) != 0, (flags & 2) != 0, ns_nameA(name, n, sizeof(n))), 1, sa, name && *name, access); }
+
+/* Opening a named object that does not exist: Windows 98 fails with ERROR_INVALID_NAME (123) for every name,
+ * Windows NT with ERROR_FILE_NOT_FOUND (2) (probes/gobjname.c, also for a Windows 98 program, so it is the system's
+ * answer). Office 2007 setup waits for OSE's "Global\OfficeSourceEngineRunning" event this way and gave up with
+ * 0x8007007B. An empty name stays 123, as on NT. */
+static HANDLE nt_notfound(HANDLE h, int named)
+{
+    if (!h && named && GetLastError() == ERROR_INVALID_NAME) SetLastError(ERROR_FILE_NOT_FOUND);
+    return h;
+}
+#define OPEN_NT(fn, CH, ch)                                                                           \
+HANDLE KEXAPI kexb_##fn(DWORD access, BOOL inherit, const CH *name)                                    \
+{                                                                                                      \
+    typedef HANDLE (WINAPI *T)(DWORD, BOOL, const CH *); static T prev;                                \
+    if (!prev && !(prev = (T)(void *)kex_prev_impl("KERNEL32.DLL", #fn))) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return NULL; } \
+    return nt_notfound(prev(access, inherit, name), name && name[0]);                                  \
+}
+/* M5: the exports for events, mutexes and semaphores are token_ext.c's (access check of kexnt's tokens), which call these */
+OPEN_NT(OpenEventA, char, c)
+OPEN_NT(OpenEventW, WCHAR, w)
+OPEN_NT(OpenMutexA, char, c)
+OPEN_NT(OpenMutexW, WCHAR, w)
+OPEN_NT(OpenSemaphoreA, char, c)
+OPEN_NT(OpenSemaphoreW, WCHAR, w)
+OPEN_NT(OpenWaitableTimerA, char, c)
+OPEN_NT(OpenWaitableTimerW, WCHAR, w)
+HANDLE KEXAPI kex_OpenWaitableTimerA(DWORD access, BOOL inherit, const char *name) { return kexb_OpenWaitableTimerA(access, inherit, name); }
+HANDLE KEXAPI kex_OpenWaitableTimerW(DWORD access, BOOL inherit, const WCHAR *name) { return kexb_OpenWaitableTimerW(access, inherit, name); }
 
 /* ---------------------------------------------------------------- thread-pool timers */
 typedef VOID (CALLBACK *T_TIMERCB)(PVOID inst, PVOID ctx, PVOID timer);
@@ -229,7 +263,24 @@ NTSTATUS KEXAPI kex_NtQueryInformationThread(HANDLE h, ULONG cls, PVOID buf, ULO
         ZeroMemory(bi, sizeof(*bi));
         bi->ExitStatus = code == STILL_ACTIVE ? 0x103 : (LONG)code;
         if (tid == GetCurrentThreadId()) { PVOID t; __asm__ volatile("movl %%fs:0x18, %0" : "=r"(t)); bi->Teb = t; }
-        { DWORD kex_pid_nt(DWORD real); bi->Pid = (HANDLE)(ULONG_PTR)kex_pid_nt(GetCurrentProcessId()); }   /* build 131 */
+        else {  /* build 168 (W1): another thread (Crashpad's handler reads each thread's TIB for its stack range): its TIB is
+                 * where its FS selector points (Windows 98 keeps TIBs in the shared arena); NT puts the TEB there too */
+            CONTEXT c; LDT_ENTRY e;
+            c.ContextFlags = CONTEXT_SEGMENTS;
+            if (GetThreadContext(h, &c) && c.SegFs && GetThreadSelectorEntry(h, c.SegFs, &e))
+                bi->Teb = (PVOID)(ULONG_PTR)(e.BaseLow | ((DWORD)e.HighWord.Bytes.BaseMid << 16) | ((DWORD)e.HighWord.Bytes.BaseHi << 24));
+        }
+        {   DWORD kex_pid_nt(DWORD real), owner = GetCurrentProcessId();
+            if (tid != GetCurrentThreadId()) {          /* build 168: the thread's own process, not the caller's */
+                HANDLE s = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0); THREADENTRY32 te;
+                if (s != INVALID_HANDLE_VALUE) {
+                    te.dwSize = sizeof(te);
+                    if (Thread32First(s, &te)) do if (te.th32ThreadID == tid) { owner = te.th32OwnerProcessID; break; } while (Thread32Next(s, &te));
+                    CloseHandle(s);
+                }
+            }
+            bi->Pid = (HANDLE)(ULONG_PTR)kex_pid_nt(owner);   /* build 131: NT-style id */
+        }
         bi->Tid = (HANDLE)(ULONG_PTR)tid;
         bi->Affinity = 1;
         bi->Prio = bi->BasePrio = 8 + GetThreadPriority(h);

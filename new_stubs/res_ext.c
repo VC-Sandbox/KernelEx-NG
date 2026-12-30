@@ -8,7 +8,7 @@
  * Windows 98's own resource code does not handle such a module safely, so for module handles with the low bits
  * set (data-file handles) the resource directory is read here, straight from the PE file:
  *   EnumResourceNamesW/A, FindResourceW/A, FindResourceExW/A, LoadResource, SizeofResource, LockResource,
- *   and LoadImageW/A for IMAGE_ICON / IMAGE_CURSOR (gdiguard_ext.c calls kex_res_load_image).
+ *   and LoadImageW/A for IMAGE_ICON / IMAGE_CURSOR / IMAGE_BITMAP, LoadBitmapW/A (gdiguard_ext.c calls kex_res_load_image).
  * Every other module handle goes to the previous implementation unchanged.
  * The mapping may be the raw file (NT's layout for data files) or laid out like a loaded image; both are tried
  * and the one whose resource directory is consistent is used (noted once per module in KEXCRASH).
@@ -131,6 +131,9 @@ static BOOL res_open(HMODULE h, RES *r)
     return TRUE;
 }
 
+/* build 216: the mapping at base is gone (loader_ext.c kex_bigdata_free) */
+void kex_res_forget(LPVOID base) { int i; for (i = 0; i < 32; i++) if (g_known[i].base == (BYTE *)base) g_known[i].span = 0; }
+
 static WCHAR up(WCHAR c) { return (c >= 'a' && c <= 'z') ? (WCHAR)(c - 32) : c; }
 
 /* id: integer resource, "#123", or a name; returns the entry or NULL */
@@ -191,6 +194,7 @@ static LPCWSTR a2w(LPCSTR s, WCHAR *buf, int n)
 static BYTE *entry_data(const RES *r, IMAGE_RESOURCE_DATA_ENTRY *d) { return at(r, d->OffsetToData, d->Size); }
 
 /* ---------------- exports ---------------- */
+HMODULE kex_ntdll_real(HMODULE h);                       /* ntfacade_ext.c: Windows faults with the stand-in's handle (build 217) */
 typedef HRSRC (WINAPI *T_FRXW)(HMODULE, LPCWSTR, LPCWSTR, WORD);
 typedef HRSRC (WINAPI *T_FRXA)(HMODULE, LPCSTR, LPCSTR, WORD);
 typedef HRSRC (WINAPI *T_FRW)(HMODULE, LPCWSTR, LPCWSTR);
@@ -199,6 +203,7 @@ typedef HRSRC (WINAPI *T_FRA)(HMODULE, LPCSTR, LPCSTR);
 HRSRC KEXAPI kex_FindResourceExW(HMODULE h, LPCWSTR type, LPCWSTR name, WORD lang)
 {
     static T_FRXW prev; RES r;
+    h = kex_ntdll_real(h);
     if (is_datafile(h) && res_open(h, &r)) return (HRSRC)find_w(&r, type, name, lang);
     if (!prev) prev = (T_FRXW)(void *)kex_prev_impl("KERNEL32.DLL", "FindResourceExW");
     if (!prev) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return NULL; }
@@ -207,6 +212,7 @@ HRSRC KEXAPI kex_FindResourceExW(HMODULE h, LPCWSTR type, LPCWSTR name, WORD lan
 HRSRC KEXAPI kex_FindResourceW(HMODULE h, LPCWSTR name, LPCWSTR type)
 {
     static T_FRW prev; RES r;
+    h = kex_ntdll_real(h);
     if (is_datafile(h) && res_open(h, &r)) return (HRSRC)find_w(&r, type, name, 0);
     if (!prev) prev = (T_FRW)(void *)kex_prev_impl("KERNEL32.DLL", "FindResourceW");
     if (!prev) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return NULL; }
@@ -215,6 +221,7 @@ HRSRC KEXAPI kex_FindResourceW(HMODULE h, LPCWSTR name, LPCWSTR type)
 HRSRC KEXAPI kex_FindResourceExA(HMODULE h, LPCSTR type, LPCSTR name, WORD lang)
 {
     static T_FRXA prev; RES r;
+    h = kex_ntdll_real(h);
     if (is_datafile(h) && res_open(h, &r)) { WCHAR tb[128], nb[128]; return (HRSRC)find_w(&r, a2w(type, tb, 128), a2w(name, nb, 128), lang); }
     if (!prev) prev = (T_FRXA)(void *)kex_prev_impl("KERNEL32.DLL", "FindResourceExA");
     if (!prev) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return NULL; }
@@ -223,6 +230,7 @@ HRSRC KEXAPI kex_FindResourceExA(HMODULE h, LPCSTR type, LPCSTR name, WORD lang)
 HRSRC KEXAPI kex_FindResourceA(HMODULE h, LPCSTR name, LPCSTR type)
 {
     static T_FRA prev; RES r;
+    h = kex_ntdll_real(h);
     if (is_datafile(h) && res_open(h, &r)) { WCHAR tb[128], nb[128]; return (HRSRC)find_w(&r, a2w(type, tb, 128), a2w(name, nb, 128), 0); }
     if (!prev) prev = (T_FRA)(void *)kex_prev_impl("KERNEL32.DLL", "FindResourceA");
     if (!prev) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return NULL; }
@@ -244,7 +252,10 @@ HGLOBAL KEXAPI kex_LoadResource(HMODULE h, HRSRC x)
     }
     if (!prev) prev = (T_LR)(void *)kex_prev_impl("KERNEL32.DLL", "LoadResource");
     if (!prev) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return NULL; }
-    return prev(h, x);
+    {   void *br_mirror_(HMODULE, void *, const IMAGE_RESOURCE_DATA_ENTRY *);   /* build 206: below */
+        HGLOBAL g = prev(h, x);
+        return g ? (HGLOBAL)br_mirror_(h ? h : GetModuleHandleA(NULL), (void *)g, (const IMAGE_RESOURCE_DATA_ENTRY *)x) : g;
+    }
 }
 typedef DWORD (WINAPI *T_SR)(HMODULE, HRSRC);
 DWORD KEXAPI kex_SizeofResource(HMODULE h, HRSRC x)
@@ -264,6 +275,7 @@ LPVOID KEXAPI kex_LockResource(HGLOBAL g)
     static T_LKR prev; int i, n = g_nknown;
     for (i = 0; i < n && i < 32; i++)
         if (g_known[i].base && (BYTE *)g >= g_known[i].base && (BYTE *)g < g_known[i].base + g_known[i].span) return (LPVOID)g;
+    {   void *br_is_(const void *); if (br_is_(g)) return (LPVOID)g; }   /* build 206: stand-in of a resource past 256 MB */
     if (!prev) prev = (T_LKR)(void *)kex_prev_impl("KERNEL32.DLL", "LockResource");
     if (!prev) return (LPVOID)g;
     return prev(g);
@@ -307,6 +319,7 @@ typedef BOOL (WINAPI *T_ERNA)(HMODULE, LPCSTR, ENA, LONG_PTR);
 BOOL KEXAPI kex_EnumResourceNamesW(HMODULE h, LPCWSTR type, ENW cb, LONG_PTR lp)
 {
     static T_ERNW prev; RES r;
+    h = kex_ntdll_real(h);
     if (is_datafile(h)) {
         if (!res_open(h, &r)) { SetLastError(ERROR_RESOURCE_DATA_NOT_FOUND); return FALSE; }
         return enum_names(h, &r, type, (void *)cb, lp, TRUE);
@@ -318,6 +331,7 @@ BOOL KEXAPI kex_EnumResourceNamesW(HMODULE h, LPCWSTR type, ENW cb, LONG_PTR lp)
 BOOL KEXAPI kex_EnumResourceNamesA(HMODULE h, LPCSTR type, ENA cb, LONG_PTR lp)
 {
     static T_ERNA prev; RES r;
+    h = kex_ntdll_real(h);
     if (is_datafile(h)) {
         WCHAR tb[128];
         if (!res_open(h, &r)) { SetLastError(ERROR_RESOURCE_DATA_NOT_FOUND); return FALSE; }
@@ -326,6 +340,91 @@ BOOL KEXAPI kex_EnumResourceNamesA(HMODULE h, LPCSTR type, ENA cb, LONG_PTR lp)
     if (!prev) prev = (T_ERNA)(void *)kex_prev_impl("KERNEL32.DLL", "EnumResourceNamesA");
     if (!prev) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
     return prev(h, type, cb, lp);
+}
+
+/* build 217: LoadImage(IMAGE_BITMAP) and LoadBitmap from a data-file module. Windows 98 answers NULL for every such call.
+ * Measured with Outlook 2010's people pane (SOCIALCONNECTOR.DLL, picture 0xA2 of a resource module it loads as data):
+ * NULL, then its button height was computed from a size that was never set and the button covered the message text.
+ * The picture is built from the DIB in the file: a DIB section with LR_CREATEDIBSECTION, else a screen bitmap (two
+ * colours if the picture is black and white, or with LR_MONOCHROME). */
+typedef HGDIOBJ (WINAPI *T_SELO)(HDC, HGDIOBJ);
+static HBITMAP res_dib(const BYTE *d, DWORD size, int cx, int cy, UINT fl)
+{
+    typedef HDC (WINAPI *T_GDC)(HWND); typedef int (WINAPI *T_RDC)(HWND, HDC); typedef HDC (WINAPI *T_CDC)(HDC); typedef BOOL (WINAPI *T_DDC)(HDC);
+    typedef HBITMAP (WINAPI *T_CDS)(HDC, const BITMAPINFO *, UINT, void **, HANDLE, DWORD);
+    typedef HBITMAP (WINAPI *T_CB)(int, int, UINT, UINT, const void *); typedef HBITMAP (WINAPI *T_CCB)(HDC, int, int);
+    typedef int (WINAPI *T_SDB)(HDC, int, int, int, int, int, int, int, int, const void *, const BITMAPINFO *, UINT, DWORD);
+    typedef BOOL (WINAPI *T_DO)(HGDIOBJ); typedef int (WINAPI *T_SBM)(HDC, int); typedef COLORREF (WINAPI *T_GSC)(int);
+    BYTE hb[124 + 12 + 1024]; BITMAPINFOHEADER *bh = (BITMAPINFOHEADER *)hb; const BYTE *bits; void *sec = NULL;
+    DWORD hs, np, ps, masks = 0, bpp, comp, stride, i; int w, ht, neg = 0; BOOL core, sect = (fl & LR_CREATEDIBSECTION) != 0, mono; HBITMAP b = NULL; HDC s, m;
+    T_GDC gdc = (T_GDC)(void *)kex_sysproc("USER32.DLL", "GetDC"); T_RDC rdc = (T_RDC)(void *)kex_sysproc("USER32.DLL", "ReleaseDC");
+    T_GSC gsc = (T_GSC)(void *)kex_sysproc("USER32.DLL", "GetSysColor");
+    T_CDC cdc = (T_CDC)(void *)kex_sysproc("GDI32.DLL", "CreateCompatibleDC"); T_DDC ddc = (T_DDC)(void *)kex_sysproc("GDI32.DLL", "DeleteDC");
+    T_CDS cds = (T_CDS)(void *)kex_sysproc("GDI32.DLL", "CreateDIBSection"); T_CB cb = (T_CB)(void *)kex_sysproc("GDI32.DLL", "CreateBitmap");
+    T_CCB ccb = (T_CCB)(void *)kex_sysproc("GDI32.DLL", "CreateCompatibleBitmap"); T_SDB sdb = (T_SDB)(void *)kex_sysproc("GDI32.DLL", "StretchDIBits");
+    T_DO del = (T_DO)(void *)kex_sysproc("GDI32.DLL", "DeleteObject"); T_SELO sel = (T_SELO)(void *)kex_sysproc("GDI32.DLL", "SelectObject");
+    T_SBM sbm = (T_SBM)(void *)kex_sysproc("GDI32.DLL", "SetStretchBltMode");
+
+    if (!gdc || !rdc || !gsc || !cdc || !ddc || !cds || !cb || !ccb || !sdb || !del || !sel || !sbm || size < 16) return NULL;
+    hs = *(const DWORD *)d; core = hs == 12;
+    if (core) { w = ((const WORD *)d)[2]; ht = ((const WORD *)d)[3]; bpp = ((const WORD *)d)[5]; comp = BI_RGB; }
+    else {
+        if (hs < 40 || hs > 124 || size < hs) return NULL;
+        w = ((const LONG *)d)[1]; ht = ((const LONG *)d)[2]; bpp = ((const WORD *)d)[7]; comp = ((const DWORD *)d)[4];
+        if (ht < 0) { neg = 1; ht = -ht; }
+    }
+    if (w <= 0 || ht <= 0 || w > 0x7FFF || ht > 0x7FFF || comp > BI_BITFIELDS || (bpp != 1 && bpp != 4 && bpp != 8 && bpp != 16 && bpp != 24 && bpp != 32)) return NULL;
+    np = bpp <= 8 ? 1UL << bpp : 0;
+    if (!core) { DWORD u = ((const DWORD *)d)[8]; if (u && (u < np || !np)) np = u; if (np > 256) return NULL; if (comp == BI_BITFIELDS && hs == 40) masks = 12; }
+    ps = np * (core ? 3 : 4);
+    if (size <= hs + masks + ps) return NULL;
+    bits = d + hs + masks + ps;
+    stride = (((DWORD)w * bpp + 31) & ~31UL) / 8;
+    if (comp != BI_RLE8 && comp != BI_RLE4 && size - (hs + masks + ps) < stride * (DWORD)ht) return NULL;
+    ZeroMemory(hb, sizeof(hb));
+    if (core) {
+        bh->biSize = 40; bh->biWidth = w; bh->biHeight = ht; bh->biPlanes = 1; bh->biBitCount = (WORD)bpp;
+        for (i = 0; i < np; i++) CopyMemory(hb + 40 + 4 * i, d + 12 + 3 * i, 3);
+    } else CopyMemory(hb, d, hs + masks + ps);
+    if (np && bpp <= 8) {                                        /* the colour-changing flags work on the colour table */
+        RGBQUAD *q = (RGBQUAD *)(hb + bh->biSize); COLORREF c;
+        if ((fl & LR_LOADTRANSPARENT) && comp == BI_RGB) {
+            i = bpp == 1 ? bits[0] >> 7 : bpp == 4 ? bits[0] >> 4 : bits[0]; c = gsc(COLOR_WINDOW);
+            if (i < np) { q[i].rgbRed = GetRValue(c); q[i].rgbGreen = GetGValue(c); q[i].rgbBlue = GetBValue(c); }
+        } else if (fl & LR_LOADMAP3DCOLORS)
+            for (i = 0; i < np; i++) {
+                BYTE v = q[i].rgbRed; if (v != q[i].rgbGreen || v != q[i].rgbBlue) continue;
+                if (v == 128) c = gsc(COLOR_3DSHADOW); else if (v == 192) c = gsc(COLOR_3DFACE); else if (v == 223) c = gsc(COLOR_3DLIGHT); else continue;
+                q[i].rgbRed = GetRValue(c); q[i].rgbGreen = GetGValue(c); q[i].rgbBlue = GetBValue(c);
+            }
+    }
+    if (!cx) cx = w;
+    if (!cy) cy = ht;
+    if (cx < 0) cx = -cx;
+    if (cy < 0) cy = -cy;
+    mono = (fl & LR_MONOCHROME) != 0;
+    if (!mono && !sect && bpp == 1 && np == 2) {
+        DWORD a = ((DWORD *)(hb + bh->biSize))[0] & 0xFFFFFF, z = ((DWORD *)(hb + bh->biSize))[1] & 0xFFFFFF;
+        mono = (!a && z == 0xFFFFFF) || (!z && a == 0xFFFFFF);
+    }
+    if (!(s = gdc(NULL))) return NULL;
+    if (sect && !mono) {
+        BYTE ob[sizeof(hb)]; BITMAPINFOHEADER *o = (BITMAPINFOHEADER *)ob; BOOL same = cx == w && cy == ht && comp != BI_RLE8 && comp != BI_RLE4;
+        CopyMemory(ob, hb, sizeof(hb));
+        o->biWidth = cx; o->biHeight = neg ? -cy : cy; o->biSizeImage = 0;
+        if (comp == BI_RLE8 || comp == BI_RLE4) o->biCompression = BI_RGB;
+        b = cds(s, (BITMAPINFO *)ob, DIB_RGB_COLORS, &sec, NULL, 0);
+        if (b && same && sec) { CopyMemory(sec, bits, stride * (DWORD)ht); rdc(NULL, s); return b; }
+    } else b = mono ? cb(cx, cy, 1, 1, NULL) : ccb(s, cx, cy);
+    if (b && (m = cdc(s))) {
+        HGDIOBJ old = sel(m, b);
+        sbm(m, COLORONCOLOR);
+        i = (DWORD)sdb(m, 0, 0, cx, cy, 0, 0, w, ht, bits, (BITMAPINFO *)hb, DIB_RGB_COLORS, SRCCOPY);
+        sel(m, old); ddc(m);
+        if (i == (DWORD)GDI_ERROR) { del(b); b = NULL; }
+    }
+    rdc(NULL, s);
+    return b;
 }
 
 /* LoadImageW/A(datafile module, name, IMAGE_ICON / IMAGE_CURSOR, cx, cy, flags), from gdiguard_ext.c.
@@ -338,11 +437,16 @@ int kex_res_load_image(const DWORD *args, BOOL wide, DWORD *out)
     HMODULE h = (HMODULE)(ULONG_PTR)args[0]; UINT type = args[2], fl = args[5]; int cx = (int)args[3], cy = (int)args[4];
     RES r; WCHAR nb[128]; LPCWSTR name; IMAGE_RESOURCE_DATA_ENTRY *g, *one; BYTE *gb, *ib; int id; BOOL icon = type == IMAGE_ICON;
     T_LID lid; T_CIR cir;
-    if (!is_datafile(h) || (type != IMAGE_ICON && type != IMAGE_CURSOR)) return 0;
+    if (!is_datafile(h) || (fl & LR_LOADFROMFILE) || (type != IMAGE_ICON && type != IMAGE_CURSOR && type != IMAGE_BITMAP)) return 0;
     *out = 0;
     if (!res_open(h, &r)) { SetLastError(ERROR_RESOURCE_DATA_NOT_FOUND); return 1; }
     name = wide ? (LPCWSTR)(ULONG_PTR)args[1] : a2w((LPCSTR)(ULONG_PTR)args[1], nb, 128);
     if (!name) { SetLastError(ERROR_RESOURCE_NAME_NOT_FOUND); return 1; }
+    if (type == IMAGE_BITMAP) {   /* build 217 */
+        if (!(g = find_w(&r, (LPCWSTR)RT_BITMAP, name, 0)) || !(gb = entry_data(&r, g))) return 1;
+        *out = (DWORD)(ULONG_PTR)res_dib(gb, g->Size, cx, cy, fl);
+        return 1;
+    }
     lid = (T_LID)(void *)kex_sysproc("USER32.DLL", "LookupIconIdFromDirectoryEx");
     cir = (T_CIR)(void *)kex_sysproc("USER32.DLL", "CreateIconFromResourceEx");
     if (!lid || !cir) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return 1; }
@@ -360,3 +464,109 @@ int kex_res_load_image(const DWORD *args, BOOL wide, DWORD *out)
                           (DWORD)(ULONG_PTR)h, (DWORD)id, (DWORD)(cx & 0xFFFF) | ((DWORD)cy << 16), *out); }
     return 1;
 }
+
+/* ---------------------------------------------------------------- build 206: resources past 256 MB of the program's EXE
+ * Windows 98's image pager keeps a module's file page numbers in 16 bits: image data past the 256 MB file offset reads
+ * back wrong. kexnt maps such sections of DLLs itself (veh_ext.c kex_bigsec_entry), but the EXE is mapped before
+ * kexnt is loaded. Measured: Google Chrome's online install runs 159.0.8154.59_chrome_installer_uncompressed.exe
+ * (443 MB; .rsrc from file offset 3E00h): its BN resources CHROME.7Z (to 1A0F6513h) and SETUP.EXE (1A0F6514h..
+ * 1A6CF3ACh) lie past 256 MB; mini_installer wrote them from LockResource's pointer and the setup.exe it ran was not a
+ * program (CreateProcess 193, installer exit 124, "Installer error: The system call level is not correct"). Probe:
+ * scripts/crxscan-style read of the package (resource table above).
+ * LoadResource of the EXE's own resource whose file data reaches past 256 MB returns a reserved stand-in region instead;
+ * 1 MB pieces of it are read from the EXE file when touched (vectored handler) or when WriteFile is given a buffer in
+ * it (the kernel reads that buffer itself), at most 64 MB committed at a time (older pieces are released and read again
+ * if needed). KexNG\BigResMirror=0: Windows 98's pointer (old). */
+#define BR_LIMIT 0x10000000UL
+#define BR_CHUNK 0x100000UL
+#define BR_CAP   64
+typedef struct { BYTE *base; DWORD size, fileoff, rva; char path[MAX_PATH]; BYTE *chunk_on; DWORD fifo[BR_CAP]; int nfifo, head; } BRM;
+static BRM g_brm[4]; static volatile LONG g_nbrm, g_brm_lock;
+PVOID KEXAPI kex_AddVectoredExceptionHandler(ULONG first, PVECTORED_EXCEPTION_HANDLER fn);
+void kex_spin_acquire(volatile LONG *l);
+static int br_on(void)
+{
+    static LONG on = -1;
+    if (on < 0) {
+        HKEY hk; DWORD v = 1, n = sizeof(v);
+        if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\KexNG", 0, KEY_QUERY_VALUE, &hk) == ERROR_SUCCESS) {
+            if (RegQueryValueExA(hk, "BigResMirror", NULL, NULL, (BYTE *)&v, &n) != ERROR_SUCCESS) v = 1;
+            RegCloseKey(hk);
+        }
+        on = v != 0;
+    }
+    return (int)on;
+}
+static BRM *br_find(const void *p)
+{
+    int i, n = g_nbrm;
+    for (i = 0; i < n && i < 4; i++) if (g_brm[i].base && (BYTE *)p >= g_brm[i].base && (BYTE *)p < g_brm[i].base + g_brm[i].size) return &g_brm[i];
+    return NULL;
+}
+/* make chunk k of m present (caller holds g_brm_lock) */
+static BOOL br_fill(BRM *m, DWORD k)
+{
+    BYTE *at = m->base + k * BR_CHUNK; DWORD len = m->size - k * BR_CHUNK, got = 0; HANDLE f; BOOL ok;
+    if (len > BR_CHUNK) len = BR_CHUNK;
+    if (m->chunk_on[k]) return TRUE;
+    if (m->nfifo == BR_CAP) {                                   /* release the oldest piece */
+        DWORD old = m->fifo[m->head];
+        VirtualFree(m->base + old * BR_CHUNK, BR_CHUNK, MEM_DECOMMIT); m->chunk_on[old] = 0;
+        m->head = (m->head + 1) % BR_CAP; m->nfifo--;
+    }
+    if (!VirtualAlloc(at, (len + 0xFFF) & ~0xFFFUL, MEM_COMMIT, PAGE_READWRITE)) return FALSE;
+    f = CreateFileA(m->path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    if (f == INVALID_HANDLE_VALUE) return FALSE;
+    ok = SetFilePointer(f, m->fileoff + k * BR_CHUNK, NULL, FILE_BEGIN) != 0xFFFFFFFF && ReadFile(f, at, len, &got, NULL) && got == len;
+    CloseHandle(f);
+    if (!ok) return FALSE;
+    m->chunk_on[k] = 1;
+    m->fifo[(m->head + m->nfifo) % BR_CAP] = k; m->nfifo++;
+    return TRUE;
+}
+static LONG CALLBACK br_veh(PEXCEPTION_POINTERS ep)
+{
+    BRM *m; ULONG_PTR a; BOOL ok;
+    if (ep->ExceptionRecord->ExceptionCode != EXCEPTION_ACCESS_VIOLATION || ep->ExceptionRecord->NumberParameters < 2) return EXCEPTION_CONTINUE_SEARCH;
+    a = ep->ExceptionRecord->ExceptionInformation[1];
+    if (!(m = br_find((void *)a))) return EXCEPTION_CONTINUE_SEARCH;
+    kex_spin_acquire(&g_brm_lock);
+    ok = br_fill(m, (DWORD)((BYTE *)a - m->base) / BR_CHUNK);
+    InterlockedExchange(&g_brm_lock, 0);
+    return ok ? EXCEPTION_CONTINUE_EXECUTION : EXCEPTION_CONTINUE_SEARCH;
+}
+/* ftrace_ext.c kex_WriteFile: the kernel reads the buffer itself - its pieces must be present first */
+void kex_bigres_prefill(const void *buf, DWORD n)
+{
+    BRM *m; DWORD k, k1;
+    if (!g_nbrm || !buf || !n || !(m = br_find(buf))) return;
+    if (n > m->base + m->size - (BYTE *)buf) n = (DWORD)(m->base + m->size - (BYTE *)buf);
+    k = (DWORD)((BYTE *)buf - m->base) / BR_CHUNK; k1 = (DWORD)((BYTE *)buf + n - 1 - m->base) / BR_CHUNK;
+    if (k1 - k + 1 > BR_CAP / 2) return;                        /* larger than the window: leave it */
+    kex_spin_acquire(&g_brm_lock);
+    for (; k <= k1; k++) br_fill(m, k);
+    InterlockedExchange(&g_brm_lock, 0);
+}
+static void *br_mirror(HMODULE h, void *p, const IMAGE_RESOURCE_DATA_ENTRY *e)
+{
+    BYTE *b = (BYTE *)h; IMAGE_NT_HEADERS32 *nt; IMAGE_SECTION_HEADER *s; int i; DWORD rva, off = 0; BRM *m; LONG idx;
+    if (!br_on() || !p || !e || h != GetModuleHandleA(NULL) || IsBadReadPtr(e, 8)) return p;
+    rva = (DWORD)((BYTE *)p - b);
+    if (rva != e->OffsetToData || !e->Size) return p;
+    nt = (IMAGE_NT_HEADERS32 *)(b + ((IMAGE_DOS_HEADER *)b)->e_lfanew); s = IMAGE_FIRST_SECTION(nt);
+    for (i = 0; i < nt->FileHeader.NumberOfSections; i++)
+        if (rva >= s[i].VirtualAddress && rva < s[i].VirtualAddress + s[i].SizeOfRawData) { off = s[i].PointerToRawData + (rva - s[i].VirtualAddress); break; }
+    if (!off || off + e->Size <= BR_LIMIT) return p;
+    for (i = 0; i < g_nbrm && i < 4; i++) if (g_brm[i].rva == rva && g_brm[i].base) return g_brm[i].base;
+    if ((idx = InterlockedIncrement(&g_nbrm) - 1) >= 4) return p;
+    m = &g_brm[idx];
+    if (!GetModuleFileNameA(h, m->path, MAX_PATH)) return p;
+    m->chunk_on = (BYTE *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, e->Size / BR_CHUNK + 1);
+    m->size = e->Size; m->fileoff = off; m->rva = rva;
+    if (!m->chunk_on || !(m->base = (BYTE *)VirtualAlloc(NULL, (e->Size + 0xFFFF) & ~0xFFFFUL, MEM_RESERVE, PAGE_READWRITE))) { m->base = NULL; return p; }
+    {   static LONG veh; if (!InterlockedExchange(&veh, 1)) kex_AddVectoredExceptionHandler(1, br_veh); }
+    kex_crashnote("resource of the EXE past 256 MB: served from the file by kexnt (rva, file offset, size, stand-in)", rva, off, e->Size, (DWORD)(ULONG_PTR)m->base);
+    return m->base;
+}
+void *br_mirror_(HMODULE h, void *p, const IMAGE_RESOURCE_DATA_ENTRY *e) { return br_mirror(h, p, e); }
+void *br_is_(const void *p) { return br_find(p) ? (void *)p : NULL; }

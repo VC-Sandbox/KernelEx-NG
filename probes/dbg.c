@@ -2,7 +2,10 @@
  * logs every exception (first and second chance) with registers, the module it is in, a raw stack scan mapped
  * to modules, C++ exception type names (MSVC e06d7363: ThrowInfo -> CatchableTypeArray -> TypeDescriptor),
  * OutputDebugString text, DLL loads and the exit code. A Windows 95 program itself: KernelEx/kexnt leave it alone.
- * Second-chance exceptions are passed on, so the program dies the way it would without the debugger. */
+ * Second-chance exceptions are passed on, so the program dies the way it would without the debugger.
+ * DBGBP=module:rva,rva,... sets breakpoints in that DLL when it loads; each hit logs the registers and the string
+ * EAX points to (up to 40 hits per breakpoint), then the original byte runs and the breakpoint is set again.
+ * DBGSTOP=1 ends the program at the first breakpoint hit (after logging it). DBGKILL=1 ends the program when it jumps to an address below 64 KB (a crash that would otherwise loop or hang Windows). */
 #include <windows.h>
 #include <tlhelp32.h>
 #include <stdio.h>
@@ -13,6 +16,8 @@ static struct { DWORD pid; HANDLE h; } procs[32]; static int nprocs; static int 
 static void cur(DWORD p) { int i; pid = p; for (i = 0; i < nprocs; i++) if (procs[i].pid == p) hp = procs[i].h; }
 typedef struct { DWORD base, size; char name[64]; } MOD;
 static MOD mods[256]; static int nmods;
+typedef struct { DWORD addr, rva; BYTE orig; int hits; } BP;
+static BP bps[16]; static int nbps; static char bpmod[64]; static DWORD bprva[16]; static int nbprva; static int rearm = -1;
 static void snap_mods(void)
 {
     HANDLE s = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE, pid); MODULEENTRY32 m; m.dwSize = sizeof(m); nmods = 0;
@@ -30,6 +35,7 @@ static const char *where(DWORD a, DWORD *off)
     return NULL;
 }
 static BOOL rd(DWORD a, void *b, DWORD n) { DWORD got = 0; return ReadProcessMemory(hp, (LPCVOID)a, b, n, &got) && got == n; }
+static BOOL wr(DWORD a, const void *b, DWORD n) { DWORD got = 0; return WriteProcessMemory(hp, (LPVOID)a, b, n, &got) && got == n; }
 static void cxx(DWORD ti)
 {
     DWORD t[4], cta[8], ct[2], i, cnt; char name[128];
@@ -66,6 +72,12 @@ int main(int argc, char **argv)
         while (*p == ' ') p++;
         cmd = p;
     }
+    {   char e[256], *p, *q; DWORD n = GetEnvironmentVariableA("DBGBP", e, sizeof(e));
+        if (n && n < sizeof(e) && (p = strchr(e, ':'))) {
+            *p++ = 0; lstrcpynA(bpmod, e, 64);
+            for (q = strtok(p, ","); q && nbprva < 16; q = strtok(NULL, ",")) bprva[nbprva++] = strtoul(q, NULL, 16);
+        }
+    }
     ZeroMemory(&si, sizeof(si)); si.cb = sizeof(si);
     fprintf(o, "cmd: %s\n", cmd); fflush(o);
     if (!CreateProcessA(NULL, cmd, NULL, NULL, FALSE, follow ? DEBUG_PROCESS : DEBUG_ONLY_THIS_PROCESS, NULL, NULL, &si, &pi)) { fprintf(o, "CreateProcess %lu\n", GetLastError()); return 3; }
@@ -86,6 +98,14 @@ int main(int argc, char **argv)
         case LOAD_DLL_DEBUG_EVENT: {
             DWORD off; const char *m; snap_mods(); m = where((DWORD)ev.u.LoadDll.lpBaseOfDll, &off);
             fprintf(o, "load %08lx %s\n", (DWORD)ev.u.LoadDll.lpBaseOfDll, m ? m : "?");
+            if (m && bpmod[0] && !lstrcmpiA(m, bpmod)) {
+                int k; BYTE cc = 0xCC;
+                for (k = 0; k < nbprva && nbps < 16; k++) {
+                    BP *b = &bps[nbps]; b->rva = bprva[k]; b->addr = (DWORD)ev.u.LoadDll.lpBaseOfDll + bprva[k]; b->hits = 0;
+                    if (rd(b->addr, &b->orig, 1) && wr(b->addr, &cc, 1)) { FlushInstructionCache(hp, (LPCVOID)b->addr, 1); nbps++; fprintf(o, "  breakpoint set at %08lx (+%lx)\n", b->addr, b->rva); }
+                    else fprintf(o, "  breakpoint at +%lx not set (%lu)\n", bprva[k], GetLastError());
+                }
+            }
             if (ev.u.LoadDll.hFile) CloseHandle(ev.u.LoadDll.hFile);
             break; }
         case OUTPUT_DEBUG_STRING_EVENT: {
@@ -96,7 +116,35 @@ int main(int argc, char **argv)
         case EXCEPTION_DEBUG_EVENT: {
             EXCEPTION_RECORD *er = &ev.u.Exception.ExceptionRecord; DWORD off, k; const char *m; CONTEXT c; HANDLE th = NULL;
             nex++;
-            if (er->ExceptionCode == EXCEPTION_BREAKPOINT && ev.u.Exception.dwFirstChance) { fprintf(o, "breakpoint (process %08lx)\n", ev.dwProcessId); break; }
+            if (er->ExceptionCode == EXCEPTION_BREAKPOINT || er->ExceptionCode == EXCEPTION_SINGLE_STEP) {
+                int k; for (i = 0; i < nth; i++) if (tids[i] == ev.dwThreadId) th = threads[i];
+                if (er->ExceptionCode == EXCEPTION_SINGLE_STEP && rearm >= 0) {
+                    BYTE cc = 0xCC; if (bps[rearm].hits < 40) { wr(bps[rearm].addr, &cc, 1); FlushInstructionCache(hp, (LPCVOID)bps[rearm].addr, 1); }
+                    rearm = -1; nex--; break;
+                }
+                for (k = 0; k < nbps; k++) if ((DWORD)er->ExceptionAddress == bps[k].addr) break;
+                if (k < nbps && th) {
+                    DWORD st[4];
+                    c.ContextFlags = CONTEXT_FULL; GetThreadContext(th, &c);
+                    fprintf(o, "BP +%lx hit %d thread %08lx: eax %08lx ebx %08lx ecx %08lx edx %08lx esi %08lx edi %08lx ebp %08lx esp %08lx\n", bps[k].rva, ++bps[k].hits,
+                            ev.dwThreadId, c.Eax, c.Ebx, c.Ecx, c.Edx, c.Esi, c.Edi, c.Ebp, c.Esp);
+                    if (c.Eax > 0x10000) ascii_at(c.Eax);
+                    if (rd(c.Esp, st, 16)) { fprintf(o, "    [esp] %08lx %08lx %08lx %08lx\n", st[0], st[1], st[2], st[3]); for (i = 0; i < 4; i++) if (st[i] > 0x10000) ascii_at(st[i]); }
+                    if (rd(c.Ebp - 0x2c, st, 4)) fprintf(o, "    [ebp-2c] %08lx\n", st[0]);
+                    {   char e[128], *q; DWORD v, off2; const char *mm;   /* DBGIAT=rva,...: import slots of the module to show */
+                        if (GetEnvironmentVariableA("DBGIAT", e, sizeof(e)) && (snap_mods(), 1))
+                            for (q = e; q && *q; q = strchr(q, ',') ? strchr(q, ',') + 1 : NULL) {
+                                DWORD r2 = strtoul(q, NULL, 16);
+                                if (rd(bps[k].addr - bps[k].rva + r2, &v, 4)) { mm = where(v, &off2); fprintf(o, "    iat +%lx -> %08lx %s+%lx\n", r2, v, mm ? mm : "?", mm ? off2 : 0); }
+                                else fprintf(o, "    iat +%lx unreadable\n", r2);
+                            }
+                    }
+                    wr(bps[k].addr, &bps[k].orig, 1); FlushInstructionCache(hp, (LPCVOID)bps[k].addr, 1);
+                    if (GetEnvironmentVariableA("DBGSTOP", NULL, 0)) { fprintf(o, "DBGSTOP: process terminated at the breakpoint\n"); fflush(o); TerminateProcess(hp, 0xDEAD); break; }
+                    c.Eip = bps[k].addr; c.EFlags |= 0x100; SetThreadContext(th, &c); rearm = k; nex--; fflush(o); break;
+                }
+                if (ev.u.Exception.dwFirstChance) { fprintf(o, "breakpoint (process %08lx)\n", ev.dwProcessId); break; }
+            }
             if (nex > 300) { cont = DBG_EXCEPTION_NOT_HANDLED; break; }
             snap_mods(); m = where((DWORD)er->ExceptionAddress, &off);
             fprintf(o, "EXCEPTION %08lx %s-chance at %08lx (%s+%lx) thread %08lx params", er->ExceptionCode, ev.u.Exception.dwFirstChance ? "first" : "SECOND",
@@ -116,6 +164,9 @@ int main(int argc, char **argv)
                 }
             }
             fflush(o);
+            if (er->ExceptionCode == EXCEPTION_ACCESS_VIOLATION && (DWORD)er->ExceptionAddress < 0x10000 && GetEnvironmentVariableA("DBGKILL", NULL, 0)) {   /* DBGKILL: a jump to a null pointer */
+                fprintf(o, "DBGKILL: process terminated\n"); fflush(o); TerminateProcess(hp, 0xDEAD);
+            }
             if (er->ExceptionCode != EXCEPTION_BREAKPOINT) cont = DBG_EXCEPTION_NOT_HANDLED;
             break; }
         case EXIT_PROCESS_DEBUG_EVENT:

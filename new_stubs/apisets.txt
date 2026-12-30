@@ -903,15 +903,15 @@ api-ms-win-core-synch-l1-2-0 WakeConditionVariable kexnt
 # --- api-ms-win-core-sysinfo-l1-1-0
 api-ms-win-core-sysinfo-l1-1-0 GetComputerNameExA kernel32
 api-ms-win-core-sysinfo-l1-1-0 GetComputerNameExW kernel32
-api-ms-win-core-sysinfo-l1-1-0 GetLocalTime kernel32
+api-ms-win-core-sysinfo-l1-1-0 GetLocalTime kexnt
 api-ms-win-core-sysinfo-l1-1-0 GetLogicalProcessorInformation kexnt
 api-ms-win-core-sysinfo-l1-1-0 GetLogicalProcessorInformationEx kexnt
 api-ms-win-core-sysinfo-l1-1-0 GetSystemDirectoryA kernel32
 api-ms-win-core-sysinfo-l1-1-0 GetSystemDirectoryW kernel32
 api-ms-win-core-sysinfo-l1-1-0 GetSystemInfo kernel32
-api-ms-win-core-sysinfo-l1-1-0 GetSystemTime kernel32
+api-ms-win-core-sysinfo-l1-1-0 GetSystemTime kexnt
 api-ms-win-core-sysinfo-l1-1-0 GetSystemTimeAdjustment kernel32
-api-ms-win-core-sysinfo-l1-1-0 GetSystemTimeAsFileTime kernel32
+api-ms-win-core-sysinfo-l1-1-0 GetSystemTimeAsFileTime kexnt
 api-ms-win-core-sysinfo-l1-1-0 GetSystemWindowsDirectoryA kernel32
 api-ms-win-core-sysinfo-l1-1-0 GetSystemWindowsDirectoryW kernel32
 api-ms-win-core-sysinfo-l1-1-0 GetTickCount kernel32
@@ -922,12 +922,12 @@ api-ms-win-core-sysinfo-l1-1-0 GetVersionExW kernel32
 api-ms-win-core-sysinfo-l1-1-0 GetWindowsDirectoryA kernel32
 api-ms-win-core-sysinfo-l1-1-0 GetWindowsDirectoryW kernel32
 api-ms-win-core-sysinfo-l1-1-0 GlobalMemoryStatusEx kernel32
-api-ms-win-core-sysinfo-l1-1-0 SetLocalTime kernel32
+api-ms-win-core-sysinfo-l1-1-0 SetLocalTime kexnt
 # --- api-ms-win-core-sysinfo-l1-2-0
 api-ms-win-core-sysinfo-l1-2-0 GetNativeSystemInfo kernel32
 api-ms-win-core-sysinfo-l1-2-0 GetProductInfo kexnt
 api-ms-win-core-sysinfo-l1-2-0 GetSystemTimePreciseAsFileTime kexnt
-api-ms-win-core-sysinfo-l1-2-0 SetSystemTime kernel32
+api-ms-win-core-sysinfo-l1-2-0 SetSystemTime kexnt
 # build 149: kexnt (ntldr_ext.c) - KERNEL32's VerSetConditionMask is hidden in KernelEx's Default mode, so the thunk
 # found nothing from SYSTEM ("kernel32.dll!VerSetConditionMask is not available": Java 8u513's ucrtbase.dll)
 api-ms-win-core-sysinfo-l1-2-0 VerSetConditionMask kexnt
@@ -1056,7 +1056,7 @@ api-ms-win-security-base-l1-1-0 IsValidSid advapi32
 api-ms-win-security-base-l1-1-0 IsWellKnownSid advapi32
 api-ms-win-security-base-l1-1-0 MakeAbsoluteSD advapi32
 api-ms-win-security-base-l1-1-0 MakeSelfRelativeSD advapi32
-api-ms-win-security-base-l1-1-0 MapGenericMask advapi32
+api-ms-win-security-base-l1-1-0 MapGenericMask kexnt
 api-ms-win-security-base-l1-1-0 ObjectCloseAuditAlarmW advapi32
 api-ms-win-security-base-l1-1-0 ObjectDeleteAuditAlarmW advapi32
 api-ms-win-security-base-l1-1-0 ObjectOpenAuditAlarmW advapi32
@@ -1126,7 +1126,7 @@ api-ms-win-security-lsapolicy-l1-1-0 LsaRetrievePrivateData advapi32
 api-ms-win-security-lsapolicy-l1-1-0 LsaStorePrivateData advapi32
 # --- api-ms-win-security-provider-l1-1-0
 api-ms-win-security-provider-l1-1-0 GetExplicitEntriesFromAclW advapi32
-api-ms-win-security-provider-l1-1-0 GetNamedSecurityInfoW advapi32
+api-ms-win-security-provider-l1-1-0 GetNamedSecurityInfoW kexnt
 api-ms-win-security-provider-l1-1-0 GetSecurityInfo advapi32
 api-ms-win-security-provider-l1-1-0 SetEntriesInAclW advapi32
 api-ms-win-security-provider-l1-1-0 SetNamedSecurityInfoW advapi32

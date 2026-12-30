@@ -24,10 +24,22 @@
  * Windows runs a DLL's entry point inside LoadLibrary. When kexnt's DLL-entry hook is live (veh_ext.c),
  * kex_tls_early sets the module up just before its DLL_PROCESS_ATTACH, as NT does; otherwise (hook not
  * installable) the setup happens after LoadLibrary returns.
+ *
+ * Build 200: DLLs that Windows' own LoadLibrary loads (OLE32 creating a DirectShow filter in Windows Media Player -
+ * K-Lite's VSFILTER.DLL) never pass through kexnt's LoadLibrary. When the DLL-entry hook is live, kex_tls_foreign
+ * sets those up before their DllMain too, if they were not in the module snapshot (also taken when the hook goes
+ * live). Not covered: such a DLL in a Windows 98 program before any modern DLL has switched the hook on.
  */
 #include "kexnt_common.h"
 #include <tlhelp32.h>
 void kex_crashlog_text(const char *s);   /* crashlog_ext.c */
+/* Compiled code reads its copy as fs:[2Ch][index], and that array has 80 entries: only a slot of Windows' own will do. Plain TlsAlloc gives one in
+ * an ordinary program, but not in a second kexnt.dll of the same process (kextest loads one): its TlsAlloc is the first one's kex_TlsAlloc, which
+ * hands out KernelEx's extended slots. DWRITE.DLL got slot 94 there, and existing_threads wrote its data 208h bytes into the record of any other
+ * thread alive at that moment - VWIN32 walks a list from that field when the thread ends: blue screen 0E at VWIN32(05) + 00002363 in about one of
+ * three first runs of kextest (builds up to 218; caught with a debugger 2026-12-27). */
+#define NATIVE_SLOTS 80
+DWORD kex_tls_native_alloc(void);        /* veh_ext.c */
 
 #define TLS_MAX_MODS  256   /* build 47: was 32 - Chromium has 40+ modules with static TLS; the 33rd (vk_swiftshader.dll) got none */
 #define KNOWN_MAX     512
@@ -45,6 +57,7 @@ typedef struct {
 static CRITICAL_SECTION g_cs;
 static LONG    g_cs_init;
 static TLSMOD  g_mods[TLS_MAX_MODS];
+void kex_crashnote(const char *what, DWORD a, DWORD b, DWORD c, DWORD d);
 static int     g_nmods;
 static HMODULE g_known[KNOWN_MAX];
 static int     g_nknown;
@@ -177,6 +190,7 @@ static DWORD *slots_of_thread(DWORD tid)
 static void existing_threads(const TLSMOD *m)
 {
     THREADENTRY32 te; HANDLE s; DWORD me = GetCurrentThreadId(), pid = GetCurrentProcessId();
+    if (m->index >= NATIVE_SLOTS) return;                    /* behind the array: other fields of the thread record */
     s = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
     if (s == INVALID_HANDLE_VALUE) return;
     te.dwSize = sizeof(te);
@@ -238,7 +252,7 @@ static BOOL setup_module(HMODULE h, TLSMOD *out)
         return FALSE;
     }
     if (old_index != TLS_OUT_OF_INDEXES) m.index = old_index;
-    else if ((m.index = TlsAlloc()) == TLS_OUT_OF_INDEXES) {
+    else if ((m.index = kex_tls_native_alloc()) == TLS_OUT_OF_INDEXES && (m.index = TlsAlloc()) == TLS_OUT_OF_INDEXES) {
         char t[MAX_PATH + 80]; lstrcpyA(t, "--- static TLS FAILED (no TLS slot left): ");
         GetModuleFileNameA(h, t + lstrlenA(t), MAX_PATH); kex_crashlog_text(t);
         lock(); g_mods[slot].pending = 0; unlock();
@@ -335,6 +349,27 @@ void kex_tls_early(HMODULE h)
     if (setup_module(h, &m)) run_callbacks(&m, DLL_PROCESS_ATTACH);
 }
 
+/* Build 197: the same for a DLL that Windows 98 itself loaded with its own LoadLibrary, e.g. OLE32 creating a
+ * DirectShow filter for Windows Media Player (K-Lite's VSFILTER.DLL). Nothing of that load went through kexnt, so
+ * kex_tls_early never ran and the DLL's TLS index stayed at its file value 0: MSVC's thread-safe statics then read
+ * another module's slot as their "init epoch", skipped the constructor of a static ATL map (all fields 0) and the
+ * map's size math divided by its 0.0 load factor -> std::bad_array_new_length -> "Runtime Error" (probes/vsfprobe.c).
+ * Called by the DLL-entry hook just before such a DLL's DllMain(DLL_PROCESS_ATTACH). Only modules that were NOT
+ * there when kexnt took its module snapshot are set up - every module present then (all start-up modules, whose
+ * TLS Windows did set up) is left alone - plus a module of ours that was freed and is now loaded again. */
+void kex_tls_foreign(HMODULE h)
+{
+    TLSMOD m; int i, isknown, dead = 0;
+    if (!h || !g_snapshot_done || !tls_dir(h)) return;
+    lock();
+    isknown = known(h);
+    for (i = 0; i < g_nmods; i++) if (g_mods[i].h == h && !g_mods[i].pending && !mod_alive(&g_mods[i])) { dead = 1; break; }
+    if (!isknown) add_known(h);
+    unlock();
+    if (isknown && !dead) return;
+    if (setup_module(h, &m)) run_callbacks(&m, DLL_PROCESS_ATTACH);
+}
+
 static int copy_alive(TLSMOD *out)
 {
     int n = 0, i;
@@ -345,14 +380,26 @@ static int copy_alive(TLSMOD *out)
     return n;
 }
 
+/* the last threads Windows announced to kexnt, for the crash log: two new threads of Firefox 162 once faulted on empty slots (xul.dll's and mozglue.dll's), not
+ * seen again in 51000 threads (probes/tlsburst.c) */
+static DWORD g_told[256]; static volatile LONG g_told_n;
+int kex_tls_state(DWORD *arr, DWORD *empty)   /* 1 = this thread was announced; its slot array; slots 0-31 that are empty although a module of ours has them */
+{
+    DWORD me = GetCurrentThreadId(), *s = *(DWORD **)(cur_tib() + 0x2C); int i, k = 0;
+    for (i = 0; i < 256; i++) if (g_told[i] == me) k = 1;
+    *arr = (DWORD)(ULONG_PTR)s; *empty = 0;
+    if (s && !IsBadReadPtr(s, 80 * 4)) for (i = 0; i < g_nmods; i++) if (!g_mods[i].pending && g_mods[i].index < 32 && !s[g_mods[i].index]) *empty |= 1u << g_mods[i].index;
+    return k;
+}
 void kex_tls_thread_attach(void)
 {
     TLSMOD *l; int n, i;
+    g_told[InterlockedIncrement(&g_told_n) & 255] = GetCurrentThreadId();
     if (!g_nmods) return;
-    if (!(l = (TLSMOD *)HeapAlloc(GetProcessHeap(), 0, sizeof(TLSMOD) * TLS_MAX_MODS))) return;
+    if (!(l = (TLSMOD *)HeapAlloc(GetProcessHeap(), 0, sizeof(TLSMOD) * TLS_MAX_MODS))) { kex_crashnote("static TLS: no memory for a new thread (modules)", g_nmods, 0, 0, 0); return; }
     n = copy_alive(l);
     for (i = 0; i < n; i++) {
-        if (!TlsGetValue(l[i].index)) { void *b = new_block(&l[i]); if (b) TlsSetValue(l[i].index, b); }
+        if (!TlsGetValue(l[i].index)) { void *b = new_block(&l[i]); if (b) TlsSetValue(l[i].index, b); else kex_crashnote("static TLS: no memory for a new thread's block (slot)", l[i].index, 0, 0, 0); }
         run_callbacks(&l[i], DLL_THREAD_ATTACH);
     }
     HeapFree(GetProcessHeap(), 0, l);

@@ -91,6 +91,12 @@ thread, as NT does. Destructors run on `DLL_THREAD_DETACH`.
 On 98, `fs:[2Ch]` points at the same per-thread slot array that `TlsSetValue` writes, so compiled code finds the
 data.
 
+**Build 200: DLLs that Windows loads by itself.** OLE32 is a Windows 98 DLL and loads COM servers (DirectShow filters
+in Windows Media Player) with Windows' own `LoadLibrary`, so kexnt's `LoadLibrary` never sees them. K-Lite's
+`VSFILTER.DLL` then kept TLS index 0; its MSVC thread-safe statics read another module's slot, skipped a
+constructor, and a later size calculation threw `std::bad_array_new_length`. The DLL-entry hook now sets up such a
+DLL before its `DllMain` as well (`kex_tls_foreign`), when it was not in kexnt's module snapshot.
+
 ## Named pipes
 
 **Problem.** Windows 98 can open pipes on an NT server but cannot create one. Chromium's Mojo IPC and Crashpad
@@ -128,7 +134,8 @@ Discord's tab in Chrome ran out.
 **Solution (`laa_ext.c`).** When the private 2 GB cannot hold a reservation, it is placed in the **shared arena**
 (0x80000000–0xBFFFFFFF) with an undocumented `VA_SHARED` flag. Probes measured that commit, decommit and protect
 work there like private memory, but **Windows does not free those blocks when the process dies**. So kexnt keeps a
-system-wide table of lent blocks and their owners, and sweeps the blocks of ended processes. The rules prefer a
+system-wide table of lent blocks and their owners, and sweeps the blocks of ended processes. An owner counts as
+ended when its process object says so; KERNEL32's own process holds a handle to it, which also keeps Windows 98 from reusing the id. The rules prefer a
 leak over a wrong free:
 - only reservations, at most 32 MB each;
 - the arena always keeps at least 128 MB free;

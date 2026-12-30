@@ -66,7 +66,7 @@ static BOOL replace_a(LPCSTR replaced, LPCSTR repl, LPCSTR backup)
 }
 BOOL KEXAPI kex_ReplaceFileA(LPCSTR replaced, LPCSTR repl, LPCSTR backup, DWORD flags, LPVOID ex, LPVOID res)
 { (void)flags; (void)ex; (void)res; return replace_a(replaced, repl, backup); }
-BOOL KEXAPI kex_ReplaceFileW(LPCWSTR replaced, LPCWSTR repl, LPCWSTR backup, DWORD flags, LPVOID ex, LPVOID res)
+BOOL KEXAPI kex_ReplaceFileW_0(LPCWSTR replaced, LPCWSTR repl, LPCWSTR backup, DWORD flags, LPVOID ex, LPVOID res)
 {
     char a[MAX_PATH], b[MAX_PATH], c[MAX_PATH];
     (void)flags; (void)ex; (void)res;
@@ -94,6 +94,123 @@ BOOL KEXAPI kex_ConvertStringSecurityDescriptorToSecurityDescriptorA(LPCSTR s, U
 BOOL KEXAPI kex_ConvertStringSecurityDescriptorToSecurityDescriptorW(LPCWSTR s, ULONG rev, PSECURITY_DESCRIPTOR *out, PULONG len)
 { return sddl_sd(s != NULL, rev, out, len); }
 
+/* ---------------------------------------------------------------- security descriptor -> SDDL (build 189)
+ * Windows 98's ADVAPI32 has only a stub (error 120). Chromium writes its object security as SDDL first
+ * (base::win::SecurityDescriptor::ToSddl) and reads it back: with the stub the string was empty, Google Chrome's
+ * updater got an all-zero SECURITY_ATTRIBUTES (nLength 0), which Windows 98's CreateMutex refuses (error 87,
+ * probes/gmutex.c) -> "Failed to acquire setup mutex", updater error 75075. Written from the descriptor itself
+ * (absolute or self-relative): O:, G:, D: with the ACCESS_ALLOWED / ACCESS_DENIED entries, SIDs as S-1-...; a NULL
+ * DACL is "D:NO_ACCESS_CONTROL". Other ACE types and the SACL are left out (Windows 98 has neither).
+ * KexNG\NoSddlWrite=1: Windows 98's stub as before (A/B). No wsprintf: kexnt imports no USER32. */
+static const BYTE *sd_part(const BYTE *sd, int which)          /* 0 owner, 1 group, 2 dacl */
+{
+    WORD ctl = *(const WORD *)(sd + 2);
+    if (which == 2 && !(ctl & 0x0004)) return (const BYTE *)-1; /* no SE_DACL_PRESENT */
+    if (ctl & 0x8000) {                                          /* SE_SELF_RELATIVE: offsets */
+        DWORD off = *(const DWORD *)(sd + (which == 0 ? 4 : which == 1 ? 8 : 16));
+        return off ? sd + off : NULL;
+    }
+    return *(const BYTE *const *)(sd + (which == 0 ? 4 : which == 1 ? 8 : 16));   /* SECURITY_DESCRIPTOR (32-bit) */
+}
+static int put_s(char *o, int at, int cap, const char *s) { while (*s) { if (at < cap - 1) o[at] = *s; at++; s++; } return at; }
+static int put_num(char *o, int at, int cap, ULONGLONG v, int hex)
+{
+    char t[24]; int i = 0;
+    do { int d = (int)(v % (hex ? 16 : 10)); t[i++] = (char)(d < 10 ? '0' + d : 'a' + d - 10); v /= (hex ? 16 : 10); } while (v);
+    if (hex) at = put_s(o, at, cap, "0x");
+    while (i) { if (at < cap - 1) o[at] = t[i - 1]; at++; i--; }
+    return at;
+}
+static int put_sid(char *o, int at, int cap, const BYTE *sid)
+{
+    int i; ULONGLONG auth = 0;
+    if (IsBadReadPtr(sid, 8) || sid[0] != 1 || sid[1] > 15 || IsBadReadPtr(sid, 8 + 4 * sid[1])) return -1;
+    for (i = 2; i < 8; i++) auth = (auth << 8) | sid[i];
+    at = put_s(o, at, cap, "S-1-"); at = put_num(o, at, cap, auth, 0);
+    for (i = 0; i < sid[1]; i++) { at = put_s(o, at, cap, "-"); at = put_num(o, at, cap, *(const DWORD *)(sid + 8 + 4 * i), 0); }
+    return at;
+}
+static BOOL sd_sddl(PSECURITY_DESCRIPTOR psd, DWORD rev, DWORD info, char **out, PULONG len)
+{
+    const BYTE *sd = (const BYTE *)psd, *p; char *o; int at = 0, cap = 4096;
+    if (!sd || !out || IsBadReadPtr(sd, 20)) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    if (rev != 1) { SetLastError(ERROR_UNKNOWN_REVISION); return FALSE; }
+    if (sd[0] != 1) { SetLastError(ERROR_INVALID_SECURITY_DESCR); return FALSE; }
+    if (!(o = (char *)LocalAlloc(LMEM_FIXED | LMEM_ZEROINIT, cap))) { SetLastError(ERROR_NOT_ENOUGH_MEMORY); return FALSE; }
+    if ((info & 1) && (p = sd_part(sd, 0))) { at = put_s(o, at, cap, "O:"); if ((at = put_sid(o, at, cap, p)) < 0) goto bad; }
+    if ((info & 2) && (p = sd_part(sd, 1))) { at = put_s(o, at, cap, "G:"); if ((at = put_sid(o, at, cap, p)) < 0) goto bad; }
+    if ((info & 4) && (p = sd_part(sd, 2)) != (const BYTE *)-1) {
+        WORD ctl = *(const WORD *)(sd + 2);
+        at = put_s(o, at, cap, "D:");
+        if (ctl & 0x1000) at = put_s(o, at, cap, "P");                     /* SE_DACL_PROTECTED */
+        if (ctl & 0x0400) at = put_s(o, at, cap, "AI");                    /* SE_DACL_AUTO_INHERITED */
+        if (!p) at = put_s(o, at, cap, "NO_ACCESS_CONTROL");
+        else {
+            WORD n, i; const BYTE *ace;
+            if (IsBadReadPtr(p, 8)) goto bad;
+            n = *(const WORD *)(p + 4); ace = p + 8;
+            for (i = 0; i < n; i++) {
+                WORD sz;
+                if (IsBadReadPtr(ace, 8) || (sz = *(const WORD *)(ace + 2)) < 8) goto bad;
+                if (ace[0] == 0 || ace[0] == 1) {                              /* ACCESS_ALLOWED / ACCESS_DENIED */
+                    BYTE f = ace[1];
+                    at = put_s(o, at, cap, ace[0] ? "(D;" : "(A;");
+                    if (f & 0x02) at = put_s(o, at, cap, "CI");
+                    if (f & 0x01) at = put_s(o, at, cap, "OI");
+                    if (f & 0x04) at = put_s(o, at, cap, "NP");
+                    if (f & 0x08) at = put_s(o, at, cap, "IO");
+                    if (f & 0x10) at = put_s(o, at, cap, "ID");
+                    at = put_s(o, at, cap, ";"); at = put_num(o, at, cap, *(const DWORD *)(ace + 4), 1); at = put_s(o, at, cap, ";;;");
+                    if ((at = put_sid(o, at, cap, ace + 8)) < 0) goto bad;
+                    at = put_s(o, at, cap, ")");
+                }
+                ace += sz;
+            }
+        }
+    }
+    if (at >= cap) goto bad;
+    o[at] = 0; *out = o; if (len) *len = (ULONG)at + 1;
+    return TRUE;
+bad:
+    LocalFree(o); SetLastError(ERROR_INVALID_SECURITY_DESCR); return FALSE;
+}
+static int sd2s_off(void)
+{
+    static LONG off = -1;
+    if (off < 0) {
+        HKEY hk; DWORD v = 0, n = sizeof(v);
+        if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\KexNG", 0, KEY_QUERY_VALUE, &hk) == ERROR_SUCCESS) {
+            if (RegQueryValueExA(hk, "NoSddlWrite", NULL, NULL, (BYTE *)&v, &n) != ERROR_SUCCESS) v = 0;
+            RegCloseKey(hk);
+        }
+        off = v != 0;
+    }
+    return (int)off;
+}
+BOOL KEXAPI kex_ConvertSecurityDescriptorToStringSecurityDescriptorA(PSECURITY_DESCRIPTOR sd, DWORD rev, DWORD info, LPSTR *out, PULONG len)
+{
+    if (sd2s_off()) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
+    return sd_sddl(sd, rev, info, out, len);
+}
+BOOL KEXAPI kex_ConvertSecurityDescriptorToStringSecurityDescriptorW(PSECURITY_DESCRIPTOR sd, DWORD rev, DWORD info, LPWSTR *out, PULONG len)
+{
+    char *a; WCHAR *w; int n; ULONG l;
+    if (sd2s_off()) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
+    if (!out) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    if (!sd_sddl(sd, rev, info, &a, &l)) return FALSE;
+    n = MultiByteToWideChar(CP_ACP, 0, a, -1, NULL, 0);
+    if (!(w = (WCHAR *)LocalAlloc(LMEM_FIXED, n * sizeof(WCHAR)))) { LocalFree(a); SetLastError(ERROR_NOT_ENOUGH_MEMORY); return FALSE; }
+    MultiByteToWideChar(CP_ACP, 0, a, -1, w, n);
+    LocalFree(a);
+    *out = w; if (len) *len = (ULONG)n;
+    return TRUE;
+}
+
+void kex_aes_prov(ULONG_PTR h, int on);   /* build 214, aes_ext.c: AES keys on handles opened as PROV_RSA_AES */
+void kex_aes_prov_ref(ULONG_PTR h, int d);
+int kex_aes_genkey(ULONG_PTR prov, UINT alg, DWORD flags, ULONG_PTR *key);
+int kex_aes_import(ULONG_PTR prov, const BYTE *d, DWORD len, DWORD flags, ULONG_PTR *key);
+int kex_aes_key(ULONG_PTR h, const BYTE **key, DWORD *len);
 /* ---------------------------------------------------------------- CryptoAPI wide-string entry points */
 typedef BOOL (WINAPI *T_CACA)(ULONG_PTR *, LPCSTR, LPCSTR, DWORD, DWORD);
 BOOL KEXAPI kex_CryptAcquireContextA(ULONG_PTR *prov, LPCSTR container, LPCSTR provider, DWORD type, DWORD flags);
@@ -196,6 +313,7 @@ BOOL KEXAPI kex_CryptContextAddRef(ULONG_PTR prov, DWORD *res, DWORD flags)
     if (!f) f = (T)(void *)kex_sysproc("ADVAPI32.DLL", "CryptContextAddRef");
     if (!f) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
     r = f(prov, res, flags);
+    if (r) kex_aes_prov_ref(prov, 1);
     if (r && prov) { kex_spin_acquire(&g_ephlk); for (i = 0; i < EPH_N; i++) if (g_eph[i].prov == prov) { g_eph[i].refs++; break; } InterlockedExchange((LONG *)&g_ephlk, 0); }
     return r;
 }
@@ -207,6 +325,7 @@ BOOL KEXAPI kex_CryptReleaseContext(ULONG_PTR prov, DWORD flags)
     if (!a) a = (T_CACA)(void *)kex_sysproc("ADVAPI32.DLL", "CryptAcquireContextA");
     if (!f) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
     r = f(prov, flags);
+    if (r) kex_aes_prov_ref(prov, -1);
     if (r && prov) {
         kex_spin_acquire(&g_ephlk);
         for (i = 0; i < EPH_N; i++) if (g_eph[i].prov == prov) { if (--g_eph[i].refs <= 0) { e = g_eph[i]; g_eph[i].prov = 0; } break; }
@@ -224,17 +343,28 @@ BOOL KEXAPI kex_CryptAcquireContextA(ULONG_PTR *prov, LPCSTR container, LPCSTR p
     if (!f) f = (T_CACA)(void *)kex_sysproc("ADVAPI32.DLL", "CryptAcquireContextA");
     if (!f) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
     r = acq(f, prov, container, provider, type, flags & ~0x40UL);
+    {   void kex_ft_crypt(const char *, DWORD, DWORD, void *, int, DWORD, DWORD, DWORD, DWORD);
+        kex_ft_crypt("CryptAcquireContextA type/flags/named container/prov", r, r ? 0 : GetLastError(), __builtin_return_address(0), 4,
+                     type, flags, container != NULL, r && prov ? (DWORD)*prov : 0); }
     {   void kex_trace(const char *what, DWORD a, DWORD b, DWORD c, DWORD d);   /* build 144 */
         kex_trace(container ? container : "crypt CryptAcquireContextA (no container) type/flags/ok/err", type, flags, r, r ? 0 : GetLastError()); }
     /* build 138: PROV_RSA_AES (24) is an XP SP3 provider type; Windows 98 defines types 1, 3 and 13 only (probe
      * cryptprov.c: 24 -> NTE_PROV_TYPE_NOT_DEF, the AES provider by name -> NTE_KEYSET_NOT_DEF). .NET 2.0 SP2 asks for it
      * on "XP or later" for its static handle (SHA1CryptoServiceProvider, RSA, Remoting identities), so all of those
-     * failed with 0x80090017. The Enhanced RSA provider (type 1) offers the same RSA/SHA-1/MD5/3DES; AES keys stay
-     * unavailable through CryptoAPI. */
+     * failed with 0x80090017. The Enhanced RSA provider (type 1) offers the same RSA/SHA-1/MD5/3DES; build
+     * NEXT: AES keys on such a handle are kexnt's own (aes_ext.c). */
+    if (r && prov) kex_aes_prov(*prov, 0);
     if (!r && type == 24 && (GetLastError() == 0x80090017UL || GetLastError() == 0x80090019UL)) {
         r = acq(f, prov, container, "Microsoft Enhanced Cryptographic Provider v1.0", 1, flags & ~0x40UL);
         if (!r) r = acq(f, prov, container, NULL, 1, flags & ~0x40UL);
+        if (r && prov) kex_aes_prov(*prov, 1);
     }
+    /* build 190: "Microsoft Strong Cryptographic Provider" (Windows 2000+) is rsaenh.dll registered under a second name
+     * - the same algorithms and key lengths as the Enhanced provider (only some default key lengths differ). Windows 98
+     * with IE 6 registers rsaenh.dll as the Enhanced provider only, so the name gave NTE_KEYSET_NOT_DEF (0x80090019).
+     * OneNote 2007 asks for it (CRYPT_VERIFYCONTEXT) while opening its notebooks, failed, and crashed in its error path. */
+    if (!r && provider && GetLastError() == 0x80090019UL && !lstrcmpiA(provider, "Microsoft Strong Cryptographic Provider") && (type == 1 || type == 0))
+        r = acq(f, prov, container, "Microsoft Enhanced Cryptographic Provider v1.0", 1, flags & ~0x40UL);
     if (!r) {   /* build 132: which provider a program wanted (the .NET 4 strong-name check) */
         static LONG n; DWORD e = GetLastError();
         if (InterlockedIncrement(&n) <= 30) {
@@ -258,7 +388,10 @@ BOOL KEXAPI kex_CryptGenKey(ULONG_PTR prov, UINT alg, DWORD flags, ULONG_PTR *ke
     r = f(prov, alg, flags, key);
     e = GetLastError();
     if (!r && e == 0x80090010UL /* NTE_PERM */) { ULONG_PTR x = eph_for(prov); if (x) { r = f(x, alg, flags, key); e = GetLastError(); } }   /* build 148 */
+    if (!r && e == 0x80090008UL /* NTE_BAD_ALGID */) { SetLastError(e); r = kex_aes_genkey(prov, alg, flags, key) > 0; e = GetLastError(); }
     kex_trace("crypt CryptGenKey alg/flags/ok/err", alg, flags, r, r ? 0 : e);
+    {   void kex_ft_crypt(const char *, DWORD, DWORD, void *, int, DWORD, DWORD, DWORD, DWORD);
+        kex_ft_crypt("CryptGenKey prov/alg/flags/key", r, r ? 0 : e, __builtin_return_address(0), 4, (DWORD)prov, alg, flags, r && key ? (DWORD)*key : 0); }
     SetLastError(e);
     return r;
 }
@@ -269,8 +402,15 @@ BOOL KEXAPI kex_CryptImportKey(ULONG_PTR prov, const BYTE *data, DWORD len, ULON
     static T_CIK f; BOOL r; DWORD e;
     if (!f) f = (T_CIK)(void *)kex_sysproc("ADVAPI32.DLL", "CryptImportKey");
     if (!f) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
+    if (kex_aes_key(pub, NULL, NULL)) { SetLastError(0x80090003UL /* NTE_BAD_KEY: a blob wrapped with an AES key */); return FALSE; }
+    {   int a = kex_aes_import(prov, data, len, flags, key); if (a) return a > 0; }
     r = f(prov, data, len, pub, flags, key); e = GetLastError();
     if (!r && e == 0x80090010UL /* NTE_PERM */) { ULONG_PTR x = eph_for(prov); if (x) { r = f(x, data, len, pub, flags, key); e = GetLastError(); } }
+    {   void kex_ft_crypt(const char *, DWORD, DWORD, void *, int, DWORD, DWORD, DWORD, DWORD);
+        DWORD hdr = 0, bits = 0;   /* BLOBHEADER: bType, bVersion, reserved; aiKeyAlg; RSA: magic, bitlen at +8/+12 */
+        if (data && len >= 8 && !IsBadReadPtr(data, len)) { hdr = *(const DWORD *)data; if (len >= 16) bits = ((const DWORD *)data)[3]; }
+        kex_ft_crypt("CryptImportKey len/blobhdr/bits/pubkey|flags<<16", r, r ? 0 : e, __builtin_return_address(0), 4, len, hdr, bits,
+                     (DWORD)(pub & 0xFFFF) | (flags << 16)); }
     SetLastError(e);
     return r;
 }
@@ -292,7 +432,16 @@ BOOL KEXAPI kex_CryptCreateHash(ULONG_PTR prov, UINT alg, ULONG_PTR key, DWORD f
     static T_CCH f; ULONG_PTR e = eph_have(prov);
     if (!f) f = (T_CCH)(void *)kex_sysproc("ADVAPI32.DLL", "CryptCreateHash");
     if (!f) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
-    return f(e ? e : prov, alg, key, flags, hash);
+    if (!kex_aes_key(key, NULL, NULL) && f(e ? e : prov, alg, key, flags, hash)) {
+        void kex_ft_crypt(const char *, DWORD, DWORD, void *, int, DWORD, DWORD, DWORD, DWORD);
+        kex_ft_crypt("CryptCreateHash alg/key/hash", 1, 0, __builtin_return_address(0), 3, alg, (DWORD)key, hash ? (DWORD)*hash : 0, 0);
+        return TRUE;
+    }
+    {   int kex_swhash_create(UINT alg, ULONG_PTR key, ULONG_PTR *out);   /* build 168: authsha2_ext.c, SHA-256 */
+        DWORD le = kex_aes_key(key, NULL, NULL) ? 0x80090008UL : GetLastError();
+        if (le == 0x80090008UL /* NTE_BAD_ALGID */ && kex_swhash_create(alg, key, hash)) return TRUE;
+        SetLastError(le); }
+    return FALSE;
 }
 typedef BOOL (WINAPI *T_CGUK)(ULONG_PTR, DWORD, ULONG_PTR *);
 BOOL KEXAPI kex_CryptGetUserKey(ULONG_PTR prov, DWORD spec, ULONG_PTR *key)
@@ -312,6 +461,7 @@ typedef BOOL (WINAPI *T_CVSA)(ULONG_PTR, const BYTE *, DWORD, ULONG_PTR, LPCSTR,
 BOOL KEXAPI kex_CryptVerifySignatureW(ULONG_PTR hash, const BYTE *sig, DWORD len, ULONG_PTR key, LPCWSTR desc, DWORD flags)
 {
     static T_CVSA f; char d[260];
+    { int kex_swhash_is(ULONG_PTR h); if (kex_swhash_is(hash)) { SetLastError(0x80090008UL); return FALSE; } }   /* build 168 */
     if (!f) f = (T_CVSA)(void *)kex_sysproc("ADVAPI32.DLL", "CryptVerifySignatureA");
     if (!f) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
     if (!to_a(desc, d, sizeof(d))) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
@@ -349,6 +499,7 @@ BOOL KEXAPI kex_CryptGetDefaultProviderW(DWORD type, DWORD *res, DWORD flags, LP
 typedef BOOL (WINAPI *T_CSHA)(ULONG_PTR, DWORD, LPCSTR, DWORD, BYTE *, DWORD *);
 BOOL KEXAPI kex_CryptSignHashW(ULONG_PTR hash, DWORD key, LPCWSTR desc, DWORD flags, BYTE *sig, DWORD *len)
 {
+    { int kex_swhash_is(ULONG_PTR h); if (kex_swhash_is(hash)) { SetLastError(0x80090008UL); return FALSE; } }   /* build 168 */
     static T_CSHA f;
     char d[260];
     if (!f) f = (T_CSHA)(void *)kex_sysproc("ADVAPI32.DLL", "CryptSignHashA");
@@ -376,7 +527,7 @@ static int is_msiserver_w(LPCWSTR n) { static const WCHAR m[] = L"MSISERVER"; in
 static int is_msiserver_a(LPCSTR n) { return n && !lstrcmpiA(n, "MSIServer"); }
 /* svc_ext.c (build 149): recorded NT services */
 int kex_svc_is(ULONG_PTR h); ULONG_PTR kex_svc_open_a(LPCSTR n); ULONG_PTR kex_svc_open_w(LPCWSTR n); BOOL kex_svc_close(ULONG_PTR h);
-BOOL kex_svc_status(ULONG_PTR h, DWORD *st); BOOL kex_svc_start(ULONG_PTR h);
+BOOL kex_svc_status(ULONG_PTR h, DWORD *st); BOOL kex_svc_start(ULONG_PTR h, DWORD argc, const LPCWSTR *argv, BOOL *ok);
 BOOL kex_svc_query_config(ULONG_PTR h, BYTE *buf, DWORD cb, DWORD *need, BOOL wide);
 BOOL kex_svc_change_config_w(ULONG_PTR h, DWORD type, DWORD start, DWORD err, LPCWSTR path, LPCWSTR grp, DWORD *tag, LPCWSTR deps, LPCWSTR user, LPCWSTR disp);
 BOOL kex_svc_key_name(const char *disp, char *key, DWORD cb); BOOL kex_svc_display_name(const char *key, char *disp, DWORD cb);
@@ -433,7 +584,8 @@ BOOL KEXAPI kex_QueryServiceStatusEx(ULONG_PTR h, DWORD level, BYTE *buf, DWORD 
         if (level != 0) { SetLastError(ERROR_INVALID_LEVEL); return FALSE; }
         if (need) *need = 36;
         if (!buf || cb < 36) { SetLastError(ERROR_INSUFFICIENT_BUFFER); return FALSE; }
-        kex_svc_status(h, (DWORD *)buf); ((DWORD *)buf)[7] = 0; ((DWORD *)buf)[8] = 0; return TRUE;
+        DWORD kex_svc_run_pid(const char *name); const char *kex_svc_name(ULONG_PTR h);
+        kex_svc_status(h, (DWORD *)buf); ((DWORD *)buf)[7] = kex_svc_run_pid(kex_svc_name(h)) /* process id */; ((DWORD *)buf)[8] = 0; return TRUE;
     }
     if (h != KEX_MSISERVER) { SetLastError(ERROR_INVALID_HANDLE); return FALSE; }
     if (level != 0 /* SC_STATUS_PROCESS_INFO */) { SetLastError(ERROR_INVALID_LEVEL); return FALSE; }
@@ -444,15 +596,36 @@ BOOL KEXAPI kex_QueryServiceStatusEx(ULONG_PTR h, DWORD level, BYTE *buf, DWORD 
 }
 BOOL KEXAPI kex_StartServiceW(ULONG_PTR h, DWORD argc, LPCWSTR *argv)
 {
-    if (kex_svc_start(h)) return TRUE;                   /* recorded service: accepted, not run (svc_ext.c) */
+    BOOL ok;
+    if (kex_svc_start(h, argc, argv, &ok)) return ok;   /* recorded service: runs it (svc_ext.c, svcrun_ext.c) */
     if (h != KEX_MSISERVER) { SetLastError(ERROR_INVALID_HANDLE); return FALSE; }
     if (g_msi_running) { SetLastError(1056 /* ERROR_SERVICE_ALREADY_RUNNING */); return FALSE; }
     InterlockedExchange(&g_msi_running, 1); return TRUE;
 }
-BOOL KEXAPI kex_StartServiceA(ULONG_PTR h, DWORD argc, LPCSTR *argv) { return kex_StartServiceW(h, 0, NULL); }
+BOOL KEXAPI kex_StartServiceA(ULONG_PTR h, DWORD argc, LPCSTR *argv)
+{
+    LPCWSTR wv[16]; DWORD i, n = argc < 16 ? argc : 16; BOOL r;
+    for (i = 0; argv && i < n; i++) {
+        int c = argv[i] ? MultiByteToWideChar(CP_ACP, 0, argv[i], -1, NULL, 0) : 0; WCHAR *w = NULL;
+        if (c > 0 && (w = (WCHAR *)HeapAlloc(GetProcessHeap(), 0, c * sizeof(WCHAR)))) MultiByteToWideChar(CP_ACP, 0, argv[i], -1, w, c);
+        wv[i] = w;
+    }
+    r = kex_StartServiceW(h, argv ? n : 0, argv ? wv : NULL);
+    { DWORD e = GetLastError(); for (i = 0; argv && i < n; i++) if (wv[i]) HeapFree(GetProcessHeap(), 0, (void *)wv[i]); SetLastError(e); }
+    return r;
+}
 BOOL KEXAPI kex_ControlService(ULONG_PTR h, DWORD ctl, DWORD *st)
 {
-    if (kex_svc_is(h)) { if (st) kex_svc_status(h, st); SetLastError(1062 /* ERROR_SERVICE_NOT_ACTIVE */); return FALSE; }
+    if (kex_svc_is(h)) {
+        const char *kex_svc_name(ULONG_PTR h); BOOL kex_svc_run_stop(const char *name); DWORD kex_svc_run_pid(const char *name);
+        const char *n = kex_svc_name(h);
+        if (kex_svc_run_pid(n)) {                       /* build 206: started for COM and running (svcrun_ext.c) */
+            if (ctl == 1 /* SERVICE_CONTROL_STOP */ && kex_svc_run_stop(n)) { if (st) { kex_svc_status(h, st); st[1] = 3 /* STOP_PENDING */; } return TRUE; }
+            if (ctl == 4 /* INTERROGATE */) { if (st) kex_svc_status(h, st); return TRUE; }
+            if (st) kex_svc_status(h, st); SetLastError(1052 /* ERROR_INVALID_SERVICE_CONTROL */); return FALSE;
+        }
+        if (st) kex_svc_status(h, st); SetLastError(1062 /* ERROR_SERVICE_NOT_ACTIVE */); return FALSE;
+    }
     if (h != KEX_MSISERVER) { SetLastError(ERROR_INVALID_HANDLE); return FALSE; }
     if (ctl == 1 /* SERVICE_CONTROL_STOP */) {
         if (!g_msi_running) { if (st) msi_status(st); SetLastError(1062 /* ERROR_SERVICE_NOT_ACTIVE */); return FALSE; }
@@ -492,6 +665,50 @@ BOOL KEXAPI kex_CloseServiceHandle(ULONG_PTR h)
     if (h == 0xCAFE || h == KEX_MSISERVER || kex_svc_close(h)) return TRUE;
     SetLastError(ERROR_INVALID_HANDLE); return FALSE;
 }
+
+/* LockServiceDatabase / UnlockServiceDatabase / QueryServiceLockStatus (2026-12-20). Windows 98's are stubs
+ * (ERROR_CALL_NOT_IMPLEMENTED). AutoHotkey 1.0's A_IsAdmin opens the service manager and tries this lock - only an
+ * administrator may take it on NT - so an AutoHotkey launcher set to Windows XP (an Office 2007 disc's Launcher.exe)
+ * said "You must be an Administrator". Windows 98 has one user who may do everything (as CheckTokenMembership and
+ * IsUserAnAdmin say). The lock is a system-wide named event: a second locker gets ERROR_SERVICE_DATABASE_LOCKED, and
+ * it goes away with its process, as on NT. */
+#define SCLK_MAGIC 0x4B4C4353UL   /* "SCLK" */
+#define SCLK_NAME "KexNG_ServiceDatabaseLock"
+typedef struct { DWORD magic; HANDLE ev; } KSCLOCK;
+PVOID KEXAPI kex_LockServiceDatabase(ULONG_PTR scm)
+{
+    KSCLOCK *l; HANDLE ev;
+    if (scm != 0xCAFE) { SetLastError(ERROR_INVALID_HANDLE); return NULL; }
+    SetLastError(0);
+    ev = CreateEventA(NULL, TRUE, FALSE, SCLK_NAME);
+    if (!ev) return NULL;
+    if (GetLastError() == ERROR_ALREADY_EXISTS) { CloseHandle(ev); SetLastError(1055 /* ERROR_SERVICE_DATABASE_LOCKED */); return NULL; }
+    l = (KSCLOCK *)HeapAlloc(GetProcessHeap(), 0, sizeof(*l));
+    if (!l) { CloseHandle(ev); SetLastError(ERROR_NOT_ENOUGH_MEMORY); return NULL; }
+    l->magic = SCLK_MAGIC; l->ev = ev;
+    return l;
+}
+BOOL KEXAPI kex_UnlockServiceDatabase(PVOID lock)
+{
+    KSCLOCK *l = (KSCLOCK *)lock;
+    if (!l || IsBadWritePtr(l, sizeof(*l)) || l->magic != SCLK_MAGIC) { SetLastError(1071 /* ERROR_INVALID_SERVICE_LOCK */); return FALSE; }
+    l->magic = 0; CloseHandle(l->ev); HeapFree(GetProcessHeap(), 0, l);
+    return TRUE;
+}
+/* QUERY_SERVICE_LOCK_STATUS: fIsLocked, lpLockOwner, dwLockDuration; the owner's name is not known here (empty) */
+static BOOL sclk_status(ULONG_PTR scm, DWORD *st, DWORD cb, DWORD *need)
+{
+    HANDLE ev; DWORD n = 3 * sizeof(DWORD) + sizeof(WCHAR);
+    if (scm != 0xCAFE) { SetLastError(ERROR_INVALID_HANDLE); return FALSE; }
+    if (need) *need = n;
+    if (!st || cb < n) { SetLastError(ERROR_INSUFFICIENT_BUFFER); return FALSE; }
+    ev = OpenEventA(SYNCHRONIZE, FALSE, SCLK_NAME);
+    st[0] = ev != NULL; st[1] = (DWORD)(ULONG_PTR)(st + 3); st[2] = 0; *(WCHAR *)(st + 3) = 0;
+    if (ev) CloseHandle(ev);
+    return TRUE;
+}
+BOOL KEXAPI kex_QueryServiceLockStatusA(ULONG_PTR scm, DWORD *st, DWORD cb, DWORD *need) { return sclk_status(scm, st, cb, need); }
+BOOL KEXAPI kex_QueryServiceLockStatusW(ULONG_PTR scm, DWORD *st, DWORD cb, DWORD *need) { return sclk_status(scm, st, cb, need); }
 
 /* ---------------------------------------------------------------- event log (build 138)
  * Windows 98 has no event log; its ADVAPI32 RegisterEventSourceW/ReportEventW are stubs. NT programs write their

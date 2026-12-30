@@ -33,7 +33,14 @@ Windows 10 API level. It plugs into KernelEx as an extra *API library* (`kexnt.d
   - named pipes, completion ports and job objects
   - shared memory with NT rules, and the thread-pool APIs
 - **API-set DLLs** (`api-ms-win-*.dll`), generated from the real Windows 10 API-set tables.
-- **Stub DLLs** for Windows libraries that do not exist on 98 (`dwmapi`, `bcrypt`, `winhttp`, `avrt`, ...). Each
+- **Modern TLS for modern programs**: `KEXSCHAN.DLL`, a TLS 1.2/1.3 security package with SChannel's interface (Mbed TLS
+  inside), used by programs that call Windows' SSPI (.NET, curl's schannel build, WinHTTP); and a real `winhttp.dll`.
+  Windows 98 programs keep Windows 98's own SChannel.
+- **GDI+** (`gdiplus.dll`): Wine's GDI+ (LGPL, `new_stubs/third_party/wine-gdiplus`), installed where Windows has
+  none. Microsoft's own GDI+ is the reference and the better choice where available: install Microsoft's GDI+
+  redistributable for Windows 98 (or copy `gdiplus.dll` from Windows XP to `C:\WINDOWS\SYSTEM`). KEXSETUP never
+  replaces it and its uninstall never deletes it. Without Microsoft's Windows Imaging Component only PNG and BMP load.
+- **Stub DLLs** for Windows libraries that do not exist on 98 (`dwmapi`, `bcrypt`, `avrt`, ...). Each
   does the safe, documented "not available" thing, or a small real implementation.
 - **Version profiles** (Windows 7 … Windows 11 / Server 2025) that you choose per program on the KernelEx tab.
 - **Fixes for KernelEx 4.5 behaviour** that modern programs trip over. Examples: shared file locks for SQLite,
@@ -50,17 +57,30 @@ The full story of how each part works, and why it was built that way, is in the 
 
 | Program | State |
 |---|---|
-| Chromium / Chrome 159 (32-bit), Discord in the browser | Starts and browses; Discord runs and voice connects (needs AVX hidden) |
+| Chromium / Chrome 159 (32-bit), Discord in the browser | Starts and browses; Discord runs and voice connects (needs AVX hidden); with SoftGPU OpenGL use `--disable-gpu` or SoftGPU's Mesa 25.1 build (Mesa 23.1 can abort it); the component updater works since build 188 (no need for `--disable-component-update`); Google Chrome from Google's own online/offline installers installs, updates, starts, plays non-DRM video and uninstalls (Widevine DRM does not work); the sandbox support it needs is on for it by default since build 216 |
+| Microsoft Edge 159 (32-bit) | The MSI installs since build 216, the small web installer (`MicrosoftEdgeSetup.exe`) since build 219; starts and browses; uninstalls from Add/Remove Programs; sandbox support is on by default |
+| Steam (last 32-bit client, January 2026) | Installs, signs in, shows store and library, installs and starts games; Windows 98 games run natively; games: [docs/wiki/12-Steam.md](docs/wiki/12-Steam.md) |
+| Microsoft Office 2007 (build 195) | Installs; Word, Excel, PowerPoint, Access and Publisher start and work; Outlook creates its mail file and opens; OneNote opens and closes; Setup takes a product key; needs Internet Explorer 6 with Outlook Express; InfoPath works; Groove creates an account, logs in and exits |
+| Microsoft Office 2010 (build 210; 30-day trial of a fresh installation: build 214) | Installs (setup.exe with a Windows XP SP3 rule; needs MSXML 6, and IE 6 SP1 for Outlook; InfoPath, Picture Manager and SharePoint Workspace start from build 215 on; KernelEx's MOFCOMP.EXE stand-in takes setup's WMI step, so do not install Microsoft's WMI Core 1.5 first - it rejects Office's provider file); Word types text, Excel calculates, PowerPoint edits slides; OneNote takes notes, pen strokes, highlighter and shapes (build 214); audio notes need Microsoft's Windows Media Format 9 runtime; from build 217 on the programs print with Windows 98's printer drivers, Publisher works, Word, Excel and PowerPoint save as PDF (Publisher only the text), and Word and PowerPoint insert charts (Excel must be installed); slides and Excel charts can be saved as pictures (PNG, JPEG, GIF, BMP; PowerPoint also TIFF, WMF and EMF); Outlook sets up a POP3/SMTP account (by hand or with Auto Account Setup), sends and receives mail, sorts out junk mail and shows the people pane (its lists need Windows Search 4, which Windows 98 does not have); Exchange accounts were only tested up to the connection, without a server; handwriting recognition needs a recognizer that Office does not include; Office draws its own title bar; the licensing service also answers at the first start after a restart; a volume-license copy asks for activation (KMS) as on any PC |
 | Mypal 29 | Works |
+| Mypal 78 | Starts, browses, plays H.264 and VP9 video in software, also with sound in real time (build 211); saves its settings and closes within seconds (build 211) |
 | Pale Moon 35 | Installs, starts, loads pages; address bar, bookmarks and history work |
 | Firefox 115 ESR | Starts, draws its UI, address bar works, loads HTTPS pages (slow under QEMU PIO disk) |
-| Firefox 160, Supermium, Basilisk | Partly / in progress |
+| Firefox 162 (current release, 32-bit) | Installs with Mozilla's own setup, starts, loads HTTPS pages, plays YouTube video, closes normally (from build 222 on) |
+| Supermium 150-r4 (32-bit) | Installs with its own setup, starts from its shortcut without extra options, loads HTTPS pages, plays YouTube video (from build 222 on) |
+| Basilisk | Starts and loads pages, also on a real Windows 98 SE PC (build 207); identifies the graphics card (build 208) |
 | Visual C++ 2010, 2013, 2015–2022 runtimes, VLC | Install and run |
+| DirectX 9.0c (December 2006 redistributable) | Installs completely, Managed DirectX included (build 209) |
+| Geometry Dash 2.1 (build 198) | Menu, music and sound, levels play (with the Visual C++ 2008, 2010 and 2013 runtimes) |
 | K-Lite Codec Pack 20.2 + Windows Media Player 6.4 | Installs (the Icaros thumbnail add-on cannot register; skip it); WMP plays H.264, HEVC, VP9 and AV1 |
 | .NET Framework 3.5 SP1 | Installs; console, LINQ, WinForms, WCF (HTTP and TCP), WPF (windows, XAML, bitmaps), XPS, printing queues (LocalPrintServer) and Workflow Foundation run |
 | .NET Framework 4.0 | Installs; console, LINQ/PLINQ/tasks, WinForms, WCF, WPF, XPS, WF 3/4 run |
 | .NET Framework 4.8 | Installs with Microsoft's offline installer (signatures verified, SHA-256 included) and runs the same programs |
-| Java 7, Java 8u181, Java 8u513 (build 149) | Install from Oracle's offline setups; files, NIO, threads, sockets, HTTP, processes and AWT/Swing run |
+| Java 7, Java 8u181, Java 8u513 (builds 149, 168) | Install from Oracle's offline setups; files, NIO, threads, sockets, HTTP, processes and AWT/Swing run |
+| Java 11 and 17 (Eclipse Temurin JDK), Java 21 (BellSoft Liberica JRE), 32-bit (build 170; 11 tested with 182) | Run: java, javac, the same test set incl. Swing; their MSIs install by double-click (build 176, KEXMSI); programs that run Java 9+ inside their own EXE (jpackage-style, build 184) |
+| Prism Launcher 7.2 Legacy, ATLauncher (build 183) | Start, find Java, download over HTTPS; playing needs a Microsoft account |
+| Mojang's Minecraft.exe (build 186) | Downloads its 32-bit Java runtime and launcher over TLS 1.2 and starts Minecraft Launcher 1.6.93 (Java); logging in needs a Mojang account, which Microsoft has retired |
+| HTTPS through Windows' own TLS (build 186) | .NET 4.8 HttpWebRequest/WebClient/SslStream (TLS 1.2 and 1.3), curl 8.24 with Schannel (incl. its default revocation check), WinHTTP programs |
 
 This is a moving target; see `docs/wiki/10-Status-and-Limitations.md` and `new_stubs/ARCHITECTURE.md` for the current state.
 
@@ -79,7 +99,8 @@ This is a moving target; see `docs/wiki/10-Status-and-Limitations.md` and `new_s
 - **AVX hidden from the guest.** Windows 98 cannot save AVX registers, and programs that use AVX will crash:
   - VMware: add `cpuid.1.ecx = "--00:----:----:----:---0:----:----:----"` to the `.vmx` file.
   - QEMU: use `-cpu max,-avx,-avx2,-fma,-f16c`.
-- At least 512 MB RAM (1 GB recommended) and a fixed swap file of about 2000 MB.
+- At least 512 MB RAM (1 GB recommended) and a swap file that can grow to about 2000 MB. Windows 98 can commit about
+  4 GB in total (RAM + swap) whatever the RAM size (see the wiki, *Status and Limitations*).
 
 **Build machine (Linux, or Windows with MSYS2):**
 

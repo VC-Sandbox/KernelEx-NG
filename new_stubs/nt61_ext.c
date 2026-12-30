@@ -41,7 +41,23 @@ BOOL KEXAPI kex_AddAccessAllowedAceEx(PACL acl, DWORD rev, DWORD aceflags, DWORD
 BOOL KEXAPI kex_AddAccessDeniedAceEx(PACL acl, DWORD rev, DWORD aceflags, DWORD mask, PSID sid)
 { return add_ace(1 /* ACCESS_DENIED_ACE_TYPE */, acl, rev, aceflags, mask, sid); }
 
-BOOL KEXAPI kex_IsTokenRestricted(HANDLE token) { (void)token; SetLastError(ERROR_SUCCESS); return FALSE; }
+/* build 206: Office 2010's setup builds its COM server's DACL with AddAccessDeniedAce; Windows 98's ADVAPI32 has only a
+ * stub (ERROR_CALL_NOT_IMPLEMENTED) -> "Failed to initialize the Security for the COM Server 0x80070078". Same as the
+ * Ex forms without inheritance flags. */
+BOOL KEXAPI kex_AddAccessDeniedAce(PACL acl, DWORD rev, DWORD mask, PSID sid)
+{ return add_ace(1 /* ACCESS_DENIED_ACE_TYPE */, acl, rev, 0, mask, sid); }
+
+/* build 216: KernelEx's AddAccessAllowedAce says TRUE and adds nothing: the list stays empty, which refuses everybody
+ * (probes/appcont.c) */
+BOOL KEXAPI kex_AddAccessAllowedAce(PACL acl, DWORD rev, DWORD mask, PSID sid)
+{ return add_ace(0 /* ACCESS_ALLOWED_ACE_TYPE */, acl, rev, 0, mask, sid); }
+
+BOOL KEXAPI kex_IsTokenRestricted(HANDLE token)
+{
+    int kex_tok_on(void); int kex_tok_is(HANDLE); BOOL kex_tok_is_restricted(HANDLE);   /* M5 S1 (token_ext.c) */
+    if (kex_tok_on() && kex_tok_is(token)) return kex_tok_is_restricted(token);
+    SetLastError(ERROR_SUCCESS); return FALSE;
+}
 
 typedef struct { DWORD size, nls, defined, effective; GUID custom; } K_NLSVERSIONINFOEX;
 BOOL KEXAPI kex_GetNLSVersionEx(DWORD function, LPCWSTR locale, K_NLSVERSIONINFOEX *info)

@@ -55,14 +55,35 @@ static BOOL is_image(PVOID base)
     return b && readable(b, 2) && b[0] == 'M' && b[1] == 'Z';
 }
 
+/* build 206: a module's name WITHOUT KERNEL32's loader lock. The notes are written under g_lock, and
+ * GetModuleFileNameA there deadlocked Google Chrome: a thread logging a MapViewOfFile note held g_lock and waited for
+ * the loader lock (KERNEL32+41e9), while the thread loading optimization_guide_internal.dll held the loader lock and
+ * spun on g_lock in the DLL-entry hook's note (kex_reloc_check -> kex_crashlog_text) - the browser UI froze for good.
+ * The name comes from the image's export directory (in memory); the EXE's from kex_crashlog_arm. */
+static DWORD g_exe_base; static char g_exe_name[64];
+static int image_name(const BYTE *b, char *out, int cb)
+{
+    const IMAGE_NT_HEADERS32 *nt; const IMAGE_EXPORT_DIRECTORY *e; const char *n; DWORD rva; int i;
+    if ((DWORD)(ULONG_PTR)b == g_exe_base && g_exe_name[0]) { lstrcpynA(out, g_exe_name, cb); return 1; }
+    if (!readable(b, 0x40)) return 0;
+    nt = (const IMAGE_NT_HEADERS32 *)(b + ((const IMAGE_DOS_HEADER *)b)->e_lfanew);
+    if (!readable(nt, sizeof(*nt)) || nt->Signature != IMAGE_NT_SIGNATURE) return 0;
+    rva = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT].VirtualAddress;
+    if (!rva || rva >= nt->OptionalHeader.SizeOfImage) return 0;
+    e = (const IMAGE_EXPORT_DIRECTORY *)(b + rva);
+    if (!readable(e, sizeof(*e)) || !e->Name || e->Name >= nt->OptionalHeader.SizeOfImage) return 0;
+    n = (const char *)(b + e->Name);
+    for (i = 0; i < cb - 1 && readable(n + i, 1) && n[i]; i++) out[i] = n[i];
+    out[i] = 0;
+    return i > 0;
+}
 /* "module+offset" if addr lies in a mapped image, else 8 hex digits */
 static void where(DWORD a)
 {
-    MEMORY_BASIC_INFORMATION m; char path[MAX_PATH]; const char *b, *s;
-    if (a >= 0x10000 && VirtualQuery((LPCVOID)a, &m, sizeof(m)) && is_image(m.AllocationBase) &&
-        GetModuleFileNameA((HMODULE)m.AllocationBase, path, sizeof(path))) {
-        for (b = s = path; *s; s++) if (*s == '\\') b = s + 1;
-        put(b); put("+"); hexmin(a - (DWORD)m.AllocationBase);
+    MEMORY_BASIC_INFORMATION m; char name[64];
+    if (a >= 0x10000 && VirtualQuery((LPCVOID)a, &m, sizeof(m)) && is_image(m.AllocationBase)) {
+        if (image_name((const BYTE *)m.AllocationBase, name, sizeof name)) put(name); else { put("image@"); hex((DWORD)(ULONG_PTR)m.AllocationBase, 8); }
+        put("+"); hexmin(a - (DWORD)m.AllocationBase);
         return;
     }
     hex(a, 8);
@@ -344,21 +365,50 @@ static DWORD g_lock_owner;
 /* One report. kind: "exception" (first chance, from the vectored logger) or "UNHANDLED exception" (it reached
  * the program's unhandled-exception filter: what Chromium's crash reporter saw before it ended the process). */
 static void put_str_at(DWORD p);
+/* build 218: the lock for a report. A fault inside a report, not caught by anybody, comes here again on the same thread (unhandled_wrapper): it waited for
+ * ever for the lock it held itself. Access 2010, closed after it had been started with a database, stayed that way with one thread, and Windows
+ * did not restart (memory snapshot 2026-12-24). FALSE: this thread is in a report already, or the lock stays taken: nothing is written. */
+static BOOL rep_in(DWORD me)
+{
+    if (g_lock_owner == me || g_lock == kex_spin_me() || !kex_spin_try((volatile LONG *)&g_lock, 2000)) return FALSE;
+    g_lock_owner = me; return TRUE;
+}
 static void report(PEXCEPTION_POINTERS ep, const char *kind)
 {
     PEXCEPTION_RECORD r = ep->ExceptionRecord; PCONTEXT c = ep->ContextRecord;
     const char *name = code_name(r->ExceptionCode);
     DWORD addr = (DWORD)r->ExceptionAddress, i, ebp, *st, me = GetCurrentThreadId();
     int n;
-    if (g_lock_owner == me) return;                 /* fault inside our own reporting */
-    kex_spin_acquire((volatile LONG *)&g_lock);
-    g_lock_owner = me;
+    if (!rep_in(me)) return;                        /* fault inside our own reporting */
 
     put("=== "); put(kind); put(" "); hex(r->ExceptionCode, 8); put(" "); put(name ? name : "(code)");
     put("  thread "); hex(GetCurrentThreadId(), 8); put("  tick "); dec(GetTickCount()); put("\r\n");
     put("  at "); where(addr);
     if (r->ExceptionCode == EXCEPTION_ACCESS_VIOLATION && r->NumberParameters >= 2) {
         put(r->ExceptionInformation[0] ? "  writing " : "  reading "); hex(r->ExceptionInformation[1], 8);
+        {   /* build 168: what the address is - region, allocation, state (1000 commit / 2000 reserve / 10000 free),
+             * protection, and whether that allocation is this thread's stack (TIB StackBase above it) */
+            MEMORY_BASIC_INFORMATION q; DWORD fa = r->ExceptionInformation[1]; NT_TIB *tib;
+            __asm__ __volatile__("movl %%fs:0x18, %0" : "=r"(tib));
+            if (fa != 0xFFFFFFFFUL && fa >= 0x10000 && VirtualQuery((LPCVOID)fa, &q, sizeof(q))) {
+                put("\r\n  address: region "); hex((DWORD)q.BaseAddress, 8); put("+"); hexmin((DWORD)q.RegionSize);
+                put(" allocation "); hex((DWORD)q.AllocationBase, 8); put(" state "); hexmin(q.State);
+                put(" protect "); hexmin(q.Protect);
+                if (q.AllocationBase && (DWORD)q.AllocationBase <= c->Esp && c->Esp < (DWORD)tib->StackBase &&
+                    fa < (DWORD)tib->StackBase) put(" (this thread's stack)");
+                {   /* the allocation's layout: up to 10 regions from its base (base+size state protect) */
+                    MEMORY_BASIC_INFORMATION w; DWORD at = (DWORD)q.AllocationBase; int k;
+                    put("\r\n  allocation layout:");
+                    for (k = 0; k < 10 && at && VirtualQuery((LPCVOID)at, &w, sizeof(w)) && w.AllocationBase == q.AllocationBase; k++) {
+                        put(" "); hex((DWORD)w.BaseAddress, 8); put("+"); hexmin((DWORD)w.RegionSize); put("/"); hexmin(w.State); put("/"); hexmin(w.Protect);
+                        at = (DWORD)w.BaseAddress + (DWORD)w.RegionSize;
+                    }
+                    if (q.AllocationBase && readable(q.AllocationBase, 16)) {
+                        put("\r\n  allocation starts with:"); for (k = 0; k < 4; k++) { put(" "); hex(((DWORD *)q.AllocationBase)[k], 8); }
+                    }
+                }
+            }
+        }
     }
     if (r->ExceptionCode == EXCEPTION_ILLEGAL_INSTRUCTION && readable((void *)addr, 1)) {
         /* build 130: Chrome's Opus voice encoder (celt/x86/pitch_avx.c) chooses AVX2 from CPUID alone; Windows 98
@@ -372,6 +422,16 @@ static void report(PEXCEPTION_POINTERS ep, const char *kind)
     put(" EDX="); hex(c->Edx, 8); put(" ESI="); hex(c->Esi, 8); put(" EDI="); hex(c->Edi, 8);
     put("\r\n  EIP="); hex(c->Eip, 8); put(" ESP="); hex(c->Esp, 8); put(" EBP="); hex(c->Ebp, 8);
     put(" EFL="); hex(c->EFlags, 8); put("\r\n");
+    {   /* build 206: the thread's debug registers (tebole_ext.c arms DR3 in Chromium processes) - from the thread itself */
+        CONTEXT d; d.ContextFlags = CONTEXT_DEBUG_REGISTERS;
+        if (GetThreadContext(GetCurrentThread(), &d)) {
+            put("  DR3="); hex(d.Dr3, 8); put(" DR6="); hex(d.Dr6, 8); put(" DR7="); hex(d.Dr7, 8);
+            put(" (exception context DR7="); hex((c->ContextFlags & CONTEXT_DEBUG_REGISTERS) == CONTEXT_DEBUG_REGISTERS ? c->Dr7 : 0xFFFFFFFFUL, 8); put(")\r\n");
+        }
+    }
+    {   int kex_tls_state(DWORD *arr, DWORD *empty); DWORD arr, em; int told = kex_tls_state(&arr, &em);   /* tls_ext.c */
+        if (em) { put("  thread storage: empty slots (bits) "); hex(em, 8); put(" array "); hex(arr, 8); put(told ? " thread announced\r\n" : " thread NOT announced to kexnt\r\n"); }
+    }
     {   /* segment registers; a CS other than ours = the fault is in 16-bit code (GDI.EXE/USER.EXE thunks) */
         WORD mycs; __asm__ volatile("mov %%cs, %0" : "=r"(mycs));
         put("  CS="); hex(c->SegCs & 0xFFFF, 4); put(" DS="); hex(c->SegDs & 0xFFFF, 4); put(" SS="); hex(c->SegSs & 0xFFFF, 4);
@@ -495,13 +555,12 @@ static void put_str_at(DWORD p)
     for (n = 0; n < 200 && !IsBadReadPtr(a + n, 1) && (BYTE)a[n] >= 0x20 && (BYTE)a[n] < 0x7F; n++) ;
     if (n >= 4 && (IsBadReadPtr(a + n, 1) || !a[n])) { put(" \""); putn(a, n < 160 ? n : 160); put("\""); }
 }
-static void cxx_throw_line(PEXCEPTION_RECORD er)
+static void cxx_throw_line(PEXCEPTION_RECORD er, PCONTEXT cx)
 {
     static volatile LONG count;
     DWORD obj = (DWORD)er->ExceptionInformation[1], ti = (DWORD)er->ExceptionInformation[2], i;
     DWORD me = GetCurrentThreadId();
-    if (InterlockedIncrement((LONG *)&count) > 400) return;
-    kex_spin_acquire((volatile LONG *)&g_lock); g_lock_owner = me;
+    if (InterlockedIncrement((LONG *)&count) > 400 || !rep_in(me)) return;
     put("--- C++ throw at "); hex((DWORD)(ULONG_PTR)er->ExceptionAddress, 8); put(" object "); hex(obj, 8);
     if (ti && !IsBadReadPtr((void *)(ULONG_PTR)ti, 16)) {
         DWORD cta = *(DWORD *)(ULONG_PTR)(ti + 12);
@@ -519,6 +578,16 @@ static void cxx_throw_line(PEXCEPTION_RECORD er)
             put_str_at(v);
             if (v >= 0x10000 && !IsBadReadPtr((void *)(ULONG_PTR)v, 8)) put_str_at(*(DWORD *)(ULONG_PTR)v);   /* string behind a pointer */
         }
+    if (cx) {   /* build 189: return addresses along the EBP chain - which routine threw (exception objects without text) */
+        DWORD bp = cx->Ebp, k;
+        put(" calls");
+        for (k = 0; k < 8 && bp >= 0x10000 && !(bp & 3) && !IsBadReadPtr((void *)(ULONG_PTR)bp, 8); k++) {
+            DWORD nb = ((DWORD *)(ULONG_PTR)bp)[0];
+            put(" "); hex(((DWORD *)(ULONG_PTR)bp)[1], 8);
+            if (nb <= bp) break;
+            bp = nb;
+        }
+    }
     put("  thread "); hex(me, 8); put("\r\n");
     flush();
     g_lock_owner = 0; InterlockedExchange((LONG *)&g_lock, 0);
@@ -527,7 +596,7 @@ static void cxx_throw_line(PEXCEPTION_RECORD er)
 static LONG CALLBACK crash_logger(PEXCEPTION_POINTERS ep)
 {
     DWORD code = ep->ExceptionRecord->ExceptionCode, addr = (DWORD)ep->ExceptionRecord->ExceptionAddress;
-    if (code == 0xE06D7363UL && ep->ExceptionRecord->NumberParameters >= 3 && g_armed) cxx_throw_line(ep->ExceptionRecord);
+    if (code == 0xE06D7363UL && ep->ExceptionRecord->NumberParameters >= 3 && g_armed) cxx_throw_line(ep->ExceptionRecord, ep->ContextRecord);
     /* not worth a report: thread naming, debug output; faults inside KERNEL32 (IsBadReadPtr & co. probe
      * memory that way and handle it themselves) */
     if (code == 0x406D1388 || code == 0x40010006 || code == 0x4001000A) return EXCEPTION_CONTINUE_SEARCH;
@@ -546,18 +615,33 @@ static LONG CALLBACK crash_logger(PEXCEPTION_POINTERS ep)
  * filter is returned. */
 static LPTOP_LEVEL_EXCEPTION_FILTER g_app_filter;
 static LONG g_filter_wrapped;
+/* build 218: a DLL that faults in its DLL_PROCESS_DETACH while the program ends. NT catches that around every DllMain (LdrShutdownProcess), the program's
+ * filter never hears of it. Windows 98 asked the filter. Measured: Access 2010, started with a database and closed: OLEAUT32 reads memory it has given
+ * back already, Office's filter enters a critical section that is deleted by now, that is an access violation again (KernelEx's check), which goes to
+ * the filter again, 310 times, until the stack was used up; the process stayed and Windows did not restart. Now Windows goes on ending the
+ * process at the first one (probes/exitdet.c mode 8). */
 static LONG WINAPI unhandled_wrapper(PEXCEPTION_POINTERS ep)
 {
+    {   BOOL kex_ct_exiting(void);   /* threadterm_ext.c */
+        if (kex_ct_exiting()) {
+            if (g_armed) report(ep, "exception while the program ends, not given to its filter (as on NT)");
+            return EXCEPTION_EXECUTE_HANDLER;
+        }
+    }
     if (g_armed) {
         report(ep, "UNHANDLED exception (reached the program's filter)");
         {   void kex_pipe_recent(void (*put)(const char *));   /* pipe_ext.c, build 80 */
             DWORD me = GetCurrentThreadId();
-            kex_spin_acquire((volatile LONG *)&g_lock); g_lock_owner = me;
-            put("  last pipe writes of this process (oldest first):\r\n"); kex_pipe_recent(put); put("\r\n"); flush();
-            g_lock_owner = 0; InterlockedExchange((LONG *)&g_lock, 0); }
+            if (rep_in(me)) {
+                put("  last pipe writes of this process (oldest first):\r\n"); kex_pipe_recent(put); put("\r\n"); flush();
+                g_lock_owner = 0; InterlockedExchange((LONG *)&g_lock, 0); } }
         kex_prof_report("crash");
     }
-    return g_app_filter ? g_app_filter(ep) : EXCEPTION_CONTINUE_SEARCH;
+    {   LONG r = g_app_filter ? g_app_filter(ep) : EXCEPTION_CONTINUE_SEARCH;
+        int kex_job_die_on_unhandled(void);   /* job_ext.c (M5): NT ends such a process with the exception code */
+        if (r == EXCEPTION_CONTINUE_SEARCH && kex_job_die_on_unhandled()) TerminateProcess(GetCurrentProcess(), ep->ExceptionRecord->ExceptionCode);
+        return r;
+    }
 }
 LPTOP_LEVEL_EXCEPTION_FILTER KEXAPI kex_SetUnhandledExceptionFilter(LPTOP_LEVEL_EXCEPTION_FILTER fn)
 {
@@ -608,7 +692,7 @@ static void snapshot(int nr)
 {
     T_OPENTHREAD ot = (T_OPENTHREAD)(void *)kex_prev_impl("KERNEL32.DLL", "OpenThread");
     HANDLE s; THREADENTRY32 te; DWORD me = GetCurrentThreadId(), pid = GetCurrentProcessId(); int i;
-    kex_spin_acquire((volatile LONG *)&g_lock); g_lock_owner = me;
+    if (!rep_in(me)) return;
     put("=== THREAD SNAPSHOT "); dec(nr); put("  tick "); dec(GetTickCount()); put("\r\n  completion ports (handle queued waiting posted last-post taken last-take):\r\n");
     for (i = 0; ; i++) {
         DWORD v[7]; int r = kex_iocp_stat(i, v), k;
@@ -631,7 +715,7 @@ static void snapshot(int nr)
         c.ContextFlags = CONTEXT_FULL; ok = 0;
         if (SuspendThread(h) != 0xFFFFFFFF) { ok = GetThreadContext(h, &c); ResumeThread(h); }
         CloseHandle(h);
-        kex_spin_acquire((volatile LONG *)&g_lock); g_lock_owner = me;
+        if (!rep_in(me)) { te.dwSize = sizeof(te); continue; }
         put("--- thread "); hex(te.th32ThreadID, 8);
         if ((nm = thread_name(te.th32ThreadID)) != NULL) { put(" \""); put(nm); put("\""); }
         put("  priority "); dec((DWORD)(te.tpBasePri + te.tpDeltaPri));
@@ -654,7 +738,7 @@ static void snapshot(int nr)
         te.dwSize = sizeof(te);
     } while (Thread32Next(s, &te));
     CloseHandle(s);
-    kex_spin_acquire((volatile LONG *)&g_lock); put("=== end of snapshot\r\n\r\n"); flush(); InterlockedExchange((LONG *)&g_lock, 0);
+    if (rep_in(me)) { put("=== end of snapshot\r\n\r\n"); flush(); g_lock_owner = 0; InterlockedExchange((LONG *)&g_lock, 0); }
 }
 static DWORD WINAPI snapshot_thread(LPVOID p)
 {
@@ -725,6 +809,24 @@ static void read_trace_setting(void)
     }
     g_trace_on = v ? 1 : 0;
 }
+/* build 216: the lock of the notes. A thread that holds it cannot be ended or suspended (kex_mc_enter, ntproc_ext.c), one that waits for
+ * it can; and a note that cannot be written within 0.3 s is dropped. Measured (stress run, memory snapshot 2026-12-24): a browser
+ * process was being ended while one of its threads read a pipe under kexnt's machine-wide KXNP_LOCK and wrote a note; the thread
+ * that held this lock was dead already, so the pipe lock was never given back and no modern program could start any more. */
+static BOOL note_in(void)
+{
+    static volatile LONG stuck; int i;
+    for (i = 0; i < (stuck ? 2 : 300); i++) {
+        kex_mc_enter();
+        if (kex_spin_try(&g_lock, 0)) { stuck = 0; return TRUE; }
+        kex_mc_leave();
+        Sleep(i < 4 ? 0 : 1);
+    }
+    stuck = 1;
+    return FALSE;
+}
+static void note_out(void) { InterlockedExchange((LONG *)&g_lock, 0); kex_mc_leave(); }
+
 
 /* build 144: with the Trace diagnostics switched on (HKLM\Software\KernelEx\KexNG Trace=1), every program kexnt runs
  * as modern gets KEXCRASH/KEXTRACE logs, not only .NET and NT 6+ programs (the .NET 4.8 setup is neither). */
@@ -734,9 +836,9 @@ int kex_trace_wanted(void) { read_trace_setting(); return g_trace_on; }
 void kex_crashlog_text(const char *s)
 {
     if (!g_armed) return;
-    kex_spin_acquire((volatile LONG *)&g_lock);
+    if (!note_in()) return;
     put(s); put("\r\n"); flush();
-    InterlockedExchange((LONG *)&g_lock, 0);
+    note_out();
 }
 
 /* shm_ext.c: the first time a second view cannot be made (the shared arena is full) - the memory map at that moment */
@@ -744,11 +846,51 @@ void kex_crashlog_memreport(const char *why)
 {
     static LONG once;
     if (!g_armed || !g_path[0] || InterlockedExchange(&once, 1)) return;
-    kex_spin_acquire((volatile LONG *)&g_lock);
+    if (!note_in()) return;
     put("--- memory report: "); put(why); put("  tick "); dec(GetTickCount()); put("\r\n");
     mem_summary();
     flush();
-    InterlockedExchange((LONG *)&g_lock, 0);
+    note_out();
+}
+
+/* build 168: where kexnt's diagnostic logs (KEXCRASH/KEXTRACE/KEXHANG/KEXPROF/KEXTL) of a program go. Next to the program,
+ * as before - except for programs installed under Program Files: there the logs go to %WINDIR%\KEXLOGS\. Measured:
+ * JRE 8u513's installer.exe (C:\Program Files\Java\jre1.8.0_513) failed once; the MSI rollback removed its files but
+ * KEXCRASH_installer.LOG / KEXTL / KEXPROF stayed, and the next install refused: "INSTALLDIR ... is not empty. It is not
+ * supported by this product" (jusched.log, error 610018). Log files in an application's folder also keep it from being
+ * removed on uninstall. Programs on a CD log there too (build 215). dir receives the folder with a trailing backslash; returns its length (0 = failed). */
+int kex_logdir_for(const char *exe_path, char *dir, int cap)
+{
+    char pf[MAX_PATH], pfs[MAX_PATH]; const char *s, *slash = NULL; HKEY k; DWORD t, n = sizeof(pf); int len, i; BOOL under = FALSE;
+    for (s = exe_path; *s; s++) if (*s == '\\') slash = s;
+    if (!slash || (int)(slash - exe_path) + 2 > cap) return 0;
+    len = (int)(slash - exe_path) + 1;
+    pf[0] = 0;
+    if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\Microsoft\\Windows\\CurrentVersion", 0, KEY_READ, &k) == ERROR_SUCCESS) {
+        if (RegQueryValueExA(k, "ProgramFilesDir", NULL, &t, (BYTE *)pf, &n) != ERROR_SUCCESS || t != REG_SZ) pf[0] = 0;
+        RegCloseKey(k);
+    }
+    if (pf[0]) {
+        int l1 = lstrlenA(pf), l2; char c;
+        while (l1 && pf[l1 - 1] == '\\') pf[--l1] = 0;
+        if (l1 < len && exe_path[l1] == '\\') { c = exe_path[l1]; ((char *)exe_path)[l1] = 0; under = !lstrcmpiA(exe_path, pf); ((char *)exe_path)[l1] = c; }
+        if (!under && GetShortPathNameA(pf, pfs, sizeof(pfs)) && (l2 = lstrlenA(pfs)) < len && exe_path[l2] == '\\') {
+            c = exe_path[l2]; ((char *)exe_path)[l2] = 0; under = !lstrcmpiA(exe_path, pfs); ((char *)exe_path)[l2] = c;
+        }
+    }
+    /* build 215: a program started from a CD: its folder cannot be written, so Office 2010's failing setup left no log at all */
+    if (!under && exe_path[0] && exe_path[1] == ':') { char r[4]; r[0] = exe_path[0]; r[1] = ':'; r[2] = '\\'; r[3] = 0; under = GetDriveTypeA(r) == DRIVE_CDROM; }
+    if (under) {
+        int w = (int)GetWindowsDirectoryA(dir, cap - 16);
+        if (w > 0 && w < cap - 16) {
+            if (dir[w - 1] != '\\') dir[w++] = '\\';
+            lstrcpyA(dir + w, "KEXLOGS"); CreateDirectoryA(dir, NULL);
+            if (GetFileAttributesA(dir) != INVALID_FILE_ATTRIBUTES) { lstrcatA(dir, "\\"); return lstrlenA(dir); }
+        }
+    }
+    for (i = 0; i < len; i++) dir[i] = exe_path[i];
+    dir[len] = 0;
+    return len;
 }
 
 /* Called by the PEB patcher when it prepares an NT 6+ process (once per process). */
@@ -758,6 +900,8 @@ void kex_crashlog_arm(void)
     if (InterlockedExchange((LONG *)&g_armed, 1)) return;
     read_trace_setting();
     if (!GetModuleFileNameA(NULL, g_path, sizeof(g_path) - 48)) return;
+    {   const char *b = g_path, *q; for (q = g_path; *q; q++) if (*q == '\\') b = q + 1;   /* build 206: see image_name */
+        lstrcpynA(g_exe_name, b, sizeof g_exe_name); g_exe_base = (DWORD)(ULONG_PTR)GetModuleHandleA(NULL); }
     kex_prof_start(g_path);
     for (p = g_path; *p; p++) if (*p == '\\') slash = p;
     if (!slash) return;
@@ -766,9 +910,12 @@ void kex_crashlog_arm(void)
         while (*q && *q != '.' && n < (int)sizeof(prog) - 1) { char c = *q++; prog[n++] = (c >= 'A' && c <= 'Z') ? (char)(c + 32) : c; }
         prog[n] = 0;
         if (!n) lstrcpyA(prog, "program");
-        lstrcpyA(g_trace_path, g_path);
-        lstrcpyA(slash + 1, "KEXCRASH_"); lstrcatA(slash + 1, prog); lstrcatA(slash + 1, ".LOG");
-        { char *t = g_trace_path + (slash + 1 - g_path); lstrcpyA(t, "KEXTRACE_"); lstrcatA(t, prog); lstrcatA(t, ".LOG"); }
+        {   /* build 168: folder from kex_logdir_for (Program Files -> %WINDIR%\KEXLOGS) */
+            char d[MAX_PATH]; int dl = kex_logdir_for(g_path, d, MAX_PATH - 48);
+            if (!dl) { lstrcpyA(d, g_path); d[slash + 1 - g_path] = 0; }
+            lstrcpyA(g_path, d); lstrcatA(g_path, "KEXCRASH_"); lstrcatA(g_path, prog); lstrcatA(g_path, ".LOG");
+            lstrcpyA(g_trace_path, d); lstrcatA(g_trace_path, "KEXTRACE_"); lstrcatA(g_trace_path, prog); lstrcatA(g_trace_path, ".LOG");
+        }
     }
     GetLocalTime(&t);
     put("##### kexnt build " KEXNG_BUILD_S ", process "); hex(GetCurrentProcessId(), 8); put(" started ");
@@ -802,7 +949,9 @@ static void log_exit(const char *what, DWORD code, DWORD ebp)
     int n;
     kex_prof_report(what);
     if (!g_armed || !g_path[0]) return;
-    kex_spin_acquire((volatile LONG *)&g_lock);
+    { void kex_hwbp_dump(void); kex_hwbp_dump(); }   /* build 170: hwbp_ext.c task rings (KexNG\\HwBreak, diagnostic) */
+    { void kex_pipe_ring_dump(void); kex_pipe_ring_dump(); }   /* build 170: pipe_ext.c result ring */
+    if (!note_in()) return;
     put("=== "); put(what); put(" exit code "); hex(code, 8); put(" ("); dec(code); put(")  thread ");
     hex(GetCurrentThreadId(), 8); put("  tick "); dec(GetTickCount());
     {   /* build 79: wall clock + process id, so an exit can be matched to "the page went blank at 20:12" */
@@ -826,7 +975,7 @@ static void log_exit(const char *what, DWORD code, DWORD ebp)
         put("\r\n\r\n");
     }
     flush();
-    InterlockedExchange((LONG *)&g_lock, 0);
+    note_out();
 }
 
 /* KernelEx 4.5 ExitProcess_fix behaviour kept (kexbases/Kernel32/process.c): an already terminating process
@@ -834,6 +983,7 @@ static void log_exit(const char *what, DWORD code, DWORD ebp)
  * DLL process-detach runs in an NT-like order. PDB98: Flags at +0x20, fTerminating = 0x10000000. */
 VOID KEXAPI kex_ExitProcess(UINT code)
 {
+    { void kex_ct_exit_begins(void); kex_ct_exit_begins(); }     /* threadterm_ext.c: first of all, what follows takes its time */
     BYTE *pdb; __asm__ volatile("movl %%fs:0x30, %0" : "=r"(pdb));
     { void kex_laa_exit_note(void); kex_laa_exit_note(); }          /* build 123 */
     { void kex_msicompat_exit(void); kex_msicompat_exit(); }        /* build 125 */
@@ -843,10 +993,27 @@ VOID KEXAPI kex_ExitProcess(UINT code)
         SetErrorMode(SEM_NOGPFAULTERRORBOX | SEM_FAILCRITICALERRORS);
         RaiseException(EXCEPTION_ACCESS_VIOLATION, 0, 0, NULL);
     }
-    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_IDLE);
+    { void kex_exit_prepare(void); kex_exit_prepare(); }
+    { void kex_ct_ending(void); kex_ct_ending(); }               /* threadterm_ext.c: no thread half-created now */
+    { BOOL kex_exit_end_others(void); if (!kex_exit_end_others()) SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_IDLE); }   /* ntproc_ext.c: NT's order, for sure */
     ExitProcess(code);
 }
 
+/* KexNG\TermSelfExiting=0: TerminateProcess(self) during ExitProcess goes to Windows as before (A/B) */
+void kex_crashnote(const char *what, DWORD a, DWORD b, DWORD c, DWORD d);
+static int term_self_exiting(void)
+{
+    static LONG on = -1;
+    if (on < 0) {
+        HKEY hk; DWORD v = 1, n = sizeof(v);
+        if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\KexNG", 0, KEY_QUERY_VALUE, &hk) == ERROR_SUCCESS) {
+            if (RegQueryValueExA(hk, "TermSelfExiting", NULL, NULL, (BYTE *)&v, &n) != ERROR_SUCCESS) v = 1;
+            RegCloseKey(hk);
+        }
+        on = v != 0;
+    }
+    return (int)on;
+}
 BOOL KEXAPI kex_TerminateProcess(HANDLE h, UINT code)
 {
     BYTE *pdb; __asm__ volatile("movl %%fs:0x30, %0" : "=r"(pdb));
@@ -855,15 +1022,36 @@ BOOL KEXAPI kex_TerminateProcess(HANDLE h, UINT code)
         { void kex_msicompat_exit(void); kex_msicompat_exit(); }    /* build 125 */
         log_exit("TerminateProcess(self)", code, (DWORD)__builtin_frame_address(0));
         { void kex_job_process_exit(void); kex_job_process_exit(); }   /* job_ext.c */
+        if (pdb && (*(DWORD *)(pdb + 0x20) & 0x10000000UL) && term_self_exiting()) {
+            /* the process is already inside ExitProcess (fTerminating). Windows 98 then answers
+             * TerminateProcess(self) - and ExitThread - with an access violation instead of ending the process; a
+             * crash filter that calls it (Chromium's crashpad after a DLL faulted in its process detach) runs again
+             * and again, the process never ends, can't be ended from outside and blocks the Windows shutdown
+             * (probes/exitdet.c, modes 1-5, same with and without kexnt). On NT the call ends the process. Here it
+             * returns, so the filter returns and Windows finishes the ExitProcess already under way (modes 7/8:
+             * the process ends). The program asked to end, so a fault still pending ends it without the
+             * "illegal operation" box, as on NT (mode 2 otherwise shows the box first). */
+            SetErrorMode(SetErrorMode(0) | SEM_NOGPFAULTERRORBOX);
+            kex_crashnote("TerminateProcess(self) while the process is already exiting: returned, ExitProcess finishes (code, frame)",
+                          code, (DWORD)__builtin_frame_address(0), 0, 0);
+            SetLastError(0);
+            return TRUE;
+        }
+        { void kex_gl_ending(void); kex_gl_ending(); }           /* loader_ext.c */
+        { void kex_ct_ending(void); kex_ct_ending(); }           /* threadterm_ext.c */
         return TerminateProcess(h, code);
     }
     {   /* build 121: the Web Store tabs that died with "out of memory" right after the browser closed their channel -
          * did the browser try to end them (Chromium's fast shutdown) and did that work? */
         DWORD kex_pid_of(HANDLE ph); void kex_crashnote(const char *what, DWORD a, DWORD b, DWORD c, DWORD d);
-        DWORD pid = kex_pid_of(h); BOOL r = TerminateProcess(h, code); DWORD le = GetLastError();
+        BOOL kex_term_other(HANDLE h, UINT code);           /* threadterm_ext.c: not while it creates a thread */
+        DWORD pid = kex_pid_of(h); BOOL r = kex_term_other(h, code); DWORD le = GetLastError();
         static LONG k; if (InterlockedIncrement(&k) <= 40)
             kex_crashnote("TerminateProcess of another process (process, exit code, ok, error)", pid, code, (DWORD)r, r ? 0 : le);
+        {   static LONG kc; void kex_crashlog_callers(const char *what, DWORD ebp, int max);   /* M5: who ends sandboxed children */
+            if (InterlockedIncrement(&kc) <= 12) kex_crashlog_callers("  TerminateProcess of another process - callers:", (DWORD)(ULONG_PTR)__builtin_frame_address(0), 12); }
         if (r) { void kex_laa_process_ended(HANDLE ph, DWORD pid); kex_laa_process_ended(h, pid); }   /* build 123: its blocks above 2 GB */
+        if (r) { void kex_tok_process_ended(DWORD pid); BOOL kex_target_ending(HANDLE h); WaitForSingleObject(h, kex_target_ending(h) ? 200 : 2000); kex_tok_process_ended(pid); }   /* M5: its token entries */
         SetLastError(le); return r;
     }
 }
@@ -876,7 +1064,7 @@ void kex_crashlog_loadfail(LPCSTR name, DWORD flags, DWORD err)
 {
     const char *msg = err == 31 ? kex_k32_load_message() : NULL;
     if (!g_armed || !g_path[0] || InterlockedIncrement((LONG *)&g_loadfails) > 64) return;
-    kex_spin_acquire((volatile LONG *)&g_lock);
+    if (!note_in()) return;
     put("--- LoadLibrary failed: "); putn(name ? name : "(null)", 260); put("  flags "); hex(flags, 8);
     put("  error "); dec(err);
     switch (err) {
@@ -890,7 +1078,7 @@ void kex_crashlog_loadfail(LPCSTR name, DWORD flags, DWORD err)
     put("\r\n");
     if (msg) { put("    Windows says: "); putn(msg, 400); put("\r\n"); }
     flush();
-    InterlockedExchange((LONG *)&g_lock, 0);
+    note_out();
 }
 
 /* shm_ext.c: a second live MapViewOfFile of the same address in one process (Windows 98 maps a section once per
@@ -901,7 +1089,7 @@ void kex_crashlog_dupview(void *a, LONG count, DWORD h, DWORD off, DWORD n, DWOR
 {
     int i;
     if (!g_armed || !g_path[0] || InterlockedIncrement((LONG *)&g_dupviews) > 16) return;
-    kex_spin_acquire((volatile LONG *)&g_lock);
+    if (!note_in()) return;
     put("--- MapViewOfFile: same address as a view this process already has: "); hex((DWORD)(ULONG_PTR)a, 8);
     put("  views "); dec((DWORD)count); put("  handle "); hexmin(h); put("  offset "); hexmin(off); put("  size "); hexmin(n);
     put("\r\n    mapped from:");
@@ -913,7 +1101,7 @@ void kex_crashlog_dupview(void *a, LONG count, DWORD h, DWORD off, DWORD n, DWOR
     }
     put("\r\n");
     flush();
-    InterlockedExchange((LONG *)&g_lock, 0);
+    note_out();
 }
 
 /* build 91: a note plus the EBP chain of its caller (who closes a tab's pipe end, and why) */
@@ -921,7 +1109,7 @@ void kex_crashlog_callers(const char *what, DWORD ebp, int max)
 {
     int i;
     if (!g_armed || !g_path[0]) return;
-    kex_spin_acquire((volatile LONG *)&g_lock);
+    if (!note_in()) return;
     put("--- "); put(what); put("  thread "); hex(GetCurrentThreadId(), 8);
     put("\r\n    called from:");
     for (i = 0; i < max && ebp >= 0x10000 && !IsBadReadPtr((void *)ebp, 8); i++) {
@@ -932,7 +1120,7 @@ void kex_crashlog_callers(const char *what, DWORD ebp, int max)
     }
     put("\r\n");
     flush();
-    InterlockedExchange((LONG *)&g_lock, 0);
+    note_out();
 }
 
 /* build 48: Chromium's downloads fail without a word in its log - the first file calls that fail for a reason
@@ -942,26 +1130,29 @@ void kex_crashnote(const char *what, DWORD a, DWORD b, DWORD c, DWORD d)
 {
     static volatile LONG n;
     if (!g_armed || !g_path[0] || InterlockedIncrement(&n) > 1200) return;
-    kex_spin_acquire((volatile LONG *)&g_lock);
+    if (!note_in()) return;
     put("--- "); put(what); put(" "); hex(a, 8); put(" "); hex(b, 8); put(" "); hex(c, 8); put(" "); hex(d, 8);
     put("  thread "); hex(GetCurrentThreadId(), 8); put("\r\n"); flush();
-    InterlockedExchange((LONG *)&g_lock, 0);
+    note_out();
 }
 /* build 149: a free-text line under the previous note (a module or file name). */
 void kex_crashnote_text(const char *text)
 {
     if (!g_armed || !g_path[0] || !text) return;
-    kex_spin_acquire((volatile LONG *)&g_lock);
+    if (!note_in()) return;
     put("    "); putn(text, 260); put("\r\n"); flush();
-    InterlockedExchange((LONG *)&g_lock, 0);
+    note_out();
 }
 void kex_filefail(const char *api, const char *path, DWORD err, DWORD a, DWORD b)
 {
     static volatile LONG n;
     if (!g_armed || !g_path[0] || InterlockedIncrement(&n) > 80) return;
-    kex_spin_acquire((volatile LONG *)&g_lock);
+    if (!note_in()) return;
     put("--- file call failed: "); put(api); put(" error "); dec(err); put(" ("); hex(a, 8); put(" "); hex(b, 8); put(") ");
     if (path) putn(path, 260);
     put("\r\n"); flush();
-    InterlockedExchange((LONG *)&g_lock, 0);
+    note_out();
 }
+
+/* M5 S3 (sbxvxd_ext.c): this process's log files, 0 KEXCRASH, 1 KEXTRACE (empty before the crash log started) */
+const char *kex_crashlog_path(int which) { return which ? g_trace_path : g_path; }

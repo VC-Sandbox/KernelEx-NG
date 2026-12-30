@@ -174,6 +174,28 @@ There were three separate causes, each proven before the fix:
 
 **Method note:** read the installer's own log (`/LOG=`); it names the failing step exactly.
 
+## K-Lite VSFilter: "media type not recognized" in Windows Media Player (build 200)
+
+Windows Media Player 9 answered every MP4 with 0x80040240; a DirectShow test program died with "Runtime Error". The
+crash log named a C++ `std::bad_array_new_length` thrown inside K-Lite's subtitle filter `VSFILTER.DLL` while
+DirectShow created it.
+
+1. **Where.** The throw came from ATL's `CAtlMap` growing its hash table: bins = count / load factor. A probe
+   (`probes/vsfprobe.c`) caught the exception in its own SEH frame and logged the x87 state: division by zero. The
+   map's load factor was 0.0 - the map had never been constructed.
+2. **Why.** The map is a function-local static. MSVC guards those with a per-thread "init epoch" in static TLS
+   (`fs:[2Ch][_tls_index]`). VSFilter's `_tls_index` was still 0: OLE32 loaded the DLL with Windows' own
+   `LoadLibrary`, so kexnt's static-TLS setup (only for loads through kexnt) never ran. Slot 0 belonged to another
+   module and held 0, so the guard thought the map was already built.
+3. **Fix.** kexnt's DLL-entry hook also sets up static TLS for DLLs that did not come through its `LoadLibrary`
+   (`kex_tls_foreign`), before their `DllMain`, as Vista+ does.
+4. **Test.** kextest `[TLS DLL via OLE32]`: a Windows 98 program has OLE32 load a test DLL as a COM server. Its TLS
+   variable must be native: this GCC compiles `__thread` as *emulated* TLS, which never touches the slot and passed
+   even without the fix.
+
+**Method note:** read the x87 status word in the exception's `CONTEXT` - "divide by zero" pointed straight at an
+unconstructed object.
+
 ## Pale Moon: "bookmarks and history ... in use by another application"
 
 Two Windows 98 differences, both inside SQLite's write-ahead log (WAL), which Places uses:
@@ -296,3 +318,25 @@ There were two causes, both found from the browser's own error console:
   3. A memory probe: 89 MB of 1 GB swap left.
 - **Cause.** Firefox's memory forced Windows 98 to page out, and paging went at about 130 KB/s through PIO.
 - **Fix (in progress).** VM settings, not KernelEx code: conservative swap use, more RAM, and possibly DMA.
+
+## Dragging a browser window smeared the desktop
+
+Basilisk and Mypal left copies of their window on the desktop when it was dragged; Notepad did not. Turning off the
+browser's off-main-thread compositor (a test setting only) made the smear go away, so the compositor thread was the
+trigger, yet a trace showed every one of its blits going to the right place, and a probe showed Windows invalidating
+and "repainting" the uncovered desktop within a millisecond. The trace held the answer: right after the compositor
+released its window DC, cairo restored its saved clip rectangle on that same handle. Windows 98 shares a handful of
+cached window DCs between all programs and does not reset their clipping when it hands one out, so the next painter -
+often Explorer drawing the desktop - painted through Basilisk's leftover clip while Windows counted the area as done.
+KernelEx-NG now ignores clip and origin changes a thread makes on a cache DC it has already released (build 165).
+
+## One rotated arrow erased the rest of the page
+
+Scrolling html5test in Basilisk left rows without labels, missing headings and leftovers of earlier positions; the same
+browser under Wine was fine, and a GDI trace showed the browser simply never asked to draw the missing parts. Cairo,
+its drawing library, selects every font with a world transform and treats a refused transform as an error that stays
+on the drawing context for the rest of the paint. KernelEx emulates world transforms on Windows 98 but refuses rotation,
+and html5test's expander arrows are rotated with CSS. Since build 166 KernelEx-NG accepts such a transform, so everything after the arrow is painted;
+since build 167 the arrow itself is drawn rotated, with a font whose escapement angle Windows 98 does support, and
+with glyph metrics rotated the way NT reports them.
+

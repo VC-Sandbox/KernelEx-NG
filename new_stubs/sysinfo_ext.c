@@ -212,6 +212,23 @@ BOOL KEXAPI kex_GetFirmwareType(PFIRMWARE_TYPE t)
     return TRUE;
 }
 
+/* build 189: GetSystemFirmwareTable / EnumSystemFirmwareTables (Vista+). Google Chrome's chrome.dll imports
+ * GetSystemFirmwareTable statically ("linked to missing export KERNEL32.DLL:GetSystemFirmwareTable", Chrome did not
+ * start). Windows 98 gives programs no way to the SMBIOS / ACPI tables, so there is no table: 0 and
+ * ERROR_NOT_SUPPORTED (what callers get on Windows when a provider has nothing; Chromium then goes without). */
+UINT KEXAPI kex_GetSystemFirmwareTable(DWORD provider, DWORD id, PVOID buf, DWORD size)
+{
+    (void)provider; (void)id; (void)buf; (void)size;
+    SetLastError(ERROR_NOT_SUPPORTED);
+    return 0;
+}
+UINT KEXAPI kex_EnumSystemFirmwareTables(DWORD provider, PVOID buf, DWORD size)
+{
+    (void)provider; (void)buf; (void)size;
+    SetLastError(ERROR_NOT_SUPPORTED);
+    return 0;
+}
+
 /* ================================ Stack limits ================================ */
 VOID KEXAPI kex_GetCurrentThreadStackLimits(PULONG_PTR low, PULONG_PTR high)
 {
@@ -301,6 +318,21 @@ static BOOL find_module(HANDLE hp, HMODULE hmod, char *path, char *base, MODULEI
 }
 
 /* ===================================== psapi ===================================== */
+/* build 216: K32EnumProcesses (Windows 7+ KERNEL32 name of PSAPI's EnumProcesses). Microsoft Edge's msedgeupdate.dll
+ * imports it statically: its updater could not load it (LoadLibrary error 31, "linked to missing export
+ * KERNEL32.DLL:K32EnumProcesses"). Ids as kexnt shows them everywhere else (pid_ext.c kex_pid_nt). */
+BOOL KEXAPI kex_K32EnumProcesses(DWORD *ids, DWORD cb, DWORD *needed)
+{
+    DWORD kex_pid_nt(DWORD real); HANDLE snap; PROCESSENTRY32 pe; DWORD n = 0, cap = cb / sizeof(DWORD); BOOL ok;
+    if (!needed || (cb && !ids)) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) return FALSE;
+    pe.dwSize = sizeof(pe);
+    for (ok = Process32First(snap, &pe); ok && n < cap; ok = Process32Next(snap, &pe)) ids[n++] = kex_pid_nt(pe.th32ProcessID);
+    CloseHandle(snap);
+    *needed = n * sizeof(DWORD);   /* NT: bytes written; a full buffer means "call again with a bigger one" */
+    return TRUE;
+}
 BOOL KEXAPI kex_K32EnumProcessModules(HANDLE hp, HMODULE *mods, DWORD cb, LPDWORD needed)
 {
     DWORD pid = pid_of(hp), exe_mid = 0, n = 0, cap = cb / sizeof(HMODULE);
@@ -413,6 +445,18 @@ BOOL KEXAPI kex_K32GetPerformanceInfo(PPERFORMANCE_INFORMATION pi, DWORD cb)
     pi->CommitTotal       = (ms.dwTotalPageFile - ms.dwAvailPageFile) / 4096;
     pi->CommitPeak        = pi->CommitTotal;
     pi->SystemCache       = 0;
+    {   /* build 170 (W4): commit figures and available memory as kexnt's GlobalMemoryStatusEx reports them (NT-consistent) */
+        BOOL kex_commit_figures(DWORDLONG total_phys, DWORDLONG *charge, DWORDLONG *limit, DWORDLONG *peak);
+        int kex_memstat_cache(DWORD *cur, DWORD *min);
+        DWORDLONG charge, limit, peak; DWORD cur = 0, mn = 0;
+        if (kex_commit_figures(ms.dwTotalPhys, &charge, &limit, &peak)) {
+            pi->CommitTotal = (SIZE_T)(charge / 4096); pi->CommitLimit = (SIZE_T)(limit / 4096); pi->CommitPeak = (SIZE_T)(peak / 4096);
+        }
+        if (kex_memstat_cache(&cur, &mn)) {
+            pi->SystemCache = cur;
+            if (cur > mn) { pi->PhysicalAvailable += cur - mn; if (pi->PhysicalAvailable > pi->PhysicalTotal) pi->PhysicalAvailable = pi->PhysicalTotal; }
+        }
+    }
     snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
     if (snap != INVALID_HANDLE_VALUE) {
         pe.dwSize = sizeof(pe);
@@ -540,6 +584,10 @@ DWORD KEXAPI kex_K32GetProcessImageFileNameA(HANDLE hp, LPSTR b, DWORD n)
 BOOL KEXAPI kex_SetThreadInformation(HANDLE h, int cls, LPVOID info, DWORD size)
 {
     if (!info || cls < 0 || cls > 4) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    if (cls == 2) {   /* ThreadDynamicCodePolicy: the thread's ACG opt-out (mitig_ext.c; with SandboxEnforce=1 and SandboxACG) */
+        int kex_mitig_thread_optout(HANDLE, LPVOID, DWORD, BOOL *); BOOL ok;
+        if (kex_mitig_thread_optout(h, info, size, &ok)) return ok;
+    }
     return TRUE;      /* memory priority / power throttling / dynamic-code hints: no 9x equivalent */
 }
 
@@ -547,6 +595,7 @@ BOOL KEXAPI kex_GetThreadInformation(HANDLE h, int cls, LPVOID info, DWORD size)
 {
     if (!info) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
     if (cls == 0 /*ThreadMemoryPriority*/ && size >= sizeof(ULONG)) { *(ULONG *)info = MEMORY_PRIORITY_NORMAL_K; return TRUE; }
+    if (cls == 2 /*ThreadDynamicCodePolicy*/ && size >= sizeof(DWORD)) { int kex_mitig_thread_optout_get(void); *(DWORD *)info = (DWORD)kex_mitig_thread_optout_get(); return TRUE; }
     SetLastError(ERROR_NOT_SUPPORTED); return FALSE;
 }
 
@@ -565,13 +614,19 @@ BOOL KEXAPI kex_GetProcessInformation(HANDLE h, int cls, LPVOID info, DWORD size
 }
 
 /* Every mitigation is OFF on 9x - reporting that is the truth. Turning one on is impossible. */
+int kex_tok_on(void); BOOL kex_mitig_set(int, PVOID, SIZE_T); BOOL kex_mitig_get(int, PVOID, SIZE_T);   /* mitig_ext.c (M5 S6) */
 BOOL KEXAPI kex_GetProcessMitigationPolicy(HANDLE h, int policy, PVOID buf, SIZE_T len)
 {
+    if (kex_tok_on() && (h == GetCurrentProcess() || h == (HANDLE)(LONG_PTR)-1)) return kex_mitig_get(policy, buf, len);
     if (!buf || !len) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
     memset(buf, 0, len);
     return TRUE;
 }
-BOOL KEXAPI kex_SetProcessMitigationPolicy(int policy, PVOID buf, SIZE_T len) { SetLastError(ERROR_NOT_SUPPORTED); return FALSE; }
+BOOL KEXAPI kex_SetProcessMitigationPolicy(int policy, PVOID buf, SIZE_T len)
+{
+    if (kex_tok_on()) return kex_mitig_set(policy, buf, len);   /* M5 S6: only what kexnt enforces */
+    SetLastError(ERROR_NOT_SUPPORTED); return FALSE;
+}
 /* Windows 98 has no DEP: a system-wide state a program cannot change, as NT's AlwaysOff policy - NT then refuses with
  * ERROR_ACCESS_DENIED, which programs take for "set by the system" (build 131: Chromium's sandbox children treat any
  * other error as fatal, SBOX_FATAL_MITIGATION; ERROR_NOT_SUPPORTED made Firefox 115's content processes quit) */
@@ -593,6 +648,69 @@ BOOL KEXAPI kex_SetDefaultDllDirectories(DWORD flags)
     return TRUE;
 }
 DWORD kex_GetDefaultDllDirectories(void) { return g_default_dll_dirs; }
+
+/* build 184: SetDllDirectory / GetDllDirectory. A program that runs Java inside its own process the way jpackage's launcher
+ * does calls SetDllDirectory(<runtime>\bin) so that awt.dll finds MSVCP140.dll there; in Default mode the call failed with
+ * error 120 and the Swing window test of probes/java/JTest.java (through probes/jembed.c) stopped: awt.dll "One of the
+ * library files needed ... cannot be found". Windows 98's loader cannot get a new search folder, but it searches PATH, so
+ * the folder goes to the front of this process's PATH (children inherit it, as KernelEx 4.5's version did); a later call
+ * replaces it, NULL or "" removes it, as on NT. */
+static char g_dlldir[MAX_PATH];
+static volatile LONG g_dlldir_lock;
+static BOOL path_set_dlldir(const char *add)
+{
+    DWORD n = GetEnvironmentVariableA("PATH", NULL, 0), m; char *old, *nw, *p, *q, *d; BOOL r;
+    m = n + (DWORD)lstrlenA(add) + 4;
+    if (!(old = (char *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, n + 2))) return FALSE;
+    if (!(nw = (char *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, m))) { HeapFree(GetProcessHeap(), 0, old); return FALSE; }
+    if (n) GetEnvironmentVariableA("PATH", old, n + 1);
+    d = nw;
+    if (add[0]) { lstrcpyA(d, add); d += lstrlenA(d); }
+    for (p = old; *p; p = q) {                               /* the other entries, without the previous DLL folder */
+        int len; for (q = p; *q && *q != ';'; q++) ; len = (int)(q - p);
+        if (len && !(g_dlldir[0] && len == lstrlenA(g_dlldir) && CompareStringA(LOCALE_SYSTEM_DEFAULT, NORM_IGNORECASE, p, len, g_dlldir, len) == CSTR_EQUAL)) {
+            if (d != nw) *d++ = ';';
+            CopyMemory(d, p, len); d += len;
+        }
+        if (*q) q++;
+    }
+    *d = 0;
+    r = SetEnvironmentVariableA("PATH", nw[0] ? nw : NULL);
+    if (r) lstrcpynA(g_dlldir, add, MAX_PATH);
+    HeapFree(GetProcessHeap(), 0, old); HeapFree(GetProcessHeap(), 0, nw);
+    return r;
+}
+BOOL KEXAPI kex_SetDllDirectoryA(LPCSTR dir)
+{
+    BOOL r;
+    if (dir && lstrlenA(dir) >= MAX_PATH) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    kex_spin_acquire(&g_dlldir_lock);
+    r = path_set_dlldir(dir ? dir : "");
+    InterlockedExchange(&g_dlldir_lock, 0);
+    return r;
+}
+BOOL KEXAPI kex_SetDllDirectoryW(LPCWSTR dir)
+{
+    char a[MAX_PATH];
+    if (!dir) return kex_SetDllDirectoryA(NULL);
+    if (!WideCharToMultiByte(CP_ACP, 0, dir, -1, a, MAX_PATH, NULL, NULL)) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    return kex_SetDllDirectoryA(a);
+}
+DWORD KEXAPI kex_GetDllDirectoryA(DWORD n, LPSTR buf)
+{
+    DWORD len = (DWORD)lstrlenA(g_dlldir);
+    if (!buf || n <= len) return len + 1;
+    lstrcpyA(buf, g_dlldir);
+    return len;
+}
+DWORD KEXAPI kex_GetDllDirectoryW(DWORD n, LPWSTR buf)
+{
+    WCHAR w[MAX_PATH]; int len = MultiByteToWideChar(CP_ACP, 0, g_dlldir, -1, w, MAX_PATH);
+    if (len < 1) len = 1, w[0] = 0;
+    if (!buf || n < (DWORD)len) return (DWORD)len;
+    lstrcpyW(buf, w);
+    return (DWORD)len - 1;
+}
 
 /* ===================== Proc/thread attribute lists (storage) ===================== */
 typedef struct { DWORD_PTR attr; SIZE_T size; PVOID value; } kex_pta_entry;
@@ -623,6 +741,12 @@ BOOL KEXAPI kex_UpdateProcThreadAttribute(LPPROC_THREAD_ATTRIBUTE_LIST list, DWO
     if (l->count >= l->max) { SetLastError(ERROR_GEN_FAILURE); return FALSE; }
     l->e[l->count].attr = attr; l->e[l->count].size = size; l->e[l->count].value = value;
     l->count++;
+    if (attr != 0x00020002) {   /* M5: which creation attributes programs pass (handle lists are routine) */
+        static LONG n; void kex_crashnote(const char *what, DWORD a, DWORD b, DWORD c, DWORD d);
+        if (InterlockedIncrement(&n) <= 40)
+            kex_crashnote("UpdateProcThreadAttribute (attribute, size, first DWORD, second DWORD)", (DWORD)attr, (DWORD)size,
+                          size >= 4 && !IsBadReadPtr(value, 4) ? ((DWORD *)value)[0] : 0, size >= 8 && !IsBadReadPtr(value, 8) ? ((DWORD *)value)[1] : 0);
+    }
     return TRUE;
 }
 
@@ -652,7 +776,41 @@ BOOL KEXAPI kex_CheckRemoteDebuggerPresent(HANDLE hp, PBOOL present)
 
 BOOL KEXAPI kex_CompareObjectHandles(HANDLE a, HANDLE b) { return a == b; }
 
-BOOL KEXAPI kex_GetProcessHandleCount(HANDLE h, PDWORD n)      { SetLastError(ERROR_NOT_SUPPORTED); return FALSE; }
+/* M5: a process's handles, from Windows 98's own handle table (PDB+44h -> {count, {flags, object} per handle}; handle
+ * value = index * 4). Chromium's sandboxed processes need them for the handle closer before lowering their token
+ * (handle_closer_agent.cc: GetProcessHandleCount, then NtQueryInformationProcess(ProcessHandleTable)); refusing ended
+ * every renderer with SBOX_FATAL_CLOSEHANDLES (7010, measured). With KexNG\SandboxEnforce=0 the previous answer stays. */
+int kex_handle_list(HANDLE h, DWORD *out, DWORD max)   /* number of open handles; their values into out (up to max) */
+{
+    BYTE *pdb = NULL, *kex_k32_object(HANDLE h, int type); DWORD *t, n, i, c = 0;
+    if (h == GetCurrentProcess() || h == (HANDLE)(LONG_PTR)-1) __asm__ volatile("movl %%fs:0x30, %0" : "=r"(pdb));
+    else pdb = kex_k32_object(h, 6);
+    if (!pdb || IsBadReadPtr(pdb + 0x44, 4) || !(t = *(DWORD **)(pdb + 0x44)) || IsBadReadPtr(t, 4)) return -1;
+    n = t[0];
+    if (n > 65536 || IsBadReadPtr(t, 4 + 8 * n)) return -1;
+    for (i = 1; i < n; i++) if (t[2 + 2 * i]) { if (out && c < max) out[c] = i * 4; c++; }
+    return (int)c;
+}
+BOOL KEXAPI kex_GetProcessHandleCount(HANDLE h, PDWORD n)
+{
+    int kex_tok_on(void), c;
+    if (!kex_tok_on()) { SetLastError(ERROR_NOT_SUPPORTED); return FALSE; }
+    if (!n) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    if ((c = kex_handle_list(h, NULL, 0)) < 0) { SetLastError(ERROR_INVALID_HANDLE); return FALSE; }
+    *n = (DWORD)c;
+    return TRUE;
+}
+/* GetThreadIOPendingFlag (XP): Office 2010's MSO.DLL imports it statically (Word and every Office 2010 program failed
+ * to start: "The MSO.DLL file is linked to missing export KERNEL32.DLL:GetThreadIOPendingFlag", shown by Office as
+ * error 197). NT uses it to tell whether a thread may exit without cancelling its I/O. Windows 98 keeps no per-thread
+ * I/O list and never cancels I/O when a thread ends, so no thread has I/O that would be lost: FALSE. */
+BOOL KEXAPI kex_GetThreadIOPendingFlag(HANDLE thread, PBOOL pending)
+{
+    if (!pending || IsBadWritePtr(pending, sizeof *pending)) { SetLastError(ERROR_NOACCESS); return FALSE; }
+    if (GetThreadPriority(thread) == THREAD_PRIORITY_ERROR_RETURN) { SetLastError(ERROR_INVALID_HANDLE); return FALSE; }
+    *pending = FALSE;
+    return TRUE;
+}
 /* QueryThreadCycleTime / QueryProcessCycleTime: proctime_ext.c */
 
 VOID KEXAPI kex_QueryInterruptTimePrecise(PULONGLONG t)         { kex_QueryUnbiasedInterruptTime(t); }

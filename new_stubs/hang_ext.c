@@ -43,9 +43,26 @@ LONG kex_hang_drawn(void) { return g_drawn; }
 static volatile HWND g_dis_hwnd;
 static volatile DWORD g_dis_tick;
 static volatile LONG g_dis_dumped, g_dis_dumps;
+/* Office 2010: only top-level windows are tracked. Outlook disables child controls (a 16x318 splitter, style
+ * WS_CHILD|WS_VISIBLE|WS_DISABLED); disabled_check then called GetWindow(child, GW_ENABLEDPOPUP), and Windows 98's
+ * USER walks the top-level window list until it meets the start window again - a child is never in that list, so
+ * the walk looped forever with the Win16 lock held and the whole desktop froze (seen in USER.EXE segment 3). */
+static BOOL is_child_window(HWND w)   /* TRUE unless `w` is in the top-level list (its parent is the desktop) */
+{
+    typedef LONG (WINAPI *T_GWL0)(HWND, int); typedef HWND (WINAPI *T_GA)(HWND, UINT); typedef HWND (WINAPI *T_GDW)(void);
+    static T_GWL0 gwl; static T_GA ga; static T_GDW gdw;
+    if (!gdw) {
+        gwl = (T_GWL0)(void *)kex_sysproc("USER32.DLL", "GetWindowLongA");
+        ga = (T_GA)(void *)kex_sysproc("USER32.DLL", "GetAncestor");
+        gdw = (T_GDW)(void *)kex_sysproc("USER32.DLL", "GetDesktopWindow");
+    }
+    if (ga && gdw) return ga(w, 1 /* GA_PARENT */) != gdw();   /* also a window moved under a parent with SetParent */
+    return !gwl || (gwl(w, GWL_STYLE) & WS_CHILD) != 0;
+}
 void kex_hang_note_enable(HWND w, BOOL on)
 {
     if (!g_hang_on || !w) return;
+    if (!on && is_child_window(w)) return;
     if (!on) { g_dis_tick = GetTickCount(); g_dis_dumped = 0; g_dis_hwnd = w; }
     else if (w == g_dis_hwnd) g_dis_hwnd = NULL;
 }
@@ -122,9 +139,52 @@ static void hwhere(DWORD a)
     hhex(a, 8);
 }
 
+/* build 190: KexNG\HangStackMax (DWORD, 49..4096) - more than the default 48 module addresses per thread, to reach the
+ * code under a modal dialog (Outlook 2007's "Cannot open the Outlook window" sat deeper than 48). */
+static int hang_stack_max(void)
+{
+    static int max = -1;
+    if (max < 0) {
+        HKEY k; DWORD v = 0, t, cb = sizeof(v); int m = 48;
+        if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\KexNG", 0, KEY_READ, &k) == ERROR_SUCCESS) {
+            if (RegQueryValueExA(k, "HangStackMax", NULL, &t, (BYTE *)&v, &cb) == ERROR_SUCCESS && t == REG_DWORD && v > 48 && v <= 4096) m = (int)v;
+            RegCloseKey(k);
+        }
+        max = m;
+    }
+    return max;
+}
+
+/* 2026-12-20: the dumped thread runs on after GetThreadContext, so its stack can go away between a check and a read: a
+ * KEXDUMP while Mypal 78 was ending crashed a content process here (page fault reading the first word past its freed
+ * stack, EDI = 075c0000). Its stack and the wait handle list are now read only through peek(), which answers FALSE for an
+ * unreadable address instead of faulting.
+ * build 217: by a copy of our own under an exception frame, no longer ReadProcessMemory. Windows 98 has that carried out by some thread of the
+ * process it reads, whatever that thread is doing. It took the main thread of Chromium while it was loading a page of chrome.dll inside the
+ * FAT driver; the word asked for lay in another page of chrome.dll that was not loaded yet either: the thread waited for itself, everybody who
+ * wanted the disk waited behind it, and Windows stood still (memory snapshot 2026-12-24). Here only the watcher waits. */
+int __cdecl kex_peek_copy(void *to, const void *from, DWORD n);     /* 1, or 0 after a fault */
+__asm__(
+    ".text\n.globl _kex_peek_copy\n_kex_peek_copy:\n\t"
+    "pushl %ebp\n\tmovl %esp, %ebp\n\tpushl %ebx\n\tpushl %esi\n\tpushl %edi\n\t"
+    "pushl $_kex_peek_eh\n\tpushl %fs:0\n\tmovl %esp, %fs:0\n\t"
+    "cld\n\tmovl 8(%ebp), %edi\n\tmovl 12(%ebp), %esi\n\tmovl 16(%ebp), %ecx\n\trep movsb\n\tmovl $1, %eax\n"
+    "1:\n\tpopl %fs:0\n\taddl $4, %esp\n\tpopl %edi\n\tpopl %esi\n\tpopl %ebx\n\tpopl %ebp\n\tret\n"
+    "2:\n\txorl %eax, %eax\n\tjmp 1b\n"
+    "_kex_peek_eh:\n\t"                                /* (record, frame, context, -) cdecl */
+    "movl 4(%esp), %eax\n\ttestl $6, 4(%eax)\n\tjnz 3f\n\t"      /* being unwound: not ours */
+    "movl 12(%esp), %eax\n\tmovl 8(%esp), %ecx\n\t"
+    "movl $2b, 0xB8(%eax)\n\tmovl %ecx, 0xC4(%eax)\n\t"            /* Eip, Esp: our frame record */
+    "xorl %eax, %eax\n\tret\n"                          /* ExceptionContinueExecution */
+    "3:\n\tmovl $1, %eax\n\tret\n");
+static BOOL peek(DWORD a, void *out, DWORD n)
+{
+    return a >= 0x10000 && !IsBadReadPtr((const void *)(ULONG_PTR)a, n) && kex_peek_copy(out, (const void *)(ULONG_PTR)a, n);
+}
+static DWORD g_dst[2048];                  /* stack words of the thread being dumped (dumps run one at a time) */
 static void dump_thread(DWORD tid, HANDLE h)
 {
-    CONTEXT c; DWORD ok = 0, ebp, *st; const char *nm; int n, i;
+    CONTEXT c; DWORD ok = 0, ebp; const char *nm; int n, i;
     c.ContextFlags = CONTEXT_FULL;
     if (SuspendThread(h) != 0xFFFFFFFF) { ok = GetThreadContext(h, &c); ResumeThread(h); }
     hput("--- thread "); hhex(tid, 8);
@@ -134,16 +194,46 @@ static void dump_thread(DWORD tid, HANDLE h)
     hput(" EAX="); hhex(c.Eax, 8); hput(" ECX="); hhex(c.Ecx, 8); hput(" EDX="); hhex(c.Edx, 8);
     hput(" ESI="); hhex(c.Esi, 8); hput(" EDI="); hhex(c.Edi, 8); hput("\r\n  EBP frames:\r\n");
     ebp = c.Ebp;
-    for (n = 0; n < 32 && rd((void *)ebp, 8); n++) {
-        DWORD *f = (DWORD *)ebp;
-        hput("    "); hwhere(f[1]); hput("\r\n");
+    for (n = 0; n < 32; n++) {
+        DWORD f[6]; int k;
+        if ((ebp & 3) || ebp < c.Esp || ebp - c.Esp > 0x400000 || !peek(ebp, f, 8)) break;     /* code without frames keeps anything in EBP */
+        hput("    "); hwhere(f[1]);
+        if (peek(ebp + 8, f + 2, 16)) {                                                        /* build 190 */
+            hput("  args"); for (k = 2; k < 6; k++) { hput(" "); hhex(f[k], 8); }
+            /* a wait's handle list (count, array): each handle with its Windows 98 object type (2 event, 5 process,
+             * 6 thread, 7 file, 8 change notification ...) */
+            {   DWORD hl[8];
+                if (f[2] >= 1 && f[2] <= 8 && peek(f[3], hl, f[2] * 4)) {
+                    BYTE *kex_k32_object(HANDLE h, int type); DWORD j; int t;
+                    hput(" ="); for (j = 0; j < f[2]; j++) {
+                        hput(" "); hhex(hl[j], 4); hput(":");
+                        for (t = 1; t < 0x18; t++) if (kex_k32_object((HANDLE)(ULONG_PTR)hl[j], t)) break;
+                        hhex(t < 0x18 ? (DWORD)t : 0xff, 2);
+                    }
+                } }
+        }
+        hput("\r\n");
         if (f[0] <= ebp) break;
         ebp = f[0];
     }
+    {   /* build 190: the first 32 raw stack words (arguments of the call a thread waits in: handle arrays, counts) */
+        int k; DWORD w; hput("  raw stack at ESP:");
+        for (k = 0; k < 32 && peek(c.Esp + 4 * k, &w, 4); k++) { if (!(k & 7)) hput("\r\n   "); hput(" "); hhex(w, 8); }
+        hput("\r\n");
+    }
     hput("  stack values pointing into modules:\r\n");
-    st = (DWORD *)c.Esp; n = 0;
-    for (i = 0; i < 4096 && n < 48 && rd(st + i, 4); i++)
-        if (image_of(st[i], TRUE)) { hput("    +"); hhex(i * 4, 4); hput(" "); hwhere(st[i]); hput("\r\n"); n++; }
+    n = 0;
+    for (i = 0; i < 16384 && n < hang_stack_max(); ) {           /* copied a chunk at a time, up to the first unreadable one */
+        int k, cnt = 2048 - (int)((c.Esp / 4 + i) & 1023);       /* never past the next page boundary pair */
+        if (cnt > 16384 - i) cnt = 16384 - i;
+        if (!peek(c.Esp + 4 * i, g_dst, (DWORD)cnt * 4)) {        /* last part: word by word up to the end of the stack */
+            for (k = 0; i < 16384 && n < hang_stack_max() && peek(c.Esp + 4 * i, g_dst, 4); i++)
+                if (image_of(g_dst[0], TRUE)) { hput("    +"); hhex(i * 4, 4); hput(" "); hwhere(g_dst[0]); hput("\r\n"); n++; }
+            break;
+        }
+        for (k = 0; k < cnt && n < hang_stack_max(); k++, i++)
+            if (image_of(g_dst[k], TRUE)) { hput("    +"); hhex(i * 4, 4); hput(" "); hwhere(g_dst[k]); hput("\r\n"); n++; }
+    }
     hflush();
 }
 
@@ -324,6 +414,7 @@ static void disabled_check(void)
         if (!u_is_enabled || !u_is_window || !u_is_visible || !u_get_window || !u_gwtp || !u_gcn || !u_gwl || !u_gwr || !u_enum) { g_dis_dumps = 99; return; }
     }
     if (!u_is_window(w) || u_is_enabled(w)) { g_dis_hwnd = NULL; g_fronted = NULL; return; }
+    if (is_child_window(w)) { g_dis_hwnd = NULL; return; }   /* never GW_ENABLEDPOPUP below the top level (above) */
     pop = u_get_window(w, 6 /* GW_ENABLEDPOPUP */);
     if (pop && pop != w && u_is_visible(pop)) return;          /* a dialog is up - all fine */
     if (helper_dialog_up()) return;                             /* build 77: the helper's dialog is up */
@@ -438,8 +529,28 @@ static void orphan_arm(void)
     if (Process32First(sn, &pe)) do { if (pe.th32ProcessID == me) { pp = pe.th32ParentProcessID; break; } } while (Process32Next(sn, &pe));
     CloseHandle(sn);
     if (!pp || pp == me || !(par = OpenProcess(SYNCHRONIZE, FALSE, pp))) return;
-    th = CreateThread(NULL, 0x4000, orphan_watch, par, 0, &tid);
+    th = kex_service_thread(0x4000, orphan_watch, par, 0, &tid);
     if (th) CloseHandle(th); else CloseHandle(par);
+}
+
+/* build 170 (Chromium plan W2): KexNG\\HangDumpChildren=1 (diagnostic, default off) - helper processes write a thread
+ * dump to KEXHANG_child_<pid>.LOG when KEXDUMP pulses KexNG_ThreadDump (a renderer whose page never appears). */
+static BOOL child_dump_on(void)
+{
+    HKEY hk; DWORD v = 0, n = sizeof(v);
+    if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\KexNG", 0, KEY_QUERY_VALUE, &hk) == ERROR_SUCCESS) {
+        if (RegQueryValueExA(hk, "HangDumpChildren", NULL, NULL, (BYTE *)&v, &n) != ERROR_SUCCESS) v = 0;
+        RegCloseKey(hk);
+    }
+    return v != 0;
+}
+static DWORD WINAPI child_dump_watch(LPVOID p)
+{
+    HANDLE ev = CreateEventA(NULL, TRUE, FALSE, "KexNG_ThreadDump"); int k = 300;
+    (void)p;
+    if (!ev) return 0;
+    for (;;) { WaitForSingleObject(ev, INFINITE); hang_dump(k++); Sleep(1500); }
+    return 0;
 }
 
 /* crashlog_ext.c kex_crashlog_arm, on the thread that prepares the program (the main thread) */
@@ -448,14 +559,47 @@ void kex_hang_arm(const char *crash_log_path)
     const char *cl = GetCommandLineA(), *s, *slash = NULL; int i;
     DWORD tid; HANDLE h;
     if (!cl || !crash_log_path || InterlockedExchange(&g_hang_on, 1)) return;
-    for (s = cl; *s; s++) if (s[0] == '-' && s[1] == '-' && s[2] == 't' && s[3] == 'y' && s[4] == 'p' && s[5] == 'e' && s[6] == '=') { orphan_arm(); return; }
+    for (s = cl; *s; s++) if (s[0] == '-' && s[1] == '-' && s[2] == 't' && s[3] == 'y' && s[4] == 'p' && s[5] == 'e' && s[6] == '=') {
+        orphan_arm();
+        if (child_dump_on()) {                       /* build 170: KexNG\\HangDumpChildren=1 - helpers answer KEXDUMP too */
+            static const char hx[] = "0123456789abcdef"; char id[9]; DWORD pid = GetCurrentProcessId(); int k;
+            for (s = crash_log_path; *s; s++) if (*s == '\\') slash = s;
+            if (!slash || lstrlenA(crash_log_path) >= MAX_PATH - 24) return;
+            for (i = 0; crash_log_path + i <= slash; i++) g_hpath[i] = crash_log_path[i];
+            g_hpath[i] = 0;
+            for (k = 0; k < 8; k++) id[k] = hx[(pid >> (28 - 4 * k)) & 15];
+            id[8] = 0;
+            lstrcatA(g_hpath, "KEXHANG_child_"); lstrcatA(g_hpath, id); lstrcatA(g_hpath, ".LOG");
+            DeleteFileA(g_hpath);
+            add_self();
+            h = kex_service_thread(0x10000, child_dump_watch, NULL, 0, &tid);
+            if (h) CloseHandle(h);
+        }
+        return;
+    }
     for (s = crash_log_path; *s; s++) if (*s == '\\') slash = s;
     if (!slash || lstrlenA(crash_log_path) >= MAX_PATH - 4) return;
     for (i = 0; crash_log_path + i <= slash; i++) g_hpath[i] = crash_log_path[i];
     g_hpath[i] = 0;
     lstrcatA(g_hpath, "KEXHANG_"); lstrcatA(g_hpath, slash + 1 + 9 /* skip "KEXCRASH_" */);
+    {   /* Gecko children ("<exe> -contentproc ..."): their own KEXHANG_<exe>_child_<pid>.LOG. Before, every child
+         * deleted the main process's KEXHANG_<exe>.LOG when it started, and KEXDUMP's dumps of the three Mypal 78
+         * processes went into one file at once, thread blocks interleaved (2026-12-19, shutdown freeze). */
+        for (s = cl; *s; s++) {
+            const char *k = " -contentproc"; int j = 0;
+            while (k[j] && s[j] == k[j]) j++;
+            if (!k[j]) break;
+        }
+        if (*s && lstrlenA(g_hpath) < MAX_PATH - 24) {
+            static const char hx[] = "0123456789abcdef"; char id[16]; DWORD pid = GetCurrentProcessId(); int k, l = lstrlenA(g_hpath);
+            if (l > 4 && !lstrcmpiA(g_hpath + l - 4, ".LOG")) g_hpath[l - 4] = 0;
+            lstrcpyA(id, "_child_"); for (k = 0; k < 8; k++) id[7 + k] = hx[(pid >> (28 - 4 * k)) & 15];
+            id[15] = 0;
+            lstrcatA(g_hpath, id); lstrcatA(g_hpath, ".LOG");
+        }
+    }
     DeleteFileA(g_hpath);
     add_self();
-    h = CreateThread(NULL, 0, hang_watch, NULL, 0, &tid);
+    h = kex_service_thread(0, hang_watch, NULL, 0, &tid);
     if (h) CloseHandle(h);
 }

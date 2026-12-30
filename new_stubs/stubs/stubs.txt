@@ -9,31 +9,6 @@
 #   void                 return nothing
 #   custom               implemented by hand in <dll-basename>.c
 # Argument sizes come from the MinGW-w64 import libraries (decorated stdcall names).
-winhttp.dll WinHttpOpen ptr:120
-winhttp.dll WinHttpCloseHandle bool:6
-winhttp.dll WinHttpConnect ptr:120
-winhttp.dll WinHttpOpenRequest ptr:120
-winhttp.dll WinHttpAddRequestHeaders bool:120
-winhttp.dll WinHttpSendRequest bool:120
-winhttp.dll WinHttpWriteData bool:120:4
-winhttp.dll WinHttpReceiveResponse bool:120
-winhttp.dll WinHttpQueryHeaders bool:120
-winhttp.dll WinHttpReadData bool:120:4
-winhttp.dll WinHttpSetTimeouts bool:120
-winhttp.dll WinHttpCrackUrl bool:120
-winhttp.dll WinHttpSetStatusCallback val:0xFFFFFFFF
-winhttp.dll WinHttpGetIEProxyConfigForCurrentUser custom
-winhttp.dll WinHttpGetProxyForUrl bool:120
-winhttp.dll WinHttpGetProxyForUrlEx val:120
-winhttp.dll WinHttpCreateProxyResolver val:120:2
-winhttp.dll WinHttpGetProxyResult val:120
-winhttp.dll WinHttpFreeProxyResult void
-winhttp.dll WinHttpGetDefaultProxyConfiguration bool:120
-winhttp.dll WinHttpCheckPlatform val:0
-winhttp.dll WinHttpDetectAutoProxyConfigUrl bool:12180:2
-winhttp.dll WinHttpQueryAuthSchemes bool:120
-winhttp.dll WinHttpQueryDataAvailable bool:120
-winhttp.dll WinHttpSetCredentials bool:120
 dbghelp.dll SymInitialize bool:120
 dbghelp.dll SymInitializeW bool:120
 dbghelp.dll SymCleanup bool:6
@@ -67,7 +42,9 @@ propsys.dll InitPropVariantFromStringVector hr:80004001
 propsys.dll PSCreateMemoryPropertyStore hr:80004001:2
 propsys.dll PSGetPropertyKeyFromName hr:80004001
 propsys.dll VariantCompare val:0
-bcryptprimitives.dll ProcessPrng custom
+# ProcessPrng: size given, newer MinGW import libraries no longer list it (a comment after the fields would
+# hide the line from the Makefile, which counts 3 fields - builds 173 and 176 shipped without this stub)
+bcryptprimitives.dll ProcessPrng@8 custom
 bcrypt.dll BCryptOpenAlgorithmProvider custom
 bcrypt.dll BCryptCloseAlgorithmProvider custom
 bcrypt.dll BCryptGenRandom custom
@@ -148,6 +125,9 @@ ncrypt.dll NCryptSetProperty val:0x80090026
 ncrypt.dll NCryptExportKey val:0x80090026
 ncrypt.dll NCryptImportKey val:0x80090029:5
 ncrypt.dll NCryptSignHash val:0x80090026
+# build 183: Java 8u513 sunmscapi.dll (SunMSCAPI, the Windows certificate store provider) imports these too
+ncrypt.dll NCryptVerifySignature val:0x80090029
+ncrypt.dll NCryptTranslateHandle val:0x80090029:1,2
 ncrypt.dll NCryptIsAlgSupported val:0x80090029
 ncrypt.dll NCryptCreateClaim val:0x80090029
 uiautomationcore.dll UiaHostProviderFromHwnd hr:80004001:2
@@ -180,6 +160,9 @@ ndfapi.dll NdfCloseIncident hr:80004001
 tbs.dll Tbsi_GetDeviceInfo val:0x8028400F
 tbs.dll Tbsip_Submit_Command val:0x8028400F
 credui.dll CredUIPromptForWindowsCredentialsW val:50
+# build 189: Outlook 2007 imports these two statically. Prompt: a dialog of ours (stubs/credui.c, build 217); confirm: NO_ERROR
+credui.dll CredUIPromptForCredentialsW custom
+credui.dll CredUIConfirmCredentialsW val:0
 bthprops.cpl BluetoothFindFirstRadio ptr:259:2
 bthprops.cpl BluetoothFindRadioClose val:1
 bthprops.cpl BluetoothFindFirstDevice ptr:259
@@ -194,11 +177,12 @@ bthprops.cpl BluetoothSdpGetContainerElementData val:50
 # DNS client API (Windows 2000+). Mozilla (Mypal 29 / UXP) loads Dnsapi.dll at network start-up and aborts the whole
 # browser when it is missing ("MOZ_CRASH(ssManager->Init() failed)", 2026-11-01). Only used for record TTLs:
 # every query answers DNS_INFO_NO_RECORDS (9501) with no result list; addresses still come from Winsock.
-dnsapi.dll DnsQuery_A val:9501:5
-dnsapi.dll DnsQuery_W val:9501:5
-dnsapi.dll DnsQuery_UTF8 val:9501:5
-dnsapi.dll DnsFree void
-dnsapi.dll DnsRecordListFree void
+# build 217: SRV questions are really asked (stubs/dnsapi.c); Outlook 2010 looks for its Autodiscover server that way.
+dnsapi.dll DnsQuery_A custom
+dnsapi.dll DnsQuery_W custom
+dnsapi.dll DnsQuery_UTF8 custom
+dnsapi.dll DnsFree custom
+dnsapi.dll DnsRecordListFree custom
 # bcp47mrm.dll: language-list distance (DirectWrite font fallback, delay-loaded). Not in the MinGW libraries.
 bcp47mrm.dll GetDistanceOfClosestLanguageInList@16 custom
 # xinput9_1_0.dll (build 124): the Windows Vista XInput, imported by games (Geometry Dash's libcocos2d.dll).
@@ -207,20 +191,6 @@ xinput9_1_0.dll XInputGetState val:1167
 xinput9_1_0.dll XInputSetState val:1167
 xinput9_1_0.dll XInputGetCapabilities val:1167
 xinput9_1_0.dll XInputGetDSoundAudioDeviceGuids val:1167
-# gdiplus.dll (build 125): a small GDI+ (PNG/BMP bitmaps, HBITMAP export) for WiX Burn's setup UI - stubs/gdiplus.c
-gdiplus.dll GdiplusStartup custom
-gdiplus.dll GdiplusShutdown custom
-gdiplus.dll GdipAlloc custom
-gdiplus.dll GdipFree custom
-gdiplus.dll GdipCreateBitmapFromStream custom
-gdiplus.dll GdipCreateBitmapFromFile custom
-gdiplus.dll GdipLoadImageFromStream custom
-gdiplus.dll GdipLoadImageFromFile custom
-gdiplus.dll GdipDisposeImage custom
-gdiplus.dll GdipCloneImage custom
-gdiplus.dll GdipGetImageWidth custom
-gdiplus.dll GdipGetImageHeight custom
-gdiplus.dll GdipCreateHBITMAPFromBitmap custom
 # build 128: MMDevAPI.DLL - Chrome delay-loads ActivateAudioInterfaceAsync (#17) for "share system audio"
 # (process loopback); KEXAUDIO.DLL implements it.
 mmdevapi.dll ActivateAudioInterfaceAsync@20%17 custom
@@ -237,8 +207,6 @@ ktmw32.dll CreateTransaction val:0xFFFFFFFF
 ktmw32.dll CommitTransaction bool:120
 ktmw32.dll RollbackTransaction bool:120
 # build 131: Inno Setup 6.4 (K-Lite 20.2)
-winhttp.dll WinHttpSetOption bool:120
-winhttp.dll WinHttpQueryOption bool:120
 shcore.dll GetDpiForMonitor custom
 shcore.dll GetProcessDpiAwareness custom
 shcore.dll SetProcessDpiAwareness custom
@@ -306,3 +274,190 @@ loadperf.dll LoadPerfCounterTextStringsW@8 val:50
 loadperf.dll UnloadPerfCounterTextStringsW@8 val:50
 loadperf.dll LoadPerfCounterTextStringsA@8 val:50
 loadperf.dll UnloadPerfCounterTextStringsA@8 val:50
+
+# build 186: NT's SSPI DLL names (.NET's System.Net imports SSPI from security.dll). Modern programs get kexnt's
+# SSPI router (sspi_ext.c) through these names; the stubs only answer if KernelEx-NG routing is off.
+security.dll AcquireCredentialsHandleW hr:80090302
+security.dll AcquireCredentialsHandleA hr:80090302
+security.dll FreeCredentialsHandle hr:80090302
+security.dll QueryCredentialsAttributesW hr:80090302
+security.dll QueryCredentialsAttributesA hr:80090302
+security.dll InitializeSecurityContextW hr:80090302
+security.dll InitializeSecurityContextA hr:80090302
+security.dll AcceptSecurityContext hr:80090302
+security.dll DeleteSecurityContext hr:80090302
+security.dll ApplyControlToken hr:80090302
+security.dll CompleteAuthToken hr:80090302
+security.dll QueryContextAttributesW hr:80090302
+security.dll QueryContextAttributesA hr:80090302
+security.dll SetContextAttributesW hr:80090302
+security.dll SetContextAttributesA hr:80090302
+security.dll ImpersonateSecurityContext hr:80090302
+security.dll RevertSecurityContext hr:80090302
+security.dll QuerySecurityContextToken hr:80090302
+security.dll EncryptMessage hr:80090302
+security.dll DecryptMessage hr:80090302
+security.dll SealMessage hr:80090302
+security.dll UnsealMessage hr:80090302
+security.dll MakeSignature hr:80090302
+security.dll VerifySignature hr:80090302
+security.dll FreeContextBuffer hr:80090302
+security.dll EnumerateSecurityPackagesW hr:80090302
+security.dll EnumerateSecurityPackagesA hr:80090302
+security.dll QuerySecurityPackageInfoW hr:80090302
+security.dll QuerySecurityPackageInfoA hr:80090302
+security.dll InitSecurityInterfaceW ptr:120
+security.dll InitSecurityInterfaceA ptr:120
+sspicli.dll AcquireCredentialsHandleW hr:80090302
+sspicli.dll AcquireCredentialsHandleA hr:80090302
+sspicli.dll FreeCredentialsHandle hr:80090302
+sspicli.dll QueryCredentialsAttributesW hr:80090302
+sspicli.dll QueryCredentialsAttributesA hr:80090302
+sspicli.dll InitializeSecurityContextW hr:80090302
+sspicli.dll InitializeSecurityContextA hr:80090302
+sspicli.dll AcceptSecurityContext hr:80090302
+sspicli.dll DeleteSecurityContext hr:80090302
+sspicli.dll ApplyControlToken hr:80090302
+sspicli.dll CompleteAuthToken hr:80090302
+sspicli.dll QueryContextAttributesW hr:80090302
+sspicli.dll QueryContextAttributesA hr:80090302
+sspicli.dll SetContextAttributesW hr:80090302
+sspicli.dll SetContextAttributesA hr:80090302
+sspicli.dll ImpersonateSecurityContext hr:80090302
+sspicli.dll RevertSecurityContext hr:80090302
+sspicli.dll QuerySecurityContextToken hr:80090302
+sspicli.dll EncryptMessage hr:80090302
+sspicli.dll DecryptMessage hr:80090302
+sspicli.dll MakeSignature hr:80090302
+sspicli.dll VerifySignature hr:80090302
+sspicli.dll FreeContextBuffer hr:80090302
+sspicli.dll EnumerateSecurityPackagesW hr:80090302
+sspicli.dll EnumerateSecurityPackagesA hr:80090302
+sspicli.dll QuerySecurityPackageInfoW hr:80090302
+sspicli.dll QuerySecurityPackageInfoA hr:80090302
+sspicli.dll InitSecurityInterfaceW ptr:120
+sspicli.dll InitSecurityInterfaceA ptr:120
+# build 206: Office 2010's licensing client (OSPPCEXT.DLL) imports WinSCard.dll statically; Windows 98 has no smart
+# card subsystem. Answers as Windows does when the Smart Card service is not running: SCARD_E_NO_SERVICE (8010001D).
+winscard.dll SCardEstablishContext hr:8010001D
+winscard.dll SCardReleaseContext val:0
+winscard.dll SCardListReadersW hr:8010001D
+winscard.dll SCardListCardsW hr:8010001D
+winscard.dll SCardGetStatusChangeW hr:8010001D
+winscard.dll SCardGetCardTypeProviderNameW hr:8010001D
+winscard.dll SCardFreeMemory val:0
+# Office 2010's ink analysis (IACOM2.DLL, OneNote) links ReportFault: "no report made" (build 215)
+faultrep.dll ReportFault val:4
+faultrep.dll AddERExcludedApplicationA bool:120
+faultrep.dll AddERExcludedApplicationW bool:120
+# Text Services Framework of Windows XP: "not available". WPF asks for it when a program (Office 2010) has registered text services, and
+# crashed without the file (DllNotFoundException in TextServicesLoader.Load); it copes with an error result (build 215)
+msctf.dll TF_CreateThreadMgr hr:80004005:1
+msctf.dll TF_GetThreadMgr hr:80004005:1
+msctf.dll TF_CreateInputProcessorProfiles hr:80004005:1
+msctf.dll TF_CreateCategoryMgr hr:80004005:1
+msctf.dll TF_CreateLangBarMgr hr:80004005:1
+msctf.dll TF_CreateLangBarItemMgr hr:80004005:1
+msctf.dll TF_CreateDisplayAttributeMgr hr:80004005:1
+# build 217: Outlook 2010's OLMAPI32.DLL delay-loads these; without the file the call ends the program. MPRAPI: "is Routing and Remote
+# Access running on this machine" - no (asked by the new-account wizard before anything else). NTDSAPI: names for Kerberos, plain
+# text work (stubs/ntdsapi.c). ACTIVEDS: directory lookups - there is no domain. RASDLG: Windows XP's dial-up dialogs.
+mprapi.dll MprAdminIsServiceRunning val:0
+ntdsapi.dll DsMakeSpnW custom
+ntdsapi.dll DsMakeSpnA custom
+activeds.dll ADsGetObject%3 hr:8007054B:3
+activeds.dll ADsBuildEnumerator%4 hr:80004001:2
+activeds.dll ADsFreeEnumerator%5 hr:80004001
+activeds.dll ADsEnumerateNext%6 hr:80004001:4
+activeds.dll ADsBuildVarArrayStr%7 hr:80004001
+activeds.dll ADsBuildVarArrayInt%8 hr:80004001
+activeds.dll ADsOpenObject%9 hr:8007054B:6
+activeds.dll FreeADsMem%15 val:1
+rasdlg.dll RasDialDlgA bool:120
+rasdlg.dll RasDialDlgW bool:120
+rasdlg.dll RasEntryDlgA bool:120
+rasdlg.dll RasEntryDlgW bool:120
+# build 217: the font subsetter of Windows 2000 (Office 2010's PDF export); @c = cdecl
+fontsub.dll CreateFontPackage@c custom
+fontsub.dll MergeFontPackage@c custom
+# build 216: Microsoft Edge 159. wer.dll (Windows Error Reporting): there is no reporting service, every call fails and no
+# report handle exists; Edge's installer delay-loads it to report a failure and died when the DLL was missing.
+wer.dll WerReportCreate hr:80004001:4
+wer.dll WerReportSetParameter hr:80004001
+wer.dll WerReportAddFile hr:80004001
+wer.dll WerReportAddDump hr:80004001
+wer.dll WerReportSetUIOption hr:80004001
+wer.dll WerReportSubmit hr:80004001:4
+wer.dll WerReportCloseHandle hr:80004001
+wer.dll WerAddExcludedApplication hr:80004001
+wer.dll WerRemoveExcludedApplication hr:80004001
+# rstrtmgr.dll (Restart Manager): no session can be started
+rstrtmgr.dll RmStartSession val:120:1
+rstrtmgr.dll RmRegisterResources val:6
+rstrtmgr.dll RmGetList val:6
+rstrtmgr.dll RmShutdown val:6
+rstrtmgr.dll RmRestart val:6
+rstrtmgr.dll RmEndSession val:6
+rstrtmgr.dll RmJoinSession val:120:1
+rstrtmgr.dll RmCancelCurrentTask val:6
+rstrtmgr.dll RmAddFilter val:6
+rstrtmgr.dll RmRemoveFilter val:6
+rstrtmgr.dll RmGetFilterList val:6
+bcrypt.dll BCryptHash val:0xC0000225
+bcrypt.dll BCryptSetProperty val:0xC00000BB
+bcrypt.dll BCryptGenerateSymmetricKey val:0xC0000225:2
+bcrypt.dll BCryptImportKeyPair val:0xC0000225:4
+bcrypt.dll BCryptEncrypt val:0xC0000008
+bcrypt.dll BCryptDecrypt val:0xC0000008
+bcrypt.dll BCryptSignHash val:0xC0000008
+bcrypt.dll BCryptVerifySignature val:0xC0000008
+bcrypt.dll BCryptDestroyKey val:0xC0000008
+bcrypt.dll BCryptDeriveKeyPBKDF2 val:0xC0000225
+ncrypt.dll NCryptEncrypt val:0x80090026
+wevtapi.dll EvtCreateBookmark ptr:120
+wevtapi.dll EvtUpdateBookmark bool:120
+wevtapi.dll EvtFormatMessage bool:120
+wevtapi.dll EvtOpenChannelEnum ptr:120
+wevtapi.dll EvtNextChannelPath bool:259
+wevtapi.dll EvtOpenChannelConfig ptr:120
+wevtapi.dll EvtGetChannelConfigProperty bool:120
+wevtapi.dll EvtOpenPublisherEnum ptr:120
+wevtapi.dll EvtNextPublisherId bool:259
+wevtapi.dll EvtOpenPublisherMetadata ptr:120
+wevtapi.dll EvtGetPublisherMetadataProperty bool:120
+wevtapi.dll EvtOpenEventMetadataEnum ptr:120
+wevtapi.dll EvtNextEventMetadata ptr:259
+wevtapi.dll EvtGetEventMetadataProperty bool:120
+wevtapi.dll EvtOpenLog ptr:120
+wevtapi.dll EvtGetLogInfo bool:120
+wevtapi.dll EvtGetObjectArraySize bool:120
+wevtapi.dll EvtGetObjectArrayProperty bool:120
+wevtapi.dll EvtSubscribe ptr:120
+# .NET Framework 4.8's setup asks for these by name and ends (exit code 3) when one is missing from a DLL that is there
+wevtapi.dll EvtSetChannelConfigProperty bool:120
+wevtapi.dll EvtSaveChannelConfig bool:120
+wevtapi.dll EvtOpenSession ptr:120
+wevtapi.dll EvtCancel bool:120
+wevtapi.dll EvtSeek bool:120
+wevtapi.dll EvtClearLog bool:120
+wevtapi.dll EvtExportLog bool:120
+wevtapi.dll EvtArchiveExportedLog bool:120
+wevtapi.dll EvtGetQueryInfo bool:120
+wevtapi.dll EvtGetEventInfo bool:120
+wevtapi.dll EvtGetExtendedStatus val:120:1,3
+mfplat.dll MFCreateMediaBufferWrapper hr:80004001:4
+mfplat.dll MFCreateWaveFormatExFromMFMediaType hr:80004001:2
+mfplat.dll MFInitMediaTypeFromWaveFormatEx hr:80004001
+propsys.dll PSFormatForDisplayAlloc hr:80004001:4
+propsys.dll PSGetPropertyDescriptionListFromString hr:80004001:3
+credui.dll SspiPromptForCredentialsW@32 val:50:6
+dcomp.dll DCompositionCreateDevice3 hr:80004001:3
+esent.dll JetCloseDatabase val:0
+esent.dll JetDetachDatabase2W val:0
+esent.dll JetEndSession val:0
+esent.dll JetGetSystemParameterW val:-1001
+tbs.dll Tbsi_Get_TCG_Log_Ex val:0x8028400F
+# Steam (steamerrorreporter.exe, libcef.dll)
+dbghelp.dll SymGetSymFromAddr bool:120
+dbghelp.dll SymLoadModule val:0
+uiautomationcore.dll UiaRaiseNotificationEvent hr:80004001
