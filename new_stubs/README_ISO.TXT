@@ -92,6 +92,20 @@ Explorer crash diagnosis (EXPLDBG) - independent of KernelEx-NG
   c) The log is appended after each crash. Run EXPLDBG.BAT again after each Windows start.
 
 Build history (most recent first)
+  Build 223 (2026-12-30): fewer freezes, no more hanging of all programs. Install this build over the old one and restart Windows.
+    - Fixed: all modern programs could hang after Firefox had been installed or closed. Its crash helper frees the memory of
+      a request it has just cancelled; KernelEx-NG wrote into it later, and a lock that all programs share was never given
+      back. Cancelling is now finished at once, and a program that crashes gives such locks back.
+    - Fixed: one cause of the rare freeze of Windows while a browser is open. Windows 98's Task Monitor wrote its log while
+      memory was being locked. The setup now puts the large browsers and Steam on Task Monitor's own list of programs to
+      leave alone (your entries stay, uninstalling removes ours). Disk Defragmenter no longer sorts their files by use.
+    - A second cause (Windows' driver memory grows while a program makes a thread) is now less likely, not impossible.
+      Please save your work before long browser sessions.
+    - Modern programs without a special rule get completion ports (before: error 120).
+    - Sandbox: a locked-down program can no longer list folders.
+    - An OpenGL layer that is plugged in can show a program's picture itself; round window corners need fewer drawing steps.
+    - Chrome's first start shows its welcome page ("Sign in to Chrome") first; the web page opens after "Stay signed out".
+
   Build 222 (2026-12-29): Firefox 162, Supermium 150, Chrome 158. Install this build over the old one and restart Windows.
     - Firefox 162 (the current release, 32-bit) installs with Mozilla's own setup, starts and browses. Keep the file name
       Mozilla gives it ("Firefox Setup 162.0.2.exe"): the setup needs its Windows version rule, which goes by the name.

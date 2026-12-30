@@ -122,13 +122,15 @@ static void put(ALIAS *a)
  * for the system arena and waits until no page is being read in. A thread that reads a page of a DLL just then needs the same
  * lock for the buffer (_LinPageLock in VFAT): both wait for ever, and soon everything else does. Firefox and Supermium let the
  * heap grow once or twice in the first two minutes. So it grows here, once, before a program makes its first thread: blocks are
- * taken from the same heap and given back, VMM keeps the pages for the next ones. */
+ * taken from the same heap and given back, VMM keeps the pages for the next ones. Every other user of that heap (heap 0, locked) goes
+ * the same way, most of all VMM itself: it refills a reserve block of 68 KB, 17 pages one by one. Hence up to 2 MB, not only room for
+ * threads (2026-12-30: all 55 waits of a browser run came with some 100 KB left in that heap). */
 #define ROOM_BLOCK 4000
 #define ROOM_FLAGS 0x1000
 static DWORD g_room;
 static DWORD make_room(DWORD kb)
 {
-	DWORD list = 0, q, n = (kb > 1024 ? 1024 : kb) * 1024 / ROOM_BLOCK, got = 0;
+	DWORD list = 0, q, n = (kb > 2048 ? 2048 : kb) * 1024 / ROOM_BLOCK, got = 0;
 	if (g_room) return g_room;
 	g_room = 1;                                                      /* once, also when another thread comes in meanwhile */
 	while (n-- && (q = (DWORD)k_HeapAllocate(ROOM_BLOCK, ROOM_FLAGS)) != 0) { *(DWORD *)q = list; list = q; got++; }

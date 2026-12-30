@@ -1,7 +1,7 @@
 Open Watcom Linker Version 2.0 beta Nov 10 2026 07:50:07 (64-bit)
 Copyright (c) 2002-2026 The Open Watcom Contributors. All Rights Reserved.
 Portions Copyright (c) 1985-2002 Sybase, Inc. All Rights Reserved.
-Created on:       26/12/29 18:39:10
+Created on:       26/12/30 09:43:51
 Executable Image: kexalias.vxd
 creating a Windows VxD dynamic link library
 
@@ -62,4 +62,4 @@ Module: kexalias.obj(kexalias.obj)
 
 Stack size:  0000 (0.)
 Memory size:  0b60 (2912.)
-Link time: 00:00.44
+Link time: 00:00.97

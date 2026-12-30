@@ -769,7 +769,9 @@ void kex_thread_room(void)
     if (done || InterlockedExchange(&done, 1)) return;
     le = GetLastError(); v = GetVersion();
     if (!(v & 0x80000000UL) || LOBYTE(v) != 4 || HIBYTE(LOWORD(v)) < 10) return;
-    m.dwLength = sizeof(m); GlobalMemoryStatus(&m); if (m.dwTotalPhys < 96UL << 20) kb = 64;
+    /* Firefox and Supermium in turn took 1.8 MB of that heap (free afterwards 1912 KB, 2026-12-30); with 256 KB or 1 MB it still grew later, each
+     * time when some 100 KB were left. A PC that runs browsers gets there anyway, and Windows never gives the memory back. */
+    m.dwLength = sizeof(m); GlobalMemoryStatus(&m); m.dwTotalPhys >>= 20; kb = m.dwTotalPhys >= 240 ? 2048 : m.dwTotalPhys >= 112 ? 1024 : m.dwTotalPhys >= 56 ? 256 : 64;
     if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\KexNG", 0, KEY_QUERY_VALUE, &hk) == ERROR_SUCCESS) {
         if (RegQueryValueExA(hk, "ThreadRoom", NULL, NULL, (BYTE *)&v, &n) == ERROR_SUCCESS && n == sizeof(v)) kb = v;
         RegCloseKey(hk);

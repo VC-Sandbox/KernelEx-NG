@@ -3418,7 +3418,7 @@ DHCP driver at that moment, Windows cannot take the process apart until the driv
 - Without internet Steam needs about 4 minutes after Windows' start until it goes to offline mode; games cannot be started before.
 - kextest: _strtoi64, DeleteVolumeMountPointW. 1489 passed; one of two runs failed 1 check (connect time-out 29.9 s instead of 21 s on a busy host).
 
-## After build 222 - two standstills of Windows 98, and what restricted programs may list
+## Build 223 - two standstills of Windows 98, and what restricted programs may list
 - VMM's memory lock is the mutex c00166c0 (98 SE; 5th DWORD = owner's TCB). Whoever holds it must never wait for VFAT, whose readers call _LinPageLock.
 - Task Monitor: KEXALIAS IOCTL 1 -> _LinPageLock (lock held) -> page fault -> page-in read -> FIOLOG.VXD's hook writes APPLOG with an ordinary ring-0 write -> VFAT's shared lock,
   queued behind an exclusive waiter -> a reader inside VFAT -> wants the memory lock. shm_ext.c alias_view reads the pages in (IsBadReadPtr) before the IOCTL; kexsetup.c taskmon_apps()
