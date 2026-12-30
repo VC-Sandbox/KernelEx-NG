@@ -504,6 +504,11 @@ static void edit_core_ini(BOOL add)
             if (add && !stricmp(line, gk)) { fprintf(out, "%s\n", gn); changed++; continue; }
             if (!add && !stricmp(line, gn)) { fprintf(out, "%s\n", gk); changed++; continue; }
         }
+        {   /* build NEXT: and GetRandomRgn (KernelEx's moves the clip region by the window's place on the screen, NT only the system region) */
+            static const char rk[] = "GDI32.GetRandomRgn=kexbases.0", rn[] = "GDI32.GetRandomRgn=KEXNT.0";
+            if (add && !stricmp(line, rk)) { fprintf(out, "%s\n", rn); changed++; continue; }
+            if (!add && !stricmp(line, rn)) { fprintf(out, "%s\n", rk); changed++; continue; }
+        }
         if (!strnicmp(line, "contents=", 9)) {
             val = line + 9;
             char up[1024];

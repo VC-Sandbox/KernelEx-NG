@@ -103,7 +103,7 @@ static void block(const SCHED *c, const BYTE *in, BYTE *out, int dec)
 /* build 215: a list without a limit (it held 256 handles: the 257th open one was not remembered and AES keys on it were
  * refused with NTE_BAD_ALGID). 64 short lists by address; an empty one is answered without the lock (a program can only ask
  * about a handle that was entered before it got it). Nothing is allocated or freed under the lock. */
-typedef struct PROV { struct PROV *next; ULONG_PTR h; LONG refs; } PROV;
+typedef struct PROV { struct PROV *next; ULONG_PTR h; LONG refs; int kind; } PROV;   /* kind 1: opened as type 24, 2: see kex_strong_flags */
 #define BN 64
 #define BK(h) ((((h) >> 4) ^ ((h) >> 10)) & (BN - 1))
 static PROV *g_p[BN];
@@ -112,14 +112,14 @@ static void lock(void) { kex_spin_acquire(&g_lk); }
 static void unlock(void) { InterlockedExchange((LONG *)&g_lk, 0); }
 static PROV **prov_at(ULONG_PTR h) { PROV **p = &g_p[BK(h)]; while (*p && (*p)->h != h) p = &(*p)->next; return p; }   /* under the lock */
 static void prov_free(PROV *o) { DWORD e = GetLastError(); if (o) HeapFree(GetProcessHeap(), 0, o); SetLastError(e); }
-void kex_aes_prov(ULONG_PTR h, int on)          /* a new handle: is it a type 24 one? */
+void kex_aes_prov(ULONG_PTR h, int on)          /* a new handle: is it a type 24 (1) or a Strong one (2)? */
 {
     PROV *n = NULL, *o, **p;
     if (!h || (!on && !g_p[BK(h)])) return;
     if (on && !(n = (PROV *)HeapAlloc(GetProcessHeap(), 0, sizeof(*n)))) kex_trace("AES: no memory to remember a type 24 provider, no AES keys on this one", (DWORD)h, 0, 0, 0);
     lock();
     p = prov_at(h); if ((o = *p)) *p = o->next;  /* a leftover of an earlier handle with this value */
-    if (n) { n->h = h; n->refs = 1; n->next = g_p[BK(h)]; g_p[BK(h)] = n; }
+    if (n) { n->h = h; n->refs = 1; n->kind = on; n->next = g_p[BK(h)]; g_p[BK(h)] = n; }
     unlock();
     prov_free(o);
 }
@@ -129,7 +129,16 @@ void kex_aes_prov_ref(ULONG_PTR h, int d)
     lock(); p = prov_at(h); if ((o = *p)) { if ((o->refs += d) <= 0) *p = o->next; else o = NULL; } unlock();
     prov_free(o);
 }
-static int is_aes_prov(ULONG_PTR h) { int r; if (!h || !g_p[BK(h)]) return 0; lock(); r = *prov_at(h) != NULL; unlock(); return r; }
+static int prov_kind(ULONG_PTR h) { int r; PROV *o; if (!h || !g_p[BK(h)]) return 0; lock(); o = *prov_at(h); r = o ? o->kind : 0; unlock(); return r; }
+static int is_aes_prov(ULONG_PTR h) { return prov_kind(h) == 1; }
+/* build NEXT: a handle asked for as the Strong provider that is Windows 98's Base provider (no Internet Explorer with 128-bit
+ * encryption, kex_CryptAcquireContextA). Without a length in the flags the Strong provider makes 128-bit RC2 and RC4 keys, the Base
+ * provider 40-bit ones: the length is written out, so that the Base provider refuses the key instead of making a weak one. */
+DWORD kex_strong_flags(ULONG_PTR prov, UINT alg, DWORD flags)
+{
+    if ((flags >> 16) || (alg != 0x6602 /* CALG_RC2 */ && alg != 0x6801 /* CALG_RC4 */) || prov_kind(prov) != 2) return flags;
+    return flags | (128UL << 16);
+}
 
 /* ---------------------------------------------------------------- key objects */
 /* build 215: each key is a heap block (the table held 256: the next CryptGenKey / CryptImportKey / CryptDuplicateKey failed with
@@ -300,7 +309,14 @@ BOOL KEXAPI kex_CryptDeriveKey(ULONG_PTR prov, UINT alg, ULONG_PTR hash, DWORD f
         if (!k) return FALSE;
         *key = key_add(k); return TRUE;
     }
-    return f(prov, alg, hash, flags, key);
+    if (prov_kind(prov) == 2 && (alg == 0x6601 || alg == 0x6603 || alg == 0x6609)) {   /* DES, 3DES: not in the Base provider, whose RSABASE.DLL faults inside (ADVAPI32 makes that error 87) */
+        kex_ft_crypt("CryptDeriveKey refused, Base provider: prov/alg/flags", 0, E_BAD_ALGID, __builtin_return_address(0), 3, (DWORD)prov, alg, flags, 0);
+        F(E_BAD_ALGID);
+    }
+    r = f(prov, alg, hash, kex_strong_flags(prov, alg, flags), key); e = r ? 0 : GetLastError();
+    kex_ft_crypt("CryptDeriveKey prov/alg/flags/key", r, e, __builtin_return_address(0), 4, (DWORD)prov, alg, flags, r && key ? (DWORD)*key : 0);
+    if (!r) SetLastError(e);
+    return r;
 }
 
 /* 1 = one of our keys (result in *ok), 0 = the provider's key (the exported functions after them hold the key's reference) */
