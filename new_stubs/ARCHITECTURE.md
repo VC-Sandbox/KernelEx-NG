@@ -3431,7 +3431,9 @@ DHCP driver at that moment, Windows cannot take the process apart until the driv
   queued behind an exclusive waiter -> a reader inside VFAT -> wants the memory lock. shm_ext.c alias_view reads the pages in (IsBadReadPtr) before the IOCTL; kexsetup.c taskmon_apps()
   keeps TaskMon\ExcludeApps (REG_SZ, names of up to 8 characters without extension, separated by "\", read at taskmon's start). KexNG\TaskMonApps remembers which entries are ours.
 - NTKERN's thread objects: its heap grows with contiguous pages, _PageCommitContig waits for both paging permits [c00171a0] under the memory lock, while a page-in with a permit wants that
-  lock. KEXALIAS 8, IOCTL 8 makes the heap grow once before a modern program's first thread (shm_ext.c kex_thread_room, KexNG\ThreadRoom = KB, 0 = off). It does not remove every caller.
+  lock. KEXALIAS 8, IOCTL 8 makes the heap grow once when the first modern program starts (shm_ext.c kex_thread_room, KexNG\ThreadRoom = KB, 0 = off): up to 2 MB by the RAM.
+  Every growth of that heap (heap 0, [c0016110]) takes the way through _PageCommitContig, page by page, whoever asks: NTKERN, page tables, VFAT, VMM's own reserve block of 68 KB. Loading
+  Firefox took some 145 pages before its first thread. A breakpoint in VFAT (c004d44f) slows Windows 30 times: measure with breakpoints on the growth alone.
 - FindFirstFileA/W ask the token check like FindFirstFileExA/W: a thread with a lockdown token gets error 5.
 - CreateIoCompletionPort: KernelEx's Default mode had "=std" (Windows 98's own, error 120). The setup takes the line out, uninstall puts it back; for a Windows 98 program
   kexgate_resolve answers with KERNEL32's own as before.

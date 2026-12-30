@@ -761,7 +761,7 @@ static DWORD alias_version(void)
     }
     return (DWORD)v;
 }
-/* yield_ext.c kex_CreateThread, before a program's first thread: KEXALIAS.VXD lets VMM's driver heap grow now (version 8, IOCTL 8;
+/* kexnt.c at the start of a modern program (and yield_ext.c kex_CreateThread, for one that wakes kexnt later): KEXALIAS.VXD lets VMM's driver heap grow now (version 8, IOCTL 8;
  * the reason stands at make_room() in kexalias.c). Windows 98/Me only: Windows 95 has no NTKERN. KexNG\ThreadRoom = KB, 0: off. */
 void kex_thread_room(void)
 {
