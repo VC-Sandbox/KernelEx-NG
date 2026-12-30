@@ -135,11 +135,19 @@ leaves the empty folders; at most 64 links.
 Beside a program that takes most of the processor, Chromium, Google Chrome and Edge can start with an empty page ("Untitled"). Chromium gives each new process
 15 seconds to connect and ends it after that; the requests of the pages are lost with it. F5 in the empty tab or a new start of the browser helps.
 
-## Known problem: a rare freeze with several browsers
+## Known problem: a rare freeze while a browser is open
 
-In long tests that open and close Google Chrome, Edge and Chromium all the time, Windows stood still once in about 90 rounds (build 217, 2026-12-24). Edge was making a
-thread, Windows needed the disk for it, and that disk access never ended; 31 threads waited for KERNEL32's lock behind it. The cause is not known, nor whether
-earlier builds do it too. It was seen once more while build 222 was checked (2026-12-29), with only Firefox open, shortly after a restart of Windows. Save your work before long
+Windows can stand still completely (mouse included) while a browser starts or works. Two causes were found in memory images of frozen machines (2026-12-29). In both, one thread
+holds Windows' memory lock and waits for something that a second thread can only give back once it gets that lock.
+
+1. **Task Monitor.** Windows 98's `TASKMON.EXE` logs which files a program reads at its start (`C:\WINDOWS\APPLOG`); Disk Defragmenter uses the logs. Its driver writes the log in
+   the middle of a disk read, also when that read was made under the memory lock for KernelEx-NG's driver. After build 222 KernelEx-NG reads the memory in beforehand, and the setup puts
+   the large browsers and Steam on Task Monitor's own list of programs to leave alone (`HKLM\Software\Microsoft\Windows\CurrentVersion\TaskMon`, `ExcludeApps`). Entries you made
+   yourself stay, and uninstalling takes only KernelEx-NG's out. Disk Defragmenter then no longer arranges the files of these programs by their start.
+2. **Windows' driver memory grows at a bad moment** (seen with build 217), when a program makes a thread. After build 222 KernelEx-NG lets it grow once, early. This makes the freeze
+   less likely; other parts of Windows can still ask for such memory.
+
+Under a load made to cause the freeze, Windows froze in 2 of 6 runs before the change and in none of 5 after it. That is too few runs to call it gone, so save your work before long
 browser sessions.
 
 ## What a long session uses up
@@ -181,8 +189,8 @@ Measured with `probes/commitx.c` (several processes committing memory until it f
 - **Timing-dependent behaviour.** Windows 98 schedules differently. Code that "works on NT" by luck may not.
 - **Windows 98's program-start logger** (TASKMON.EXE with FIOLOG.VXD, which writes `C:\WINDOWS\APPLOG`) can freeze the whole PC when a large
   program starts while the disk is very busy: it writes to a log file it has already closed, with the file system locked. Seen in 4 of 17
-  starts, each time at the first start of Chromium while six .NET `ngen` runs were working, with build 215 and later alike. Probably
-  avoided by taking *TaskMonitor* out of the start-up list (MSCONFIG); that was not tested.
+  starts, each time at the first start of Chromium while six .NET `ngen` runs were working. After build 222 the setup excludes the large
+  browsers and Steam from it (see "a rare freeze while a browser is open"). For other programs, take *TaskMonitor* out of the start-up list (MSCONFIG).
 - **KernelEx 4.6 beta** as an installed base has not been tested.
 - Programs that ship Microsoft's app-local Universal CRT (`api-ms-win-core-*.dll` forwarders beside the EXE) start in
   KernelEx's Default mode since build 182: `VerifyVersionInfoA/W` answer for the real Windows 98 there, and a module

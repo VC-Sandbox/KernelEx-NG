@@ -3417,3 +3417,15 @@ DHCP driver at that moment, Windows cannot take the process apart until the driv
 - Steam's console command download_depot over an older download does not shorten files that got smaller (old bytes stay at the end); use an empty folder.
 - Without internet Steam needs about 4 minutes after Windows' start until it goes to offline mode; games cannot be started before.
 - kextest: _strtoi64, DeleteVolumeMountPointW. 1489 passed; one of two runs failed 1 check (connect time-out 29.9 s instead of 21 s on a busy host).
+
+## After build 222 - two standstills of Windows 98, and what restricted programs may list
+- VMM's memory lock is the mutex c00166c0 (98 SE; 5th DWORD = owner's TCB). Whoever holds it must never wait for VFAT, whose readers call _LinPageLock.
+- Task Monitor: KEXALIAS IOCTL 1 -> _LinPageLock (lock held) -> page fault -> page-in read -> FIOLOG.VXD's hook writes APPLOG with an ordinary ring-0 write -> VFAT's shared lock,
+  queued behind an exclusive waiter -> a reader inside VFAT -> wants the memory lock. shm_ext.c alias_view reads the pages in (IsBadReadPtr) before the IOCTL; kexsetup.c taskmon_apps()
+  keeps TaskMon\ExcludeApps (REG_SZ, names of up to 8 characters without extension, separated by "\", read at taskmon's start). KexNG\TaskMonApps remembers which entries are ours.
+- NTKERN's thread objects: its heap grows with contiguous pages, _PageCommitContig waits for both paging permits [c00171a0] under the memory lock, while a page-in with a permit wants that
+  lock. KEXALIAS 8, IOCTL 8 makes the heap grow once before a modern program's first thread (shm_ext.c kex_thread_room, KexNG\ThreadRoom = KB, 0 = off). It does not remove every caller.
+- FindFirstFileA/W ask the token check like FindFirstFileExA/W: a thread with a lockdown token gets error 5.
+- CreateIoCompletionPort: KernelEx's Default mode had "=std" (Windows 98's own, error 120). The setup takes the line out, uninstall puts it back; for a Windows 98 program
+  kexgate_resolve answers with KERNEL32's own as before.
+- Probes: sbxgap.c, pagelock.c.
