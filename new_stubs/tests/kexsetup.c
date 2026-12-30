@@ -1568,6 +1568,16 @@ static int cpu_sse2(void)
     unsigned r[4];
     return cpu486_cpuid(0, 0, r) && r[0] >= 1 && cpu486_cpuid(1, 0, r) && (r[3] & (1u << 26));
 }
+/* "w10:<name>" in the old KEXNG.LST, any letter case (the list has DWrite.dll, stub_dlls.txt dwrite.dll) */
+static BOOL was_w10_nocase(const char *name)
+{
+    const char *p = g_oldlist; size_t k = strlen(name);
+    if (!p) return FALSE;
+    for (; *p; p++)
+        if ((p == g_oldlist || p[-1] == '\n') && !strnicmp(p, "w10:", 4) && !strnicmp(p + 4, name, k) &&
+            (p[4 + k] == '\n' || p[4 + k] == '\r' || !p[4 + k])) return TRUE;
+    return FALSE;
+}
 static void stubs_install(void)
 {
     char lstp[MAX_PATH], list[MAX_PATH], line[MAX_PATH], src[MAX_PATH], dst[MAX_PATH];
@@ -1591,8 +1601,15 @@ static void stubs_install(void)
         join(dst, g_sysdir, line);
         /* build 132: decided by the file's content - a real DLL that replaced our stub (Microsoft's GDI+ redistributable
          * over the gdiplus.dll stub, so WinForms works) is kept although KEXNG.LST still lists the name as our stub */
-        if (GetFileAttributesA(dst) != 0xFFFFFFFF && !looks_like_our_stub(dst) && (!was_our_stub(line) || is_microsoft_dll(dst))) {
-            LOG("  kept     %s (Windows already has it)\n", dst); kept++; continue;
+        /* 486 default build: a Windows 10 DLL that KernelEx-NG itself put here on an earlier install ("w10:" in KEXNG.LST)
+         * cannot run on a CPU without SSE2 - every program loading it would crash with an invalid instruction. Our stub
+         * goes back in its place. A file KernelEx-NG did not put there is never touched (only reported). */
+        if (!cpu_sse2() && GetFileAttributesA(dst) != 0xFFFFFFFF && !looks_like_our_stub(dst) && was_w10_nocase(line)) {
+            LOG("  replaced %s: the Windows 10 copy an earlier KEXSETUP put there needs SSE2, which this CPU lacks - stub instead\n", dst);
+        } else if (GetFileAttributesA(dst) != 0xFFFFFFFF && !looks_like_our_stub(dst) && (!was_our_stub(line) || is_microsoft_dll(dst))) {
+            if (!cpu_sse2() && is_microsoft_dll(dst)) LOG("  kept     %s (not put there by KernelEx-NG; if it is a Windows 10 DLL it needs an SSE2 CPU)\n", dst);
+            else LOG("  kept     %s (Windows already has it)\n", dst);
+            kept++; continue;
         }
         install_file(src, dst);
         if (g_err == before) { n++; if (l) fprintf(l, "stub:%s\n", line); }
