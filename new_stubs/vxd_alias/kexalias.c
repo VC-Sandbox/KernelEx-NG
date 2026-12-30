@@ -121,21 +121,21 @@ static void put(ALIAS *a)
  * small block from VMM's heap (heap flag 1000h: contiguous pages). When that heap has no room it grows: VMM then holds its lock
  * for the system arena and waits until no page is being read in. A thread that reads a page of a DLL just then needs the same
  * lock for the buffer (_LinPageLock in VFAT): both wait for ever, and soon everything else does. Firefox and Supermium let the
- * heap grow once or twice in the first two minutes. So it grows here, once, when the first modern program starts: blocks are
+ * heap grow once or twice in the first two minutes. So it grows here, once, when the first modern program starts: a block is
  * taken from the same heap and given back, VMM keeps the pages for the next ones. Every other user of that heap (heap 0, locked) goes
  * the same way, most of all VMM itself: it refills a reserve block of 68 KB, 17 pages one by one. Hence up to 2 MB, not only room for
  * threads (2026-12-30: all 55 waits of a browser run came with some 100 KB left in that heap). */
-#define ROOM_BLOCK 4000
-#define ROOM_FLAGS 0x1000
+/* One block, given back at once: 500 blocks of 4000 bytes stayed pieces for VMM, and it still grew for its reserve block (68 KB) and for
+ * tables of 196 KB with 2 MB free. */
 static DWORD g_room;
 static DWORD make_room(DWORD kb)
 {
-	DWORD list = 0, q, n = (kb > 2048 ? 2048 : kb) * 1024 / ROOM_BLOCK, got = 0;
+	PVOID p;
 	if (g_room) return g_room;
 	g_room = 1;                                                      /* once, also when another thread comes in meanwhile */
-	while (n-- && (q = (DWORD)k_HeapAllocate(ROOM_BLOCK, ROOM_FLAGS)) != 0) { *(DWORD *)q = list; list = q; got++; }
-	while (list) { q = *(DWORD *)list; k_HeapFree((PVOID)list, 0); list = q; }
-	return g_room = got * ROOM_BLOCK / 1024 + 1;
+	if (kb > 2048) kb = 2048;
+	for (; kb >= 64; kb /= 2) if ((p = k_HeapAllocate(kb * 1024, 0)) != 0) { k_HeapFree(p, 0); return g_room = kb; }
+	return g_room;
 }
 
 /* Version 2: the alias starts on a 64 KB boundary. Chromium assumes NT's allocation granularity for views and
