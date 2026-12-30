@@ -9,8 +9,10 @@ Pentium Pro/II and later. Flagged (objdump mnemonics):
 Allowed only inside functions whose name contains "cpu486_guarded" (kexnt cpu_ext.c, fwdload_pic.c, tests/cpu486.h):
 each one is called only after a run-time check (EFLAGS ID bit, then the CPUID feature bit).
 PE files are disassembled by OBJDUMP; Windows 98 VxDs (LE) by the host's GNU objdump (-b binary -m i386).
-The build (make iso / make check486) runs it on every DLL/EXE/VxD that goes on the CD. ucrttest.exe is not checked:
-it tests Windows 10's ucrtbase.dll, which itself needs an SSE2 CPU."""
+A directory argument means every MZ file below it (the assembled ISO tree: make iso runs it on build/iso, so nothing
+on the CD escapes it). Skipped there, by design, because they need a newer CPU themselves and KEXSETUP / kextest do
+not use them on one without SSE2: WIN10/* (Windows 10's DLLs, supplied by the builder), TESTS/ucrtbase.dll (the same)
+and TESTS/ucrttest.exe (tests that ucrtbase.dll)."""
 import os, re, shutil, struct, subprocess, sys, tempfile
 
 GUARD = 'cpu486_guarded'
@@ -48,8 +50,12 @@ def le_code(path):
 def disasm(objdump, f):
     code = le_code(f)
     if code is None:
+        d = open(f, 'rb').read(0x1000)
+        o = struct.unpack_from('<I', d, 0x3c)[0] if len(d) >= 0x40 else 0
+        if d[:2] == b'MZ' and d[o:o + 4] != b'PE\0\0':
+            sys.exit(f'check_cpu486: {f}: neither PE nor LE - not checked; add support before shipping it')
         r = subprocess.run([objdump, '-d', f], capture_output=True, text=True)
-        if r.returncode or '>:' not in r.stdout and 'Disassembly' not in r.stdout:
+        if r.returncode or 'file format' not in r.stdout:
             sys.exit(f'check_cpu486: cannot disassemble {f}: {r.stderr.strip()[:200]}')
         return r.stdout
     gnu = shutil.which('objdump')                                # host binutils: supports raw i386 binaries
@@ -83,11 +89,33 @@ def scan(objdump, f):
     return hits
 
 
+NEEDS_SSE2 = ('WIN10/', 'TESTS/UCRTBASE.DLL', 'TESTS/UCRTTEST.EXE')
+
+
+def expand(args):
+    for a in args:
+        if not os.path.isdir(a):
+            yield a
+            continue
+        for root, _, names in os.walk(a):
+            for n in sorted(names):
+                p = os.path.join(root, n)
+                rel = os.path.relpath(p, a).replace(os.sep, '/').upper()
+                with open(p, 'rb') as fh:
+                    if fh.read(2) != b'MZ':
+                        continue
+                if rel.startswith(NEEDS_SSE2[0]) or rel in NEEDS_SSE2[1:]:
+                    print(f'check_cpu486: {p}: skipped (needs an SSE2 CPU by nature; not installed or used without one)')
+                    continue
+                yield p
+
+
 def main():
     if len(sys.argv) < 3:
         sys.exit(__doc__)
     bad = 0
-    for f in sys.argv[2:]:
+    files = list(expand(sys.argv[2:]))
+    for f in files:
         for fn, d in scan(sys.argv[1], f).items():
             print(f"check_cpu486: {f}: {fn}: " + ', '.join(f"{k} x{v}" for k, v in sorted(d.items())))
             bad += 1
@@ -96,7 +124,7 @@ def main():
               '$(CPUFLAGS), link the CRT from third_party/mingw-crt486, or call the instruction from a '
               f'"{GUARD}" function after a CPUID check')
         sys.exit(1)
-    print(f'check_cpu486: {len(sys.argv) - 2} files OK for a 486')
+    print(f'check_cpu486: {len(files)} files OK for a 486')
 
 
 main()
