@@ -3375,6 +3375,13 @@ DHCP driver at that moment, Windows cannot take the process apart until the driv
 - Left: ending steamwebhelper.exe by force can leave Steam without a window (its connection to Steam stays dead: twice in about 190 forced
   restarts, once with "Failed mapping view for SteamChrome_MasterStream"); start Steam again. Not seen without force. With the final build 91 of 92 restarts good.
 
+## After build 222 - pipes wake only who waits
+- Every pipe change used to wake the helper thread of every process that had ever used a pipe (one global event), and each helper looked every 20 ms as well while a request was
+  open. A browser with seven processes switched threads all the time for that, and Windows 98 reads the slow timer chip at every thread switch and timed wait (in a VM that alone was
+  more than a quarter of the processor time). Now queue_op notes the waiting process in the arena (want[slot][side], arena version 6) and changed(slot) sets that process's own event;
+  the helper's time limit (250 ms) is only for a peer that ended without a word. If two processes wait on the same end, the second one looks every 20 ms as before.
+- Measured with a browser at rest on its start page: idle share 11 % -> about 20 %.
+
 ## Build 222 - Firefox 162.0.2 and Supermium 150-r4, installed by their own setups
 - Firefox's setup offered "\Mozilla Firefox\" as its folder when an older Firefox was installed, and counted all files of drive C: for the size in Add/Remove Programs.
   Mozilla's GetLongPath (common.nsh) builds "C:\\Program Files": NT collapses doubled separators, Windows 98's GetFullPathName keeps them and FindFirstFile then takes
