@@ -93,6 +93,13 @@ Explorer crash diagnosis (EXPLDBG) - independent of KernelEx-NG
   c) The log is appended after each crash. Run EXPLDBG.BAT again after each Windows start.
 
 Build history (most recent first)
+  Next build (486 default build, not released yet): KernelEx-NG now runs on every CPU Windows 98 SE runs on - 486DX,
+    Pentium, Pentium MMX, Pentium Pro/II and later. Up to build 222 it needed a Pentium Pro or newer and crashed at the
+    start of Windows on older CPUs. Everything on this CD is built for the 486 and checked for it; newer instructions are
+    used only after the CPU says it has them, and Pentium Pro and newer CPUs keep the faster code. Tested on EMULATED
+    486 and Pentium CPUs only (QEMU), not on a real one yet. KEXSETUP installs Windows 10 DLLs only on a CPU with SSE2;
+    on an older CPU it puts the KernelEx-NG stubs back over Windows 10 DLLs that an earlier KEXSETUP installed.
+    Modern browsers still need SSE2 (Firefox) or SSE3 (Chrome, Edge, Supermium) by themselves.
   Build 222 (2026-12-29): Firefox 162, Supermium 150, Chrome 158. Install this build over the old one and restart Windows.
     - Firefox 162 (the current release, 32-bit) installs with Mozilla's own setup, starts and browses. Keep the file name
       Mozilla gives it ("Firefox Setup 162.0.2.exe"): the setup needs its Windows version rule, which goes by the name.

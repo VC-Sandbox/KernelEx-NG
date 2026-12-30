@@ -3417,3 +3417,66 @@ DHCP driver at that moment, Windows cannot take the process apart until the driv
 - Steam's console command download_depot over an older download does not shorten files that got smaller (old bytes stay at the end); use an empty folder.
 - Without internet Steam needs about 4 minutes after Windows' start until it goes to offline mode; games cannot be started before.
 - kextest: _strtoi64, DeleteVolumeMountPointW. 1489 passed; one of two runs failed 1 check (connect time-out 29.9 s instead of 21 s on a busy host).
+
+## 486 default build - KernelEx-NG runs on every CPU Windows 98 SE runs on (branch cpu486, merged after build 222)
+
+Windows 98 SE runs on a 486DX. Up to build 222, released binaries were compiled for the Pentium Pro (-march=i686: CMOV,
+FCOMI, long NOP 0F 1F) and kexnt used CPUID/RDTSC/CMPXCHG8B unchecked: on an emulated 486 (QEMU TCG `-cpu 486`, which
+raises #UD for what the model lacks) the build-15x kexnt.dll crashed MPREXE at every boot ("invalid instruction in module
+KEXNT.DLL", bytes 0F 43 C1 = cmovae). Now there is ONE build for all CPUs; work first done on build 153 (December), merged
+with main after build 222. ONLY TESTED ON EMULATED CPUs (QEMU 486 and Pentium models), not on a real 486 or Pentium yet.
+
+Build:
+- CPUFLAGS := -march=i486 -mtune=i686 -mno-mmx -mno-sse for every target (-mtune=i686 = b152's instruction scheduling).
+- third_party/mingw-crt486: the C runtime parts the toolchains ship as i686/SSE code, built with CPUFLAGS from the
+  unchanged mingw-w64 v13 sources of llvm-mingw 20250114 (commit 9f56d8ee): start-up (crtexe/crtdll/gccmain/pseudo-reloc/
+  TLS...), math (x87 versions of atan2 ceil cos exp floor fmax fmin fmod frexp pow erf sin sqrt sqrtf...), MinGW's printf
+  (pformat, gdtoa, __mingw_vsprintf - G++ routes vsprintf there), wide-char helpers, strtoumax. Own small files:
+  crt486_compat.h (force-included for C files: the v13 sources with older v12 headers, Debian's GCC), crt_atexit486.c
+  (_crt_atexit only v13's libmsvcrt.a has; msvcrt's _onexit underneath), emutls486.c (GCC's __emutls_get_address -
+  Debian's libgcc.a has CMOV in it; only the kextls.dll test DLL uses __thread). CRT486_EXE / CRT486_DLL (-nostartfiles +
+  crtexe.o/crtdll.o) before the objects and CRT486_END (libcrt486.a crtend.o) at the END of each link line: GNU ld takes
+  archive members only for objects named before the archive (with the library in front, Debian's i686 libmingwex was
+  linked silently). Releases are built with Debian's GCC (b222's binaries say GCC); llvm-mingw works the same way.
+- check_cpu486.py: make iso disassembles EVERY MZ file of the assembled CD tree (PE and LE/VxD, 213 files) and fails on
+  CMOV, FCMOV, F(U)COMI(P), long NOP, CPUID, RDTSC(P), RDMSR/WRMSR, RDPMC, CMPXCHG8B, SYSENTER/EXIT, MMX/SSE registers,
+  EMMS, FXSAVE/FXRSTOR, PREFETCH, *FENCE, CLFLUSH, MOVNTI outside functions named *cpu486_guarded* and kexnt's
+  _libm_sse2_* (called only by SSE2 programs). Skipped by name because they need SSE2 by nature: WIN10/* (the builder's
+  own Windows 10 DLLs), TESTS/ucrtbase.dll, TESTS/ucrttest.exe. An MZ file that is neither PE nor LE fails the check.
+  KEXALIAS.VXD and KXSBX.VXD (Open Watcom -5s, prebuilt) pass it as they are.
+- The stub-mark check of make iso also accepts a .buildid section header in the first 4 KB, as KEXSETUP's
+  looks_like_our_stub does: a from-scratch build (main too) has no kexnt_crt.c symbol and failed every stub that imports
+  nothing from kexnt.
+- Imports of every file on the GCC-built CD compared with the released b222 image: new are only __p___initenv and
+  __p___mb_cur_max (msvcrt) and GetModuleHandleA/GetProcessHeap/HeapAlloc/HeapFree (kernel32) - all exported by Windows
+  98 SE's own DLLs. (An earlier llvm-only build of cpu486 had wtsapi32.dll importing MSVCRT _initterm_e, which Windows
+  98 lacks: Chromium's delay-load of WTSAPI32 then hit NOTREACHED; crt486 has its own _initterm_e since.)
+
+Run time (cpu_ext.c, kexnt_common.h): CPUID only after the EFLAGS ID bit test; RDTSC only with CPUID.TSC (else the
+QueryPerformanceCounter count); CMPXCHG8B only with CPUID.CX8 (else a process-wide lock for 64-bit data and a "jmp $"
+sequence for 8-byte code patches, fwdload_pic.c has its own position-independent copy). Hot paths keep the i686 code of
+build 152: timeGetTime, GetTickCount64, InterlockedCompareExchange64 and the SList functions are compiled twice
+(KEX_P6_CLONE: target("arch=i686") clone with the inline instructions, chosen once at DLL attach when CPUID has
+CMOV+CX8+TSC, else the i486 clone; dispatcher = load, compare, jump). Programs/tools use tests/cpu486.h for CPUID.
+KEXSETUP: Windows 10 DLLs only on a CPU with SSE2 (they use SSE2 and CMOV throughout; Windows 10 itself needs SSE2); on an
+older CPU the stubs are installed, and a Windows 10 DLL that an earlier KEXSETUP put there ("w10:" in KEXNG.LST) is
+replaced by the stub (base98dma's DWrite.dll crashed kextest on the emulated 486); a file KernelEx-NG did not put there is
+never touched, only reported. kextest skips its NPOT texture check on OpenGL 1.x (Windows 98's GDI Generic, what a
+486/Pentium VM gets when the SoftGPU Mesa driver cannot run).
+Not ours (need newer CPUs by nature): Windows 10 DLLs, Chromium-based browsers (SSE3) and Firefox (SSE2), SoftGPU's
+VMHAL9X.DLL (Tray3d: pxor xmm1 on the emulated 486), KernelEx 4.5.2 itself (not rebuilt).
+
+Tests (private harness vmharness/agent486 = TCG, agent486k = KVM; disks in vm486/):
+- QEMU TCG -cpu pentium, fresh base98dma, CD installed on that CPU: kextest 1488 passed, 0 failed.
+- QEMU TCG -cpu 486, same: 1486/2 - both kextest.c:8300/8303 "every slot taken" (xwnd): a helper process gets 1.5 s to
+  fill 64 slots; under emulation it is not done in time. The released b222 under TCG -cpu max fails the same two checks.
+- KVM, clean35b + ZENFIX9X, b222 vs this build on fresh overlays: kextest 1482/3 on both, twice each (the 3 known clean35b
+  GDI+ metafile checks); kextest takes 170-181 s on both.
+- KVM speed, same two disks booted alternately (3 boots x 3 runs each, kextest "only memory_status"): timeGetTime through
+  kexnt 24.15-24.66 M calls in 2.5 s (mean 24.41 M) vs b222 23.53-24.01 M (mean 23.71 M) - every sample of this build
+  above every b222 sample; 1000 x SwitchToThread 621-632 ms on both.
+- Browsers on the same disks (KVM, clean35b network layout host=10.0.2.5/dns=10.0.2.6), seconds until example.com shows:
+  Chrome 159 4-20 s on both after the first start; Edge 159 9-23 s on both; Firefox 162 7-27 s (this build) / 4-25 s
+  (b222); Mozilla's Firefox setup 63/69 s (this build) vs 69/72 s (b222) on fresh disks. On BOTH builds the first Chrome
+  start after a restart of Windows stays at "Loading..." for more than 5 minutes (b222 behaviour, reported to the
+  Chromium work).

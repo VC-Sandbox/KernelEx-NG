@@ -94,8 +94,11 @@ This is a moving target; see `docs/wiki/10-Status-and-Limitations.md` and `new_s
   The source tree here is KernelEx 4.6.0 Beta 1 (by Ley0k). That version uses the same plugin interface, but
   KernelEx-NG has **not** been tested on an installed 4.6 beta. KEXSETUP's shared-memory enlargement only applies
   to KernelEx 4.5.x and is skipped (with a log line) on other versions.
-- Any CPU Windows 98 SE runs on: KernelEx-NG itself runs on a 486DX, Pentium, Pentium II and later (built for the
-  486, checked by `check_cpu486.py`). Modern browsers and Windows 10's DLLs need a CPU with SSE2.
+- Any CPU Windows 98 SE runs on: KernelEx-NG itself is built for the 486DX and runs on a 486, Pentium, Pentium II and
+  later; `check_cpu486.py` proves every file on the CD free of newer instructions. It has been tested only on
+  **emulated** 486 and Pentium CPUs (QEMU), not on a real 486 or Pentium yet. CPUs with CMOV/CMPXCHG8B/RDTSC (Pentium
+  Pro and later) keep the faster code of the hot paths. Modern browsers and Windows 10's DLLs need a CPU with SSE2 (the
+  current Chromium browsers SSE3); KEXSETUP installs the Windows 10 DLLs only where SSE2 is present.
 - **AVX hidden from the guest.** Windows 98 cannot save AVX registers, and programs that use AVX will crash:
   - VMware: add `cpuid.1.ecx = "--00:----:----:----:---0:----:----:----"` to the `.vmx` file.
   - QEMU: use `-cpu max,-avx,-avx2,-fma,-f16c`.

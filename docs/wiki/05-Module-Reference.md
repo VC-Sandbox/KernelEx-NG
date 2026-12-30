@@ -1355,9 +1355,9 @@ Between Suspend and Resume the sampler only calls GetThreadContext - no heap, no
 | `apisets*.txt`, `gen_apiset_thunks.py`, `gen_apiset_deps.sh` | API-set DLL tables, lazy thunks and loader anchors |
 | `stubs/stubs.txt`, `stubs/gen_stubs.py`, `stubs/*.c` | stub DLLs |
 | `dll_base.py` | a fixed, non-overlapping load address for every DLL we build (moved DLLs were a real bug source) |
-| `check_cpu486.py` | fails the build if an instruction a 486 cannot run appears outside the guarded CPU helpers (`make check486`) |
-| `cpu_ext.c` | 486-safe CPUID / RDTSC / 64-bit compare-exchange / 8-byte code patch helpers (build 153) |
-| `third_party/mingw-crt486/` | MinGW start-up code compiled for the 486 |
+| `check_cpu486.py` | fails `make iso` if an instruction a 486 cannot run is in any file of the CD (PE or VxD) outside the guarded CPU helpers; `make check486` for the built files |
+| `cpu_ext.c` | 486-safe CPUID / RDTSC / 64-bit compare-exchange / 8-byte code patch helpers; hot paths keep i686 code on P6+ CPUs (`KEX_P6_CLONE` in kexnt_common.h) |
+| `third_party/mingw-crt486/` | the C runtime parts (start-up, TLS, math, MinGW printf, wide-char helpers, GCC's emulated TLS) compiled for the 486, with GCC or clang; linked into every program and DLL that uses the C runtime |
 | `vxd_alias/` | `KEXALIAS.VXD`, the ring-0 helper for second section views |
 | `psapi/`, `userenv/`, `audio/` | replacement DLLs built here (psapi, userenv, `kexaudio.dll` for Core Audio on waveIn/waveOut) |
 | `oledb/`, `wordbrk/` | COM pieces Windows 98 lacks, registered by KEXSETUP only where nothing else is: `kexoledb.dll` (proxies for OLE DB 2.5 row objects between processes, Office 2010's Clip Organizer) and `kexwbrk.dll` (a language-neutral `IWordBreaker`, Outlook 2010's search box) |

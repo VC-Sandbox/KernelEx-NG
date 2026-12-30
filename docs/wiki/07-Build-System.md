@@ -39,7 +39,7 @@ private CD), `UCRT_CC=<ucrt gcc>` (builds `ucrttest.exe`).
 
 | Flag | Why |
 |---|---|
-| `-march=i486 -mtune=generic -mno-mmx -mno-sse` (`CPUFLAGS`) | runs on every Windows 98 CPU (486 and later); `check_cpu486.py` checks it |
+| `-march=i486 -mtune=i686 -mno-mmx -mno-sse` (`CPUFLAGS`) | runs on every Windows 98 CPU (486 and later); the C runtime start-up/math/printf parts come from `third_party/mingw-crt486` (built the same way, with GCC or clang); `check_cpu486.py` checks every file of the assembled CD (`make iso`) |
 | `-Wl,--subsystem,windows:4.0`, OS version 4.0 | Windows 98 loads only images it considers its own version |
 | `--disable-dynamicbase --disable-nxcompat` | no ASLR/NX flags (meaningless on 98) |
 | `--enable-reloc-section` | Windows 98 must be able to relocate a DLL |
