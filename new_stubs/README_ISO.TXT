@@ -96,6 +96,9 @@ Build history (most recent first)
     - Fixed: all modern programs could hang after Firefox had been installed or closed. Its crash helper frees the memory of
       a request it has just cancelled; KernelEx-NG wrote into it later, and a lock that all programs share was never given
       back. Cancelling is now finished at once, and a program that crashes gives such locks back.
+    - Fixed: after some 1300 browser processes (many hours of opening and closing browsers) no program started any more, with
+      "The KEXBASEN.DLL file cannot start", until Windows was restarted. Processes that are ended by force never gave back
+      their share of Windows' counters for its 16-bit parts; KernelEx-NG now takes these down in time.
     - Fixed: one cause of the rare freeze of Windows while a browser is open. Windows 98's Task Monitor wrote its log while
       memory was being locked. The setup now puts the large browsers and Steam on Task Monitor's own list of programs to
       leave alone (your entries stay, uninstalling removes ours). Disk Defragmenter no longer sorts their files by use.

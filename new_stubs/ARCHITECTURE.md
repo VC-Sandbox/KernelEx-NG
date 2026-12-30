@@ -3443,7 +3443,10 @@ DHCP driver at that moment, Windows cannot take the process apart until the driv
   it later. Firefox's crashhelper.exe does not wait for a request without an event and frees the OVERLAPPED: the late status went into a free heap block, and the next HeapFree - inside KXNP_LOCK -
   faulted. A thread with a machine-wide lock cannot be ended (kex_mc_enter), so the lock was lost and every modern program waited for it. Two more changes: requests are freed outside the lock, and
   ntproc_ext.c records what each thread holds (g_hold); the unhandled exception filter (crashlog_ext.c, now set at a modern program's first machine-wide lock) gives all of it back (kex_locks_abandon).
-- Probes: sbxgap.c, pagelock.c, pipecanc.c.
+- Usage counts of 16-bit modules (ne_usage, NE header +2): each process adds 12 to 24 to GDI, USER, DDEML and COMM through the 32-bit system DLLs; TerminateProcess never gives them back. KRNL386
+  counts to 4000h, the next one makes 8000h, then LoadLibrary16 fails: UNICOWS.DLL does not load, kexbasen's DllMain fails, no program starts. neusage_ext.c, at the start of a modern program: GDI at
+  3000h or more -> 1000h off every module from 2800h on. GDI's database address is kept in KexNG\GdiModule and checked ("NE", name) before use. Found in a stress run of 43 rounds.
+- Probes: sbxgap.c, pagelock.c, pipecanc.c, neusage.c.
 
 ## After build 222 - OneNote 2007: the start without IE 6, and a page that was not painted
 - OneNote 2007 opens "Microsoft Strong Cryptographic Provider" while it opens its notebooks. Windows 98 has rsaenh.dll (the Enhanced provider, kexnt's stand-in since build 190) only

@@ -155,6 +155,9 @@ browser sessions.
 ## What a long session uses up
 
 Some things are gone until the next restart, also with plain Windows 98 programs (`probes/soakcyc.c`, `probes/soakmon.c`):
+- Until build 222, **no program started any more after some 1300 browser processes** ("The KEXBASEN.DLL file cannot start", "Failed to get unicows proc
+  addr"), until Windows was restarted. Windows counts the uses of its 16-bit modules (USER, GDI, ...); a process that is ended by force, as browsers do with nearly
+  all of theirs, never gives its counts back, and at 4000h Windows refuses. Since build 223 KernelEx-NG takes the counts down in time (`probes/neusage.c` shows them).
 - A program that listed or opened a printer and is then **ended by force** leaves 1 MB of the shared arena (0x80000000-0xBFFFFFFF).
 - Every thread that waits for window messages when its program ends costs one of the 8192 selectors of the whole system. At
   about 7565 used, no program starts any more (`CreateProcess` error 8), although there is plenty of memory. An Office 2010 program
