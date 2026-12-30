@@ -45,7 +45,7 @@ State at build 131–132. For the per-build details, see `new_stubs/ARCHITECTURE
   for Windows 9x can still leave the sandbox (measured with probes/sbxprobe.c; details in ARCHITECTURE.md, M5).
 - **Direct3D 9 shader model 2.0 on DirectX 8-class cards.** A Radeon 9000's Windows 98 driver offers vertex/pixel shader 1.1/1.4;
   programs that require 2.0 (Mypal 78's Direct3D 9 compositor) fall back to the CPU. A Direct3D 9 layer DLL (the separate
-  GfxEx project, in development) can be plugged in with `HKLM\Software\KernelEx\KexNG` `D3D9Layer` = its full path
+  GfxEx project) can be plugged in with `HKLM\Software\KernelEx\KexNG` `D3D9Layer` = its full path
   (build 211); Windows 98 programs are not affected.
 - **Rare freezes under heavy browser use.** Build 216 fixed the ones whose cause was found (locks lost with an ended process, clock calls
   at shutdown, a disk storm at browser start); 45 minutes of opening and closing three browsers ran clean. Not explained: Windows 98
@@ -55,14 +55,15 @@ State at build 131–132. For the per-build details, see `new_stubs/ARCHITECTURE
   software.
 - **OpenGL 2.0 and later on old cards.** Windows 98's OpenGL drivers stop at GL 1.x (a Radeon 9000: GL 1.3, no shaders
   in GLSL, no framebuffer objects), so a browser's OpenGL compositor cannot start. KernelEx-NG ships no OpenGL of its
-  own; an OpenGL layer DLL (the separate GfxEx project) can be plugged in with `HKLM\Software\KernelEx\KexNG`
+  own; an OpenGL layer DLL (the separate [GfxEx](https://github.com/VC-Sandbox/GfxEx) project) can be plugged in with `HKLM\Software\KernelEx\KexNG`
   `OpenGLLayer` = its full path (build 208). Modern programs that load opengl32.dll by name then get that layer;
   Windows 98 programs and programs with their own opengl32.dll are not affected.
   For one program only, whoever starts it can set the environment variable `KEXNG_OPENGLLAYER` (or `KEXNG_D3D9LAYER`) to the
   same path instead (since build 221). Such a layer can export `GfxExEnding`: KernelEx-NG calls it before a program ends
   itself hard, and since build 222 also before another modern program ends it (a browser's crash handler), because ATI's
   Windows 98 driver otherwise keeps the program's video memory until Windows is restarted. A program ended with
-  Ctrl+Alt+Del still loses it.
+  Ctrl+Alt+Del still loses it. Since build 224 a layer can also show the program's windows itself (`GfxExShowing`,
+  `GfxExShow`; the variable `KEXNG_GLSHOW=1` tells it so before it starts). GfxEx draws Chromium 159 on a Radeon 9000 that way.
 - **Unconnected network cards.** Windows 98's DHCP driver blocks its callers for a minute and more while it looks for a server on
   a card without a cable. Modern programs no longer wait for it when they start or when a browser closes (since build 221);
   name lookups can still meet it, and Windows 98 programs are not changed.
@@ -141,7 +142,7 @@ Windows can stand still completely (mouse included) while a browser starts or wo
 holds Windows' memory lock and waits for something that a second thread can only give back once it gets that lock.
 
 1. **Task Monitor.** Windows 98's `TASKMON.EXE` logs which files a program reads at its start (`C:\WINDOWS\APPLOG`); Disk Defragmenter uses the logs. Its driver writes the log in
-   the middle of a disk read, also when that read was made under the memory lock for KernelEx-NG's driver. Since build 223 KernelEx-NG reads the memory in beforehand, and the setup puts
+   the middle of a disk read, also when that read was made under the memory lock for KernelEx-NG's driver. Since build 225 KernelEx-NG reads the memory in beforehand, and the setup puts
    the large browsers and Steam on Task Monitor's own list of programs to leave alone (`HKLM\Software\Microsoft\Windows\CurrentVersion\TaskMon`, `ExcludeApps`). Entries you made
    yourself stay, and uninstalling takes only KernelEx-NG's out. Disk Defragmenter then no longer arranges the files of these programs by their start.
 2. **Windows' driver memory grows at a bad moment** (seen with build 217). It grows page by page, all the time while browsers run, and each time Windows waits until nothing is being read
@@ -153,9 +154,9 @@ A freeze can have other causes, so save your work before long browser sessions.
 ## What a long session uses up
 
 Some things are gone until the next restart, also with plain Windows 98 programs (`probes/soakcyc.c`, `probes/soakmon.c`):
-- Until build 222, **no program started any more after some 1300 browser processes** ("The KEXBASEN.DLL file cannot start", "Failed to get unicows proc
+- Until build 224, **no program started any more after some 1300 browser processes** ("The KEXBASEN.DLL file cannot start", "Failed to get unicows proc
   addr"), until Windows was restarted. Windows counts the uses of its 16-bit modules (USER, GDI, ...); a process that is ended by force, as browsers do with nearly
-  all of theirs, never gives its counts back, and at 4000h Windows refuses. Since build 223 KernelEx-NG takes the counts down in time (`probes/neusage.c` shows them).
+  all of theirs, never gives its counts back, and at 4000h Windows refuses. Since build 225 KernelEx-NG takes the counts down in time (`probes/neusage.c` shows them).
 - A program that listed or opened a printer and is then **ended by force** leaves 1 MB of the shared arena (0x80000000-0xBFFFFFFF).
 - Every thread that waits for window messages when its program ends costs one of the 8192 selectors of the whole system. At
   about 7565 used, no program starts any more (`CreateProcess` error 8), although there is plenty of memory. An Office 2010 program
@@ -192,7 +193,7 @@ Measured with `probes/commitx.c` (several processes committing memory until it f
 - **Timing-dependent behaviour.** Windows 98 schedules differently. Code that "works on NT" by luck may not.
 - **Windows 98's program-start logger** (TASKMON.EXE with FIOLOG.VXD, which writes `C:\WINDOWS\APPLOG`) can freeze the whole PC when a large
   program starts while the disk is very busy: it writes to a log file it has already closed, with the file system locked. Seen in 4 of 17
-  starts, each time at the first start of Chromium while six .NET `ngen` runs were working. Since build 223 the setup excludes the large
+  starts, each time at the first start of Chromium while six .NET `ngen` runs were working. Since build 225 the setup excludes the large
   browsers and Steam from it (see "a rare freeze while a browser is open"). For other programs, take *TaskMonitor* out of the start-up list (MSCONFIG).
 - **KernelEx 4.6 beta** as an installed base has not been tested.
 - Programs that ship Microsoft's app-local Universal CRT (`api-ms-win-core-*.dll` forwarders beside the EXE) start in

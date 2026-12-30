@@ -1543,7 +1543,7 @@ static WORD *glyph_limit(const DWORD *a, WORD *tmp, UINT max)       /* ExtTextOu
     for (i = 0; i < n; i++) o[i] = g[i] < cnt ? g[i] : miss;
     return o;
 }
-/* build NEXT: GetRandomRgn for programs with an NT rule (KEXSETUP: GDI32.GetRandomRgn=KEXNT.0). On NT only the system region (4) is in
+/* build 225: GetRandomRgn for programs with an NT rule (KEXSETUP: GDI32.GetRandomRgn=KEXNT.0). On NT only the system region (4) is in
  * screen coordinates; the clip region (1), the meta region (2) and both together (3) are relative to the DC, as on Windows 98.
  * KernelEx's GetRandomRgn_NT moved every one of them by the DC's origin. Office's own GDI+ (OGL.DLL) reads the clip region this way when
  * it draws on a window: its fills were cut by a region moved to the right and down, and OneNote 2007's page kept what was on the
@@ -1593,7 +1593,7 @@ static DWORD guarded_at1(const char *dll, const char *name, FARPROC *cache, int 
         if (g_gct_on > 0) { DWORD le = GetLastError(); gct_note(name, args, nargs, r, caller); SetLastError(le); }
         return r;
     }
-    if (args && nargs == 2 && name[0] == 'G' && !lstrcmpA(name, "GetWorldTransform")) {   /* build 208; NEXT: identity when none was set */
+    if (args && nargs == 2 && name[0] == 'G' && !lstrcmpA(name, "GetWorldTransform")) {   /* build 208; 225: identity when none was set */
         WXREC *w = wx_rec(args[0]); XFORM *o = (XFORM *)(ULONG_PTR)args[1];
         if (!o || IsBadWritePtr(o, sizeof(XFORM)) || !wx_is_dc(args[0])) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
         if (w) { o->eM11 = w->m[0]; o->eM12 = w->m[1]; o->eM21 = w->m[2]; o->eM22 = w->m[3]; o->eDx = w->m[4]; o->eDy = w->m[5]; }

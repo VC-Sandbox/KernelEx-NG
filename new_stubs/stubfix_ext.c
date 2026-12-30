@@ -366,7 +366,7 @@ BOOL KEXAPI kex_CryptAcquireContextA(ULONG_PTR *prov, LPCSTR container, LPCSTR p
      * OneNote 2007 asks for it (CRYPT_VERIFYCONTEXT) while opening its notebooks, failed, and crashed in its error path. */
     if (!r && provider && GetLastError() == 0x80090019UL && !lstrcmpiA(provider, "Microsoft Strong Cryptographic Provider") && (type == 1 || type == 0)) {
         r = acq(f, prov, container, "Microsoft Enhanced Cryptographic Provider v1.0", 1, flags & ~0x40UL);
-        /* build NEXT: without Internet Explorer 5.5 / 6 (128-bit encryption) Windows 98 has the Base provider only, and OneNote 2007
+        /* build 225: without Internet Explorer 5.5 / 6 (128-bit encryption) Windows 98 has the Base provider only, and OneNote 2007
          * crashed as before build 190. The Base provider has the same hashes and random numbers; keys: kex_strong_flags, aes_ext.c */
         if (!r && GetLastError() == 0x80090019UL) {
             r = acq(f, prov, container, "Microsoft Base Cryptographic Provider v1.0", 1, flags & ~0x40UL);

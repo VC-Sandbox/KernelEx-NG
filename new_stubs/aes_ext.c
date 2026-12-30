@@ -131,7 +131,7 @@ void kex_aes_prov_ref(ULONG_PTR h, int d)
 }
 static int prov_kind(ULONG_PTR h) { int r; PROV *o; if (!h || !g_p[BK(h)]) return 0; lock(); o = *prov_at(h); r = o ? o->kind : 0; unlock(); return r; }
 static int is_aes_prov(ULONG_PTR h) { return prov_kind(h) == 1; }
-/* build NEXT: a handle asked for as the Strong provider that is Windows 98's Base provider (no Internet Explorer with 128-bit
+/* build 225: a handle asked for as the Strong provider that is Windows 98's Base provider (no Internet Explorer with 128-bit
  * encryption, kex_CryptAcquireContextA). Without a length in the flags the Strong provider makes 128-bit RC2 and RC4 keys, the Base
  * provider 40-bit ones: the length is written out, so that the Base provider refuses the key instead of making a weak one. */
 DWORD kex_strong_flags(ULONG_PTR prov, UINT alg, DWORD flags)
