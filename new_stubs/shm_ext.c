@@ -815,6 +815,10 @@ static void *alias_view(void *r, SIZE_T want)
         if (!bytes || (BYTE *)r >= src + bytes) return NULL;
     }
     in[0] = (DWORD)(ULONG_PTR)src; in[1] = bytes;
+    /* Every page read once first (IsBadReadPtr reads each and cannot crash). _LinPageLock in the VxD holds VMM's memory lock while it brings
+     * a page in from the disk; Windows 98's Task Monitor (FIOLOG.VXD, logs a program's first file accesses) writes its log in the middle of
+     * that read as an ordinary file access, and Windows stood still for good when another thread waited for the volume (memory image, 2026-12-29). */
+    IsBadReadPtr(src, bytes);
     if (!DeviceIoControl(d, 1, in, sizeof(in), o, sizeof(o), &got, NULL) || !(out = o[0]) || !o[1]) {
         kex_trace("KEXALIAS: alias FAILED", in[0], bytes, GetLastError(), 0);
         InterlockedIncrement((LONG *)&g_n_alias_fail);
