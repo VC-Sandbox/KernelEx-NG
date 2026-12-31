@@ -3541,3 +3541,14 @@ Tests (private harness vmharness/agent486 = TCG, agent486k = KVM; disks in vm486
   timeGetTime through kexnt, alternating boots: 23.46-23.81 M calls in 2.5 s vs b225 22.51-23.06 M. Browsers on the Chromium
   session's disk (fin2), 3 rounds after a warm-up, seconds until example.com shows, this build / b225: Chrome 159 15-16 / 14-18,
   Edge 159 20 / 19-21, Firefox 162 19-20 / 20-21, Supermium 150 18-19 / 20-21; no process left behind in those rounds.
+
+## After build 225 - Outlook 2007's crash when it closes: an icon destroyed twice
+- "OUTLOOK caused a general protection fault in module USER.EXE at 001e:1dd7", in about half of all closings, on every build since at least 222. The memory of the crashed PC: Outlook
+  sends WM_COPYDATA to the taskbar (Shell_NotifyIcon, NIM_DELETE). USER.EXE makes a 16-bit block for such a message (1:1c64) and copies it back at 1:1dc1; the block was free by then.
+- Cause: Outlook calls DestroyIcon a second time for icons it has destroyed (OUTLOOK.EXE 3011a134, MSO 32740ea6; at every closing). NT answers FALSE. A Windows 98 icon handle is a 16-bit
+  memory block: the second call frees whatever has the number by now and answers TRUE.
+- gdiguard_ext.c icon_gone / is_icon_now: DestroyIcon and DestroyCursor of modern programs remember what they destroyed (one bit per selector). Such a handle is passed on again only
+  when its block is an icon (CURSORICONINFO header, read through GetThreadSelectorEntry); else FALSE, ERROR_INVALID_CURSOR_HANDLE and a KEXCRASH note. Limit: when the number
+  belongs to another icon by now, that icon is destroyed as before.
+- Lesson: DestroyIcon and KERNEL32's MapSL (ordinal 357) change EBX/ESI/EDI on Windows 98. Never call them past guard_call.
+- Probes: iconstale.c (crashes Windows 98 without the fix), traydel.c (tray icons in many sizes, always worked), copytmo.c (WM_COPYDATA answered late, receiver ended: always worked).
