@@ -3605,3 +3605,14 @@ clean35b (KVM): kextest 1490/3 twice, as build 226. Not tested on a real CD driv
    in a process inside its own ExitProcess both are set (measured in a DLL's DLL_PROCESS_DETACH: 10a00220h). Done after a kexnt TerminateProcess of
    another process, and 4 s after the start of any modern program for what is left over. Same leftover, old DLL: still there after two modern programs;
    new DLL: gone after the first, twice. hang_ext.c orphan_watch ends its process through kex_TerminateProcess now.
+
+## After build 226 - Outlook 2007's crash when it closes: an icon destroyed twice
+- "OUTLOOK caused a general protection fault in module USER.EXE at 001e:1dd7", in about half of all closings, on every build since at least 222. The memory of the crashed PC: Outlook
+  sends WM_COPYDATA to the taskbar (Shell_NotifyIcon, NIM_DELETE). USER.EXE makes a 16-bit block for such a message (1:1c64) and copies it back at 1:1dc1; the block was free by then.
+- Cause: Outlook calls DestroyIcon a second time for icons it has destroyed (OUTLOOK.EXE 3011a134, MSO 32740ea6; at every closing). NT answers FALSE. A Windows 98 icon handle is a 16-bit
+  memory block: the second call frees whatever has the number by now and answers TRUE.
+- gdiguard_ext.c icon_gone / is_icon_now: DestroyIcon and DestroyCursor of modern programs remember what they destroyed (one bit per selector). Such a handle is passed on again only
+  when its block is an icon (CURSORICONINFO header, read through GetThreadSelectorEntry); else FALSE, ERROR_INVALID_CURSOR_HANDLE and a KEXCRASH note. Limit: when the number
+  belongs to another icon by now, that icon is destroyed as before.
+- Lesson: DestroyIcon and KERNEL32's MapSL (ordinal 357) change EBX/ESI/EDI on Windows 98. Never call them past guard_call.
+- Probes: iconstale.c (crashes Windows 98 without the fix), traydel.c (tray icons in many sizes, always worked), copytmo.c (WM_COPYDATA answered late, receiver ended: always worked).

@@ -8467,6 +8467,21 @@ static void test_strongcsp(void)
     r = dk(p, 0x6603, h, 1, &k); if (r) xk(k); else CHECK(GetLastError() == 0x80090008UL, "3DES refused with %lx", GetLastError());
     xh(h); rc(p, 0);
 }
+/* Outlook 2007 destroys an icon twice when it closes: Windows 98 then frees whatever has the number by now */
+static void test_deadicon(void)
+{
+    typedef BOOL (WINAPI *T_D)(HICON); T_D di = (T_D)(void *)GetProcAddress(GetModuleHandleA("kexnt.dll"), "DestroyIcon"); static BYTE a[128], x[128]; HICON h[40], n[40]; ICONINFO ii; int i, k, no = 0, first = 0, again = 0, alive = 0;
+    LOG("[an icon destroyed twice]\n");
+    if (!di) { CHECK(0, "export missing"); return; }
+    for (i = 0; i < 40; i++) h[i] = CreateIcon(NULL, 32, 32, 1, 1, a, x);
+    for (i = 0; i < 40; i++) first += di(h[i]) != 0;
+    for (i = 0; i < 40; i++) { SetLastError(0); no += !di(h[i]) && GetLastError() == ERROR_INVALID_CURSOR_HANDLE; }
+    CHECK(first == 40 && no == 40, "first call %d of 40, second call refused %d of 40", first, no);
+    for (i = 0; i < 40; i++) n[i] = CreateIcon(NULL, 32, 32, 1, 1, a, x);      /* new icons, most with the old numbers */
+    for (i = 0; i < 40; i++) { for (k = 0; k < 40 && n[i] != h[k]; k++) ; again += k < 40; if (GetIconInfo(n[i], &ii)) { alive++; DeleteObject(ii.hbmMask); if (ii.hbmColor) DeleteObject(ii.hbmColor); } }
+    for (i = first = 0; i < 40; i++) first += di(n[i]) != 0;
+    CHECK(alive == 40 && first == 40, "new icons (%d with a number used before): %d good, %d destroyed", again, alive, first);
+}
 static void test_randomrgn(void)
 {
     typedef int (WINAPI *T_G)(HDC, HRGN, int); T_G g = (T_G)(void *)GetProcAddress(GetModuleHandleA("kexnt.dll"), "GetRandomRgn"); HRGN h = CreateRectRgn(0, 0, 1, 1); RECT b; int r;
@@ -9032,7 +9047,7 @@ int main(int argc, char **argv)
     test_alias_end();
     test_ended_process(); test_bad_oldprot(); test_osd_table();
     test_installer();
-    test_net48names(); test_longpathstart(); test_dblsep(); test_growmap(); test_asyncpos(); test_strongcsp(); test_randomrgn();
+    test_net48names(); test_longpathstart(); test_dblsep(); test_growmap(); test_asyncpos(); test_strongcsp(); test_randomrgn(); test_deadicon();
     LOG("\n%d passed, %d failed\n", g_pass, g_fail);
     return finish(g_fail);
 }

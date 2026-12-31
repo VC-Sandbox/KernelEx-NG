@@ -1558,6 +1558,31 @@ static DWORD random_rgn(const DWORD *args)
     if (r > 0 && args[2] == 4 && gdo((HDC)(ULONG_PTR)args[0], &p)) ofs((HRGN)(ULONG_PTR)args[1], p.x, p.y);
     return (DWORD)r;
 }
+/* build NEXT: DestroyIcon / DestroyCursor with a handle the program has destroyed before. NT answers FALSE and nothing happens. A Windows 98 icon
+ * handle is a 16-bit memory block, and the call frees whatever has that number by now, and says TRUE: when it is the block of a message on its
+ * way between two programs, USER.EXE faults on it (Outlook 2007 while it closed: 001e:1dd7, WM_COPYDATA to the taskbar for its tray icon; probe
+ * iconstale.c). A handle that was destroyed here is only passed on when its block is an icon again. */
+static volatile LONG g_dead[256];                 /* one bit per selector */
+static int is_icon_now(DWORD h)                   /* CURSORICONINFO: hot spot, width, height, bytes per line, planes, bits per pixel */
+{
+    typedef BOOL (WINAPI *T_GTSE)(HANDLE, DWORD, LDT_ENTRY *); static T_GTSE gtse; LDT_ENTRY d; const WORD *p; DWORD w, n, bpp;
+    if (!gtse) gtse = (T_GTSE)(void *)kex_sysproc("KERNEL32.DLL", "GetThreadSelectorEntry");
+    if (!gtse || !gtse(GetCurrentThread(), h | 7, &d)) return 1;                               /* cannot tell: as before */
+    if (!d.HighWord.Bits.Pres || d.HighWord.Bits.Type < 0x10) return 0;                        /* a free selector */
+    p = (const WORD *)(ULONG_PTR)(d.BaseLow | (DWORD)d.HighWord.Bits.BaseMid << 16 | (DWORD)d.HighWord.Bits.BaseHi << 24);
+    if (IsBadReadPtr(p, 12)) return 0;
+    w = p[2]; n = p[3]; bpp = p[5] >> 8;
+    return w && n && w <= 1024 && n <= 1024 && p[0] <= w && p[1] <= n && (p[5] & 255) == 1 && (bpp == 1 || bpp == 4 || bpp == 8 || bpp == 15 || bpp == 16 || bpp == 24 || bpp == 32) &&
+           p[4] >= (w + 15) / 16 * 2 && p[4] <= (w + 15) / 16 * 2 * 32;
+}
+static int icon_gone(DWORD h, DWORD caller)       /* 1: destroyed before and not an icon now */
+{
+    static LONG n; DWORD i = h >> 3;
+    if (h >= 0x10000 || !(g_dead[i >> 5] & (1L << (i & 31))) || is_icon_now(h)) return 0;
+    if (InterlockedIncrement(&n) <= 20) kex_crashnote("DestroyIcon: this one was destroyed before, not passed on (handle, caller)", h, caller, 0, 0);
+    return 1;
+}
+static void icon_dead(DWORD h) { DWORD i = h >> 3; if (h && h < 0x10000) __sync_fetch_and_or(&g_dead[i >> 5], 1L << (i & 31)); }
 static DWORD guarded_at1(const char *dll, const char *name, FARPROC *cache, int nargs, const DWORD *args, DWORD caller);
 static DWORD guarded_at(const char *dll, const char *name, FARPROC *cache, int nargs, const DWORD *args, DWORD caller)
 {
@@ -1569,7 +1594,7 @@ static DWORD guarded_at(const char *dll, const char *name, FARPROC *cache, int n
 }
 static DWORD guarded_at1(const char *dll, const char *name, FARPROC *cache, int nargs, const DWORD *args, DWORD caller)
 {
-    GSAVE s; DWORD r, va[6]; FARPROC fn = *cache; WXREC *vr = NULL, *vm = NULL; RECT tr, *tro = NULL; UINT tfl = 0;
+    GSAVE s; DWORD r, va[6]; FARPROC fn = *cache; WXREC *vr = NULL, *vm = NULL; RECT tr, *tro = NULL; UINT tfl = 0; int dying = 0;
     { void kex_hang_note_call(const char *n); LONG kex_hang_drawn(void); if (!kex_hang_drawn()) kex_hang_note_call(name); }
     if (g_mv_hwnd && args && nargs >= 1 && (DWORD)g_mv_tid != GetCurrentThreadId() &&
         (!lstrcmpA(name, "BitBlt") || !lstrcmpA(name, "StretchDIBits") || !lstrcmpA(name, "SetDIBitsToDevice"))) {
@@ -1587,6 +1612,10 @@ static DWORD guarded_at1(const char *dll, const char *name, FARPROC *cache, int 
         r = mwt_call(args);
         if (g_gct_on > 0) { DWORD le = GetLastError(); gct_note(name, args, nargs, r, caller); SetLastError(le); }
         return r;
+    }
+    if (args && nargs == 1 && name[0] == 'D' && (!lstrcmpA(name, "DestroyIcon") || !lstrcmpA(name, "DestroyCursor"))) {
+        dying = 1;
+        if (icon_gone(args[0], caller)) { SetLastError(ERROR_INVALID_CURSOR_HANDLE); return FALSE; }
     }
     if (args && nargs == 3 && name[0] == 'G' && !lstrcmpA(name, "GetRandomRgn")) {
         r = random_rgn(args);
@@ -1797,6 +1826,7 @@ static DWORD guarded_at1(const char *dll, const char *name, FARPROC *cache, int 
         r = guard_call((void *)fn, nargs, args, &s);
         kex_prof_call(name, kex_rdtsc() - t0);
     } else r = guard_call((void *)fn, nargs, args, &s);
+    if (dying && r) icon_dead(args[0]);
     if (!r && nargs == 1 && args && args[0] && name[3] == 'O' && !lstrcmpA(name, "GetObjectType")) r = wx_type(args[0]);   /* see wx_here */
     if (tro && (tfl & DT_CALCRECT)) { tro->right = tro->left + tr.right; tro->bottom = tro->top + tr.bottom; tro->left += tr.left; tro->top += tr.top; }
     if (vm && r && vm->dc == args[0]) wx_mapped(vm);
