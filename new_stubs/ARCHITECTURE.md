@@ -3470,7 +3470,7 @@ DHCP driver at that moment, Windows cannot take the process apart until the driv
 - Not a KernelEx fault as far as measured: SharePoint Workspace 2010 ended by force in its first-start wizard ends itself at every start (exception e0000002, its error 80042000, right after
   it has read the half-made account back). All its file calls succeed. No Windows XP to compare with.
 
-## 486 default build - KernelEx-NG runs on every CPU Windows 98 SE runs on (branch cpu486, merged after build 225)
+## 486 default build - KernelEx-NG runs on every CPU Windows 98 SE runs on (build 226, 2026-12-31)
 
 Windows 98 SE runs on a 486DX. Up to build 225, released binaries were compiled for the Pentium Pro (-march=i686: CMOV,
 FCOMI, long NOP 0F 1F) and kexnt used CPUID/RDTSC/CMPXCHG8B unchecked: on an emulated 486 (QEMU TCG `-cpu 486`, which
@@ -3541,3 +3541,16 @@ Tests (private harness vmharness/agent486 = TCG, agent486k = KVM; disks in vm486
   timeGetTime through kexnt, alternating boots: 23.46-23.81 M calls in 2.5 s vs b225 22.51-23.06 M. Browsers on the Chromium
   session's disk (fin2), 3 rounds after a warm-up, seconds until example.com shows, this build / b225: Chrome 159 15-16 / 14-18,
   Edge 159 20 / 19-21, Firefox 162 19-20 / 20-21, Supermium 150 18-19 / 20-21; no process left behind in those rounds.
+- .NET (KVM, disk with .NET 3.5/4.0): the 3.5, 4.0 and 4.8 suites 55/55 each on this build and on b225; .NET 4.8 setup exit 0 after
+  243 s vs 245 s.
+- Browser stress (KVM, clean35b + ZENFIX9X + Chrome 159 + Edge 159; Chromium, Edge and Chrome opened and closed overlapping for 2700 s,
+  automatic updates off by policy), this build / b225: 30 / 31 rounds, 88 of 90 / 93 of 93 pages shown in time, 0 / 0 processes left at
+  the end, every browser still starts.
+- The released CD (build 226): kextest 1494/2 on the emulated 486 (the two timing checks), 1496/0 on the emulated Pentium, 1490/3 twice
+  under KVM on clean35b (the 3 known metafile checks).
+- OPEN (seen once, on this build, updates on; the code concerned is the same in b225): Chrome's update left the crash helper of its
+  setup.exe behind. The helper's parent had ended, hang_ext.c orphan_watch called TerminateProcess(self), exit code 0 and "ending" set in
+  the process database (PDB+20h 10800200h), but its last thread was not marked (TDB+44h = 8), so kex_term_unstick leaves it alone; it
+  waits in KERNEL32 in rounds of 60 s. Chrome's mini installer then tries to delete that setup.exe without a pause (100 % CPU) until
+  Windows restarts. 256 setup runs (16 at a time) and about 150 Chrome processes whose browser process was ended did not bring it
+  back, on neither build.
