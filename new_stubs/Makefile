@@ -49,7 +49,7 @@ HDRS := $(wildcard *.h)
 # Win98 SE reference DLLs (extracted from the CD CABs) used by "make verify".
 WIN98_DLLS ?= $(HOME)/cd98
 
-all: $(B)/kexnt.dll $(B)/kexver.dll $(APISET_DLLS) $(STUB_DLLS) $(B)/kextest.exe $(B)/vertest.exe $(B)/kexcfg.exe $(B)/kexroute.exe $(B)/kexsetup.exe $(B)/kexmsi.exe $(B)/kexswap.exe $(B)/kexcmd.exe $(B)/ucrtload.exe $(B)/kexdbg.exe $(B)/sbxvxd.exe $(B)/keximp.exe $(B)/kxlegacy.exe $(B)/kxtlsole.exe $(B)/kexdump.exe $(B)/thunktst.exe $(B)/sheet.dll $(B)/psapi.dll $(B)/userenv.dll $(B)/pidgen.dll $(B)/hal.dll $(B)/uxtheme.dll $(B)/wtsapi32.dll $(B)/msftedit.dll $(B)/mofcomp.exe $(B)/kexcpp60.dll $(B)/kextls.dll $(B)/kexnotls.dll $(B)/sqltest.exe $(B)/kexaudio.dll $(B)/kexoledb.dll $(B)/kexwbrk.dll $(B)/kexschan.dll $(UCRTTEST)
+all: $(B)/kexnt.dll $(B)/kexver.dll $(APISET_DLLS) $(STUB_DLLS) $(B)/kextest.exe $(B)/vertest.exe $(B)/kexcfg.exe $(B)/kexroute.exe $(B)/kexsetup.exe $(B)/kexmsi.exe $(B)/kexswap.exe $(B)/kexcmd.exe $(B)/kexdisc.exe $(B)/ucrtload.exe $(B)/kexdbg.exe $(B)/sbxvxd.exe $(B)/keximp.exe $(B)/kxlegacy.exe $(B)/kxtlsole.exe $(B)/kexdump.exe $(B)/thunktst.exe $(B)/sheet.dll $(B)/psapi.dll $(B)/userenv.dll $(B)/pidgen.dll $(B)/hal.dll $(B)/uxtheme.dll $(B)/wtsapi32.dll $(B)/msftedit.dll $(B)/mofcomp.exe $(B)/kexcpp60.dll $(B)/kextls.dll $(B)/kexnotls.dll $(B)/sqltest.exe $(B)/kexaudio.dll $(B)/kexoledb.dll $(B)/kexwbrk.dll $(B)/kexschan.dll $(UCRTTEST)
 
 $(B):
 	mkdir -p $@
@@ -177,6 +177,11 @@ $(B)/kexswap.exe: tests/kexswap.c $(CRT486_DEPS) | $(B)
 	  -Wl,--subsystem,windows:4.0 -Wl,--major-os-version,4 -Wl,--minor-os-version,0 $(CRT486_EXE) -o $@ $< $(CRT486_B)/crtexewin.o -luser32 -lkernel32 $(CRT486_END)
 
 # KEXCMD.EXE: runs .cmd files (Windows NT's batch language) for modern programs (procspawn_ext.c). A plain Windows 9x program.
+# KEXDISC.EXE: KernelEx settings of programs on a CD stay with that disc (cdrule.h); no C runtime, native Windows 98 program
+$(B)/kexdisc.exe: kexdisc.c cdrule.h | $(B)
+	$(CC) -Os $(CPUFLAGS) -fno-stack-protector -fno-asynchronous-unwind-tables -fno-builtin -Wall -Wno-unused-function -s -nostdlib -mwindows -Wl,-e,_kexdisc_entry \
+	  -Wl,--subsystem,windows:4.0 -Wl,--major-os-version,4 -Wl,--minor-os-version,0 -Wl,--disable-dynamicbase -Wl,--disable-nxcompat -o $@ $< -lkernel32 -luser32 -ladvapi32
+
 $(B)/kexcmd.exe: tests/kexcmd.c $(CRT486_DEPS) | $(B)
 	$(CC) -Os $(CPUFLAGS) -Wall -std=gnu99 -fno-stack-protector -fno-asynchronous-unwind-tables -s \
 	  -Wl,--subsystem,windows:4.0 -Wl,--major-os-version,4 -Wl,--minor-os-version,0 $(CRT486_EXE) -o $@ $< $(CRT486_B)/crtexewin.o -luser32 -lkernel32 $(CRT486_END)
@@ -231,7 +236,7 @@ $(B)/keximp.exe: tests/keximp.c $(CRT486_DEPS) | $(B)
 SHEET_SRCS := ../sheet/sheet.cpp ../sheet/KexLinkage.cpp ../sheet/server.cpp ../sheet/factory.cpp ../sheet/ngrt.cpp
 SHEET_CXXFLAGS := -O2 $(CPUFLAGS) -fno-exceptions -fno-rtti -fno-stack-protector -fno-asynchronous-unwind-tables \
 	-fno-threadsafe-statics -I../sheet -idirafter ../common -D__USE_MINGW_ANSI_STDIO=0 -Dsnprintf=_snprintf -DWIN32 -D_WINDOWS -DNDEBUG -D_WIN32_IE=0x0500 -D_WIN32_WINNT=0x0400 -w
-$(B)/sheet.dll: $(SHEET_SRCS) ../sheet/sheet.rc ../sheet/resource.h ../sheet/KexLinkage.h ../sheet/kexcore_min.h ../sheet/server.def $(CRT486_DEPS) | $(B)
+$(B)/sheet.dll: $(SHEET_SRCS) cdrule.h ../sheet/sheet.rc ../sheet/resource.h ../sheet/KexLinkage.h ../sheet/kexcore_min.h ../sheet/server.def $(CRT486_DEPS) | $(B)
 	$(CROSS)windres -I../sheet -O coff ../sheet/sheet.rc -o $(B)/sheet_res.o
 	$(CROSS)g++ $(SHEET_CXXFLAGS) -shared -s -o $@ $(SHEET_SRCS) $(B)/sheet_res.o ../sheet/server.def -static-libgcc -nostdlib++ -nostartfiles -Wl,-e,_DllEntry@12 \
 	  -Wl,--subsystem,windows:4.0 -Wl,--major-os-version,4 -Wl,--minor-os-version,0 -Wl,--disable-dynamicbase -Wl,--disable-nxcompat \
@@ -359,7 +364,7 @@ $(B)/kexschan.dll: $(MBB)/kexschan.o $(MBB)/revoke.o $(MBED_OBJS) schannel/kexsc
 	  schannel/kexschan.def -lcrypt32 -lws2_32 $(LIBS) $(CRT486_END)
 
 # Installs kexnt.dll into an existing KernelEx (core.ini contents=, KnownDLLs, api-ms DLLs).
-$(B)/kexsetup.exe: tests/kexsetup.c tests/msroot2001.h tests/msroot2010.h tests/msroot2011.h tests/verisigng5.h kexng_build.h $(CRT486_DEPS) | $(B)
+$(B)/kexsetup.exe: tests/kexsetup.c cdrule.h tests/msroot2001.h tests/msroot2010.h tests/msroot2011.h tests/verisigng5.h kexng_build.h $(CRT486_DEPS) | $(B)
 	$(CC) $(EXE_FLAGS) -o $@ $< -ladvapi32 -lkernel32 $(CRT486_END)
 
 # Every import of every built binary must exist in the Win98 SE DLLs (or our own DLLs).
@@ -479,7 +484,7 @@ iso: all stubs
 	# build 150: one folder per kind of file; KEXSETUP.EXE and README.TXT stay in the root
 	rm -rf $(B)/iso && mkdir -p $(B)/iso/SYSTEM $(B)/iso/APISETS $(B)/iso/STUBS $(B)/iso/TOOLS $(B)/iso/TESTS
 	cp $(B)/kexsetup.exe $(B)/iso/KEXSETUP.EXE
-	cp $(B)/kexnt.dll $(B)/kexver.dll $(B)/kexaudio.dll $(B)/kexoledb.dll $(B)/kexwbrk.dll $(B)/kexschan.dll $(B)/kexmsi.exe $(B)/kexswap.exe $(B)/kexcmd.exe $(B)/sheet.dll $(B)/psapi.dll $(B)/uxtheme.dll $(B)/wtsapi32.dll $(B)/userenv.dll $(B)/pidgen.dll $(B)/hal.dll $(B)/msftedit.dll $(B)/mofcomp.exe $(B)/kexcpp60.dll $(B)/iso/SYSTEM/
+	cp $(B)/kexnt.dll $(B)/kexver.dll $(B)/kexaudio.dll $(B)/kexoledb.dll $(B)/kexwbrk.dll $(B)/kexschan.dll $(B)/kexmsi.exe $(B)/kexswap.exe $(B)/kexcmd.exe $(B)/kexdisc.exe $(B)/sheet.dll $(B)/psapi.dll $(B)/uxtheme.dll $(B)/wtsapi32.dll $(B)/userenv.dll $(B)/pidgen.dll $(B)/hal.dll $(B)/msftedit.dll $(B)/mofcomp.exe $(B)/kexcpp60.dll $(B)/iso/SYSTEM/
 	cp vxd_alias/kexalias.vxd $(B)/iso/SYSTEM/KEXALIAS.VXD
 	cp vxd_sbx/kxsbx.vxd $(B)/iso/SYSTEM/KXSBX.VXD
 	python3 -I gen_l_intl.py $(B)/iso/SYSTEM/L_INTL.NLS   # NT casing table from Unicode data (.NET 2.0-3.5 runtime)

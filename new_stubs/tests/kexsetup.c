@@ -1047,6 +1047,59 @@ static void loader_boot(BOOL add)
     RegCloseKey(k);
 }
 
+/* Settings of programs on a CD belong to that disc (cdrule.h). A setting made before that existed names only the drive letter, and
+ * nobody knows its disc: it is kept as "<path>|old" and not applied any more; the user is told, and /u puts it back. */
+#include "../cdrule.h"
+static void disc_rules(BOOL add)
+{
+    static char path[64][MAX_PATH]; char conf[64], nm[MAX_PATH + 8], v[80]; DWORD fl, i, j, t, nl; HKEY k, d; int n = 0, q; LONG r;
+    static const char *const keys[] = { CDR_CONFS, CDR_FLAGS };
+    if (add) {
+        for (q = 0; q < 2; q++) {
+            if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, keys[q], 0, KEY_QUERY_VALUE, &k) != ERROR_SUCCESS) continue;
+            for (i = 0; n < 64; i++) {
+                nl = MAX_PATH; r = RegEnumValueA(k, i, path[n], &nl, NULL, &t, NULL, NULL);
+                if (r == ERROR_NO_MORE_ITEMS || (r != ERROR_SUCCESS && r != ERROR_MORE_DATA)) break;
+                if (r != ERROR_SUCCESS || nl > 240 || !cdr_is_cd(path[n]) || strpbrk(path[n], "*?%")) continue;
+                for (j = 0; j < (DWORD)n && stricmp(path[j], path[n]); j++) ;
+                if (j == (DWORD)n) n++;
+            }
+            RegCloseKey(k);
+        }
+        if (!n || RegCreateKeyA(HKEY_LOCAL_MACHINE, CDR_KEY, &d) != ERROR_SUCCESS) return;
+        for (q = 0; q < n; q++) {
+            BOOL known = FALSE; char e[CDR_NAME]; int l = lstrlenA(path[q]);
+            for (i = 0; !known; i++) {
+                nl = sizeof(e); r = RegEnumValueA(d, i, e, &nl, NULL, NULL, NULL, NULL);
+                if (r != ERROR_SUCCESS && r != ERROR_MORE_DATA) break;
+                known = !strnicmp(e, path[q], l) && e[l] == '|' && strcmp(e + l, "|old");
+            }
+            if (known || !cdr_exact(path[q], conf, &fl)) continue;                    /* made with the disc remembered: KEXDISC.EXE's */
+            wsprintfA(nm, "%s|old", path[q]); wsprintfA(v, "%02lX %s", fl & 0x7F, conf);
+            if (RegSetValueExA(d, nm, 0, REG_SZ, (const BYTE *)v, lstrlenA(v) + 1) != ERROR_SUCCESS) continue;
+            for (i = 0; i < 2; i++) if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, keys[i], 0, KEY_SET_VALUE, &k) == ERROR_SUCCESS) { RegDeleteValueA(k, path[q]); RegCloseKey(k); }
+            LOG("  KernelEx setting for %s (%s): it was made for a CD that is not known any more, so it no longer applies to every CD.\n"
+                "           If a program on that CD needs it, choose it again on the KernelEx tab; it then belongs to that CD.\n", path[q], conf[0] ? conf : "extensions off or flags");
+        }
+        RegCloseKey(d);
+        return;
+    }
+    if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, CDR_KEY, 0, KEY_QUERY_VALUE, &d) == ERROR_SUCCESS) {
+        for (i = 0; ; i++) {
+            DWORD vl = sizeof(v) - 1; const char *c; char *p;
+            nl = sizeof(nm); if (RegEnumValueA(d, i, nm, &nl, NULL, &t, (BYTE *)v, &vl) != ERROR_SUCCESS) break;
+            v[vl] = 0; if (!(p = strchr(nm, '|')) || strcmp(p, "|old")) continue;
+            *p = 0; if (cdr_exact(nm, conf, &fl)) continue;                          /* a newer setting is there */
+            c = v; fl = cdr_hex(&c);
+            if (*c && RegOpenKeyExA(HKEY_LOCAL_MACHINE, CDR_CONFS, 0, KEY_SET_VALUE, &k) == ERROR_SUCCESS) { RegSetValueExA(k, nm, 0, REG_SZ, (const BYTE *)c, lstrlenA(c) + 1); RegCloseKey(k); }
+            if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, CDR_FLAGS, 0, KEY_SET_VALUE, &k) == ERROR_SUCCESS) { RegSetValueExA(k, nm, 0, REG_DWORD, (const BYTE *)&fl, sizeof(fl)); RegCloseKey(k); }
+            LOG("  KernelEx setting for %s put back\n", nm);
+        }
+        RegCloseKey(d); RegDeleteKeyA(HKEY_LOCAL_MACHINE, CDR_KEY); LOG("  registry: settings of single CDs removed\n");
+    }
+    if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, CDR_RUN, 0, KEY_SET_VALUE, &k) == ERROR_SUCCESS) { RegDeleteValueA(k, CDR_RUNV); RegCloseKey(k); }
+}
+
 /* build 132: the service-pack level as Windows NT records it, HKLM\System\CurrentControlSet\Control\Windows
  * "CSDVersion" (DWORD, 0x300 on Windows XP SP3). Setups read it instead of asking GetVersionEx (measured: the .NET
  * Framework 3.5 SP1 setup, dd_depcheck log: "RegDwordCheck ... Control\Windows; Value: CSDVersion. Version on user's
@@ -2051,7 +2104,7 @@ int main(int argc, char **argv)
         join(path, g_kexdir, "KEXNT.DLL");
         install_file(src, path);
         if (g_err) goto done;                 /* don't point core.ini at a DLL that isn't there */
-        known_dll(TRUE); taskmon_apps(TRUE); xul_rule(TRUE); wpf_software(TRUE); loader_boot(TRUE); nt_csd(TRUE); nt_curtype(TRUE); nls_casing(TRUE); nt_data_dll(TRUE, "PIDGEN.DLL"); nt_data_dll(TRUE, "HAL.DLL"); nt_data_dll(TRUE, "MSFTEDIT.DLL"); wbem_mofcomp(TRUE); shared_mscoree(TRUE); office_preview(); msxml3_note();
+        known_dll(TRUE); taskmon_apps(TRUE); xul_rule(TRUE); wpf_software(TRUE); loader_boot(TRUE); disc_rules(TRUE); nt_csd(TRUE); nt_curtype(TRUE); nls_casing(TRUE); nt_data_dll(TRUE, "PIDGEN.DLL"); nt_data_dll(TRUE, "HAL.DLL"); nt_data_dll(TRUE, "MSFTEDIT.DLL"); wbem_mofcomp(TRUE); shared_mscoree(TRUE); office_preview(); msxml3_note();
         read_old_list();
         apisets_install();
         stubs_install();
@@ -2096,6 +2149,9 @@ int main(int argc, char **argv)
         else { install_file(src, path); msi_open_verb(TRUE, path); }
         srcfile(src, "kexswap.exe");                /* programs that replace their own files (Steam's updater; fpath_ext.c) */
         join(path, g_kexdir, "KEXSWAP.EXE");
+        if (GetFileAttributesA(src) != 0xFFFFFFFF) install_file(src, path);
+        srcfile(src, "kexdisc.exe");                /* settings of programs on a CD stay with that disc (cdrule.h) */
+        join(path, g_kexdir, "KEXDISC.EXE");
         if (GetFileAttributesA(src) != 0xFFFFFFFF) install_file(src, path);
         srcfile(src, "kexcmd.exe");                 /* .cmd files a modern program starts (Steam: a game's runtimes) */
         join(path, g_kexdir, "KEXCMD.EXE");
@@ -2172,13 +2228,15 @@ int main(int argc, char **argv)
         if (GetFileAttributesA(path) != 0xFFFFFFFF) remove_file(path);
         join(path, g_kexdir, "KXSBX.VXD");
         if (GetFileAttributesA(path) != 0xFFFFFFFF) remove_file(path);
-        known_dll(FALSE); taskmon_apps(FALSE); xul_rule(FALSE); wpf_software(FALSE); root_cert(FALSE); loader_boot(FALSE); nt_csd(FALSE); nt_curtype(FALSE); nls_casing(FALSE); nt_data_dll(FALSE, "PIDGEN.DLL"); nt_data_dll(FALSE, "HAL.DLL"); nt_data_dll(FALSE, "MSFTEDIT.DLL"); wbem_mofcomp(FALSE); shared_mscoree(FALSE);
+        known_dll(FALSE); taskmon_apps(FALSE); xul_rule(FALSE); wpf_software(FALSE); root_cert(FALSE); loader_boot(FALSE); disc_rules(FALSE); nt_csd(FALSE); nt_curtype(FALSE); nls_casing(FALSE); nt_data_dll(FALSE, "PIDGEN.DLL"); nt_data_dll(FALSE, "HAL.DLL"); nt_data_dll(FALSE, "MSFTEDIT.DLL"); wbem_mofcomp(FALSE); shared_mscoree(FALSE);
         msi_open_verb(FALSE, NULL);
         join(path, g_kexdir, "KEXCPP60.DLL");
         if (GetFileAttributesA(path) != 0xFFFFFFFF) remove_file(path);
         join(path, g_kexdir, "KEXMSI.EXE");
         if (GetFileAttributesA(path) != 0xFFFFFFFF) remove_file(path);
         join(path, g_kexdir, "KEXSWAP.EXE");
+        if (GetFileAttributesA(path) != 0xFFFFFFFF) remove_file(path);
+        join(path, g_kexdir, "KEXDISC.EXE");
         if (GetFileAttributesA(path) != 0xFFFFFFFF) remove_file(path);
         audio_register(FALSE, NULL);
         oledbps_register(FALSE, NULL);

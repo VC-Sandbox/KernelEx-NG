@@ -3470,7 +3470,7 @@ DHCP driver at that moment, Windows cannot take the process apart until the driv
 - Not a KernelEx fault as far as measured: SharePoint Workspace 2010 ended by force in its first-start wizard ends itself at every start (exception e0000002, its error 80042000, right after
   it has read the half-made account back). All its file calls succeed. No Windows XP to compare with.
 
-## 486 default build - KernelEx-NG runs on every CPU Windows 98 SE runs on (branch cpu486, merged after build 225)
+## 486 default build - KernelEx-NG runs on every CPU Windows 98 SE runs on (build 226, 2026-12-31)
 
 Windows 98 SE runs on a 486DX. Up to build 225, released binaries were compiled for the Pentium Pro (-march=i686: CMOV,
 FCOMI, long NOP 0F 1F) and kexnt used CPUID/RDTSC/CMPXCHG8B unchecked: on an emulated 486 (QEMU TCG `-cpu 486`, which
@@ -3541,8 +3541,47 @@ Tests (private harness vmharness/agent486 = TCG, agent486k = KVM; disks in vm486
   timeGetTime through kexnt, alternating boots: 23.46-23.81 M calls in 2.5 s vs b225 22.51-23.06 M. Browsers on the Chromium
   session's disk (fin2), 3 rounds after a warm-up, seconds until example.com shows, this build / b225: Chrome 159 15-16 / 14-18,
   Edge 159 20 / 19-21, Firefox 162 19-20 / 20-21, Supermium 150 18-19 / 20-21; no process left behind in those rounds.
+- .NET (KVM, disk with .NET 3.5/4.0): the 3.5, 4.0 and 4.8 suites 55/55 each on this build and on b225; .NET 4.8 setup exit 0 after
+  243 s vs 245 s.
+- Browser stress (KVM, clean35b + ZENFIX9X + Chrome 159 + Edge 159; Chromium, Edge and Chrome opened and closed overlapping for 2700 s,
+  automatic updates off by policy), this build / b225: 30 / 31 rounds, 88 of 90 / 93 of 93 pages shown in time, 0 / 0 processes left at
+  the end, every browser still starts.
+- The released CD (build 226): kextest 1494/2 on the emulated 486 (the two timing checks), 1496/0 on the emulated Pentium, 1490/3 twice
+  under KVM on clean35b (the 3 known metafile checks).
+- OPEN (seen once, on this build, updates on; the code concerned is the same in b225): Chrome's update left the crash helper of its
+  setup.exe behind. The helper's parent had ended, hang_ext.c orphan_watch called TerminateProcess(self), exit code 0 and "ending" set in
+  the process database (PDB+20h 10800200h), but its last thread was not marked (TDB+44h = 8), so kex_term_unstick leaves it alone; it
+  waits in KERNEL32 in rounds of 60 s. Chrome's mini installer then tries to delete that setup.exe without a pause (100 % CPU) until
+  Windows restarts. 256 setup runs (16 at a time) and about 150 Chrome processes whose browser process was ended did not bring it
+  back, on neither build.
 
-## After build 225 - Outlook 2007's crash when it closes: an icon destroyed twice
+## KernelEx settings of programs on a CD belong to that disc (after build 226, not released yet)
+
+Fault: a user's VMware Tools setup.exe on a CD was told it runs on Windows XP SP3 and refused; AppSettings\Configs had a value for
+exactly E:\SETUP.EXE. KernelEx saves by full path, so a mode chosen for one disc applied to the same path on every later disc.
+Reproduced with two ISOs (probes/cdset: setup.c, cdset.c, props.c, cdwatch.c): XP SP3 set for disc A, disc B's setup.exe saw 5.1 too.
+
+KERNELEX.DLL (4.5.2, not rebuilt by us) reads the rules into memory at the Windows start and looks them up by path before any code of
+ours runs. So the rule itself has to be right before the program starts:
+- HKLM\Software\KernelEx\KexNG\Discs, value "<PATH>|<volume serial>|<label>" = "<flags hex> <configuration>" remembers a setting with
+  its disc. KernelEx's own rule for the path exists only while that disc is in the drive. cdrule.h cdr_sync makes that so through
+  kexSetModuleSettings / kexResetModuleSettings, which also change KERNELEX.DLL's memory: valid for the next program start.
+- Callers: the tab (sheet.cpp, when it opens and on OK) and KEXDISC.EXE (kexdisc.c), a native program without C runtime, which runs only
+  while a setting exists. The tab starts it and writes RunServices "KexNGDisc"; it removes that entry and ends with the last setting.
+- Measured (Windows 98 SE, ATAPI CD): WM_DEVICECHANGE "removed" at once, "arrived" 4-6 s later, the volume readable before that;
+  GetVolumeInformation 0-26 ms, 10 ms and error 21 with an empty drive, no box (SEM_FAILCRITICALERRORS). With AutoInsertNotification=0
+  there is no message at all. So: after a message one look a second for 15 s; while a setting is on, a look every 2 s; while none is
+  on, no access (the notification is switched off for burning CDs).
+- While a program with that path runs, its rule stays: gate_ext.c looks up the ancestors' rules by path for their child processes.
+- CD-ROM drives only (GetDriveType, no disc access), exact paths only. No polling of floppies (their motor would run).
+- kexsetup.c disc_rules: a setting from before has no disc. It is moved to "<PATH>|old", not applied, and listed; /u puts it back, and
+  removes the Discs key, the RunServices entry and KEXDISC.EXE. A setting that is on at that moment stays as KernelEx's own rule.
+Limit: a program started in the first seconds after its disc was put in may still run in default mode.
+Tests: two discs through the real tab and through cdset.c; swap, empty drive, program still running, restart with the other disc in,
+notification off, both discs with settings, back to default, a hard-disk rule (untouched), install over an old rule, /u. Fresh
+clean35b (KVM): kextest 1490/3 twice, as build 226. Not tested on a real CD drive.
+
+## After build 226 - Outlook 2007's crash when it closes: an icon destroyed twice
 - "OUTLOOK caused a general protection fault in module USER.EXE at 001e:1dd7", in about half of all closings, on every build since at least 222. The memory of the crashed PC: Outlook
   sends WM_COPYDATA to the taskbar (Shell_NotifyIcon, NIM_DELETE). USER.EXE makes a 16-bit block for such a message (1:1c64) and copies it back at 1:1dc1; the block was free by then.
 - Cause: Outlook calls DestroyIcon a second time for icons it has destroyed (OUTLOOK.EXE 3011a134, MSO 32740ea6; at every closing). NT answers FALSE. A Windows 98 icon handle is a 16-bit
