@@ -8,7 +8,7 @@
  *   IsTokenRestricted         FALSE: Windows 98 has no restricted tokens
  *   GetNLSVersionEx           the sorting version of the one sorting table Windows 98 has (fixed values, no custom GUID)
  *   InterlockedCompareExchange64  CMPXCHG8B when the CPU has it (every Pentium), else a lock (cpu_ext.c)
- *   WerSetFlags               S_OK: there is no Windows Error Reporting to configure
+ *   WerSetFlags, WerGetFlags  the flags are kept and given back; there is no Windows Error Reporting to configure
  * (QueryActCtxW: actctx_ext.c; GetAddrInfoW, FreeAddrInfoW, GetNameInfoW, WSAPoll: ws_ext.c.)
  */
 #include "kexnt_common.h"
@@ -80,7 +80,21 @@ LONGLONG KEXAPI kex_InterlockedCompareExchange64(volatile LONGLONG *dest, LONGLO
     return KEX_P6_CALL(ice64, (dest, exch, comp));
 }
 
-HRESULT KEXAPI kex_WerSetFlags(DWORD flags) { (void)flags; return S_OK; }
+/* Nothing reports errors here, but the flags can be read back. Newer Go programs import both functions and call them at every
+ * start: WerGetFlags(this process), then WerSetFlags(those | "no window") (probes/werflags.c). Another process's flags are given as 0:
+ * reading its memory can hang on Windows 98 (ARCHITECTURE.md "Build 215"). */
+static DWORD g_wer_flags;
+HRESULT KEXAPI kex_WerSetFlags(DWORD flags) { g_wer_flags = flags; return S_OK; }
+HRESULT KEXAPI kex_WerGetFlags(HANDLE process, DWORD *flags)
+{
+    DWORD kex_process_id(HANDLE); DWORD pid, le = GetLastError();
+    if (!flags) return E_INVALIDARG;
+    pid = process == GetCurrentProcess() ? GetCurrentProcessId() : kex_process_id(process);
+    SetLastError(le);
+    if (!pid) return HRESULT_FROM_WIN32(ERROR_INVALID_HANDLE);
+    *flags = pid == GetCurrentProcessId() ? g_wer_flags : 0;
+    return S_OK;
+}
 
 /* ---- the .NET Framework 4.8 Setup.exe (and its SetupEngine.dll) imports, missing on Windows 98 (probe gpa.c):
  *   NtQuerySystemTime          (NTDLL) the system time as a FILETIME count, from GetSystemTimeAsFileTime

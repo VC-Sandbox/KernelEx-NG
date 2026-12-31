@@ -462,6 +462,8 @@ SetNamedPipeHandleState KERNEL32
 TransactNamedPipe KERNEL32
 WaitNamedPipeA KERNEL32
 WaitNamedPipeW KERNEL32
+CallNamedPipeA KERNEL32
+CallNamedPipeW KERNEL32
 GetNamedPipeInfo KERNEL32
 CreateFileA KERNEL32
 CreateFileW KERNEL32
@@ -2436,6 +2438,7 @@ IsTokenRestricted ADVAPI32
 GetNLSVersionEx KERNEL32
 InterlockedCompareExchange64 KERNEL32
 WerSetFlags KERNEL32
+WerGetFlags KERNEL32
 HeapAlloc KERNEL32
 HeapFree KERNEL32
 HeapSize KERNEL32

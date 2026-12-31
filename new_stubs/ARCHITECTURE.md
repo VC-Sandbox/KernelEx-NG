@@ -3580,3 +3580,22 @@ Limit: a program started in the first seconds after its disc was put in may stil
 Tests: two discs through the real tab and through cdset.c; swap, empty drive, program still running, restart with the other disc in,
 notification off, both discs with settings, back to default, a hard-disk rule (untouched), install over an old rule, /u. Fresh
 clean35b (KVM): kextest 1490/3 twice, as build 226. Not tested on a real CD drive.
+
+## Pipe names with "\\?\pipe\", CallNamedPipe, WerGetFlags (after build 226, not released yet)
+
+Measured on Windows 98 SE with build 226 (probes/pipename.c, werflags.c):
+- CreateNamedPipe and WaitNamedPipe refused "\\?\pipe\x" (error 123), CreateFile gave 3; "\\.\pipe\x" worked. libuv (Node, Electron)
+  uses the first form. pipe_ext.c pipe_name_a takes both now; every function with a pipe name goes through it, so both are one pipe
+  (also for the instance limit and FILE_FLAG_FIRST_PIPE_INSTANCE).
+- CallNamedPipeA/W never reached our pipes, with either form (error 53: Windows 98 looked for a server in the network). Now in
+  pipe_ext.c: open, wait while the pipe is in use, one message each way. "\\server\pipe\x" still goes to Windows 98.
+- KERNEL32!WerGetFlags was missing, so newer 32-bit Go programs did not load. WerSetFlags keeps the flags now, WerGetFlags gives them back
+  (0 for other processes).
+Tests: fresh overlay of the DMA base (KVM, ZENFIX9X): pipename 136/0 (build 226: 38 failed), werflags 0 failed.
+Wine 10 passes the same pipe checks. WerGetFlags has no reference (Wine: not implemented).
+
+OPEN: Go programs load now but crash at the start (Vencord's VencordInstallerCli.exe: C0000005 at KERNEL32+1ed6). Go's runtime (asmstdcall)
+writes 0 to fs:[34h] before every API call and reads the error from there afterwards: TEB.LastErrorValue on NT. On Windows 98 that place is
+the head of a list of KERNEL32's, used when it passes memory to 16-bit code. probes/teb34.c shows both: a failed CreateFile leaves the
+pointer there (GetLastError 3), and after writing 0 GetSystemDirectoryA faults at KERNEL32+1ed6. In Vencord's file it is three
+instructions: one "mov dword fs:[34h], 0", two "mov eax, fs:[34h]".
