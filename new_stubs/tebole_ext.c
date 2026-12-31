@@ -123,8 +123,10 @@ static DWORD g_blk[3][8] = { { 0 }, { 0, 0, 0, 0x80 }, { 0, 0, 0, 0x140 } };   /
 typedef struct {
     DWORD load, none, stop, flags;       /* the load; behind "jz none"; the int3 both jumps go to (0: not a CHECK); behind the jump on the flags */
     BYTE reg, mask, want, hits;          /* register of the block; register of the masked flags (8: none); 1 STA or 2 MTA */
+    BYTE val;                            /* 1: the register gets the ComApartmentType itself (a caller of the function, fn_site) */
+    DWORD fn;                            /* the load is in the function that returns the type (Chrome 159): its address */
 } SITE;
-static SITE g_site[128]; static volatile LONG g_nsite;
+static SITE g_site[128]; static volatile LONG g_nsite, g_site_lock;
 
 static int mlen(const BYTE *m)           /* ModRM with SIB and displacement */
 {
@@ -172,6 +174,52 @@ static void parse(SITE *s)
     if (s->stop && *(const BYTE *)(ULONG_PTR)s->stop != 0xCC) s->stop = 0;
 }
 
+/* Chrome 159: the load sits in ONE function that returns the type (compared byte by byte here), and the CHECKs are at its callers:
+ *     call function / cmp eax,2 / jnz stop      stop: int3
+ * The breakpoint on the load answers. Should it be missed (under KVM one report in some 100 000 is lost: Chrome 159 ended in BeginDownload, EAX = 1, 83 s after its start,
+ * 2026-12-31), the int3 is the second chance, as in a). Its caller is looked for only then: the one jump that leads to this int3 must be such a compare. A second
+ * jump to it, of any kind, and it is left alone: nobody could tell which check failed. */
+static DWORD type_function(DWORD load)
+{
+    static const BYTE head[9] = { 0x55, 0x89, 0xE5, 0x64, 0xA1, 0x18, 0, 0, 0 };
+    static const BYTE body[] = { 0x8B, 0x80, 0x80, 0x0F, 0, 0, 0x85, 0xC0, 0x74, 0x1D, 0x8B, 0x48, 0x0C, 0x84, 0xC9, 0x79, 0x05, 0x31, 0xC0, 0x40, 0xEB, 0x13, 0xF7, 0xD1,
+        0x31, 0xC0, 0xF7, 0xC1, 0x40, 0x01, 0, 0, 0x0F, 0x94, 0xC0, 0x01, 0xC0, 0xEB, 0x02, 0x31, 0xC0, 0x5D, 0xC3 };
+    const BYTE *p = (const BYTE *)(ULONG_PTR)load;
+    return !IsBadReadPtr(p - 9, 9 + sizeof(body)) && !memcmp(p - 9, head, 9) && !memcmp(p, body, sizeof(body)) ? load - 9 : 0;
+}
+#define FN_REACH 0x3000
+static int fn_site(DWORD stop, DWORD eax)                                  /* a new place for this int3, or -1 */
+{
+    MEMORY_BASIC_INFORMATION m; const BYTE *p, *lo, *hi, *hit = NULL, *next = NULL; DWORD fn = 0, t; int i, n = (int)g_nsite, jumps = 0, r = -1; SITE *s;
+    if (eax > 2) return -1;
+    for (i = 0; i < n && !fn; i++) fn = g_site[i].fn;
+    if (!fn || !VirtualQuery((LPCVOID)(ULONG_PTR)stop, &m, sizeof(m)) || m.State != MEM_COMMIT) return -1;
+    lo = (const BYTE *)m.BaseAddress; hi = lo + m.RegionSize;
+    if ((DWORD)(ULONG_PTR)lo + FN_REACH < stop) lo = (const BYTE *)(ULONG_PTR)(stop - FN_REACH);
+    if ((DWORD)(ULONG_PTR)hi - stop > FN_REACH) hi = (const BYTE *)(ULONG_PTR)(stop + FN_REACH);
+    for (p = lo + 8; p + 6 <= hi; p++) {
+        const BYTE *q;
+        if (p[0] >= 0x70 && p[0] <= 0x7F) t = (DWORD)(ULONG_PTR)(q = p + 2) + (LONG)(signed char)p[1];
+        else if (p[0] == 0xEB) t = (DWORD)(ULONG_PTR)(q = p + 2) + (LONG)(signed char)p[1];
+        else if (p[0] == 0x0F && (p[1] & 0xF0) == 0x80) t = (DWORD)(ULONG_PTR)(q = p + 6) + *(const DWORD *)(p + 2);
+        else if (p[0] == 0xE9) t = (DWORD)(ULONG_PTR)(q = p + 5) + *(const DWORD *)(p + 1);
+        else continue;
+        if (t != stop) continue;
+        jumps++;
+        if ((p[0] == 0x75 || (p[0] == 0x0F && p[1] == 0x85)) && p[-3] == 0x83 && p[-2] == 0xF8 && (p[-1] == 1 || p[-1] == 2) && p[-8] == 0xE8 &&
+            (DWORD)(ULONG_PTR)(p - 3) + *(const DWORD *)(p - 7) == fn) { hit = p; next = q; }
+    }
+    if (jumps != 1 || !hit || hit[-1] == eax) return -1;
+    kex_spin_acquire(&g_site_lock);
+    for (i = 0, n = (int)g_nsite; i < n; i++) if (g_site[i].stop == stop) r = i;
+    if (r < 0 && n < 128) {
+        s = &g_site[n]; s->load = 0; s->reg = 0; s->mask = 8; s->want = hit[-1]; s->none = s->flags = (DWORD)(ULONG_PTR)next; s->val = 1; s->fn = 0; s->stop = stop;
+        g_nsite = n + 1; r = n;
+    }
+    InterlockedExchange(&g_site_lock, 0);
+    return r;
+}
+
 /* The thread was sent here by the handler: stack [what: place << 2 | how][address], then the program's. EFLAGS and all registers are the program's; both can be changed.
  * how 0: before the load (breakpoint), 1: at the int3 after "jz none", 2: at the int3 after the flags, 3: [r+0Ch] faulted */
 static struct { volatile DWORD tid, at; } g_let[16];                      /* threads whose int3 is meant: the program is to stop */
@@ -182,7 +230,7 @@ void __cdecl kex_ole_resolve(DWORD *regs, DWORD what, DWORD *at)          /* reg
     DWORD blk = (DWORD)(ULONG_PTR)g_blk[t], old = regs[7 - s->reg];
     if (how == 1 || how == 2) {
         if (t == s->want) {
-            regs[7 - s->reg] = blk;
+            regs[7 - s->reg] = s->val ? (DWORD)t : blk;
             if (how == 2 && s->mask < 8) regs[7 - s->mask] = 0x140;
             *at = how == 1 ? s->none : s->flags;
         } else for (i = 0; i < 16; i++) if (!InterlockedCompareExchange((LONG *)&g_let[i].tid, (LONG)GetCurrentThreadId(), 0)) { g_let[i].at = s->stop; break; }
@@ -239,6 +287,7 @@ static LONG CALLBACK teb_veh(PEXCEPTION_POINTERS ep)
             send(c, i, reg_of(c, g_site[i].reg) ? 2 : 1, c->Eip);
             return EXCEPTION_CONTINUE_EXECUTION;
         }
+        if (n && c->Eip < 0x80000000UL && (i = fn_site(c->Eip, c->Eax)) >= 0) { send(c, i, 1, c->Eip); return EXCEPTION_CONTINUE_EXECUTION; }
         return EXCEPTION_CONTINUE_SEARCH;
     }
     if (x->ExceptionCode != EXCEPTION_ACCESS_VIOLATION || x->NumberParameters < 2) return EXCEPTION_CONTINUE_SEARCH;
@@ -252,7 +301,7 @@ static LONG CALLBACK teb_veh(PEXCEPTION_POINTERS ep)
     if (x->ExceptionInformation[0] != 0) return EXCEPTION_CONTINUE_SEARCH;
     for (i = 0; i < n; i++) {
         DWORD d = c->Eip - g_site[i].load;
-        if (d >= 48) continue;
+        if (d >= 48 || !g_site[i].load) continue;
         if (d == 0) { send(c, i, 0, c->Eip + 6); return EXCEPTION_CONTINUE_EXECUTION; }           /* no memory at all behind the thread block */
         if (x->ExceptionInformation[1] == reg_of(c, g_site[i].reg) + 0x0C) { send(c, i, 3, c->Eip); return EXCEPTION_CONTINUE_EXECUTION; }
     }
@@ -267,10 +316,14 @@ void kex_tebole_site(BYTE *load)
     if (!switch_on()) return;
     for (i = 0; i < n; i++) if (g_site[i].load == (DWORD)(ULONG_PTR)load) return;
     if (n >= 128) return;
-    s->load = (DWORD)(ULONG_PTR)load; s->reg = (load[1] >> 3) & 7; s->none = s->stop = s->flags = 0; s->mask = 8; s->want = 0;
-    if (s->reg == 4) return;
+    if (((load[1] >> 3) & 7) == 4) return;
+    kex_spin_acquire(&g_site_lock); n = g_nsite;
+    if (n >= 128) { InterlockedExchange(&g_site_lock, 0); return; }
+    s = &g_site[n]; s->load = (DWORD)(ULONG_PTR)load; s->reg = (load[1] >> 3) & 7; s->none = s->stop = s->flags = 0; s->mask = 8; s->want = 0; s->val = 0; s->fn = 0;
     parse(s);
+    if (!s->stop) s->fn = type_function(s->load);
     g_nsite = n + 1;
+    InterlockedExchange(&g_site_lock, 0);
     watch();
     if (!s->stop) bp = breakpoint(s->load, 0);
     if (!bp || InterlockedIncrement(&notes) <= 3)
