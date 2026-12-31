@@ -235,6 +235,7 @@ QueryInterruptTime KERNEL32
 RtlGetLastNtStatus NTDLL
 RtlNtStatusToDosError NTDLL
 RtlGetVersion NTDLL
+RtlGetNtVersionNumbers NTDLL
 RtlInitUnicodeString NTDLL
 RtlInitUnicodeStringEx NTDLL
 RtlFreeUnicodeString NTDLL

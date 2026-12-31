@@ -3594,8 +3594,34 @@ Measured on Windows 98 SE with build 226 (probes/pipename.c, werflags.c):
 Tests: fresh overlay of the DMA base (KVM, ZENFIX9X): pipename 136/0 (build 226: 38 failed), werflags 0 failed.
 Wine 10 passes the same pipe checks. WerGetFlags has no reference (Wine: not implemented).
 
-OPEN: Go programs load now but crash at the start (Vencord's VencordInstallerCli.exe: C0000005 at KERNEL32+1ed6). Go's runtime (asmstdcall)
-writes 0 to fs:[34h] before every API call and reads the error from there afterwards: TEB.LastErrorValue on NT. On Windows 98 that place is
-the head of a list of KERNEL32's, used when it passes memory to 16-bit code. probes/teb34.c shows both: a failed CreateFile leaves the
-pointer there (GetLastError 3), and after writing 0 GetSystemDirectoryA faults at KERNEL32+1ed6. In Vencord's file it is three
-instructions: one "mov dword fs:[34h], 0", two "mov eax, fs:[34h]".
+### 32-bit Go programs: NT's thread and system data, without changing the program or Windows
+
+Vencord's VencordInstallerCli.exe (Go 1.27) prints its -help and exits with 0, on a console and with the output in a file. What was in the way,
+in this order:
+1. fs:[34h] (teb34_ext.c). Go's runtime (asmstdcall) writes 0 there before every API call and reads the error from there: TEB.LastErrorValue on NT.
+   On Windows 98 it is the head of the thread's list of free descriptor cells, used when KERNEL32 passes memory to 16-bit code (C0000005 at
+   KERNEL32+1ed6; probes/teb34.c shows it without Go). Considered and rejected by the user's rule (no rewriting of programs, no change of
+   Windows 98): rewriting three instructions; swapping two fields in KERNEL32. Instead the place is handed over at each call: import entries and
+   GetProcAddress results of such a program are small entries of ours. In: Windows' value back, the program's becomes the last error; out: the
+   other way round. The function returns through a "jmp reg" byte pair that the program's code contains anyway, so its caller is still the program
+   (KernelEx resolves by caller).
+   - Who gets it: Windows 98, exe linked by Go (linker 3.0) or GNU ld (2.x, with Go's imports), with "mov dword fs:[34h], imm" in its code. Nothing is
+     looked through or changed for any other program.
+   - Callbacks: the program's 0 hits Windows' list. It is rebuilt from the cells seen in it. The test for "this cell is still the list's" has to be
+     strict: a first version took cells that KERNEL32 had released and that were other descriptors by then; afterwards Windows' KERNEL32 process
+     crashed (KERNEL32+19061, list of unloaded modules) and consoles stayed open. After a callback Windows finds the program's value: even ones
+     below 64K fault in one of five known places (kex_teb34_fix repeats them with the right list), odd ones mean "empty". Values of 10000h and up
+     get their lowest bit set inside callbacks, because an even one might be readable memory.
+   - Cost, KVM: a call of GetCurrentThreadId about 70 ns in all; no cost for other programs.
+   - Not covered: functions a program gets by other ways than its imports and GetProcAddress; DLLs written in Go; Windows 95 and ME.
+2. 7FFE0000h, NT's shared page (usershared_ext.c): Go reads the time there. Made at the first read, then kept current by a thread every 10 ms.
+   Programs that never read it have neither.
+3. -1 as "this process": KEX_SELF (kexnt_common.h) in DuplicateHandle, TerminateProcess, GetProcessTimes, OpenProcessToken, Read/WriteProcessMemory,
+   VirtualQueryEx and everything that uses kex_process_id. Windows 98's own value is 7FFFFFFFh.
+4. VirtualQuery(Ex) with a buffer above 28 bytes: Windows 98 answers 0 without an error, NT 28 (probes/vqsize.c).
+5. NTDLL!RtlGetNtVersionNumbers for programs in KernelEx's default mode.
+Go's own thread-local storage is no problem: below slot 64 it would write to fs:[0E10h+], but kexnt's TlsAlloc gives 80 and up, and Go uses fs:[14h]
+then (probes/tlsgo.c).
+Tests: probes/teb34cb.c (15000 callbacks up to 4 deep, EnumWindows, 320 threads that end by returning) 0 failed on Windows 98 and Wine 10; ten rounds of it
+with a Vencord start after each: 10 of 10, nothing left. probes/usershd.c 0 failed. Fresh disk (KVM, DMA base, ZENFIX9X): kextest 1511/0 (build 226: 1506/0, five checks are new).
+Not tried: other Go programs, installing with Vencord's program, .NET, Office, long browser runs.

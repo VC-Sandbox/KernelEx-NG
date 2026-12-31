@@ -77,6 +77,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
             int kex_gate_is_clr(void); void kex_veh_ensure(void); void kex_crashlog_arm(void);
             if (kex_gate_is_clr()) { void kex_clr_validate(void); kex_crashlog_arm(); kex_veh_ensure(); kex_clr_validate(); }
         }
+        { void kex_teb34_init(void); kex_teb34_init(); }     /* teb34_ext.c: programs that use fs:[34h] as the last error (Go) */
         { int kex_trace_wanted(void); void kex_crashlog_arm(void); if (kex_trace_wanted()) kex_crashlog_arm(); }   /* build 144 */
         { void kex_hwbp_init(void); kex_hwbp_init(); }   /* build 170: KexNG\HwBreak diagnostic (hwbp_ext.c), off by default */
         { void kex_tok_process_attach(void); kex_tok_process_attach(); }   /* token_ext.c (M5): entries of an earlier process with this id */
@@ -85,6 +86,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
     case DLL_THREAD_ATTACH:
         { void kex_svc_thread_attach(void); kex_svc_thread_attach(); }   /* svcthread_ext.c: threads of the process */
         if (g_init != 2) break;
+        { void kex_teb34_thread_attach(void); kex_teb34_thread_attach(); }   /* teb34_ext.c */
         kex_tls_thread_attach();      /* static TLS of DLLs loaded later (tls_ext.c) */
         { void kex_tok_thread_attach(void); kex_tok_thread_attach(); }   /* token_ext.c (M5): an entry of an earlier thread with this id */
         { void kex_prof_thread_attach(void); kex_prof_thread_attach(); }   /* prof_ext.c: every thread gets sampled */
@@ -100,10 +102,12 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
         kex_tls_thread_detach();
         { void kex_fls_thread_free(void); kex_fls_thread_free(); }      /* a block made meanwhile; locks still usable -> before sync */
         kex_sync_thread_detach();
+        { void kex_teb34_thread_detach(void); kex_teb34_thread_detach(); }   /* teb34_ext.c: Windows' own value back */
         break;
     case DLL_PROCESS_DETACH:
         if (g_init != 2) break;
         kex_font_detach();
+        { void kex_teb34_process_detach(void); kex_teb34_process_detach(); }   /* teb34_ext.c: Windows' own value back, while faults can still be repaired */
         kex_veh_detach();             /* always: the shared VEH stub must stop jumping into us */
         if (reserved) { void kex_job_process_exit(void); kex_job_process_exit(); }   /* job_ext.c: process exit */
         if (reserved) { void kex_tok_process_exit(void); kex_tok_process_exit(); }   /* token_ext.c (M5 S1): this process's tokens */

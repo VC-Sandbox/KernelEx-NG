@@ -454,6 +454,7 @@ BOOL KEXAPI kex_DuplicateHandle(HANDLE sp, HANDLE h, HANDLE tp, LPHANDLE out, DW
     typedef BOOL (WINAPI *T_DH)(HANDLE, HANDLE, HANDLE, LPHANDLE, DWORD, BOOL, DWORD);
     static T_DH dh;
     DWORD granted = 0, want; BOOL known, r; BOOL fdisk = FALSE; char fdisk_path[MAX_PATH];
+    KEX_SELF(sp); KEX_SELF(tp);
     if (!dh) dh = (T_DH)(void *)kex_prev_impl("KERNEL32.DLL", "DuplicateHandle");
     if (!dh) dh = (T_DH)(void *)DuplicateHandle;
     { BOOL kex_alias_is_dev(HANDLE h); if ((opts & DUPLICATE_CLOSE_SOURCE) && is_self_process(sp) && kex_alias_is_dev(h)) { SetLastError(ERROR_INVALID_HANDLE); return FALSE; } }   /* build 217, as CloseHandle */

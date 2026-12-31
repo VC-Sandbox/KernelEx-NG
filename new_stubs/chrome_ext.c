@@ -133,6 +133,7 @@ DWORD KEXAPI kex_GetProcessIdOfThread(HANDLE thread)
 static DWORD process_id(HANDLE process)
 {
     BYTE *pdb;
+    KEX_SELF(process);
     if (process == GetCurrentProcess()) return GetCurrentProcessId();
     if (!(pdb = k32_object(process, K32OBJ_PROCESS))) return 0;
     return (DWORD)(ULONG_PTR)pdb ^ ((DWORD)(ULONG_PTR)cur_pdb() ^ GetCurrentProcessId());

@@ -1028,6 +1028,7 @@ static int term_self_exiting(void)
 BOOL KEXAPI kex_TerminateProcess(HANDLE h, UINT code)
 {
     BYTE *pdb; __asm__ volatile("movl %%fs:0x30, %0" : "=r"(pdb));
+    KEX_SELF(h);
     if (h == GetCurrentProcess() || (pdb && kex_k32_object(h, 6) == pdb)) {
         { void kex_laa_exit_note(void); kex_laa_exit_note(); }      /* build 123 */
         { void kex_msicompat_exit(void); kex_msicompat_exit(); }    /* build 125 */

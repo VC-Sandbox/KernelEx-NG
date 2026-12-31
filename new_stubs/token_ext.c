@@ -1637,6 +1637,7 @@ BOOL KEXAPI kex_OpenProcessToken(HANDLE process, DWORD access, PHANDLE out)
 {
     PREVF(T_OPT, f, "ADVAPI32.DLL", "OpenProcessToken");
     BOOL ok;
+    KEX_SELF(process);
     if (kex_tok_on() && tab()) { if (kex_ntroute_open_token(0, process, access, FALSE, out, &ok)) return ok; return kex_tok_open_process(process, access, out); }
     if (f) return f(process, access, out);
     return fail(ERROR_CALL_NOT_IMPLEMENTED);

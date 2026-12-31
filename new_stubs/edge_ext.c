@@ -397,6 +397,15 @@ VOID KEXAPI kex_RtlGetDeviceFamilyInfoEnum(ULONGLONG *uap, DWORD *family, DWORD 
     if (family) *family = 3;                                                     /* DEVICEFAMILYINFOENUM_DESKTOP */
     if (form) *form = 3;                                                         /* DEVICEFAMILYDEVICEFORM_DESKTOP */
 }
+/* kexver.c has it for programs with a KernelEx mode of their own; in the default mode a Go library (termenv) stopped with "Failed to find
+ * RtlGetNtVersionNumbers procedure in ntdll.dll". Same version as RtlGetVersion's; F0000000h in the build: a retail Windows. */
+VOID KEXAPI kex_RtlGetNtVersionNumbers(DWORD *maj, DWORD *min, DWORD *build)
+{
+    OSVERSIONINFOW v; ZeroMemory(&v, sizeof(v)); v.dwOSVersionInfoSize = sizeof(v); kex_RtlGetVersion(&v);
+    if (maj) *maj = v.dwMajorVersion;
+    if (min) *min = v.dwMinorVersion;
+    if (build) *build = (v.dwBuildNumber & 0xFFFF) | 0xF0000000UL;
+}
 BOOLEAN KEXAPI kex_RtlIsStateSeparationEnabled(void) { return FALSE; }
 
 /* NtSetInformationProcess: msedge.exe stops with a failed CHECK when ntdll has none; it sets class 0x6A and only keeps the

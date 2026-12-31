@@ -21,6 +21,9 @@ int main(int argc, char **argv)
         h = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, FALSE, GetCurrentProcessId());
         f = 0; r = get(h, &f); check(h && r == S_OK && f == 0x24, "through a real handle", r, f);
         if (h) CloseHandle(h);
+        f = 0; r = get((HANDLE)(LONG_PTR)-1, &f); check(r == S_OK && f == 0x24, "NT's fixed value for this process (-1)", r, f);
+        h = NULL; r = DuplicateHandle((HANDLE)(LONG_PTR)-1, (HANDLE)(LONG_PTR)-2, (HANDLE)(LONG_PTR)-1, &h, 0, FALSE, DUPLICATE_SAME_ACCESS); check(r && h, "DuplicateHandle(-1, this thread, -1), as Go does it", r, GetLastError());
+        if (h) CloseHandle(h);
         r = get((HANDLE)0x7ffc, &f); check(FAILED(r), "bad handle: an error", r, f);
     }
     fprintf(o, "%d failed\n", bad); fclose(o); return bad;
