@@ -93,6 +93,17 @@ Explorer crash diagnosis (EXPLDBG) - independent of KernelEx-NG
   c) The log is appended after each crash. Run EXPLDBG.BAT again after each Windows start.
 
 Build history (most recent first)
+  Next build (not released yet): KernelEx settings of a program on a CD belong to that CD
+    - Until now a mode chosen on the KernelEx tab for, say, E:\SETUP.EXE applied to the setup.exe of every CD in that drive. The
+      setting is now remembered with the CD (its serial number and name) and applies only while that CD is in the drive. Another
+      CD gets the default mode, or its own setting. A setup that asks for the next CD keeps its mode until it ends.
+    - Settings made for a CD before this build: nobody knows which CD they were for, so they no longer apply. KEXSETUP lists
+      them; choose the mode again on the tab where a program needs it. KEXSETUP /u puts them back.
+    - While there is such a setting, a small program (KEXDISC.EXE) runs in the background. Right after a CD is put in, it can take
+      a few seconds until its setting is on. With "Auto insert notification" switched off for the drive, a setting comes back when
+      you open the KernelEx tab of a file on that CD, or at the next start of Windows.
+    - Hard disks, floppies and USB sticks: as before.
+
   Build 226 (2026-12-31): KernelEx-NG now runs on every CPU Windows 98 SE runs on - 486DX,
     Pentium, Pentium MMX, Pentium Pro/II and later. Up to build 225 it needed a Pentium Pro or newer and crashed at the
     start of Windows on older CPUs. Everything on this CD is built for the 486 and checked for it; newer instructions are

@@ -42,7 +42,7 @@ Windows 10 API level. It plugs into KernelEx as an extra *API library* (`kexnt.d
   replaces it and its uninstall never deletes it. Without Microsoft's Windows Imaging Component only PNG and BMP load.
 - **Stub DLLs** for Windows libraries that do not exist on 98 (`dwmapi`, `bcrypt`, `avrt`, ...). Each
   does the safe, documented "not available" thing, or a small real implementation.
-- **Version profiles** (Windows 7 … Windows 11 / Server 2025) that you choose per program on the KernelEx tab.
+- **Version profiles** (Windows 7 … Windows 11 / Server 2025) that you choose per program on the KernelEx tab. A mode chosen for a program on a CD applies only to that CD.
 - **Fixes for KernelEx 4.5 behaviour** that modern programs trip over. Examples: shared file locks for SQLite,
   `SwitchToThread`, Unicode INI files, layered windows, file dialogs.
 - **NTFS junctions and symbolic links on FAT32** for programs built for NT (a translation layer; Windows 98 and

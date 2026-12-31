@@ -11,7 +11,7 @@ replace it: it plugs into it. Its sources are in this repository (`core/`, `apil
 | `KERNELEX.DLL` (`core/`) | The resolver. Loaded early into the shared arena, it takes over those eight routines. |
 | `kexbases.dll`, `kexbasen.dll` (`apilibs/`) | API libraries: about 1,500 replacement and added functions (XP level). |
 | auxiliary DLLs (`auxiliary/`) | Whole DLLs 98 lacks (psapi, pdh, uxtheme, userenv, …), loaded from the KernelEx folder. |
-| `sheet.dll` | The **KernelEx tab** in a program's Properties: pick a compatibility mode per program. |
+| `sheet.dll` | The **KernelEx tab** in a program's Properties: pick a compatibility mode per program. For a program on a CD, KernelEx-NG keeps the setting with that CD (`KEXDISC.EXE`, `cdrule.h`). |
 | `core.ini` | Defines the *configurations*: which API libraries a mode uses and which version it reports. |
 
 ## The trick: owning the import resolver
