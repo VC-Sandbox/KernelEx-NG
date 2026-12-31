@@ -1167,8 +1167,9 @@ static void big_shared_rdata(IMAGE_NT_HEADERS32 *nt, DWORD base)
     if (rdata_private() || n <= 0 || n > 96 || IsBadReadPtr(sec, n * sizeof(*sec))) return;
     for (i = 0; i < n; i++)
         if (!memcmp(sec[i].Name, ".rdata", 7) && sec[i].Misc.VirtualSize) {
-            g_rd_lo = base + sec[i].VirtualAddress;
-            g_rd_hi = g_rd_lo + ((sec[i].Misc.VirtualSize + 0xFFF) & ~0xFFFUL);
+            DWORD a = base + sec[i].VirtualAddress, e = a + ((sec[i].Misc.VirtualSize + 0xFFF) & ~0xFFFUL);   /* two parts after share_const */
+            if (!g_rd_lo || a < g_rd_lo) g_rd_lo = a;
+            if (e > g_rd_hi) g_rd_hi = e;
         }
 }
 static int big_small_on(void)
@@ -1276,6 +1277,97 @@ static void big_check_iat(BYTE *base)
     }
 }
 
+/* Read-only data shared between processes. Windows 98 maps a DLL's sections into a further process from the pages of a process that has them,
+ * unless a section is writable or holds the import table (KERNEL32 4.10.2222 marks it with 0x10 in the header copy all processes share, and
+ * with 0x80000800 when an imported DLL sits at another address than last time): the import addresses are per process, so the WHOLE section is
+ * mapped anew. Linkers put the import table into .rdata: 27 MB in Chrome 159's chrome.dll, the same bytes in every process (compared in a memory
+ * image, 2026-12-31), and each process is charged for its copy against the 4 GB all of Windows can commit.
+ * Here the first process that has loaded such a DLL splits the section in the shared header copy: the pages from the import tables on become a
+ * section of their own at the END of the table (Windows keeps section numbers with the pages it has mapped) and stay per process, exactly as
+ * before; what lies in front of them is an ordinary read-only section. The file, and the header a program sees, are not touched.
+ * Only DLLs built for NT 5 and later, at their own address, never moved so far, sections of 1 MB and more that the file itself has read-only.
+ * KexNG\\ShareConst = 0: as before. */
+static int share_const_on(void)
+{
+    static LONG on = -1;
+    if (on < 0) {
+        HKEY hk; DWORD v = 1, n = sizeof(v);
+        if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\KexNG", 0, KEY_QUERY_VALUE, &hk) == ERROR_SUCCESS) {
+            if (RegQueryValueExA(hk, "ShareConst", NULL, NULL, (BYTE *)&v, &n) != ERROR_SUCCESS) v = 1;
+            RegCloseKey(hk);
+        }
+        on = v != 0;
+    }
+    return (int)on;
+}
+/* the heap KERNEL32 keeps these copies in: push 0 / push [esp+8] / push [heap] / call HeapAlloc / ret 4 - found once, else 0 */
+static HANDLE k32_shared_heap(void)
+{
+    static DWORD cell; static BOOL tried;
+    if (!tried) {
+        BYTE *b = (BYTE *)k32(); IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)(b + ((IMAGE_DOS_HEADER *)b)->e_lfanew);
+        IMAGE_SECTION_HEADER *sec = IMAGE_FIRST_SECTION(nt); int i; DWORD found = 0, hits = 0;
+        for (i = 0; i < nt->FileHeader.NumberOfSections; i++, sec++) {
+            BYTE *q, *end;
+            if (!(sec->Characteristics & IMAGE_SCN_CNT_CODE) || !memcmp(sec->Name, "_INIT", 6)) continue;
+            q = b + sec->VirtualAddress; end = q + sec->Misc.VirtualSize;
+            if (IsBadReadPtr(q, sec->Misc.VirtualSize)) continue;
+            for (; q + 20 <= end; q++)
+                if (q[0] == 0x6A && q[1] == 0 && *(DWORD *)(q + 2) == 0x082474FF && q[6] == 0xFF && q[7] == 0x35 && q[12] == 0xE8 && q[17] == 0xC2 && q[18] == 4 && q[19] == 0) {
+                    DWORD c = *(DWORD *)(q + 8); if (c != found) { found = c; hits++; } }
+        }
+        if (hits == 1 && !IsBadReadPtr((void *)(ULONG_PTR)found, 4)) cell = found;
+        tried = TRUE;
+    }
+    return cell ? *(HANDLE *)(ULONG_PTR)cell : NULL;
+}
+static void share_const(void *mr)
+{
+    BYTE **tab, *imte, *base; IMAGE_NT_HEADERS32 *nt, *own, *nn; IMAGE_SECTION_HEADER *sec, *fs; int i, n; DWORD le = GetLastError(), lfa, lo, hi, cut, used; SIZE_T have;
+    IMAGE_IMPORT_DESCRIPTOR *d; HANDLE heap, mtx;
+    if (!mr || !g_big_modtab || !share_const_on()) return;
+    tab = *(BYTE ***)(ULONG_PTR)g_big_modtab; imte = tab ? tab[*(SHORT *)((BYTE *)mr + 0x10)] : NULL;
+    nt = imte && !IsBadReadPtr(imte, 0x28) ? *(IMAGE_NT_HEADERS32 **)(imte + 4) : NULL;
+    if ((DWORD)(ULONG_PTR)nt < 0x80000000UL || IsBadReadPtr(nt, sizeof(*nt)) || nt->Signature != IMAGE_NT_SIGNATURE || nt->OptionalHeader.MajorSubsystemVersion < 5) goto out;
+    base = (BYTE *)(ULONG_PTR)nt->OptionalHeader.ImageBase; n = nt->FileHeader.NumberOfSections; sec = IMAGE_FIRST_SECTION(nt);
+    if ((DWORD)(ULONG_PTR)base >= 0x80000000UL || n <= 0 || n >= 96 || IsBadWritePtr(sec, n * sizeof(*sec))) goto out;
+    for (i = 0; i < n; i++) if ((sec[i].Characteristics & 0x10) && sec[i].SizeOfRawData >= 0x100000 && !(sec[i].Characteristics & IMAGE_SCN_CNT_CODE)) break;
+    if (i == n || *(DWORD *)(imte + 0x20) || *(DWORD *)(imte + 0x1C) != (DWORD)n || *(DWORD *)(imte + 0x24) != (DWORD)(ULONG_PTR)base) goto out;
+    if (IsBadReadPtr(base, 0x1000) || *(WORD *)base != IMAGE_DOS_SIGNATURE || (lfa = ((IMAGE_DOS_HEADER *)base)->e_lfanew) > 0x800) goto out;
+    own = (IMAGE_NT_HEADERS32 *)(base + lfa); fs = IMAGE_FIRST_SECTION(own);                 /* the header as the file has it */
+    if (own->Signature != IMAGE_NT_SIGNATURE || own->OptionalHeader.ImageBase != (DWORD)(ULONG_PTR)base || own->FileHeader.NumberOfSections != n || IsBadReadPtr(fs, n * sizeof(*fs)) ||
+        fs[i].VirtualAddress != sec[i].VirtualAddress || (fs[i].Characteristics & (IMAGE_SCN_MEM_WRITE | IMAGE_SCN_MEM_SHARED | IMAGE_SCN_CNT_CODE)) ||
+        fs[i].SizeOfRawData != sec[i].SizeOfRawData || fs[i].Misc.VirtualSize != sec[i].Misc.VirtualSize) goto out;
+    /* everything Windows writes: the descriptors and the address tables they name */
+    lo = own->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT].VirtualAddress; hi = lo + own->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT].Size;
+    if (lo < sec[i].VirtualAddress || hi > sec[i].VirtualAddress + sec[i].SizeOfRawData || hi <= lo) goto out;
+    for (d = (IMAGE_IMPORT_DESCRIPTOR *)(base + lo); (DWORD)(ULONG_PTR)(d + 1) <= (DWORD)(ULONG_PTR)base + hi && d->Name; d++) {
+        if (d->FirstThunk < sec[i].VirtualAddress || d->FirstThunk >= sec[i].VirtualAddress + sec[i].SizeOfRawData) goto out;
+        if (d->FirstThunk < lo) lo = d->FirstThunk;
+    }
+    cut = (lo & ~0xFFFUL) - sec[i].VirtualAddress;                                           /* from this page on: per process, as before */
+    if (cut < 0x100000 || (sec[i].PointerToRawData & 0x1FF)) goto out;
+    if (!(heap = k32_shared_heap())) goto out;
+    used = (DWORD)((BYTE *)(sec + n) - (BYTE *)nt); have = HeapSize(heap, 0, nt);
+    if (have == (SIZE_T)-1 || have < used || have > 0x4000) goto out;
+    if (!(mtx = CreateMutexA(NULL, FALSE, "KexNgShareConst"))) goto out;
+    kex_xlock(mtx, INFINITE);
+    if (*(IMAGE_NT_HEADERS32 **)(imte + 4) == nt && nt->FileHeader.NumberOfSections == n && (nn = (IMAGE_NT_HEADERS32 *)HeapAlloc(heap, HEAP_ZERO_MEMORY, used + sizeof(*sec)))) {
+        IMAGE_SECTION_HEADER *ns; DWORD vs = sec[i].Misc.VirtualSize > sec[i].SizeOfRawData ? sec[i].Misc.VirtualSize : sec[i].SizeOfRawData;
+        memcpy(nn, nt, used); ns = IMAGE_FIRST_SECTION(nn);
+        ns[n] = ns[i];                                                                       /* the import part, with the marks it has */
+        ns[n].VirtualAddress += cut; ns[n].PointerToRawData += cut; ns[n].SizeOfRawData -= cut; ns[n].Misc.VirtualSize = vs - cut;
+        ns[i].SizeOfRawData = ns[i].Misc.VirtualSize = cut; ns[i].Characteristics = fs[i].Characteristics;
+        nn->FileHeader.NumberOfSections = (WORD)(n + 1);
+        /* the old copy (under 1 KB) is not freed: another process may be loading the DLL with it at this moment */
+        *(IMAGE_NT_HEADERS32 * volatile *)(imte + 4) = nn; *(volatile DWORD *)(imte + 0x1C) = (DWORD)(n + 1);
+        kex_trace("read-only data shared with later processes (module, section address, bytes, bytes kept per process)", (DWORD)(ULONG_PTR)base, sec[i].VirtualAddress, cut, vs - cut);
+    }
+    kex_xunlock(mtx); CloseHandle(mtx);
+out:
+    SetLastError(le);
+}
+
 BOOL kex_gate_modern(void);
 static BOOL WINAPI entry_inner(void *mr, DWORD reason, LPVOID reserved);
 static void ent_prepare(void);
@@ -1328,6 +1420,7 @@ static BOOL WINAPI kex_dllentry_entry(void *mr, DWORD reason, LPVOID reserved)
 {
     BOOL r, rel = FALSE;
     if (not_ready(mr, reason)) return 0;                                   /* this routine of KERNEL32 answers 0 for success */
+    if (reason == DLL_PROCESS_ATTACH && kex_gate_modern()) share_const(mr);
     if ((reason == DLL_PROCESS_ATTACH || reason == DLL_PROCESS_DETACH) && !kex_gate_modern() && g_big_modtab && mr) {   /* gate_ext.c: a modern DLL in a Windows 98 program */
         void kex_gate_dll(BYTE *, const IMAGE_NT_HEADERS32 *, BOOL); BYTE **tab = *(BYTE ***)(ULONG_PTR)g_big_modtab, *imte = tab ? tab[*(SHORT *)((BYTE *)mr + 0x10)] : NULL; DWORD le = GetLastError();
         IMAGE_NT_HEADERS32 *nt = imte && !IsBadReadPtr(imte + 4, 4) ? *(IMAGE_NT_HEADERS32 **)(imte + 4) : NULL;
