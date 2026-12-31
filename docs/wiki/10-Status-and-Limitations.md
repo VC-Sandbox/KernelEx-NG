@@ -129,7 +129,8 @@ leaves the empty folders; at most 64 links.
 - **Restarting Windows while an Outlook dialog is open** does nothing: Outlook refuses it. Close the dialog first.
 - **Fault after the end:** PowerPoint 2010 and Access 2010 log an error in a DLL's end routine after they have closed (KEXCRASH only, nothing visible;
   saved files are complete). In build 217 and earlier Access stayed in memory because of it and blocked the restart of Windows.
-- **Not tested:** real printers, a real microphone, processors without SSE, Windows 95.
+- **Not tested:** real printers, a real microphone, Windows 95, and real processors without SSE: the 486 and the Pentium were only tested
+  emulated (QEMU), with the self-test and with 512 MB and 64 MB of RAM. Current browsers need SSE2 or SSE3 anyway.
 
 ## Chromium-based browsers on a very busy PC
 

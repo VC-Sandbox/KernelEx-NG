@@ -111,8 +111,8 @@ This is a moving target; see `docs/wiki/10-Status-and-Limitations.md` and `new_s
 | Tool | Needed for | Notes |
 |---|---|---|
 | GNU make, Python 3 | everything | |
-| **[llvm-mingw](https://github.com/mstorsjo/llvm-mingw)**, msvcrt flavour, i686 | everything (**recommended**) | tested with release 20250114; every test CD so far was built with it |
-| *or* MinGW-w64 GCC | everything | Debian/Ubuntu: `sudo apt install gcc-mingw-w64-i686 g++-mingw-w64-i686 binutils-mingw-w64-i686` (tested with GCC 14). The stub DLLs still need llvm-mingw's import libraries, see below. GCC-built binaries have not been tested on Windows 98 yet |
+| **[llvm-mingw](https://github.com/mstorsjo/llvm-mingw)**, msvcrt flavour, i686 | everything except `uxtheme.dll` and `wtsapi32.dll` | tested with release 20250114; use GCC for `uxtheme.dll` and `wtsapi32.dll` |
+| *or* MinGW-w64 GCC | everything | Debian/Ubuntu: `sudo apt install gcc-mingw-w64-i686 g++-mingw-w64-i686 binutils-mingw-w64-i686` (tested with GCC 14). The stub DLLs still need llvm-mingw's import libraries, see below. The released CDs are built with it |
 | xorriso | the test CD image | optional; `tools/mkiso.py` is used when it is missing |
 | llvm-mingw **ucrt** flavour | `ucrttest.exe` only | optional (`UCRT_CC=`) |
 | Open Watcom 2 | rebuilding `KEXALIAS.VXD` | optional; a built copy is kept in `new_stubs/vxd_alias/` |

@@ -3529,6 +3529,12 @@ Tests (private harness vmharness/agent486 = TCG, agent486k = KVM; disks in vm486
   above every b222 sample; 1000 x SwitchToThread 621-632 ms on both.
 - Browsers on the same disks (KVM, clean35b network layout host=10.0.2.5/dns=10.0.2.6), seconds until example.com shows:
   Chrome 159 4-20 s on both after the first start; Edge 159 9-23 s on both; Firefox 162 7-27 s (this build) / 4-25 s
-  (b222); Mozilla's Firefox setup 63/69 s (this build) vs 69/72 s (b222) on fresh disks. On BOTH builds the first Chrome
-  start after a restart of Windows stays at "Loading..." for more than 5 minutes (b222 behaviour, reported to the
-  Chromium work).
+  (b222); Mozilla's Firefox setup 63/69 s (this build) vs 69/72 s (b222) on fresh disks. On BOTH builds some of Chrome's
+  first starts after its installation stayed at "Loading..." for more than 5 minutes; the Chromium work could not repeat it on
+  the b222 disk later (page after 15-20 s), cause open.
+- Repeated on build 225 + this work (GCC, 213 files OK; the ret sizes of all 1063 stub exports equal b225's): emulated 486 and
+  emulated Pentium, fresh disks, 512 MB: kextest 1494/2 each, only the two "every slot taken" timing checks (which passed on the
+  Pentium in the earlier run). KEXALIAS 9's stock of pages (probes/heapstock.c): state 1, none asked in vain, on both.
+  With 64 MB both start Windows, run kextest "only memory_status" (5/0) and hold the 256 KB stock (1 chunk, state 1) once a
+  modern program has started (state 0 before that). The full kextest was not run with 64 MB.
+  KVM, clean35b + ZENFIX9X, fresh overlays: kextest 1490/3 twice on this build and twice on b225 (the same 3 checks).
