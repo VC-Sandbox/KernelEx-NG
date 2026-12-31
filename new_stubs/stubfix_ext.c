@@ -208,6 +208,7 @@ BOOL KEXAPI kex_ConvertSecurityDescriptorToStringSecurityDescriptorW(PSECURITY_D
 
 void kex_aes_prov(ULONG_PTR h, int on);   /* build 214, aes_ext.c: AES keys on handles opened as PROV_RSA_AES */
 void kex_aes_prov_ref(ULONG_PTR h, int d);
+DWORD kex_strong_flags(ULONG_PTR prov, UINT alg, DWORD flags);
 int kex_aes_genkey(ULONG_PTR prov, UINT alg, DWORD flags, ULONG_PTR *key);
 int kex_aes_import(ULONG_PTR prov, const BYTE *d, DWORD len, DWORD flags, ULONG_PTR *key);
 int kex_aes_key(ULONG_PTR h, const BYTE **key, DWORD *len);
@@ -363,8 +364,15 @@ BOOL KEXAPI kex_CryptAcquireContextA(ULONG_PTR *prov, LPCSTR container, LPCSTR p
      * - the same algorithms and key lengths as the Enhanced provider (only some default key lengths differ). Windows 98
      * with IE 6 registers rsaenh.dll as the Enhanced provider only, so the name gave NTE_KEYSET_NOT_DEF (0x80090019).
      * OneNote 2007 asks for it (CRYPT_VERIFYCONTEXT) while opening its notebooks, failed, and crashed in its error path. */
-    if (!r && provider && GetLastError() == 0x80090019UL && !lstrcmpiA(provider, "Microsoft Strong Cryptographic Provider") && (type == 1 || type == 0))
+    if (!r && provider && GetLastError() == 0x80090019UL && !lstrcmpiA(provider, "Microsoft Strong Cryptographic Provider") && (type == 1 || type == 0)) {
         r = acq(f, prov, container, "Microsoft Enhanced Cryptographic Provider v1.0", 1, flags & ~0x40UL);
+        /* build 225: without Internet Explorer 5.5 / 6 (128-bit encryption) Windows 98 has the Base provider only, and OneNote 2007
+         * crashed as before build 190. The Base provider has the same hashes and random numbers; keys: kex_strong_flags, aes_ext.c */
+        if (!r && GetLastError() == 0x80090019UL) {
+            r = acq(f, prov, container, "Microsoft Base Cryptographic Provider v1.0", 1, flags & ~0x40UL);
+            if (r && prov) kex_aes_prov(*prov, 2);
+        }
+    }
     if (!r) {   /* build 132: which provider a program wanted (the .NET 4 strong-name check) */
         static LONG n; DWORD e = GetLastError();
         if (InterlockedIncrement(&n) <= 30) {
@@ -385,6 +393,7 @@ BOOL KEXAPI kex_CryptGenKey(ULONG_PTR prov, UINT alg, DWORD flags, ULONG_PTR *ke
     void kex_trace(const char *what, DWORD a, DWORD b, DWORD c, DWORD d);
     if (!f) f = (T_CGK)(void *)kex_sysproc("ADVAPI32.DLL", "CryptGenKey");
     if (!f) { SetLastError(ERROR_CALL_NOT_IMPLEMENTED); return FALSE; }
+    flags = kex_strong_flags(prov, alg, flags);
     r = f(prov, alg, flags, key);
     e = GetLastError();
     if (!r && e == 0x80090010UL /* NTE_PERM */) { ULONG_PTR x = eph_for(prov); if (x) { r = f(x, alg, flags, key); e = GetLastError(); } }   /* build 148 */

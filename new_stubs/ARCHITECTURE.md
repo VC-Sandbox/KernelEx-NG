@@ -3293,7 +3293,7 @@ DHCP driver at that moment, Windows cannot take the process apart until the driv
   keeps a thread waiting for the event `KXGL_<Windows 98 process id>`; `kex_term_other_ms` calls `kex_gl_ask`, which sets it before TerminateProcess and
   waits for `KXGD_<id>` or the end of the process, 1.5 s at most. The thread never ends: Windows would call the driver's DllMain once more after it has
   cleaned up, and ATI's faults then. Only for programs KernelEx-NG serves on both sides; Ctrl+Alt+Del does not ask. Test: `probes/glask.c`.
-- After build 221: `kex_SwapBuffers` tells the layer. `GfxExShowing(HDC)` first; after the glass shape is made, `GfxExShow(HDC)`, and if that returns TRUE the layer has
+- Build 224: `kex_SwapBuffers` tells the layer. `GfxExShowing(HDC)` first; after the glass shape is made, `GfxExShow(HDC)`, and if that returns TRUE the layer has
   put the picture on the screen itself and SwapBuffers is not called. ANGLE shows its windows through GDI, past the layer; GfxEx draws menus and bubbles without
   buffers of their own, because ATI's Windows 98 driver has room for ten windows in a process. Only when the layer exports both.
 - After build 221: `layered_ext.c coarser`: the round corners of glass windows (menus, bubbles drawn with the card) have about half as many steps, cut in by at most
@@ -3375,6 +3375,13 @@ DHCP driver at that moment, Windows cannot take the process apart until the driv
 - Left: ending steamwebhelper.exe by force can leave Steam without a window (its connection to Steam stays dead: twice in about 190 forced
   restarts, once with "Failed mapping view for SteamChrome_MasterStream"); start Steam again. Not seen without force. With the final build 91 of 92 restarts good.
 
+## Build 224 - pipes wake only who waits
+- Every pipe change used to wake the helper thread of every process that had ever used a pipe (one global event), and each helper looked every 20 ms as well while a request was
+  open. A browser with seven processes switched threads all the time for that, and Windows 98 reads the slow timer chip at every thread switch and timed wait (in a VM that alone was
+  more than a quarter of the processor time). Now queue_op notes the waiting process in the arena (want[slot][side], arena version 6) and changed(slot) sets that process's own event;
+  the helper's time limit (250 ms) is only for a peer that ended without a word. If two processes wait on the same end, the second one looks every 20 ms as before.
+- Measured with a browser at rest on its start page: idle share 11 % -> about 20 %.
+
 ## Build 222 - Firefox 162.0.2 and Supermium 150-r4, installed by their own setups
 - Firefox's setup offered "\Mozilla Firefox\" as its folder when an older Firefox was installed, and counted all files of drive C: for the size in Add/Remove Programs.
   Mozilla's GetLongPath (common.nsh) builds "C:\\Program Files": NT collapses doubled separators, Windows 98's GetFullPathName keeps them and FindFirstFile then takes
@@ -3418,13 +3425,58 @@ DHCP driver at that moment, Windows cannot take the process apart until the driv
 - Without internet Steam needs about 4 minutes after Windows' start until it goes to offline mode; games cannot be started before.
 - kextest: _strtoi64, DeleteVolumeMountPointW. 1489 passed; one of two runs failed 1 check (connect time-out 29.9 s instead of 21 s on a busy host).
 
-## 486 default build - KernelEx-NG runs on every CPU Windows 98 SE runs on (branch cpu486, merged after build 222)
+## Build 225 - two standstills of Windows 98, and what restricted programs may list
+- VMM's memory lock is the mutex c00166c0 (98 SE; 5th DWORD = owner's TCB). Whoever holds it must never wait for VFAT, whose readers call _LinPageLock.
+- Task Monitor: KEXALIAS IOCTL 1 -> _LinPageLock (lock held) -> page fault -> page-in read -> FIOLOG.VXD's hook writes APPLOG with an ordinary ring-0 write -> VFAT's shared lock,
+  queued behind an exclusive waiter -> a reader inside VFAT -> wants the memory lock. shm_ext.c alias_view reads the pages in (IsBadReadPtr) before the IOCTL; kexsetup.c taskmon_apps()
+  keeps TaskMon\ExcludeApps (REG_SZ, names of up to 8 characters without extension, separated by "\", read at taskmon's start). KexNG\TaskMonApps remembers which entries are ours.
+- VMM's locked heap (heap 0, [c0016110]: NTKERN's thread objects, page tables, VFAT, VMM's own reserve block of 68 KB) grows page by page with _PageCommitContig, whoever asks. That service
+  waits for both paging permits [c00171a0] with the memory lock held, while a page-in with a permit wants that lock. Freed blocks of up to 4800 bytes go to lists by size and are joined only
+  after a growth, so the heap grows all the time (24 MB in 5.5 minutes of stress with three browsers). _PageCommit would still wait for one permit, _PageCommitPhys waits for none.
+  KEXALIAS 9 hooks _PageCommitContig (Hook_Device_Service): a request for one page without address limits gets a page from a stock of locked pages (contig_try). The stock is filled by IOCTL 8 at
+  the start of a modern program and with new threads, when a quarter of it is gone (shm_ext.c kex_thread_room, KexNG\ThreadRoom = KB, 0 = off). A page the heap gives back is found by its page
+  table entry (stock_back). stock_works() tries one page before the hook is set. The driver stays loaded then. IOCTL 9 / probes/heapstock.c: counters.
+  A breakpoint in VFAT (c004d44f) slows Windows 30 times: measure with breakpoints on the growth alone. Tried and dropped: letting the heap grow by 2 MB early; making VMM join the free blocks every 2 s.
+- FindFirstFileA/W ask the token check like FindFirstFileExA/W: a thread with a lockdown token gets error 5.
+- CreateIoCompletionPort: KernelEx's Default mode had "=std" (Windows 98's own, error 120). The setup takes the line out, uninstall puts it back; for a Windows 98 program
+  kexgate_resolve answers with KERNEL32's own as before.
+- Named pipes: CancelIoEx / CancelIo / CloseHandle end the queued requests themselves (pipe_ext.c cancel_ops), so the status stands in the OVERLAPPED when they return. The worker used to do
+  it later. Firefox's crashhelper.exe does not wait for a request without an event and frees the OVERLAPPED: the late status went into a free heap block, and the next HeapFree - inside KXNP_LOCK -
+  faulted. A thread with a machine-wide lock cannot be ended (kex_mc_enter), so the lock was lost and every modern program waited for it. Two more changes: requests are freed outside the lock, and
+  ntproc_ext.c records what each thread holds (g_hold); the unhandled exception filter (crashlog_ext.c, now set at a modern program's first machine-wide lock) gives all of it back (kex_locks_abandon).
+- Usage counts of 16-bit modules (ne_usage, NE header +2): each process adds 12 to 24 to GDI, USER, DDEML and COMM through the 32-bit system DLLs; TerminateProcess never gives them back. KRNL386
+  counts to 4000h, the next one makes 8000h, then LoadLibrary16 fails: UNICOWS.DLL does not load, kexbasen's DllMain fails, no program starts. neusage_ext.c, at the start of a modern program: GDI at
+  3000h or more -> 1000h off every module from 2800h on. GDI's database address is kept in KexNG\GdiModule and checked ("NE", name) before use. Found in a stress run of 43 rounds.
+- A thread made while TerminateProcess ends its process is missed by Windows 98. With breakpoints set (tebole_ext.c) kexnt makes each thread suspended first; when its maker was ended before
+  ResumeThread, the process stayed for ever. yield_ext.c kex_CreateThread: "must complete" from making the thread to letting it go (kex_mc_enter), and a new thread in a process marked as ending is
+  ended at once. thrkill.c: 2 of 50 processes stayed before, 0 of 120 since.
+- The same for a thread that is just going to sleep: it is marked (TDB+44h: 10000808h, others end as B0000808h) but not woken, and no call ends it. Setting its event did. threadterm_ext.c
+  kex_term_unstick: only when all threads left are marked, and only events and semaphores with one handle and one waiting thread. Called after the end of another process (crashlog_ext.c, job_ext.c)
+  and for leftovers at the start of a modern program (kexnt.c, 4 s later). Note in KEXCRASH: "a thread of it slept on: woken". unstick.c checks that a process in its own ExitProcess is left alone.
+- Probes: sbxgap.c, pagelock.c, pipecanc.c, neusage.c, heapstock.c, thrkill.c, unstick.c.
 
-Windows 98 SE runs on a 486DX. Up to build 222, released binaries were compiled for the Pentium Pro (-march=i686: CMOV,
+## Build 225 - OneNote 2007: the start without IE 6, and a page that was not painted
+- OneNote 2007 opens "Microsoft Strong Cryptographic Provider" while it opens its notebooks. Windows 98 has rsaenh.dll (the Enhanced provider, kexnt's stand-in since build 190) only
+  with the 128-bit encryption of IE 5.5 / 6. With the Base provider alone the call failed with 80090019 and OneNote ended itself: write to address 0 at ONMain.DLL+2d0e15. Now
+  the Base provider is the last choice (stubfix_ext.c). At its start OneNote only makes SHA-1 values with it.
+- Such a handle is remembered (aes_ext.c, kind 2). RC2 / RC4 keys without a length are 128 bits long with the Strong provider and 40 with Base: the length is written out, so Base refuses.
+  DES and 3DES in CryptDeriveKey get NTE_BAD_ALGID (RSABASE.DLL reads address 6613h there, ADVAPI32 makes that error 87). OneNote then says that it cannot create the encryption key:
+  sections with a password need IE 6.
+- GetRandomRgn: KernelEx's GetRandomRgn_NT added the DC's origin to every region. On NT (and in Wine) only the system region (4) is in screen coordinates; 1 to 3 are relative to the DC.
+  gdiguard_ext.c random_rgn; kexsetup.c routes GDI32.GetRandomRgn in [NT40.names] to kexnt. Office's own GDI+ (OGL.DLL) reads the clip region with 3 when Windows calls itself NT:
+  OneNote paints its text first, takes that area out of the clip region and fills the rest of the page, and the hole lay (window x, window y) too far to the right and down.
+  This is also why OneNote 2010's page "is not cleared" with its OGL.DLL (Build 214). That file stays uninstalled; it was not tried again with this fix.
+- Probes: rndrgn.c (regions), oglclr.c (fills through GDI+; run it under an NT rule), mapkill.c (what a program ended by force wrote into a mapped file is in the file).
+- Not a KernelEx fault as far as measured: SharePoint Workspace 2010 ended by force in its first-start wizard ends itself at every start (exception e0000002, its error 80042000, right after
+  it has read the half-made account back). All its file calls succeed. No Windows XP to compare with.
+
+## 486 default build - KernelEx-NG runs on every CPU Windows 98 SE runs on (branch cpu486, merged after build 225)
+
+Windows 98 SE runs on a 486DX. Up to build 225, released binaries were compiled for the Pentium Pro (-march=i686: CMOV,
 FCOMI, long NOP 0F 1F) and kexnt used CPUID/RDTSC/CMPXCHG8B unchecked: on an emulated 486 (QEMU TCG `-cpu 486`, which
 raises #UD for what the model lacks) the build-15x kexnt.dll crashed MPREXE at every boot ("invalid instruction in module
 KEXNT.DLL", bytes 0F 43 C1 = cmovae). Now there is ONE build for all CPUs; work first done on build 153 (December), merged
-with main after build 222. ONLY TESTED ON EMULATED CPUs (QEMU 486 and Pentium models), not on a real 486 or Pentium yet.
+with main after build 225. ONLY TESTED ON EMULATED CPUs (QEMU 486 and Pentium models), not on a real 486 or Pentium yet.
 
 Build:
 - CPUFLAGS := -march=i486 -mtune=i686 -mno-mmx -mno-sse for every target (-mtune=i686 = b152's instruction scheduling).

@@ -21,14 +21,16 @@
  *                     (system arena: tells WHICH driver keeps a pointer to a block; version 6, read only)
  *   IOCTL 7  STATS    out: {aliases alive, removed at the end of their owner, of them with the section still there}
  *                     (version 7)
+ *   IOCTL 8  STOCK    in: {KB, 0 = as before}  out: {KB free}: fills the stock of ready pages for VMM's driver heap (version 9, contig_try())
+ *   IOCTL 9  STOCKST  out: {state 1 = in use, chunks, pages free, given, asked for in vain, come back, lowest free} (version 9)
  *
  * Only documented VMM services (_LinPageLock, _CopyPageTable, _PageReserve, _PageCommitPhys, _PageDecommit,
- * _PageFree, _LinPageUnLock). Built with Open Watcom like JHRobotics' vmdisp9x VxDs (MIT), whose vmm.h is used.
+ * _PageFree, _LinPageUnLock, _PageCommit, Hook_Device_Service). Built with Open Watcom like JHRobotics' vmdisp9x VxDs (MIT), whose vmm.h is used.
  */
 #include "winhack.h"
 #include "vmm.h"
 
-#define KEXALIAS_VERSION 7
+#define KEXALIAS_VERSION 9
 #define KEXALIAS_MAX_PAGES 65536         /* 256 MB per alias (Chromium mapped 24 MB, build 19) */
 
 void KEXALIAS_control(void);
@@ -76,6 +78,10 @@ DWORD __declspec(naked) __cdecl k_PageDecommit(ULONG page, ULONG npages, ULONG f
 {
 	VMMJmp(_PageDecommit);
 }
+DWORD __declspec(naked) __cdecl k_PageCommit(ULONG page, ULONG npages, ULONG hpd, ULONG pagerdata, ULONG flags)
+{
+	VMMJmp(_PageCommit);
+}
 ULONG __declspec(naked) __cdecl k_PageFree(PVOID hMem, DWORD flags)
 {
 	VMMJmp(_PageFree);
@@ -113,6 +119,153 @@ static void put(ALIAS *a)
 	DWORD f = irq_off();
 	a->next = g_list; g_list = a; g_alive++;
 	irq_back(f);
+}
+
+/* Version 9: a rare standstill of Windows 98 with browsers (memory image, 2026-12-24). VMM's locked heap (heap 0: NTKERN's thread objects,
+ * page tables, VFAT, VMM's own reserve block) grows page by page with _PageCommitContig. That service waits until no page is being read
+ * in, and the heap's lock is held meanwhile. A thread that reads a page of a DLL just then needs the same lock for the buffer
+ * (_LinPageLock in VFAT): both wait for ever, and soon everything else does. The heap grows all the time while browsers run (24 MB in
+ * 5.5 minutes of stress), also with most of it free.
+ *
+ * One page is always contiguous. So a request for one page without a limit for its address gets a page that is ready: from a stock of
+ * locked pages, mapped with _PageCommitPhys, which does not wait for the pager. The stock is filled at the start of each modern program
+ * (IOCTL 8), by a thread that holds no lock. VMM does not free such a page when the heap gives it back; it is found again by its page
+ * table entry. Anything else, and a request when the stock is empty, goes on to VMM as before. */
+static void __cdecl touch_dirty(DWORD *p);
+#define CH_PAGES 127
+#define CH_MAX   48                                        /* 24 MB */
+typedef struct CHUNK { struct CHUNK *next; DWORD base, nfree; DWORD phys[CH_PAGES], used[CH_PAGES]; } CHUNK;   /* used: linear page, 0 = free */
+#define PENDING 0x80000000UL
+static CHUNK *g_ch;
+static DWORD g_chunks, g_free, g_given, g_missed, g_back, g_low = 0xFFFFFFFFUL, g_want, g_state, g_filling;   /* g_state: 0 not tried, 1 hooked, 2 not possible here */
+static DWORD g_prev_contig;
+
+static DWORD __declspec(naked) __cdecl now_ms(void)
+{
+	VMMCall(Get_System_Time);
+	_asm { ret }
+}
+/* pages the heap has given back: their page table entry shows something else, or nothing. The whole list is looked through: not more than once in a quarter
+ * of a second, a heap that asks for hundreds of pages in a row would wait for it each time */
+static DWORD g_looked;
+static void stock_back(void)
+{
+	CHUNK *c; DWORD i, pte, t = now_ms();
+	if (g_looked && t - g_looked < 250) return;
+	g_looked = t | 1;
+	for (c = g_ch; c; c = c->next) for (i = 0; i < CH_PAGES; i++) {
+		if (!c->used[i] || (c->used[i] & PENDING)) continue;
+		pte = 0; k_CopyPageTable(c->used[i], 1, &pte, 0);
+		if ((pte & 1) && (pte & 0xFFFFF000UL) == c->phys[i]) continue;
+		c->used[i] = 0; c->nfree++; g_free++; g_back++;
+	}
+}
+static DWORD __cdecl contig_try(DWORD page, DWORD npages, DWORD flags, DWORD align, DWORD minphys, DWORD maxphys)
+{
+	CHUNK *c; DWORD i, k, *z;
+	if (npages != 1 || (align & ~1UL) || minphys || maxphys < 0x100000UL || page < 0xC0000UL) return 0;
+	if (!g_free) stock_back();
+	for (c = g_ch; c; c = c->next) if (c->nfree) for (i = 0; i < CH_PAGES; i++) if (!c->used[i]) {
+		c->used[i] = page | PENDING; c->nfree--; g_free--;
+		if (!k_PageCommitPhys(page, 1, c->phys[i] >> 12, (flags & (PC_WRITEABLE | PC_USER)) | PC_INCR)) {
+			c->used[i] = 0; c->nfree++; g_free++; g_missed++; return 0;
+		}
+		c->used[i] = page; g_given++; if (g_free < g_low) g_low = g_free;
+		if (flags & PAGEZEROINIT) for (z = (DWORD *)(page << 12), k = 0; k < 1024; k++) z[k] = 0;
+		return c->phys[i] | 1;
+	}
+	g_missed++;
+	return 0;
+}
+static void __declspec(naked) contig_hook(void)
+{
+	_asm {
+		push dword ptr [esp+24]
+		push dword ptr [esp+24]
+		push dword ptr [esp+24]
+		push dword ptr [esp+24]
+		push dword ptr [esp+24]
+		push dword ptr [esp+24]
+		call contig_try
+		add esp, 24
+		or eax, eax
+		jz chain
+		and eax, 0FFFFF000h
+		ret
+	chain:
+		jmp dword ptr [g_prev_contig]
+	}
+}
+static void contig_on(void)
+{
+	_asm {
+		pushfd
+		cli
+		push esi
+		mov eax, 00010156h                      /* _PageCommitContig */
+		mov esi, offset contig_hook
+		VMMCall(Hook_Device_Service)
+		jc nohook
+		mov g_prev_contig, esi
+	nohook:
+		pop esi
+		popfd
+	}
+}
+static CHUNK *chunk_new(void)
+{
+	CHUNK *c; DWORD base, page, i, n = CH_PAGES + 1, pte;
+	base = k_PageReserve(PR_SYSTEM, n, PR_FIXED);
+	if (base == 0xFFFFFFFFUL || !base) return 0;
+	page = base >> 12;
+	if (!k_PageCommit(page, n, PD_ZEROINIT, 0, PC_WRITEABLE)) { k_PageFree((PVOID)base, 0); return 0; }
+	for (i = 0; i < n; i++) touch_dirty((DWORD *)(base + (i << 12)));        /* read in here, one by one, with no lock held */
+	if (!k_LinPageLock(page, n, 0)) { k_PageFree((PVOID)base, 0); return 0; }
+	c = (CHUNK *)base; c->base = base; c->nfree = CH_PAGES;
+	for (i = 0; i < CH_PAGES; i++) {
+		pte = 0; k_CopyPageTable(page + 1 + i, 1, &pte, 0);
+		if (!(pte & 1)) { k_LinPageUnLock(page, n, 0); k_PageFree((PVOID)base, 0); return 0; }
+		c->phys[i] = pte & 0xFFFFF000UL; c->used[i] = 0;
+	}
+	return c;
+}
+/* does Windows treat a page mapped this way as any other: present, the same memory, lockable (drivers lock buffers in the heap), and
+ * is it gone from the page table after the decommit? */
+static DWORD stock_works(CHUNK *c)
+{
+	DWORD base = k_PageReserve(PR_SYSTEM, 1, PR_FIXED), page = base >> 12, pte = 0, ok = 0;
+	if (base == 0xFFFFFFFFUL || !base) return 0;
+	if (k_PageCommitPhys(page, 1, c->phys[0] >> 12, PC_WRITEABLE | PC_USER | PC_INCR)) {
+		*(DWORD *)base = 0x4B434F54UL; k_CopyPageTable(page, 1, &pte, 0);
+		if ((pte & 1) && (pte & 0xFFFFF000UL) == c->phys[0] && *(DWORD *)(c->base + 0x1000) == 0x4B434F54UL && k_LinPageLock(page, 1, 0)) {
+			k_LinPageUnLock(page, 1, 0); ok = 1;
+		}
+		*(DWORD *)base = 0;
+		k_PageDecommit(page, 1, 0);
+		pte = 0; k_CopyPageTable(page, 1, &pte, 0); if (pte & 1) ok = 0;
+	}
+	k_PageFree((PVOID)base, 0);
+	return ok;
+}
+static DWORD stock_fill(DWORD kb)
+{
+	CHUNK *c;
+	if (g_state == 2 || g_filling) return 0;
+	g_filling = 1;
+	if (kb > 8192) kb = 8192;
+	if (kb) g_want = kb / 4; else if (g_free >= g_want - g_want / 4) { g_filling = 0; return g_free * 4; }   /* 0: only when a quarter is gone */
+	stock_back();
+	while (g_free < g_want && g_chunks < CH_MAX && (c = chunk_new()) != 0) {
+		if (!g_state) {
+			if (!stock_works(c)) { g_state = 2; k_LinPageUnLock(c->base >> 12, CH_PAGES + 1, 0); k_PageFree((PVOID)c->base, 0); break; }
+			g_state = 1; c->next = 0; g_ch = c; g_chunks = 1; g_free = CH_PAGES;
+			contig_on(); if (!g_prev_contig) g_state = 2;
+			continue;
+		}
+		c->next = g_ch; g_ch = c; g_chunks++; g_free += CH_PAGES;
+	}
+	g_filling = 0;
+	return g_free * 4;
 }
 
 /* Version 2: the alias starts on a 64 KB boundary. Chromium assumes NT's allocation granularity for views and
@@ -155,7 +308,7 @@ static DWORD do_alias(DWORD src, DWORD bytes, DWORD *reserved)
  * pipe the browser filled through its alias) gets a fresh ZERO page. Build 100 caught exactly that: every broken
  * Discord script reached V8 as zeros of the right length. Before the alias goes, every page written through it is
  * written once more through the section's own address (lock or [p],0 - the value stays, the dirty bit is set). */
-static void __declspec(naked) touch_dirty(DWORD *p)
+static void __declspec(naked) __cdecl touch_dirty(DWORD *p)
 {
 	_asm {
 		mov eax, [esp+4]
@@ -313,6 +466,16 @@ DWORD __stdcall KEXALIAS_ioctl(DWORD vm, struct DIOCParams *p)
 		out[0] = g_alive; out[1] = g_ended; out[2] = g_ended_src;
 		if (p->lpcbBytesReturned) *(DWORD *)p->lpcbBytesReturned = 12;
 		return 0;
+	case 8:
+		if (!in || p->cbInBuffer < 4 || !out || p->cbOutBuffer < 4) return 87;
+		out[0] = stock_fill(in[0]);
+		if (p->lpcbBytesReturned) *(DWORD *)p->lpcbBytesReturned = 4;
+		return 0;
+	case 9:                                                          /* for tests */
+		if (!out || p->cbOutBuffer < 28) return 87;
+		out[6] = g_low; out[0] = g_state; out[1] = g_chunks; out[2] = g_free; out[3] = g_given; out[4] = g_missed; out[5] = g_back;
+		if (p->lpcbBytesReturned) *(DWORD *)p->lpcbBytesReturned = 28;
+		return 0;
 	case 3:
 		if (!out || p->cbOutBuffer < 4) return 87;
 		out[0] = KEXALIAS_VERSION;
@@ -334,6 +497,13 @@ void __declspec(naked) KEXALIAS_control(void)
 		clc
 		ret
 	not_ioctl:
+		cmp eax, 1Ch                    /* Sys_Dynamic_Device_Exit: not while VMM calls in here */
+		jnz fine
+		cmp dword ptr g_prev_contig, 0
+		jz fine
+		stc
+		ret
+	fine:
 		clc
 		ret
 	}

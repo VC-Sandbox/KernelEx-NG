@@ -68,6 +68,9 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
         if (kex_gate_decide() != 2) return TRUE;   /* build 89: a Windows 9x program - kexnt stays out of it */
         { void kex_loaderfix_ensure(void); kex_loaderfix_ensure(); }   /* build 132: NT 5+ DLLs without relocations movable (veh_ext.c) */
         kex_full_init();
+        { void kex_term_leftovers(void); kex_term_leftovers(); }   /* threadterm_ext.c: processes that Windows did not get rid of */
+        { void kex_ne_usage(void); kex_ne_usage(); }         /* neusage_ext.c: no program would start any more after some 1300 ended browser processes */
+        { void kex_thread_room(void); kex_thread_room(); }   /* shm_ext.c: pages ready for Windows' driver heap, before xul.dll and the like are loaded */
         { void kex_std_adopt(void); kex_std_adopt(); }   /* build 183: our pipe ends as stdin/stdout/stderr (pipe_ext.c) */
         {   /* build 132: .NET programs - kexnt's fault fixes (teb_tls_fix) and the crash log (otherwise armed only by the
              * NT 6+ module patcher, which never runs for them) */

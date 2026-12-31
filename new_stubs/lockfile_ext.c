@@ -25,8 +25,8 @@ static shlock g_sh[MAX_SHARED];
 static int g_nsh;
 static CRITICAL_SECTION g_lock_cs;
 /* taken inside a machine-wide lock: its holder must not be ended either (kex_mc_enter), or that lock is never given back */
-#define CS_IN(c) do { kex_mc_enter(); EnterCriticalSection(&c); } while (0)
-#define CS_OUT(c) do { LeaveCriticalSection(&c); kex_mc_leave(); } while (0)
+#define CS_IN(c) kex_cs_in(&c)
+#define CS_OUT(c) kex_cs_out(&c)
 static LONG g_lock_init;
 static LONG g_lock_dbg = 0, g_lock_dbg_n;   /* 1: note every LockFileEx/UnlockFileEx (first 300); registry LockTrace */
 static DWORD g_seed = 0x9E3779B9UL;

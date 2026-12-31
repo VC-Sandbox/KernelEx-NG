@@ -620,8 +620,11 @@ static LONG g_filter_wrapped;
  * back already, Office's filter enters a critical section that is deleted by now, that is an access violation again (KernelEx's check), which goes to
  * the filter again, 310 times, until the stack was used up; the process stayed and Windows did not restart. Now Windows goes on ending the
  * process at the first one (probes/exitdet.c mode 8). */
+void kex_crashnote(const char *what, DWORD a, DWORD b, DWORD c, DWORD d);
 static LONG WINAPI unhandled_wrapper(PEXCEPTION_POINTERS ep)
 {
+    int held = kex_locks_abandon();       /* before anything else here waits for one of them */
+    if (held) kex_crashnote("fault while holding locks of kexnt, given back (locks, address)", (DWORD)held, (DWORD)ep->ExceptionRecord->ExceptionAddress, 0, 0);
     {   BOOL kex_ct_exiting(void);   /* threadterm_ext.c */
         if (kex_ct_exiting()) {
             if (g_armed) report(ep, "exception while the program ends, not given to its filter (as on NT)");
@@ -642,6 +645,14 @@ static LONG WINAPI unhandled_wrapper(PEXCEPTION_POINTERS ep)
         if (r == EXCEPTION_CONTINUE_SEARCH && kex_job_die_on_unhandled()) TerminateProcess(GetCurrentProcess(), ep->ExceptionRecord->ExceptionCode);
         return r;
     }
+}
+/* a program that never sets a filter must give kexnt's locks back too (kex_xlock, at its first lock); its own calls see no difference */
+extern volatile LONG kex_gate_state;     /* gate_ext.c: 2 = a modern program */
+void kex_filter_ready(void)
+{
+    if (g_filter_wrapped || kex_gate_state != 2 || InterlockedExchange(&g_filter_wrapped, 1)) return;   /* Windows 98 programs: untouched */
+    g_app_filter = SetUnhandledExceptionFilter(unhandled_wrapper);
+    if (g_app_filter == unhandled_wrapper) g_app_filter = NULL;
 }
 LPTOP_LEVEL_EXCEPTION_FILTER KEXAPI kex_SetUnhandledExceptionFilter(LPTOP_LEVEL_EXCEPTION_FILTER fn)
 {
@@ -1051,7 +1062,7 @@ BOOL KEXAPI kex_TerminateProcess(HANDLE h, UINT code)
         {   static LONG kc; void kex_crashlog_callers(const char *what, DWORD ebp, int max);   /* M5: who ends sandboxed children */
             if (InterlockedIncrement(&kc) <= 12) kex_crashlog_callers("  TerminateProcess of another process - callers:", (DWORD)(ULONG_PTR)__builtin_frame_address(0), 12); }
         if (r) { void kex_laa_process_ended(HANDLE ph, DWORD pid); kex_laa_process_ended(h, pid); }   /* build 123: its blocks above 2 GB */
-        if (r) { void kex_tok_process_ended(DWORD pid); BOOL kex_target_ending(HANDLE h); WaitForSingleObject(h, kex_target_ending(h) ? 200 : 2000); kex_tok_process_ended(pid); }   /* M5: its token entries */
+        if (r) { void kex_tok_process_ended(DWORD pid); BOOL kex_target_ending(HANDLE h); BOOL kex_term_gone(HANDLE h, DWORD ms); kex_term_gone(h, kex_target_ending(h) ? 200 : 2000); kex_tok_process_ended(pid); }   /* M5: its token entries */
         SetLastError(le); return r;
     }
 }

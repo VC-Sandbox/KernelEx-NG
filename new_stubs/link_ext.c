@@ -485,6 +485,7 @@ HANDLE KEXAPI kex_FindFirstFileA(LPCSTR pat, LPWIN32_FIND_DATAA d)
 {
     FIXA(pat);
     typedef HANDLE (WINAPI *T)(LPCSTR, LPWIN32_FIND_DATAA); PREVF(T, "FindFirstFileA");
+    if (!kex_tok_check_fixed(6, FILE_LIST_DIRECTORY | SYNCHRONIZE)) return INVALID_HANDLE_VALUE;   /* M5 S1, as the Ex functions below */
     if (!kex_link_any() || !pat) return p(pat, d);
     return find_first_a(pat, d, 0, FindExInfoStandard, FindExSearchNameMatch, NULL, 0, 0);
 }
@@ -493,6 +494,7 @@ HANDLE KEXAPI kex_FindFirstFileW(LPCWSTR pat, LPWIN32_FIND_DATAW d)
     FIXW(pat);
     typedef HANDLE (WINAPI *T)(LPCWSTR, LPWIN32_FIND_DATAW); PREVF(T, "FindFirstFileW");
     char a[MAX_PATH];
+    if (!kex_tok_check_fixed(6, FILE_LIST_DIRECTORY | SYNCHRONIZE)) return INVALID_HANDLE_VALUE;   /* M5 S1 */
     if (!kex_link_any() || !w2a(pat, a)) return p(pat, d);
     return find_first_a(a, d, 1, FindExInfoStandard, FindExSearchNameMatch, NULL, 0, 0);
 }

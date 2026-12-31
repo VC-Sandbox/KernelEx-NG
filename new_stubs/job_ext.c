@@ -284,7 +284,7 @@ static void adopt(JOB *j)
 #define JOB_KILL_MS 1500
 static int kill_members(JOB *j, UINT code)
 {
-    BOOL kex_term_other_ms(HANDLE h, UINT code, DWORD ms), kex_target_ending(HANDLE h);  /* threadterm_ext.c */
+    BOOL kex_term_other_ms(HANDLE h, UINT code, DWORD ms), kex_target_ending(HANDLE h), kex_term_gone(HANDLE h, DWORD ms);  /* threadterm_ext.c */
     BYTE was[NMEM];                                         /* it had ended itself before: no wait worth mentioning */
     void kex_tok_process_ended(DWORD pid);
     int k, n = 0, late = 0; DWORD t0 = GetTickCount(), d;
@@ -298,7 +298,7 @@ static int kill_members(JOB *j, UINT code)
     for (k = 0; k < j->n; k++)
         if (j->mh[k]) {
             d = GetTickCount() - t0;
-            if (WaitForSingleObject(j->mh[k], d >= JOB_KILL_MS ? 0 : was[k] ? 100 : JOB_KILL_MS - d) != WAIT_OBJECT_0) late++;
+            if (!kex_term_gone(j->mh[k], d >= JOB_KILL_MS ? 0 : was[k] ? 100 : JOB_KILL_MS - d)) late++;
             kex_tok_process_ended(j->mpid[k]);               /* M5: its token entries */
             member_ended(j, k);
             CloseHandle(j->mh[k]); j->mh[k] = NULL;

@@ -761,6 +761,33 @@ static DWORD alias_version(void)
     }
     return (DWORD)v;
 }
+/* kexnt.c at the start of a modern program (and yield_ext.c kex_CreateThread, for one that wakes kexnt later): KEXALIAS.VXD fills its stock
+ * of ready pages for VMM's driver heap (version 9, IOCTL 8; the reason stands at contig_try() in kexalias.c). Windows 98/Me only: the
+ * standstill needs NTKERN and FAT32's driver as they are there. KexNG\ThreadRoom = KB kept ready, 0: off. */
+void kex_thread_room(void)
+{
+    static volatile LONG on; DWORD kb, v, n = sizeof(v), o = 0, got = 0, le; HKEY hk; HANDLE d; MEMORYSTATUS m;   /* on: 0 first call, 1 in use, 2 not here, 3 being asked */
+    if (on >= 2) return;
+    le = GetLastError();
+    if (on == 1) {                                       /* a new thread: filled up again when a quarter of it is gone */
+        kb = 0; if ((d = alias_dev()) != INVALID_HANDLE_VALUE) DeviceIoControl(d, 8, &kb, sizeof(kb), &o, sizeof(o), &got, NULL);
+        SetLastError(le); return;
+    }
+    if (InterlockedCompareExchange((LONG *)&on, 3, 0) != 0) return;
+    v = GetVersion();
+    if (!(v & 0x80000000UL) || LOBYTE(v) != 4 || HIBYTE(LOWORD(v)) < 10) { on = 2; return; }
+    /* one browser start takes up to 2 MB of that heap at once; pages the heap gives back are used again */
+    m.dwLength = sizeof(m); GlobalMemoryStatus(&m); m.dwTotalPhys >>= 20;
+    kb = m.dwTotalPhys >= 480 ? 4096 : m.dwTotalPhys >= 240 ? 2048 : m.dwTotalPhys >= 112 ? 1024 : m.dwTotalPhys >= 56 ? 256 : 64;
+    if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\KexNG", 0, KEY_QUERY_VALUE, &hk) == ERROR_SUCCESS) {
+        if (RegQueryValueExA(hk, "ThreadRoom", NULL, NULL, (BYTE *)&v, &n) == ERROR_SUCCESS && n == sizeof(v)) kb = v;
+        RegCloseKey(hk);
+    }
+    if (kb && alias_version() >= 9 && (d = alias_dev()) != INVALID_HANDLE_VALUE && DeviceIoControl(d, 8, &kb, sizeof(kb), &o, sizeof(o), &got, NULL) && o) {
+        on = 1; kex_trace("KEXALIAS.VXD pages ready for the driver heap (KB asked, KB free)", kb, o, 0, 0);
+    } else on = 2;
+    SetLastError(le);
+}
 /* A new address for the view `r` (already counted in g_views), or NULL. */
 static void *alias_view(void *r, SIZE_T want)
 {
@@ -798,6 +825,10 @@ static void *alias_view(void *r, SIZE_T want)
         if (!bytes || (BYTE *)r >= src + bytes) return NULL;
     }
     in[0] = (DWORD)(ULONG_PTR)src; in[1] = bytes;
+    /* Every page read once first (IsBadReadPtr reads each and cannot crash). _LinPageLock in the VxD holds VMM's memory lock while it brings
+     * a page in from the disk; Windows 98's Task Monitor (FIOLOG.VXD, logs a program's first file accesses) writes its log in the middle of
+     * that read as an ordinary file access, and Windows stood still for good when another thread waited for the volume (memory image, 2026-12-29). */
+    IsBadReadPtr(src, bytes);
     if (!DeviceIoControl(d, 1, in, sizeof(in), o, sizeof(o), &got, NULL) || !(out = o[0]) || !o[1]) {
         kex_trace("KEXALIAS: alias FAILED", in[0], bytes, GetLastError(), 0);
         InterlockedIncrement((LONG *)&g_n_alias_fail);

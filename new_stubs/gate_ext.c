@@ -464,7 +464,10 @@ void *__cdecl kexgate_resolve(int i, DWORD ret)
         for (d = kexgate_tab[i].name + 1; *d; d++) o = (WORD)(o * 10 + (*d - '0'));
         p = kex_sysproc(kexgate_tab[i].dll, (LPCSTR)(ULONG_PTR)o);
     } else
-    p = kex_prev_impl(kexgate_tab[i].dll, kexgate_tab[i].name);
+    /* KernelEx's Default mode names Windows 98's own function here ("=std"), not KernelEx's imitation; the setup took that line
+     * out so that programs built for NT reach kexnt's, and a Windows 98 program must see no difference */
+    if (!lstrcmpA(kexgate_tab[i].name, "CreateIoCompletionPort")) p = kex_sysproc(kexgate_tab[i].dll, kexgate_tab[i].name);
+    else p = kex_prev_impl(kexgate_tab[i].dll, kexgate_tab[i].name);
     {   /* build 131: a "previous" implementation inside kexnt itself is kexnt too (regsvr32 registering K-Lite's
          * VSFilter: FlsAlloc ran with kexnt never started -> page fault on its uninitialised lock) */
         extern IMAGE_DOS_HEADER __ImageBase; BYTE *b = (BYTE *)&__ImageBase;

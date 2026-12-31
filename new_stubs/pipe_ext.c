@@ -17,8 +17,9 @@
  * Data. One named shared mapping ("KXNP_ARENA") holds NP_MAX instances, each with two ring buffers
  * (server->client, client->server) and a queue of message lengths, so message-mode pipes keep message
  * boundaries (PIPE_TYPE_MESSAGE / PIPE_READMODE_MESSAGE) and byte-mode readers ignore them. Only offsets
- * are stored. A global named mutex guards it; state changes PulseEvent a global event, waiters re-check
- * at least every 20 ms (so a missed pulse costs at most 20 ms).
+ * are stored. A global named mutex guards it. A state change wakes the process that has a queued request on
+ * that pipe (ARENA.want, event "KXNPW<pid>"); threads that wait inside ReadFile/WriteFile are woken by a pulse
+ * of a global event and re-check at least every 20 ms (so a missed pulse costs at most 20 ms).
  *
  * Overlapped I/O. Win98 has no overlapped I/O for this; a per-process worker thread completes queued
  * ConnectNamedPipe / ReadFile / WriteFile requests and then fills OVERLAPPED.Internal (NTSTATUS) and
@@ -76,7 +77,7 @@ typedef struct {
     BYTE  late[NP_LATE];
 } NPI;
 
-typedef struct { DWORD magic, version; NPI inst[NP_MAX]; } ARENA;
+typedef struct { DWORD magic, version; NPI inst[NP_MAX]; DWORD want[NP_MAX][2]; LONG naps; } ARENA;   /* want: process with a queued request on that end (to be woken); naps: threads in nap() */
 #define NP_MAGIC 0x504E584B                 /* 'KXNP' */
 
 static ARENA *g_ar;
@@ -166,9 +167,9 @@ static BOOL arena(void)
             ARENA *a = (ARENA *)MapViewOfFile(m, FILE_MAP_ALL_ACCESS, 0, 0, 0);
             if (a) {
                 kex_xlock(g_mtx, INFINITE);
-                if (a->magic != NP_MAGIC || a->version != 5) {   /* a fresh mapping is zero: only an old layout is wiped */
+                if (a->magic != NP_MAGIC || a->version != 6) {   /* a fresh mapping is zero: only an old layout is wiped */
                     if (a->magic || a->version) memset(a, 0, sizeof(*a));
-                    a->magic = NP_MAGIC; a->version = 5;   /* build 127: RING.mt; build 168: late reply */
+                    a->magic = NP_MAGIC; a->version = 6;   /* build 127: RING.mt; build 168: late reply */
                 }
                 kex_xunlock(g_mtx);
                 g_ar = a;                    /* mapping handle kept open for the life of the process */
@@ -196,8 +197,39 @@ static void lock(void)
     if (dt) tl_max(&g_tl_lockmax, (LONG)dt);
 }
 static void unlock(void) { kex_xunlock(g_mtx); }
-static void changed(void) { PulseEvent(g_chg); }
-static void nap(void) { WaitForSingleObject(g_chg, 20); }
+/* Who has to know? Until now every change woke every process that ever used a pipe (one global event), and each of them
+ * looked every 20 ms as well: a browser with seven processes switched threads thousands of times a second for that, and
+ * Windows 98 reads the slow timer chip at every switch. Now the process with a queued request on one of the two ends is
+ * woken by its own event "KXNPW<pid>"; threads that wait in ReadFile/WriteFile itself (nap) still use the global one. */
+static HANDLE g_work;                       /* this process's own event */
+static struct { DWORD pid; HANDLE h; } g_pev[64];
+static volatile LONG g_pev_lock;
+static void work_name(char *o, DWORD pid)
+{
+    static const char hx[] = "0123456789ABCDEF"; int k;
+    lstrcpyA(o, "KXNPW"); for (k = 0; k < 8; k++) o[5 + k] = hx[(pid >> (28 - 4 * k)) & 15];
+    o[13] = 0;
+}
+static void wake(DWORD pid)
+{
+    int i, f = -1; char n[16]; HANDLE h = NULL;
+    if (!pid) return;
+    if (pid == GetCurrentProcessId()) { if (g_work) SetEvent(g_work); return; }
+    kex_spin_acquire(&g_pev_lock);
+    for (i = 0; i < 64; i++) { if (g_pev[i].pid == pid) { h = g_pev[i].h; break; } if (!g_pev[i].pid && f < 0) f = i; }
+    if (!h) {
+        work_name(n, pid); h = OpenEventA(EVENT_MODIFY_STATE, FALSE, n);
+        if (h) { if (f < 0) { f = (int)(pid >> 4) & 63; CloseHandle(g_pev[f].h); } g_pev[f].pid = pid; g_pev[f].h = h; }
+    }
+    if (h) SetEvent(h);
+    InterlockedExchange(&g_pev_lock, 0);
+}
+static void changed(int slot)
+{
+    if (g_ar->naps > 0) PulseEvent(g_chg);
+    if (slot >= 0) { wake(g_ar->want[slot][0]); if (g_ar->want[slot][1] != g_ar->want[slot][0]) wake(g_ar->want[slot][1]); }
+}
+static void nap(void) { InterlockedIncrement(&g_ar->naps); WaitForSingleObject(g_chg, 20); InterlockedDecrement(&g_ar->naps); }
 
 static void end_name(char *out, int slot, DWORD gen, int client)
 {
@@ -487,15 +519,15 @@ typedef struct op {
     int type, slot, side; DWORD gen, cgen;
     HANDLE h; LPOVERLAPPED ov;
     BYTE *buf; DWORD len, done;
-    BOOL cancel;
+    BOOL shared;                            /* another process waits on this end too, so this one has to look by itself */
 } OP;
 
-static HANDLE g_work, g_thread;
+static HANDLE g_thread;
 static OP *g_ops;
 static CRITICAL_SECTION g_ops_cs;
 /* taken inside a machine-wide lock: its holder must not be ended either (kex_mc_enter), or that lock is never given back */
-#define CS_IN(c) do { kex_mc_enter(); EnterCriticalSection(&c); } while (0)
-#define CS_OUT(c) do { LeaveCriticalSection(&c); kex_mc_leave(); } while (0)
+#define CS_IN(c) kex_cs_in(&c)
+#define CS_OUT(c) kex_cs_out(&c)
 static BOOL g_ops_cs_ok;
 
 void kex_iocp_done(HANDLE h, LPOVERLAPPED ov, DWORD bytes, DWORD err, BOOL immediate);   /* iocp_ext.c */
@@ -503,7 +535,9 @@ static DWORD status_to_err(DWORD s);
 void kex_iocp_done2(HANDLE h, LPOVERLAPPED ov, HANDLE ev, DWORD bytes, DWORD err, BOOL immediate);
 static void complete(OP *o, DWORD status)
 {
-    LPOVERLAPPED ov = o->ov; HANDLE ev = ov->hEvent;   /* read everything first: once Internal/the event say done, */
+    LPOVERLAPPED ov = o->ov; HANDLE ev;
+    if (IsBadWritePtr(ov, sizeof(*ov))) { static LONG k; if (InterlockedIncrement(&k) <= 5) kex_crashnote("pipe: the OVERLAPPED of a queued request is gone (address, type, status)", (DWORD)ov, (DWORD)o->type, status, 0); return; }
+    ev = ov->hEvent;                                   /* read everything first: once Internal/the event say done, */
     cr_note2(1, o->slot, ((DWORD)o->type << 8) | (DWORD)o->side, status, o->done, o->type == OP_READ ? o->buf : NULL);
     if ((status != S_OK_K && status != S_BUF_OVERFLOW_K) || (o->type == OP_READ && !o->done)) {   /* build 168 (W2) */
         static LONG k; char t[200];
@@ -524,7 +558,6 @@ static BOOL op_step(OP *o)
 {
     NPI *p = &g_ar->inst[o->slot];
     int me = o->side, peer = !me;
-    if (o->cancel) { complete(o, S_CANCELLED_K); return TRUE; }
     if (p->gen != o->gen || p->state == ST_FREE || (me == 1 && p->cgen != o->cgen) || !alive(p, o->slot, me)) {
         complete(o, S_CANCELLED_K); return TRUE;              /* our own handle was closed */
     }
@@ -565,26 +598,42 @@ static BOOL op_step(OP *o)
     return TRUE;
 }
 
+/* never under the lock: a program's damaged heap faults here */
+static void ops_free(OP *o) { while (o) { OP *n = o->next; HeapFree(GetProcessHeap(), 0, o); o = n; } }
+
+/* no request of ours is left on that end: nobody has to wake us for it. Both locks held */
+static void unwant(int slot, int side)
+{
+    OP *q; for (q = g_ops; q; q = q->next) if (q->slot == slot && q->side == side) return;
+    if (g_ar->want[slot][side] == GetCurrentProcessId()) g_ar->want[slot][side] = 0;
+}
+
 BOOL kex_proc_ending(void);                       /* ntproc_ext.c */
 static DWORD WINAPI worker(LPVOID unused)
 {
-    HANDLE w[2];
+    static BYTE hit[NP_MAX]; int i;
     for (;;) {
-        OP **pp, *o; BOOL any = FALSE, progressed = FALSE;
+        OP **pp, *o, *dead = NULL; BOOL any = FALSE, poll = FALSE, progressed = FALSE;
         if (g_ops) {                              /* lock order everywhere: arena mutex, then g_ops_cs */
             lock();
             CS_IN(g_ops_cs);
             for (pp = &g_ops; (o = *pp) != NULL; ) {
-                if (op_step(o)) { *pp = o->next; HeapFree(GetProcessHeap(), 0, o); progressed = TRUE; }
-                else pp = &o->next;
+                DWORD d0 = o->done; int sl = o->slot;
+                if (op_step(o)) { *pp = o->next; o->next = dead; dead = o; hit[sl] = 1; progressed = TRUE; unwant(sl, o->side); }
+                else {
+                    if (o->done != d0) { hit[sl] = 1; progressed = TRUE; }     /* part of a write went: the reader has something to do */
+                    if (o->shared) poll = TRUE;
+                    pp = &o->next;
+                }
             }
             any = g_ops != NULL;
             CS_OUT(g_ops_cs);
             unlock();
         }
-        if (progressed) changed();
-        w[0] = g_work; w[1] = g_chg;
-        if (WaitForMultipleObjects(2, w, FALSE, any ? 20 : 3000) == WAIT_TIMEOUT && kex_proc_ending()) TerminateThread(GetCurrentThread(), 0);   /* missed by TerminateProcess */
+        ops_free(dead);
+        if (progressed) for (i = 0; i < NP_MAX; i++) if (hit[i]) { hit[i] = 0; changed(i); }
+        /* the time limit is only for a peer that ended without a word */
+        if (WaitForSingleObject(g_work, poll ? 20 : any ? 250 : 3000) == WAIT_TIMEOUT && kex_proc_ending()) TerminateThread(GetCurrentThread(), 0);   /* missed by TerminateProcess */
     }
     return 0;
 }
@@ -596,7 +645,7 @@ static void ops_init(void)
     if (!g_ops_cs_ok) {
         DWORD tid;
         InitializeCriticalSection(&g_ops_cs);
-        g_work = CreateEventA(NULL, FALSE, FALSE, NULL);
+        {   char n[16]; work_name(n, GetCurrentProcessId()); g_work = CreateEventA(NULL, FALSE, FALSE, n); if (!g_work) g_work = CreateEventA(NULL, FALSE, FALSE, NULL); }
         g_thread = kex_service_thread(0x10000, worker, NULL, 0, &tid);
         g_ops_cs_ok = TRUE;
     }
@@ -614,6 +663,9 @@ static BOOL queue_op(int type, int slot, int side, HANDLE h, LPOVERLAPPED ov, BY
     ov->Internal = S_PENDING_K; ov->InternalHigh = done;
     ResetEvent(ov->hEvent ? ov->hEvent : h);
     CS_IN(g_ops_cs);
+    {   DWORD me = GetCurrentProcessId(), *w = &g_ar->want[slot][side];      /* the caller holds the arena lock */
+        if (*w && *w != me) { char nm[16]; HANDLE t; work_name(nm, *w); t = OpenEventA(EVENT_MODIFY_STATE, FALSE, nm); if (t) { CloseHandle(t); o->shared = TRUE; } }
+        if (!o->shared) *w = me; }
     o->next = g_ops; g_ops = o;
     CS_OUT(g_ops_cs);
     SetEvent(g_work);
@@ -709,10 +761,11 @@ HANDLE KEXAPI kex_CreateNamedPipeA(LPCSTR path, DWORD open_mode, DWORD pipe_mode
         p->readmode[0] = pipe_mode & PIPE_READMODE_MESSAGE; p->readmode[1] = 0;
         inst_reset_data(p);
         p->cli_rd_pend = 0; p->late_len = 0;              /* build 168 */
+        g_ar->want[slot][0] = g_ar->want[slot][1] = 0;    /* whoever waited on the pipe that had this place before */
         p->state = ST_LISTENING;
     }
     unlock();
-    changed();
+    changed(slot);
     SetLastError(0);
     return h;
 }
@@ -769,7 +822,7 @@ BOOL KEXAPI kex_DisconnectNamedPipe(HANDLE h)
         p->state = ST_LISTENING;
     }
     unlock();
-    changed();
+    changed(slot);
     return TRUE;
 }
 
@@ -805,9 +858,10 @@ static HANDLE open_client(const char *name, DWORD access, LPSECURITY_ATTRIBUTES 
         drop_aliases((DWORD)obj, i);                      /* build 121: server ends too */
         p->cli_obj = (DWORD)obj; p->cli_pid = GetCurrentProcessId(); p->readmode[1] = 0;
         p->cli_rd_pend = 0;                               /* build 168: a new connection has no pending reads */
+        g_ar->want[i][1] = 0;
         p->state = ST_CONNECTED;
         unlock();
-        changed();
+        changed(i);
         SetLastError(0);
         return h;
     }
@@ -945,7 +999,7 @@ static BOOL pipe_read(HANDLE h, int slot, int side, BYTE *buf, DWORD n, LPDWORD 
         }
         if (r->used) {
             got = ring_get(r, buf, n, p->readmode[side] != 0, &more, TRUE);
-            UNPEND(); unlock(); changed();
+            UNPEND(); unlock(); changed(slot);
             cr_note2(2, slot, (DWORD)side | (ov ? 0x100 : 0), more ? S_BUF_OVERFLOW_K : S_OK_K, got, buf);
             return done_now(h, ov, got, out, more ? S_BUF_OVERFLOW_K : S_OK_K);
         }
@@ -1054,12 +1108,12 @@ static BOOL pipe_write(HANDLE h, int slot, int side, const BYTE *buf, DWORD n, L
         }
         if (done == n || n == 0) {
             if (n == 0 && (p->pipe_mode & PIPE_TYPE_MESSAGE) && ring_free(r)) ring_put(r, buf, 0, FALSE);  /* empty message */
-            unlock(); changed();
+            unlock(); changed(slot);
             cr_note2(3, slot, (DWORD)side | (ov ? 0x100 : 0), S_OK_K, done, buf);
             return done_now(h, ov, done, out, S_OK_K);
         }
-        if (ov) { BOOL r2 = queue_op(OP_WRITE, slot, side, h, ov, (BYTE *)buf, n, done); unlock(); changed(); if (out) *out = 0; return r2; }
-        unlock(); changed();
+        if (ov) { BOOL r2 = queue_op(OP_WRITE, slot, side, h, ov, (BYTE *)buf, n, done); unlock(); changed(slot); if (out) *out = 0; return r2; }
+        unlock(); changed(slot);
         nap();
     }
 }
@@ -1686,31 +1740,26 @@ BOOL KEXAPI kex_GetOverlappedResult_0(HANDLE h, LPOVERLAPPED ov, LPDWORD n, BOOL
  * handle and its association still exist. A duplicate of the end would keep the request going on NT; kexnt ties
  * requests and completion packets to the handle value, so ending them with that handle is the only way they reach
  * the program. */
-void kex_pipe_close_ops(HANDLE h)
+/* ends the requests before it returns: Firefox's crashhelper.exe asks CancelIoEx, does not wait when the request has no event, and
+ * frees the OVERLAPPED. NT has written the status by then; the worker here wrote it later, into the free heap block (2026-12-29). */
+static int cancel_ops(HANDLE h, LPOVERLAPPED ov)
 {
-    OP **pp, *o; int n = 0;
-    if (!g_ops_cs_ok || !g_ops || !g_ar || !is_event_handle(h)) return;
+    OP **pp, *o, *dead = NULL; int n = 0, sl = -1;
+    if (!g_ops_cs_ok || !g_ops || !g_ar) return 0;
     lock();                                       /* lock order everywhere: arena mutex, then g_ops_cs */
     CS_IN(g_ops_cs);
     for (pp = &g_ops; (o = *pp) != NULL; ) {
-        if (o->h == h) { complete(o, S_CANCELLED_K); *pp = o->next; HeapFree(GetProcessHeap(), 0, o); n++; }
+        if (o->h == h && (!ov || o->ov == ov)) { sl = o->slot; complete(o, S_CANCELLED_K); *pp = o->next; unwant(sl, o->side); o->next = dead; dead = o; n++; }
         else pp = &o->next;
     }
     CS_OUT(g_ops_cs);
     unlock();
-    if (n) changed();
-}
-
-static int cancel_ops(HANDLE h, LPOVERLAPPED ov)
-{
-    OP *o; int n = 0;
-    if (!g_ops_cs_ok) return 0;
-    CS_IN(g_ops_cs);
-    for (o = g_ops; o; o = o->next)
-        if (o->h == h && (!ov || o->ov == ov)) { o->cancel = TRUE; n++; }
-    CS_OUT(g_ops_cs);
-    if (n) SetEvent(g_work);
+    if (n) { ops_free(dead); changed(sl); }
     return n;
+}
+void kex_pipe_close_ops(HANDLE h)
+{
+    if (is_event_handle(h)) cancel_ops(h, NULL);
 }
 
 /* build 183: ReadFileEx / WriteFileEx on our pipe ends. Qt 5.15 (QWindowsPipeReader/Writer, so QProcess) reads child
@@ -1979,7 +2028,7 @@ void kex_pipe_close_end(int slot, int side, DWORD gen)
         gone = TRUE;
     }
     unlock();
-    if (gone) changed();
+    if (gone) changed(slot);
 }
 
 

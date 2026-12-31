@@ -94,12 +94,38 @@ Explorer crash diagnosis (EXPLDBG) - independent of KernelEx-NG
 
 Build history (most recent first)
   Next build (486 default build, not released yet): KernelEx-NG now runs on every CPU Windows 98 SE runs on - 486DX,
-    Pentium, Pentium MMX, Pentium Pro/II and later. Up to build 222 it needed a Pentium Pro or newer and crashed at the
+    Pentium, Pentium MMX, Pentium Pro/II and later. Up to build 225 it needed a Pentium Pro or newer and crashed at the
     start of Windows on older CPUs. Everything on this CD is built for the 486 and checked for it; newer instructions are
     used only after the CPU says it has them, and Pentium Pro and newer CPUs keep the faster code. Tested on EMULATED
     486 and Pentium CPUs only (QEMU), not on a real one yet. KEXSETUP installs Windows 10 DLLs only on a CPU with SSE2;
     on an older CPU it puts the KernelEx-NG stubs back over Windows 10 DLLs that an earlier KEXSETUP installed.
     Modern browsers still need SSE2 (Firefox) or SSE3 (Chrome, Edge, Supermium) by themselves.
+
+  Build 225 (2026-12-30): fewer freezes, no more hanging of all programs. Install this build over the old one and restart Windows.
+    - Fixed: all modern programs could hang after Firefox had been installed or closed. Its crash helper frees the memory of
+      a request it has just cancelled; KernelEx-NG wrote into it later, and a lock that all programs share was never given
+      back. Cancelling is now finished at once, and a program that crashes gives such locks back.
+    - Fixed: after some 1300 browser processes (many hours of opening and closing browsers) no program started any more, with
+      "The KEXBASEN.DLL file cannot start", until Windows was restarted. Processes that are ended by force never gave back
+      their share of Windows' counters for its 16-bit parts; KernelEx-NG now takes these down in time.
+    - Fixed: a browser process that was ended could stay for ever, and Windows could not restart then without "End Task".
+      Windows 98 misses a thread that is being made or is just going to sleep at that moment; both go now.
+    - Fixed: one cause of the rare freeze of Windows while a browser is open. Windows 98's Task Monitor wrote its log while
+      memory was being locked. The setup now puts the large browsers and Steam on Task Monitor's own list of programs to
+      leave alone (your entries stay, uninstalling removes ours). Disk Defragmenter no longer sorts their files by use.
+    - Fixed: a second cause. Windows' driver memory grows all the time while browsers run, and each time Windows waited until
+      nothing was being read from the disk. KernelEx-NG's driver now keeps pages ready for it (up to 4 MB, by the size of the
+      RAM), so there is nothing to wait for. A freeze can have other causes: save your work before long browser sessions.
+    - Modern programs without a special rule get completion ports (before: error 120).
+    - Sandbox: a locked-down program can no longer list folders.
+    - Fixed: OneNote 2007 crashed at its start on a Windows 98 without Internet Explorer 6, and parts of its page were not
+      painted. A password for a section still needs Internet Explorer 6.
+    - Less load with several browser processes: data in a pipe wakes only the process that waits for it.
+    - Chrome's first start shows its welcome page ("Sign in to Chrome") first; the web page opens after "Stay signed out".
+
+  Build 224 (2026-12-30): an OpenGL layer (GfxEx) can draw Chromium with the graphics card. Install this build over the
+  old one and restart Windows. (There is no build 223.)
+
   Build 222 (2026-12-29): Firefox 162, Supermium 150, Chrome 158. Install this build over the old one and restart Windows.
     - Firefox 162 (the current release, 32-bit) installs with Mozilla's own setup, starts and browses. Keep the file name
       Mozilla gives it ("Firefox Setup 162.0.2.exe"): the setup needs its Windows version rule, which goes by the name.

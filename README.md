@@ -67,6 +67,7 @@ The full story of how each part works, and why it was built that way, is in the 
 | Pale Moon 35 | Installs, starts, loads pages; address bar, bookmarks and history work |
 | Firefox 115 ESR | Starts, draws its UI, address bar works, loads HTTPS pages (slow under QEMU PIO disk) |
 | Firefox 162 (current release, 32-bit) | Installs with Mozilla's own setup, starts, loads HTTPS pages, plays YouTube video, closes normally (from build 222 on) |
+| Chromium 159 drawn by the graphics card | With [GfxEx](https://github.com/VC-Sandbox/GfxEx) (a separate project) on an ATI Radeon 9000: pages, menus, YouTube video; needs a processor with SSE3 or a stand-in for it (from build 224 on) |
 | Supermium 150-r4 (32-bit) | Installs with its own setup, starts from its shortcut without extra options, loads HTTPS pages, plays YouTube video (from build 222 on) |
 | Basilisk | Starts and loads pages, also on a real Windows 98 SE PC (build 207); identifies the graphics card (build 208) |
 | Visual C++ 2010, 2013, 2015–2022 runtimes, VLC | Install and run |

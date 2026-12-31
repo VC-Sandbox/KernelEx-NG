@@ -505,6 +505,11 @@ static void edit_core_ini(BOOL add)
             if (add && !stricmp(line, gk)) { fprintf(out, "%s\n", gn); changed++; continue; }
             if (!add && !stricmp(line, gn)) { fprintf(out, "%s\n", gk); changed++; continue; }
         }
+        {   /* build 225: and GetRandomRgn (KernelEx's moves the clip region by the window's place on the screen, NT only the system region) */
+            static const char rk[] = "GDI32.GetRandomRgn=kexbases.0", rn[] = "GDI32.GetRandomRgn=KEXNT.0";
+            if (add && !stricmp(line, rk)) { fprintf(out, "%s\n", rn); changed++; continue; }
+            if (!add && !stricmp(line, rn)) { fprintf(out, "%s\n", rk); changed++; continue; }
+        }
         if (!strnicmp(line, "contents=", 9)) {
             val = line + 9;
             char up[1024];
@@ -853,6 +858,40 @@ static void adopt_rules(HKEY k, char *rec, int cap)
     }
 }
 
+/* Task Monitor (TASKMON.EXE + FIOLOG.VXD, Windows 98: which files does a program read while it starts, for Disk Defragmenter) can stop
+ * Windows for good with a modern browser: FIOLOG writes its log as an ordinary file access from inside a page-in; when VMM's memory lock is
+ * held then and another thread waits for the volume, nobody can go on (memory image of a frozen Windows, 2026-12-29). Task Monitor has its
+ * own list of programs to leave alone: TaskMon\ExcludeApps, names of at most 8 characters without extension, separated by "\", read when it
+ * starts. Our names are added to what is there; the uninstaller takes out what we added (KexNG\TaskMonApps). */
+static BOOL has_app(const char *list, const char *name)
+{
+    int n = lstrlenA(name);
+    while (*list) { const char *e = strchr(list, '\\'); int k = e ? (int)(e - list) : lstrlenA(list); if (k == n && !_strnicmp(list, name, k)) return TRUE; list += k; if (*list) list++; }
+    return FALSE;
+}
+static void taskmon_apps(BOOL add)
+{
+    static const char *const app[] = { "FIREFOX", "CHROME", "MSEDGE", "MYPAL", "BASILISK", "PALEMOON", "SERPENT", "K-MELEON", "STEAM" };
+    static const char tm[] = "Software\\Microsoft\\Windows\\CurrentVersion\\TaskMon"; char v[2048] = "", ours[256] = "", out[2048] = ""; DWORD t, n; HKEY k, ng; int i;
+    if (GetVersion() < 0x80000000UL || RegCreateKeyA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\KexNG", &ng) != ERROR_SUCCESS) return;
+    if (RegCreateKeyA(HKEY_LOCAL_MACHINE, tm, &k) != ERROR_SUCCESS) { RegCloseKey(ng); return; }
+    n = sizeof(v) - 1; if (RegQueryValueExA(k, "ExcludeApps", NULL, &t, (BYTE *)v, &n) != ERROR_SUCCESS) v[0] = 0, n = 0;
+    else if (t != REG_SZ || n > sizeof(v) - 300) { LOG("  Task Monitor: its list of programs has an unknown form, left alone\n"); RegCloseKey(k); RegCloseKey(ng); return; }
+    v[n] = 0; n = sizeof(ours) - 1; if (RegQueryValueExA(ng, "TaskMonApps", NULL, &t, (BYTE *)ours, &n) != ERROR_SUCCESS || t != REG_SZ) ours[0] = 0; else ours[n] = 0;
+    if (add) {
+        for (i = 0; i < (int)(sizeof(app) / sizeof(app[0])); i++) if (!has_app(v, app[i])) {
+            if (v[0]) lstrcatA(v, "\\"); lstrcatA(v, app[i]);
+            if (!has_app(ours, app[i])) { if (ours[0]) lstrcatA(ours, "\\"); lstrcatA(ours, app[i]); } }
+        RegSetValueExA(k, "ExcludeApps", 0, REG_SZ, (BYTE *)v, lstrlenA(v) + 1); RegSetValueExA(ng, "TaskMonApps", 0, REG_SZ, (BYTE *)ours, lstrlenA(ours) + 1);
+        LOG("  Task Monitor leaves alone: %s\n", v);
+    } else if (ours[0]) {
+        char *p = v, *e, w[256];
+        for (; *p; p = e) { for (e = p; *e && *e != '\\'; e++) ; if (e > p && e - p < 250) { memcpy(w, p, e - p); w[e - p] = 0; if (!has_app(ours, w)) { if (out[0]) lstrcatA(out, "\\"); lstrcatA(out, w); } } if (*e) e++; }
+        if (out[0]) RegSetValueExA(k, "ExcludeApps", 0, REG_SZ, (BYTE *)out, lstrlenA(out) + 1); else RegDeleteValueA(k, "ExcludeApps");
+        RegDeleteValueA(ng, "TaskMonApps"); LOG("  Task Monitor: our programs taken from its list\n");
+    }
+    RegCloseKey(k); RegCloseKey(ng);
+}
 /* KernelEx gives a program without a rule its parent's settings. A game that Steam starts must run as if it was started from
  * the desktop (a game for Windows 98 on Windows 98's own functions), so Steam's rule is not passed on: KernelEx's own flag
  * "don't inherit configuration and flags to child processes". A value the user has set is kept; uninstall removes only 16. */
@@ -1390,6 +1429,9 @@ static void profiles(BOOL add)
              * of modules built for Windows 9x - ver98_ext.c); /u puts KernelEx's "none" back */
             WritePrivateProfileStringA(sect[q], "KERNEL32.VerifyVersionInfoA", add ? NULL : "none", ini);
             WritePrivateProfileStringA(sect[q], "KERNEL32.VerifyVersionInfoW", add ? NULL : "none", ini);
+            /* KernelEx: "=std", Windows 98's own (error 120). Programs built for NT without a rule had no completion ports, though kexnt
+             * has them (Steam got rules for that, build 220). Windows 98 programs keep Windows' own: gate_ext.c kexgate_resolve() */
+            WritePrivateProfileStringA(sect[q], "KERNEL32.CreateIoCompletionPort", add ? NULL : "std", ini);
         }
     }
     WritePrivateProfileStringA(NULL, NULL, NULL, ini);                       /* flush the 9x INI cache */
@@ -2009,7 +2051,7 @@ int main(int argc, char **argv)
         join(path, g_kexdir, "KEXNT.DLL");
         install_file(src, path);
         if (g_err) goto done;                 /* don't point core.ini at a DLL that isn't there */
-        known_dll(TRUE); xul_rule(TRUE); wpf_software(TRUE); loader_boot(TRUE); nt_csd(TRUE); nt_curtype(TRUE); nls_casing(TRUE); nt_data_dll(TRUE, "PIDGEN.DLL"); nt_data_dll(TRUE, "HAL.DLL"); nt_data_dll(TRUE, "MSFTEDIT.DLL"); wbem_mofcomp(TRUE); shared_mscoree(TRUE); office_preview(); msxml3_note();
+        known_dll(TRUE); taskmon_apps(TRUE); xul_rule(TRUE); wpf_software(TRUE); loader_boot(TRUE); nt_csd(TRUE); nt_curtype(TRUE); nls_casing(TRUE); nt_data_dll(TRUE, "PIDGEN.DLL"); nt_data_dll(TRUE, "HAL.DLL"); nt_data_dll(TRUE, "MSFTEDIT.DLL"); wbem_mofcomp(TRUE); shared_mscoree(TRUE); office_preview(); msxml3_note();
         read_old_list();
         apisets_install();
         stubs_install();
@@ -2130,7 +2172,7 @@ int main(int argc, char **argv)
         if (GetFileAttributesA(path) != 0xFFFFFFFF) remove_file(path);
         join(path, g_kexdir, "KXSBX.VXD");
         if (GetFileAttributesA(path) != 0xFFFFFFFF) remove_file(path);
-        known_dll(FALSE); xul_rule(FALSE); wpf_software(FALSE); root_cert(FALSE); loader_boot(FALSE); nt_csd(FALSE); nt_curtype(FALSE); nls_casing(FALSE); nt_data_dll(FALSE, "PIDGEN.DLL"); nt_data_dll(FALSE, "HAL.DLL"); nt_data_dll(FALSE, "MSFTEDIT.DLL"); wbem_mofcomp(FALSE); shared_mscoree(FALSE);
+        known_dll(FALSE); taskmon_apps(FALSE); xul_rule(FALSE); wpf_software(FALSE); root_cert(FALSE); loader_boot(FALSE); nt_csd(FALSE); nt_curtype(FALSE); nls_casing(FALSE); nt_data_dll(FALSE, "PIDGEN.DLL"); nt_data_dll(FALSE, "HAL.DLL"); nt_data_dll(FALSE, "MSFTEDIT.DLL"); wbem_mofcomp(FALSE); shared_mscoree(FALSE);
         msi_open_verb(FALSE, NULL);
         join(path, g_kexdir, "KEXCPP60.DLL");
         if (GetFileAttributesA(path) != 0xFFFFFFFF) remove_file(path);
