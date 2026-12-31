@@ -147,7 +147,8 @@ holds Windows' memory lock and waits for something that a second thread can only
    yourself stay, and uninstalling takes only KernelEx-NG's out. Disk Defragmenter then no longer arranges the files of these programs by their start.
 2. **Windows' driver memory grows at a bad moment** (seen with build 217). It grows page by page, all the time while browsers run, and each time Windows waits until nothing is being read
    from the disk, with the memory lock held. KernelEx-NG's driver now keeps pages ready (4 MB with 512 MB of RAM or more, less below that; `HKLM\Software\KernelEx\KexNG`, `ThreadRoom` =
-   KB, 0 = off) and hands one over at once, so there is nothing to wait for. With a breakpoint on that wait: 20 to 55 times in a browser run before, never since.
+   KB, 0 = off) and hands one over at once, so there is nothing to wait for. With a breakpoint on that wait: 20 to 55 times in a browser run before;
+   now at most 3 times, while the first modern program after a start of Windows is being loaded, and never after that.
 
 A freeze can have other causes, so save your work before long browser sessions.
 
