@@ -23,6 +23,7 @@
 
 DWORD kex_pid_of(HANDLE ph);
 DWORD kex_pid_real(DWORD id);
+void kex_crashnote(const char *what, DWORD a, DWORD b, DWORD c, DWORD d);
 
 static volatile LONG g_on = -1, g_ending; static volatile DWORD g_end_tid;   /* thread that ends the process */
 static HANDLE g_mtx; static volatile LONG g_init;
@@ -96,6 +97,77 @@ BOOL kex_target_ending(HANDLE h)
 {
     BYTE *pdb = kex_k32_object(h, 6);
     return pdb && (*(volatile DWORD *)(pdb + 0x20) & 0x10000000UL) != 0;
+}
+
+/* Windows 98 marks the threads of a process that is ended and wakes those that wait. One that is just going to sleep is missed: it is marked, but waits on,
+ * for an event that nobody will set any more; the process stays, no call ends it (TerminateProcess and TerminateThread say TRUE, SuspendThread fails), and
+ * Windows cannot restart without "End Task" (a Firefox tab process, 2026-12-30: WaitOnAddress, thread mark 10000808h). It goes as soon as its event is set:
+ * a thread that wakes with the mark ends before it returns to the program. Only events and semaphores with one handle, which is that process's, and
+ * one waiting thread (object: use count << 16 | type, then the waiting threads): nobody else can know them. Returns how many were set. */
+static BOOL all_marked(HANDLE h);
+int kex_term_unstick(HANDLE h)
+{
+    BYTE *pdb = kex_k32_object(h, 6); DWORD *t, *o, i, n; int k = 0; HANDLE d; LONG prev;
+    if (GetVersion() < 0x80000000UL || !pdb || !(*(volatile DWORD *)(pdb + 0x20) & 0x10000000UL)) return 0;
+    if (!all_marked(h)) return 0;                         /* still in its own ExitProcess, say: its threads wait for a reason */
+    t = *(DWORD *volatile *)(pdb + 0x44);
+    if (IsBadReadPtr(t, 4) || (n = t[0]) > 0x4000 || IsBadReadPtr(t, 4 + 8 * n)) return 0;
+    for (i = 0; i < n; i++) {
+        o = (DWORD *)t[2 + 2 * i];
+        if ((DWORD)o < 0xC0000000UL || ((DWORD)o & 3) || IsBadReadPtr(o, 8) || (o[0] != 0x20002 && o[0] != 0x20001) || !o[1]) continue;
+        if (!DuplicateHandle(h, (HANDLE)(ULONG_PTR)(i * 4), GetCurrentProcess(), &d, 0, FALSE, DUPLICATE_SAME_ACCESS)) continue;
+        if ((o[0] & 0xFFFF) == 2 ? SetEvent(d) : ReleaseSemaphore(d, 1, &prev)) k++;
+        CloseHandle(d);
+    }
+    if (k) kex_crashnote("process ended, but a thread of it slept on: woken (process, events set)", kex_pid_of(h), (DWORD)k, 0, 0);
+    return k;
+}
+/* after the end of another process: gone, or helped along. ms: how long Windows gets first */
+BOOL kex_term_gone(HANDLE h, DWORD ms)
+{
+    int i;
+    if (WaitForSingleObject(h, ms) == WAIT_OBJECT_0) return TRUE;
+    for (i = 0; i < 3 && kex_term_unstick(h); i++) if (WaitForSingleObject(h, 150) == WAIT_OBJECT_0) return TRUE;
+    return FALSE;
+}
+/* Leftovers that nobody looks after: a process that ended itself, or whose parent is gone too. kexnt.c, at the start of a modern program: those that are
+ * marked as ending now and still are 4 s later. */
+#include <tlhelp32.h>
+static BOOL all_marked(HANDLE h)
+{
+    typedef HANDLE (WINAPI *T_OT)(DWORD, BOOL, DWORD); FARPROC kex_prev_impl(const char *dll, const char *name);
+    static T_OT ot; HANDLE s, t; THREADENTRY32 e; DWORD pid = kex_pid_of(h); int n = 0; BOOL ok = TRUE; BYTE *tdb;
+    if (!ot && !(ot = (T_OT)(void *)kex_prev_impl("KERNEL32.DLL", "OpenThread"))) return FALSE;
+    if (!pid || (s = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0)) == INVALID_HANDLE_VALUE) return FALSE;
+    e.dwSize = sizeof(e);
+    if (Thread32First(s, &e)) do {
+        if (e.th32OwnerProcessID != pid && kex_pid_real(e.th32OwnerProcessID) != kex_pid_real(pid)) continue;
+        n++; ok = FALSE;
+        if ((t = ot(THREAD_QUERY_INFORMATION, FALSE, e.th32ThreadID)) != NULL) {
+            tdb = kex_k32_object(t, 7); ok = tdb && (*(volatile DWORD *)(tdb + 0x44) & 0x10000800UL) == 0x10000800UL; CloseHandle(t);
+        }
+    } while (ok && Thread32Next(s, &e));
+    CloseHandle(s);
+    return n && ok;
+}
+static HANDLE g_late[16];
+static DWORD WINAPI late_look(LPVOID unused)
+{
+    int i; Sleep(4000);
+    for (i = 0; i < 16; i++) if (g_late[i]) { kex_term_gone(g_late[i], 0); CloseHandle(g_late[i]); g_late[i] = NULL; }
+    return 0;
+}
+void kex_term_leftovers(void)
+{
+    HANDLE s, p; PROCESSENTRY32 e; DWORD tid, me = GetCurrentProcessId(); int n = 0;
+    if (GetVersion() < 0x80000000UL || !on() || (s = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)) == INVALID_HANDLE_VALUE) return;
+    e.dwSize = sizeof(e);
+    if (Process32First(s, &e)) do {
+        if (e.th32ProcessID == me || !(p = OpenProcess(PROCESS_ALL_ACCESS, FALSE, e.th32ProcessID))) continue;
+        if (n < 16 && kex_target_ending(p) && WaitForSingleObject(p, 0) != WAIT_OBJECT_0) g_late[n++] = p; else CloseHandle(p);
+    } while (Process32Next(s, &e));
+    CloseHandle(s);
+    if (n && (s = kex_service_thread(0x4000, late_look, NULL, 0, &tid))) CloseHandle(s);
 }
 
 /* TerminateProcess of another process (crashlog_ext.c, job_ext.c): its creation lock held across the call.

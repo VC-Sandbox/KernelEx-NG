@@ -3450,7 +3450,10 @@ DHCP driver at that moment, Windows cannot take the process apart until the driv
 - A thread made while TerminateProcess ends its process is missed by Windows 98. With breakpoints set (tebole_ext.c) kexnt makes each thread suspended first; when its maker was ended before
   ResumeThread, the process stayed for ever. yield_ext.c kex_CreateThread: "must complete" from making the thread to letting it go (kex_mc_enter), and a new thread in a process marked as ending is
   ended at once. thrkill.c: 2 of 50 processes stayed before, 0 of 120 since.
-- Probes: sbxgap.c, pagelock.c, pipecanc.c, neusage.c, heapstock.c, thrkill.c.
+- The same for a thread that is just going to sleep: it is marked (TDB+44h: 10000808h, others end as B0000808h) but not woken, and no call ends it. Setting its event did. threadterm_ext.c
+  kex_term_unstick: only when all threads left are marked, and only events and semaphores with one handle and one waiting thread. Called after the end of another process (crashlog_ext.c, job_ext.c)
+  and for leftovers at the start of a modern program (kexnt.c, 4 s later). Note in KEXCRASH: "a thread of it slept on: woken". unstick.c checks that a process in its own ExitProcess is left alone.
+- Probes: sbxgap.c, pagelock.c, pipecanc.c, neusage.c, heapstock.c, thrkill.c, unstick.c.
 
 ## Build 225 - OneNote 2007: the start without IE 6, and a page that was not painted
 - OneNote 2007 opens "Microsoft Strong Cryptographic Provider" while it opens its notebooks. Windows 98 has rsaenh.dll (the Enhanced provider, kexnt's stand-in since build 190) only

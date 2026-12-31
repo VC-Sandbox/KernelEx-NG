@@ -99,8 +99,8 @@ Build history (most recent first)
     - Fixed: after some 1300 browser processes (many hours of opening and closing browsers) no program started any more, with
       "The KEXBASEN.DLL file cannot start", until Windows was restarted. Processes that are ended by force never gave back
       their share of Windows' counters for its 16-bit parts; KernelEx-NG now takes these down in time.
-    - Fixed: a browser process that was ended at the moment it made a new thread could stay for ever, and Windows could not
-      restart then without "End Task".
+    - Fixed: a browser process that was ended could stay for ever, and Windows could not restart then without "End Task".
+      Windows 98 misses a thread that is being made or is just going to sleep at that moment; both go now.
     - Fixed: one cause of the rare freeze of Windows while a browser is open. Windows 98's Task Monitor wrote its log while
       memory was being locked. The setup now puts the large browsers and Steam on Task Monitor's own list of programs to
       leave alone (your entries stay, uninstalling removes ours). Disk Defragmenter no longer sorts their files by use.
