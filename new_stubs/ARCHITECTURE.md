@@ -3447,7 +3447,10 @@ DHCP driver at that moment, Windows cannot take the process apart until the driv
 - Usage counts of 16-bit modules (ne_usage, NE header +2): each process adds 12 to 24 to GDI, USER, DDEML and COMM through the 32-bit system DLLs; TerminateProcess never gives them back. KRNL386
   counts to 4000h, the next one makes 8000h, then LoadLibrary16 fails: UNICOWS.DLL does not load, kexbasen's DllMain fails, no program starts. neusage_ext.c, at the start of a modern program: GDI at
   3000h or more -> 1000h off every module from 2800h on. GDI's database address is kept in KexNG\GdiModule and checked ("NE", name) before use. Found in a stress run of 43 rounds.
-- Probes: sbxgap.c, pagelock.c, pipecanc.c, neusage.c, heapstock.c.
+- A thread made while TerminateProcess ends its process is missed by Windows 98. With breakpoints set (tebole_ext.c) kexnt makes each thread suspended first; when its maker was ended before
+  ResumeThread, the process stayed for ever. yield_ext.c kex_CreateThread: "must complete" from making the thread to letting it go (kex_mc_enter), and a new thread in a process marked as ending is
+  ended at once. thrkill.c: 2 of 50 processes stayed before, 0 of 120 since.
+- Probes: sbxgap.c, pagelock.c, pipecanc.c, neusage.c, heapstock.c, thrkill.c.
 
 ## Build 225 - OneNote 2007: the start without IE 6, and a page that was not painted
 - OneNote 2007 opens "Microsoft Strong Cryptographic Provider" while it opens its notebooks. Windows 98 has rsaenh.dll (the Enhanced provider, kexnt's stand-in since build 190) only

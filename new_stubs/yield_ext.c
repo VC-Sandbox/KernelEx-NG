@@ -14,6 +14,7 @@
  * Sleep(0) cannot; Chromium's worker and compositor threads often run below the renderer). Returns TRUE.
  */
 #include "kexnt_common.h"
+BOOL kex_proc_ending(void);                   /* ntproc_ext.c */
 #include <x86intrin.h>
 
 static volatile DWORD g_tls = TLS_OUT_OF_INDEXES;
@@ -71,13 +72,16 @@ HANDLE KEXAPI kex_CreateThread(LPSECURITY_ATTRIBUTES sa, SIZE_T stack, LPTHREAD_
     { void kex_thread_room(void); kex_thread_room(); }   /* shm_ext.c: pages ready for Windows' driver heap */
     {   int kex_ct_enter(void); void kex_ct_leave(void);   /* threadterm_ext.c: not while the process is being ended */
         if (kex_ct_enter() < 0) { if (tid) *tid = 0; SetLastError(ERROR_ACCESS_DENIED); return NULL; }
-        if (kex_tebole_active()) {                /* 2026-12-12: arm kexnt's breakpoints before it runs */
-            DWORD id = 0;
-            h = prev(sa, stack, fn, arg, flags | CREATE_SUSPENDED, &id); if (tid) *tid = id;
-            if (h) { kex_tebole_new_thread(h, id); if (!(flags & CREATE_SUSPENDED)) ResumeThread(h); }
-        } else
-            h = prev(sa, stack, fn, arg, flags, tid);
-        { DWORD le = GetLastError(); kex_ct_leave(); SetLastError(le); }
+        /* Windows 98's TerminateProcess misses a thread that is made at that moment, and the process stays for ever. The lock above keeps kexnt's own
+         * callers away for 3 s only (a Supermium renderer ended by the browser on a busy PC, 2026-12-30: its new thread was made suspended, the
+         * one that made it was gone). So this thread cannot be ended before the new one is let go, and a new one in a process that is being ended goes at once. */
+        kex_mc_enter();
+        {   DWORD id = 0; BOOL arm = kex_tebole_active();        /* 2026-12-12: arm kexnt's breakpoints before it runs */
+            h = prev(sa, stack, fn, arg, arm ? flags | CREATE_SUSPENDED : flags, &id); if (tid) *tid = id;
+            if (h && kex_proc_ending()) { TerminateThread(h, 0); if (arm || (flags & CREATE_SUSPENDED)) ResumeThread(h); }
+            else if (h && arm) { kex_tebole_new_thread(h, id); if (!(flags & CREATE_SUSPENDED)) ResumeThread(h); }
+        }
+        { DWORD le = GetLastError(); kex_mc_leave(); kex_ct_leave(); SetLastError(le); }
     }
     if (!h) {
         static LONG n; DWORD le = GetLastError();
