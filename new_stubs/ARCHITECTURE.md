@@ -3580,3 +3580,28 @@ Limit: a program started in the first seconds after its disc was put in may stil
 Tests: two discs through the real tab and through cdset.c; swap, empty drive, program still running, restart with the other disc in,
 notification off, both discs with settings, back to default, a hard-disk rule (untouched), install over an old rule, /u. Fresh
 clean35b (KVM): kextest 1490/3 twice, as build 226. Not tested on a real CD drive.
+
+## Read-only data of large DLLs shared between processes; threads TerminateProcess missed (after build 226, not released yet)
+
+1. Commit charge of browsers (veh_ext.c share_const). Reported: Steam and Chrome together reach the 4 GB commit limit.
+   - How Windows 98 SE maps a DLL into a further process (KERNEL32 4.10.2222, 0xBFF85888): per section of the header copy all processes share (module table
+     entry +4), pages are attached from a process that has them (_PageAttach), unless the section is writable or carries flag 0x10. The loader sets 0x10
+     on the section an import address lies in (0xBFF885CB), and 0x80000800 when an imported DLL is not where it was for the last process.
+     Such a section is mapped from the file again, all of it. Linkers put the import table into .rdata.
+   - Measured in memory images, frame by frame: .text and .reloc of chrome.dll shared; .rdata (Chrome 159 27 MB, Edge 159 37 MB) a copy per process, the
+     same bytes. Edge's lies behind the 256 MB file offset, is filled by kex_bigsec_entry and so was really in RAM: 123 MB of duplicates.
+   - share_const, at the DLL entry of the first process: a new header copy from KERNEL32's own shared heap (Windows frees it with the module) with the section cut
+     in two. The import part goes to the END of the table: Windows keeps section numbers with the pages it has mapped. The old copy (under 1 KB) stays
+     allocated, another process may be loading with it. Conditions: DLL for NT 5+, at its preferred address, never relocated (entry +20h = 0), 1 MB or
+     more in front of the import pages, read-only in the file. big_const_readonly: the shared part of a big image is made read-only.
+   - Clearing 0x80000800 alone shares NOTHING, although VirtualQuery then reports the pages read-only. Compare physical frames, not protections.
+   - "committed in modules" in KEXPROF is address space, not charge: it counts shared pages in every process.
+   - probes/roshare.c: a second process is charged 4096 KB less for a DLL with 4 MB of constants; changes to constants and to the import table stay with
+     the process that makes them. KexNG\ShareConst = 0: off. Steam's libcef.dll has 20.9 MB of this kind; not measured.
+   - Not changed: CreateThread with STACK_SIZE_PARAM_IS_A_RESERVATION is charged the whole size at once on Windows 98 (probe: 16 x 1 MB = 16.6 MB).
+2. The open point of the 486 section above (a process that stays after TerminateProcess). Reproduced: probes/thrkill.c mode s, threads made by
+   SHLWAPI's SHCreateThread, which calls Windows' CreateThread past kexnt's lock: 1 process in 60 to 90 stays, with threads that have no mark (TDB+44h = 8).
+   threadterm_ext.c end_missed ends them from outside. Only when the process was ended by force: its database then has 10800000h without 00200000h;
+   in a process inside its own ExitProcess both are set (measured in a DLL's DLL_PROCESS_DETACH: 10a00220h). Done after a kexnt TerminateProcess of
+   another process, and 4 s after the start of any modern program for what is left over. Same leftover, old DLL: still there after two modern programs;
+   new DLL: gone after the first, twice. hang_ext.c orphan_watch ends its process through kex_TerminateProcess now.

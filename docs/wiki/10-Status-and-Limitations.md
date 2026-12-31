@@ -184,7 +184,13 @@ Measured with `probes/commitx.c` (several processes committing memory until it f
   (`GlobalMemoryStatusEx`, `GetPerformanceInfo`).
 - Advice: a 2 GB VM with a 2 GB swap file (Windows-managed or fixed at 2047 MB) already reaches the full 4 GB.
   Giving the VM more RAM makes paging rarer and faster, but adds no commit room. Chromium-based browsers usually run out of the
-  shared arena or of a single process's 2 GB before they reach the system limit.
+  shared arena or of a single process's 2 GB before they reach the system limit. Several of them at once (Steam and Chrome, say) do reach it.
+- **Large DLLs of browsers cost less since the build after 226.** Windows 98 shares a DLL's code between processes, but gave every process its own
+  copy of the section that holds the import table. In a browser's main DLL that section also holds all constants: 27 MB in Chrome 159, 37 MB in
+  Edge 159, the same bytes in every process. KernelEx-NG separates the two in Windows' own description of the DLL in memory: the import table stays
+  per process, the constants are shared. The files are not changed, and a process that changes such data still does so for itself only
+  (`probes/roshare.c`). Measured with one page open: Chrome 1455 -> 1316 MB for the whole system with 9 processes; duplicates in Edge 123 MB -> under
+  1 MB. `HKLM\Software\KernelEx\KexNG\ShareConst` = 0 (DWORD) switches it off. The limit itself stays at about 4 GB.
 
 ## Known weak spots
 
