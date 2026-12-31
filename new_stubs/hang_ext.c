@@ -518,7 +518,7 @@ static DWORD WINAPI orphan_watch(LPVOID p)
     CloseHandle(parent);
     Sleep(3000);
     kex_crashnote("helper process: the process that started it ended - ending this one too", GetCurrentProcessId(), 0, 0, 0);
-    TerminateProcess(GetCurrentProcess(), 0);
+    { BOOL KEXAPI kex_TerminateProcess(HANDLE h, UINT code); kex_TerminateProcess(GetCurrentProcess(), 0); }   /* crashlog_ext.c: not while a thread is being made */
     return 0;
 }
 static void orphan_arm(void)

@@ -105,11 +105,15 @@ BOOL kex_target_ending(HANDLE h)
  * a thread that wakes with the mark ends before it returns to the program. Only events and semaphores with one handle, which is that process's, and
  * one waiting thread (object: use count << 16 | type, then the waiting threads): nobody else can know them. Returns how many were set. */
 static BOOL all_marked(HANDLE h);
+static int end_missed(HANDLE h);
 int kex_term_unstick(HANDLE h)
 {
     BYTE *pdb = kex_k32_object(h, 6); DWORD *t, *o, i, n; int k = 0; HANDLE d; LONG prev;
     if (GetVersion() < 0x80000000UL || !pdb || !(*(volatile DWORD *)(pdb + 0x20) & 0x10000000UL)) return 0;
-    if (!all_marked(h)) return 0;                         /* still in its own ExitProcess, say: its threads wait for a reason */
+    if (!all_marked(h)) {                                 /* still in its own ExitProcess, say: its threads wait for a reason */
+        if (!(k = end_missed(h))) return 0;
+        Sleep(20); if (WaitForSingleObject(h, 0) == WAIT_OBJECT_0 || !all_marked(h)) return k;
+    }
     t = *(DWORD *volatile *)(pdb + 0x44);
     if (IsBadReadPtr(t, 4) || (n = t[0]) > 0x4000 || IsBadReadPtr(t, 4 + 8 * n)) return 0;
     for (i = 0; i < n; i++) {
@@ -149,6 +153,29 @@ static BOOL all_marked(HANDLE h)
     } while (ok && Thread32Next(s, &e));
     CloseHandle(s);
     return n && ok;
+}
+/* Threads that TerminateProcess has missed: made at that moment, by a Windows DLL say (SHLWAPI's thread pool calls Windows' CreateThread itself, past the lock
+ * above). They have no mark at all and stay for ever, waiting for the loader lock a dead thread had or for work (a crash helper of Chrome's setup,
+ * 2026-12-31; probes/thrkill.c mode s: 1 process in 60). Only when the process was ended by force: Windows sets 10800000h in the process database then, and
+ * 00200000h as well when the process is in its own ExitProcess, where one thread still has work to do. Returns how many threads were ended. */
+static int end_missed(HANDLE h)
+{
+    typedef HANDLE (WINAPI *T_OT)(DWORD, BOOL, DWORD); FARPROC kex_prev_impl(const char *dll, const char *name);
+    static T_OT ot; HANDLE s, t; THREADENTRY32 e; DWORD pid = kex_pid_of(h); int k = 0; BYTE *pdb = kex_k32_object(h, 6), *tdb;
+    if (!pdb || (*(volatile DWORD *)(pdb + 0x20) & 0x10A00000UL) != 0x10800000UL || !pid || kex_pid_real(pid) == kex_pid_real(GetCurrentProcessId())) return 0;
+    if (!ot && !(ot = (T_OT)(void *)kex_prev_impl("KERNEL32.DLL", "OpenThread"))) return 0;
+    if ((s = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0)) == INVALID_HANDLE_VALUE) return 0;
+    e.dwSize = sizeof(e);
+    if (Thread32First(s, &e)) do {
+        if (e.th32OwnerProcessID != pid && kex_pid_real(e.th32OwnerProcessID) != kex_pid_real(pid)) continue;
+        if ((t = ot(THREAD_ALL_ACCESS, FALSE, e.th32ThreadID)) == NULL) continue;
+        tdb = kex_k32_object(t, 7);
+        if (tdb && !(*(volatile DWORD *)(tdb + 0x44) & 0xF0000000UL) && TerminateThread(t, 0)) k++;
+        CloseHandle(t);
+    } while (Thread32Next(s, &e));
+    CloseHandle(s);
+    if (k) kex_crashnote("process ended by force, but Windows missed threads of it: ended (process, threads)", pid, (DWORD)k, 0, 0);
+    return k;
 }
 static HANDLE g_late[16];
 static DWORD WINAPI late_look(LPVOID unused)

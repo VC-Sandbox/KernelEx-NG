@@ -17,10 +17,10 @@ static DWORD WINAPI w(LPVOID p) { int k = (int)(ULONG_PTR)p; for (;;) { SetEvent
 /* s: the threads are made by a Windows DLL (SHLWAPI's SHCreateThread calls Windows' CreateThread itself); S: the same, and the program ends itself */
 typedef BOOL (WINAPI *T_SH)(LPTHREAD_START_ROUTINE, void *, DWORD, LPTHREAD_START_ROUTINE); static T_SH sh;
 static DWORD WINAPI brief(LPVOID p) { Sleep(3000); return 0; }
-static DWORD WINAPI ms(LPVOID p) { for (;;) { sh(brief, NULL, 0, NULL); Sleep(5); } }
+static DWORD WINAPI ms(LPVOID p) { for (;;) { sh(brief, NULL, 0, NULL); Sleep(2); } }
 int main(int c, char **v) { DWORD i; int k;
     if (c > 1 && (v[1][0] | 32) == 's') { if (!(sh = (T_SH)GetProcAddress(LoadLibraryA("SHLWAPI.DLL"), "SHCreateThread"))) return 77; LoadLibraryA("C:\\OLECHKD.DLL");
-        for (k = 0; k < 4; k++) CreateThread(NULL, 0, ms, NULL, 0, &i); if (v[1][0] == 'S') { Sleep(300 + GetTickCount() % 150); TerminateProcess(GetCurrentProcess(), 1); } Sleep(60000); return 0; }
+        for (k = 0; k < 10; k++) CreateThread(NULL, 0, ms, NULL, 0, &i); if (v[1][0] == 'S') { Sleep(300 + GetTickCount() % 150); TerminateProcess(GetCurrentProcess(), 1); } Sleep(60000); return 0; }
     if (c > 1) { for (k = 0; k < 24; k++) ev[k] = CreateEventA(NULL, FALSE, FALSE, NULL); for (k = 0; k < 24; k++) CreateThread(NULL, 0, w, (LPVOID)(ULONG_PTR)k, 0, &i); Sleep(60000); return 0; }
     LoadLibraryA("C:\\OLECHKD.DLL"); for (k = 0; k < 4; k++) CreateThread(NULL, 0, m, NULL, 0, &i); Sleep(60000); return 0; }
 #else
