@@ -470,9 +470,22 @@ struct hostent *KEXAPI kex_ws1_gethostbyname(const char *name)
 struct hostent *KEXAPI kex_gethostbyname(const char *name)
 { return ghbn_traced("ws2_32 gethostbyname", (T_GHBN)ws("gethostbyname"), (T_WSAGLE)ws("WSAGetLastError"), name); }
 
+/* The first WSAStartup of a process makes Windows 98's WS2_32 take its own lock and then the loader lock (it asks for its file name). A DLL that starts
+ * Winsock in its DllMain has them the other way round, and both threads wait for ever: Supermium's P_IPHLPA.DLL loads IPHLPAPI.DLL there while the network
+ * service starts Winsock ("Loading...", no page; memory image 2026-12-31, probes/wsrace.c). So a program's call takes the loader lock first. */
+BOOL kex_loader_lock(BOOL take);                     /* veh_ext.c */
+static int startup(T_WSAST real, WORD ver, LPWSADATA d)
+{
+    int rc; BOOL l;
+    if (!real) return WSASYSNOTREADY;
+    l = kex_loader_lock(TRUE); rc = real(ver, d); if (l) kex_loader_lock(FALSE);
+    return rc;
+}
+int KEXAPI kex_ws2_WSAStartup(WORD ver, LPWSADATA d) { return startup((T_WSAST)ws("WSAStartup"), ver, d); }
+int KEXAPI kex_WSAStartup(WORD ver, LPWSADATA d) { return kex_ws2_WSAStartup(ver, d); }            /* imported by name; ws2_: by number, as Chrome does */
 int KEXAPI kex_ws1_WSAStartup(WORD ver, LPWSADATA d)
 {
-    T_WSAST real = (T_WSAST)w1(115); int rc = real ? real(ver, d) : WSASYSNOTREADY;
+    int rc = startup((T_WSAST)w1(115), ver, d);
     kex_trace("wsock32 WSAStartup", ver, (DWORD)rc, 0, 0);
     return rc;
 }

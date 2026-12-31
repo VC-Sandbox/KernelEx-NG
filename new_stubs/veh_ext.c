@@ -576,6 +576,16 @@ static void loader_lock_leave(void)
     if (a[1] || !me) return;
     for (i = 0; i < 16 && l[1] && l[2] == me; i++) out(l);
 }
+/* The loader lock of this process, taken as Windows takes it (KERNEL32 ordinals 97 / 98, the critical section at +60h of the process database). TRUE: taken */
+BOOL kex_loader_lock(BOOL take)
+{
+    typedef void (WINAPI *T_SYSLEVEL)(void *); FARPROC kex_k32_ordinal(DWORD ord);
+    T_SYSLEVEL f = (T_SYSLEVEL)(void *)kex_k32_ordinal(take ? 97 : 98); BYTE *pdb;
+    __asm__ volatile("movl %%fs:0x30, %0" : "=r"(pdb));
+    if (GetVersion() < 0x80000000UL || !f || (DWORD)(ULONG_PTR)pdb < 0x80000000UL || IsBadReadPtr(pdb + 0x60, 24) || pdb[0x60] != 4) return FALSE;
+    f(pdb + 0x60);
+    return TRUE;
+}
 static void leftover_loop(PCONTEXT ctx)
 {
     static struct { DWORD tid, eip, esp, n; } v; BOOL kex_ct_leftover(void); DWORD t = GetCurrentThreadId(); void kex_crashnote(const char *w, DWORD a, DWORD b, DWORD c, DWORD d); BOOL left;

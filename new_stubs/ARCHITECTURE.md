@@ -3616,3 +3616,17 @@ clean35b (KVM): kextest 1490/3 twice, as build 226. Not tested on a real CD driv
   belongs to another icon by now, that icon is destroyed as before.
 - Lesson: DestroyIcon and KERNEL32's MapSL (ordinal 357) change EBX/ESI/EDI on Windows 98. Never call them past guard_call.
 - Probes: iconstale.c (crashes Windows 98 without the fix), traydel.c (tray icons in many sizes, always worked), copytmo.c (WM_COPYDATA answered late, receiver ended: always worked).
+
+## After build 226 - two rare faults of browsers found in the long test rounds (not released yet)
+
+1. "Loading...", no page (Supermium, 2 of 3 full rounds, each time at its fourth start; the 486 session saw the same picture with Chrome). Memory image: in the network
+   service one thread holds the loader lock (P_IPHLPA.DLL's DllMain loads IPHLPAPI.DLL, which starts Winsock) and waits for WS2_32's lock at 7600E420; another is in the
+   process's first WSAStartup, holds that one and waits for the loader lock (GetModuleFileName, 7600A263). ws_ext.c startup(): a program's WSAStartup takes the
+   loader lock first (veh_ext.c kex_loader_lock, KERNEL32 ordinals 97/98 on the process database + 60h), so the order is the same in both. Routed by name and by
+   number 115 (WS2_32, WSOCK32). probes/wsrace.c: 10 of 18 to 26 processes waited for ever before, 0 of 400 now. Independent of the changes above.
+2. Chrome 159 ended itself after 83 s (once): the COM apartment CHECK in BeginDownload, now `call function / cmp eax,2 / jnz int3`. The execute breakpoint in the function
+   gives the answer; its report was lost, and the second chance at the int3 (build 222) knew only checks with the load built in. tebole_ext.c fn_site finds the
+   caller at the int3: exactly one jump may lead there, and it must be that compare. probes/olefn.c: 4 failed before, 0 now.
+Tools: vmtmp/ffhang1/tdb.py missed every thread whose VMM control block lies above D0000000h (since build 225 VMM's heap grows there); it does not any more.
+Open: in one round (of four) a Chromium stayed after closing and an Edge after 10 minutes of stress, no memory image; 0 in 208 rounds of stress since. Point 1 may
+have been the cause, not proven.

@@ -1817,7 +1817,9 @@ WSAEventSelect WS2_32
 WSAEnumNetworkEvents WS2_32
 WSASocketW WS2_32
 WSASocketA WS2_32
+WSAStartup WS2_32
 ws2_socket WS2_32@23
+ws2_WSAStartup WS2_32@115
 ws2_getsockname WS2_32@6
 SetThreadDescription KERNEL32
 UnregisterWaitEx KERNEL32
