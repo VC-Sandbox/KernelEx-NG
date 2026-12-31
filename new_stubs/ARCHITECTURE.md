@@ -3554,3 +3554,26 @@ Tests (private harness vmharness/agent486 = TCG, agent486k = KVM; disks in vm486
   waits in KERNEL32 in rounds of 60 s. Chrome's mini installer then tries to delete that setup.exe without a pause (100 % CPU) until
   Windows restarts. 256 setup runs (16 at a time) and about 150 Chrome processes whose browser process was ended did not bring it
   back, on neither build.
+
+## KernelEx settings of programs on a CD belong to that disc (branch cd-settings, not released yet)
+
+Fault: a user's VMware Tools setup.exe on a CD was told it runs on Windows XP SP3 and refused; AppSettings\Configs had a value for
+exactly E:\SETUP.EXE. KernelEx saves by full path, so a mode chosen for one disc applied to the same path on every later disc.
+Reproduced with two ISOs (probes/cdset: setup.c, cdset.c, props.c, cdwatch.c): XP SP3 set for disc A, disc B's setup.exe saw 5.1 too.
+
+KERNELEX.DLL (4.5.2, not rebuilt by us) reads the rules into memory at the Windows start and looks them up by path before any code of
+ours runs. So the rule itself has to be right before the program starts:
+- HKLM\Software\KernelEx\KexNG\Discs, value "<PATH>|<volume serial>|<label>" = "<flags hex> <configuration>" remembers a setting with
+  its disc. KernelEx's own rule for the path exists only while that disc is in the drive. cdrule.h cdr_sync makes that so through
+  kexSetModuleSettings / kexResetModuleSettings, which also change KERNELEX.DLL's memory: valid for the next program start.
+- Callers: the tab (sheet.cpp, when it opens and on OK) and KEXDISC.EXE (kexdisc.c), a native program without C runtime, which runs only
+  while a setting exists. The tab starts it and writes RunServices "KexNGDisc"; it removes that entry and ends with the last setting.
+- Measured (Windows 98 SE, ATAPI CD): WM_DEVICECHANGE "removed" at once, "arrived" 4-6 s later, the volume readable before that;
+  GetVolumeInformation 0-26 ms, 10 ms and error 21 with an empty drive, no box (SEM_FAILCRITICALERRORS). With AutoInsertNotification=0
+  there is no message at all. So: after a message one look a second for 15 s; while a setting is on, a look every 2 s; while none is
+  on, no access (the notification is switched off for burning CDs).
+- While a program with that path runs, its rule stays: gate_ext.c looks up the ancestors' rules by path for their child processes.
+- CD-ROM drives only (GetDriveType, no disc access), exact paths only. No polling of floppies (their motor would run).
+- kexsetup.c disc_rules: a setting from before has no disc. It is moved to "<PATH>|old", not applied, and listed; /u puts it back, and
+  removes the Discs key, the RunServices entry and KEXDISC.EXE. A setting that is on at that moment stays as KernelEx's own rule.
+Limit: a program started in the first seconds after its disc was put in may still run in default mode.

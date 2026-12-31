@@ -25,6 +25,7 @@
 #include "server.h"
 #include "resource.h"
 #include "KexLinkage.h"
+#include "../new_stubs/cdrule.h"   //KernelEx-NG: settings of programs on a CD belong to that disc
 
 extern "C" int snprintf(char*, size_t, const char*, ...);
 
@@ -488,6 +489,13 @@ void KexShlExt::OnInitDialog(HWND hwnd, ModuleSetting* ms)
 	else
 		SendMessage(GetDlgItem(hwnd, IDC_SYSTEM), CB_SETCURSEL, 0, 0);
 
+	if (cdr_is_cd(ms->file))   //another disc may be in the drive than when the setting was made
+	{
+		cdr_state st;
+		cdr_sync(KexLinkage::instance.m_kexSetModuleSettings, KexLinkage::instance.m_kexResetModuleSettings, &st);
+		if (st.total)
+			cdr_helper();
+	}
 	KexLinkage::instance.m_kexGetModuleSettings(ms->file, ms->conf, &ms->flags);
 	
 	for (int i = 0 ; i < KexLinkage::instance.confs.size() ; i++)
@@ -618,6 +626,8 @@ void KexShlExt::OnApply(HWND hwnd)
 			KexLinkage::instance.m_kexSetModuleSettings(ms->file, conf, flags);
 		else
 			KexLinkage::instance.m_kexResetModuleSettings(ms->file);
+		if (cdr_is_cd(ms->file) && cdr_remember(ms->file, (flags & KRF_VALID_FLAG) ? conf : NULL, flags))
+			cdr_helper();
 	}
 }
 
