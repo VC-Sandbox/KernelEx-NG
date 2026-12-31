@@ -1368,6 +1368,22 @@ out:
     SetLastError(le);
 }
 
+/* A big image's sections behind the 256 MB limit are filled by kexnt and so are writable pages (kex_bigsec_entry). The shared part of a split section
+ * is made read-only in every process: a stray write must fault, not reach the other processes. A program that asks for write access gets it, and
+ * rdata_patch undoes small patches when it gives the protection back. */
+BOOL kex_bigsec_protect(LPVOID a, SIZE_T n, DWORD prot, PDWORD old);
+static void big_const_readonly(IMAGE_NT_HEADERS32 *nt)
+{
+    IMAGE_SECTION_HEADER *sec = IMAGE_FIRST_SECTION(nt), *l; int i, n = nt->FileHeader.NumberOfSections; MEMORY_BASIC_INFORMATION m; DWORD a;
+    if (n < 2 || n > 96 || !share_const_on()) return;
+    l = &sec[n - 1];                                                      /* the import part share_const put at the end */
+    for (i = 0; i < n - 1; i++) if (!memcmp(sec[i].Name, l->Name, 8) && sec[i].VirtualAddress + sec[i].SizeOfRawData == l->VirtualAddress) break;
+    if (i == n - 1 || (sec[i].Characteristics & IMAGE_SCN_MEM_WRITE)) return;
+    a = nt->OptionalHeader.ImageBase + sec[i].VirtualAddress;
+    if (VirtualQuery((void *)(ULONG_PTR)a, &m, sizeof(m)) && m.State == MEM_COMMIT && (m.Protect & (PAGE_READWRITE | PAGE_EXECUTE_READWRITE)))
+        kex_bigsec_protect((void *)(ULONG_PTR)a, sec[i].SizeOfRawData, PAGE_READONLY, NULL);
+}
+
 BOOL kex_gate_modern(void);
 static BOOL WINAPI entry_inner(void *mr, DWORD reason, LPVOID reserved);
 static void ent_prepare(void);
@@ -1493,6 +1509,7 @@ static BOOL WINAPI entry_inner(void *mr, DWORD reason, LPVOID reserved)
                     big_private_sections(nt);
                     if (path && !IsBadStringPtrA(path, MAX_PATH)) big_remember_small((BYTE *)(ULONG_PTR)nt->OptionalHeader.ImageBase, path);   /* build 206 */
                     big_shared_rdata(nt, nt->OptionalHeader.ImageBase);
+                    big_const_readonly(nt);
                     big_check_iat((BYTE *)(ULONG_PTR)nt->OptionalHeader.ImageBase);
                     /* after big_remember: protection changes on this image must go through kex_bigsec_protect (Windows 98's
                      * VirtualProtect blue-screens here - 2026-12-12, fatal exception 0D at KERNEL32+13DB) */
