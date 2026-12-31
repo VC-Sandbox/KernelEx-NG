@@ -3555,7 +3555,7 @@ Tests (private harness vmharness/agent486 = TCG, agent486k = KVM; disks in vm486
   Windows restarts. 256 setup runs (16 at a time) and about 150 Chrome processes whose browser process was ended did not bring it
   back, on neither build.
 
-## KernelEx settings of programs on a CD belong to that disc (branch cd-settings, not released yet)
+## KernelEx settings of programs on a CD belong to that disc (after build 226, not released yet)
 
 Fault: a user's VMware Tools setup.exe on a CD was told it runs on Windows XP SP3 and refused; AppSettings\Configs had a value for
 exactly E:\SETUP.EXE. KernelEx saves by full path, so a mode chosen for one disc applied to the same path on every later disc.
@@ -3577,3 +3577,6 @@ ours runs. So the rule itself has to be right before the program starts:
 - kexsetup.c disc_rules: a setting from before has no disc. It is moved to "<PATH>|old", not applied, and listed; /u puts it back, and
   removes the Discs key, the RunServices entry and KEXDISC.EXE. A setting that is on at that moment stays as KernelEx's own rule.
 Limit: a program started in the first seconds after its disc was put in may still run in default mode.
+Tests: two discs through the real tab and through cdset.c; swap, empty drive, program still running, restart with the other disc in,
+notification off, both discs with settings, back to default, a hard-disk rule (untouched), install over an old rule, /u. Fresh
+clean35b (KVM): kextest 1490/3 twice, as build 226. Not tested on a real CD drive.
