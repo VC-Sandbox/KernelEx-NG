@@ -93,7 +93,7 @@ Explorer crash diagnosis (EXPLDBG) - independent of KernelEx-NG
   c) The log is appended after each crash. Run EXPLDBG.BAT again after each Windows start.
 
 Build history (most recent first)
-  Next build (486 default build, not released yet): KernelEx-NG now runs on every CPU Windows 98 SE runs on - 486DX,
+  Build 226 (2026-12-31): KernelEx-NG now runs on every CPU Windows 98 SE runs on - 486DX,
     Pentium, Pentium MMX, Pentium Pro/II and later. Up to build 225 it needed a Pentium Pro or newer and crashed at the
     start of Windows on older CPUs. Everything on this CD is built for the 486 and checked for it; newer instructions are
     used only after the CPU says it has them, and Pentium Pro and newer CPUs keep the faster code. Tested on EMULATED
