@@ -3538,3 +3538,6 @@ Tests (private harness vmharness/agent486 = TCG, agent486k = KVM; disks in vm486
   With 64 MB both start Windows, run kextest "only memory_status" (5/0) and hold the 256 KB stock (1 chunk, state 1) once a
   modern program has started (state 0 before that). The full kextest was not run with 64 MB.
   KVM, clean35b + ZENFIX9X, fresh overlays: kextest 1490/3 twice on this build and twice on b225 (the same 3 checks).
+  timeGetTime through kexnt, alternating boots: 23.46-23.81 M calls in 2.5 s vs b225 22.51-23.06 M. Browsers on the Chromium
+  session's disk (fin2), 3 rounds after a warm-up, seconds until example.com shows, this build / b225: Chrome 159 15-16 / 14-18,
+  Edge 159 20 / 19-21, Firefox 162 19-20 / 20-21, Supermium 150 18-19 / 20-21; no process left behind in those rounds.
