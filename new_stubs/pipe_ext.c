@@ -610,9 +610,13 @@ static void unwant(int slot, int side)
 }
 
 BOOL kex_proc_ending(void);                       /* ntproc_ext.c */
+/* How long the worker sleeps at most right now: it is woken when a pipe it waits for changes (changed()), the time limit is only for a peer that
+ * ended without a word. While requests come and go it stays at 250 ms, so that a new request (which its caller has just found to have nothing to
+ * do) need not wake it: that was two changes of threads for every message, and Windows 98 reads the slow clock chip at each of them. */
+static volatile DWORD g_worker_ms;
 static DWORD WINAPI worker(LPVOID unused)
 {
-    static BYTE hit[NP_MAX]; int i;
+    static BYTE hit[NP_MAX]; int i; DWORD busy_at = GetTickCount() - 60000;
     for (;;) {
         OP **pp, *o, *dead = NULL; BOOL any = FALSE, poll = FALSE, progressed = FALSE;
         if (g_ops) {                              /* lock order everywhere: arena mutex, then g_ops_cs */
@@ -634,7 +638,9 @@ static DWORD WINAPI worker(LPVOID unused)
         ops_free(dead);
         if (progressed) for (i = 0; i < NP_MAX; i++) if (hit[i]) { hit[i] = 0; changed(i); }
         /* the time limit is only for a peer that ended without a word */
-        if (WaitForSingleObject(g_work, poll ? 20 : any ? 250 : 3000) == WAIT_TIMEOUT && kex_proc_ending()) TerminateThread(GetCurrentThread(), 0);   /* missed by TerminateProcess */
+        if (any || progressed) busy_at = GetTickCount();
+        g_worker_ms = poll ? 20 : any || GetTickCount() - busy_at < 3000 ? 250 : 3000;
+        if (WaitForSingleObject(g_work, g_worker_ms) == WAIT_TIMEOUT && kex_proc_ending()) TerminateThread(GetCurrentThread(), 0);   /* missed by TerminateProcess */
     }
     return 0;
 }
@@ -656,7 +662,7 @@ static void ops_init(void)
 /* Queue a request: ERROR_IO_PENDING, OVERLAPPED.Internal = STATUS_PENDING. */
 static BOOL queue_op(int type, int slot, int side, HANDLE h, LPOVERLAPPED ov, BYTE *buf, DWORD len, DWORD done)
 {
-    OP *o;
+    OP *o; BOOL o_shared;
     ops_init();
     if (!(o = (OP *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(OP)))) { SetLastError(ERROR_NOT_ENOUGH_MEMORY); return FALSE; }
     o->type = type; o->slot = slot; o->side = side; o->gen = g_ar->inst[slot].gen; o->cgen = g_ar->inst[slot].cgen;
@@ -667,9 +673,10 @@ static BOOL queue_op(int type, int slot, int side, HANDLE h, LPOVERLAPPED ov, BY
     {   DWORD me = GetCurrentProcessId(), *w = &g_ar->want[slot][side];      /* the caller holds the arena lock */
         if (*w && *w != me) { char nm[16]; HANDLE t; work_name(nm, *w); t = OpenEventA(EVENT_MODIFY_STATE, FALSE, nm); if (t) { CloseHandle(t); o->shared = TRUE; } }
         if (!o->shared) *w = me; }
+    o_shared = o->shared;                                  /* the worker may finish and free it as soon as the lock is free */
     o->next = g_ops; g_ops = o;
     CS_OUT(g_ops_cs);
-    SetEvent(g_work);
+    if (!g_worker_ms || g_worker_ms > (o_shared ? 20UL : 250UL)) SetEvent(g_work);
     SetLastError(ERROR_IO_PENDING);
     return FALSE;
 }
