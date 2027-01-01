@@ -229,6 +229,14 @@ static void changed(int slot)
     if (g_ar->naps > 0) PulseEvent(g_chg);
     if (slot >= 0) { wake(g_ar->want[slot][0]); if (g_ar->want[slot][1] != g_ar->want[slot][0]) wake(g_ar->want[slot][1]); }
 }
+/* Data moved, nothing else changed: only the process at end "to" can have something to do. What is written concerns the reader alone; room made by
+ * reading concerns the writer, and only when there was none (tell). Before, both ends were woken by every write and by every read: three of four
+ * times for nothing, as Chromium's processes always have a read waiting at each end. */
+static void moved(int slot, int to, BOOL tell)
+{
+    if (g_ar->naps > 0) PulseEvent(g_chg);
+    if (tell) wake(g_ar->want[slot][to]);
+}
 static void nap(void) { InterlockedIncrement(&g_ar->naps); WaitForSingleObject(g_chg, 20); InterlockedDecrement(&g_ar->naps); }
 
 static void end_name(char *out, int slot, DWORD gen, int client)
@@ -623,10 +631,13 @@ static DWORD WINAPI worker(LPVOID unused)
             lock();
             CS_IN(g_ops_cs);
             for (pp = &g_ops; (o = *pp) != NULL; ) {
-                DWORD d0 = o->done; int sl = o->slot;
-                if (op_step(o)) { *pp = o->next; o->next = dead; dead = o; hit[sl] = 1; progressed = TRUE; unwant(sl, o->side); }
+                DWORD d0 = o->done; int sl = o->slot, sd = o->side;
+                /* whom progress concerns (bit 0: server end, bit 1: client end), see moved() */
+                BYTE tell = o->type == OP_READ ? (ring_free(&g_ar->inst[sl].ring[sd]) ? 0 : (BYTE)(1 << !sd)) : o->type == OP_WRITE ? (BYTE)(1 << !sd) : 3;
+                if (op_step(o)) { if (o->done == d0) tell = 3;     /* ended without data: closed, broken, cancelled */
+                    *pp = o->next; o->next = dead; dead = o; hit[sl] |= 4 | tell; progressed = TRUE; unwant(sl, o->side); }
                 else {
-                    if (o->done != d0) { hit[sl] = 1; progressed = TRUE; }     /* part of a write went: the reader has something to do */
+                    if (o->done != d0) { hit[sl] |= 4 | tell; progressed = TRUE; }     /* part of a write went: the reader has something to do */
                     if (o->shared) poll = TRUE;
                     pp = &o->next;
                 }
@@ -636,7 +647,10 @@ static DWORD WINAPI worker(LPVOID unused)
             unlock();
         }
         ops_free(dead);
-        if (progressed) for (i = 0; i < NP_MAX; i++) if (hit[i]) { hit[i] = 0; changed(i); }
+        if (progressed) for (i = 0; i < NP_MAX; i++) if (hit[i]) {
+            BYTE t = hit[i]; hit[i] = 0;
+            if ((t & 3) == 3) changed(i); else moved(i, t & 2 ? 1 : 0, (t & 3) != 0);
+        }
         /* the time limit is only for a peer that ended without a word */
         if (any || progressed) busy_at = GetTickCount();
         g_worker_ms = poll ? 20 : any || GetTickCount() - busy_at < 3000 ? 250 : 3000;
@@ -1006,8 +1020,9 @@ static BOOL pipe_read(HANDLE h, int slot, int side, BYTE *buf, DWORD n, LPDWORD 
             SetLastError(ERROR_PIPE_NOT_CONNECTED); return FALSE;
         }
         if (r->used) {
+            BOOL full = !ring_free(r);
             got = ring_get(r, buf, n, p->readmode[side] != 0, &more, TRUE);
-            UNPEND(); unlock(); changed(slot);
+            UNPEND(); unlock(); moved(slot, !side, full);
             cr_note2(2, slot, (DWORD)side | (ov ? 0x100 : 0), more ? S_BUF_OVERFLOW_K : S_OK_K, got, buf);
             return done_now(h, ov, got, out, more ? S_BUF_OVERFLOW_K : S_OK_K);
         }
@@ -1116,12 +1131,12 @@ static BOOL pipe_write(HANDLE h, int slot, int side, const BYTE *buf, DWORD n, L
         }
         if (done == n || n == 0) {
             if (n == 0 && (p->pipe_mode & PIPE_TYPE_MESSAGE) && ring_free(r)) ring_put(r, buf, 0, FALSE);  /* empty message */
-            unlock(); changed(slot);
+            unlock(); moved(slot, !side, TRUE);
             cr_note2(3, slot, (DWORD)side | (ov ? 0x100 : 0), S_OK_K, done, buf);
             return done_now(h, ov, done, out, S_OK_K);
         }
-        if (ov) { BOOL r2 = queue_op(OP_WRITE, slot, side, h, ov, (BYTE *)buf, n, done); unlock(); changed(slot); if (out) *out = 0; return r2; }
-        unlock(); changed(slot);
+        if (ov) { BOOL r2 = queue_op(OP_WRITE, slot, side, h, ov, (BYTE *)buf, n, done); unlock(); moved(slot, !side, TRUE); if (out) *out = 0; return r2; }
+        unlock(); moved(slot, !side, TRUE);
         nap();
     }
 }
