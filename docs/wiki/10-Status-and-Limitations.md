@@ -190,7 +190,8 @@ Measured with `probes/commitx.c` (several processes committing memory until it f
 
 - **Memory.** 2 GB per process, a shared arena for everything shared, and slow paging. Modern browsers are heavy.
   See *Swap file and commit limit* below.
-- **32-bit programs written in Go** start since the build after 226 (Windows 98 only, not 95 or ME). Tried so far: one command-line program (Go 1.27, `-help`) and test programs with windows, callbacks and threads. In a callback, an error code of 10000h and above reaches the program with its lowest bit set.
+- **32-bit programs written in Go** start since the build after 226 (Windows 98 only, not 95 or ME). Tried so far: one console program (Go 1.27) and test programs with windows, callbacks and threads. They cannot make network connections yet. In a callback, an error code of 10000h and above reaches the program with its lowest bit set.
+- **Console programs made for Windows 10** get its colour and cursor codes in the MS-DOS Prompt since the build after 226: 16 colours, signs the DOS font lacks are replaced by similar ones or `?`.
 - **Disk speed in QEMU.** Without DMA, disk I/O is PIO and very slow under load.
 - **Windows 98's 16-bit resource heaps** (USER/GDI "system resources") can run out with very complex UIs.
 - **Timing-dependent behaviour.** Windows 98 schedules differently. Code that "works on NT" by luck may not.

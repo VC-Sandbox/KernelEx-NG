@@ -3625,3 +3625,24 @@ then (probes/tlsgo.c).
 Tests: probes/teb34cb.c (15000 callbacks up to 4 deep, EnumWindows, 320 threads that end by returning) 0 failed on Windows 98 and Wine 10; ten rounds of it
 with a Vencord start after each: 10 of 10, nothing left. probes/usershd.c 0 failed. Fresh disk (KVM, DMA base, ZENFIX9X): kextest 1511/0 (build 226: 1506/0, five checks are new).
 Not tried: other Go programs, installing with Vencord's program, .NET, Office, long browser runs.
+
+### The console modes of Windows 10 (convt_ext.c, after build 226)
+
+Modern console programs (terminal libraries of Go, Rust and others) ask SetConsoleMode for 200h (keys as escape sequences) and 4h/8h (escape
+sequences in the output). Windows 98 answers 87; Vencord's menu ended with "error making raw: The parameter is incorrect", its colour codes showed
+as text. convt_ext.c keeps the newer bits beside Windows' own and does the work with Windows 98's console functions. Programs that never set them
+go the old way.
+- Output: WriteConsoleA/W and WriteFile go through a parser: cursor, erase, insert/delete, scroll margins, 16/256/24-bit colours (the nearest of
+  16; two colours that become one are kept readable), title, other screen (?1049), cursor on/off, line drawing set, cursor report. Everything else is
+  swallowed. Signs the code page lacks: a similar one, the DOS glyph in a control code's place (arrows, bullets), or "?".
+- Input: ReadConsole/ReadFile with 200h and without line input. ReadConsoleInput gives plain key events (NT: sequences there too).
+- GetConsoleProcessList: this process and, up to the console (WINOA386.MOD), the ones that started it; 1 = started with a double click.
+- Measured on Windows 98 (KVM): WriteConsole costs 0.4 ms and more, writing the cells directly 0.01; a question about the console right after the
+  cursor was moved takes 10 ms. So cells are written directly, the cursor is set once per call, and a write within 30 ms of the last one does
+  not ask where the cursor is (the program's own SetConsoleCursorPosition/SetConsoleTextAttribute end that). 25 ms a line became 4 to 5.
+- An MS-DOS Prompt has 25 lines and tells of 24. COMMAND.COM's prompt can stand on the 25th, where only WriteConsole reaches: it is scrolled up once.
+- The modes belong to the process, on NT to the console: a child process starts without them.
+Tests: probes/convt.c (reads the screen back; build 226: no such mode), Vencord's menu in a window and full screen: arrows, text field, Ctrl+C, Quit, help.
+OPEN, Go programs and the network: names are looked up, connections fail with error 120. kex_CreateIoCompletionPort takes sockets only in .NET programs
+and after a program asked for ConnectEx (sock_ext.c clr()); Go attaches the socket first. Switching it on is not enough: Go also needs "no packet
+after immediate success" (kex_sock_ov_post does not look at skip) and a CancelIoEx that ends a pending WSARecv.

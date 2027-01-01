@@ -176,9 +176,15 @@ static DWORD cur_pos(HANDLE h, LPOVERLAPPED ov)
     if (ov) return ov->Offset;
     p = SetFilePointer(h, 0, NULL, FILE_CURRENT); SetLastError(le); return p;
 }
+/* convt_ext.c: a console whose program asked for escape sequences */
+extern volatile LONG kex_convt_out, kex_convt_in;
+int kex_convt_write(HANDLE h, const void *s, DWORD n, BOOL wide);
+int kex_convt_read(HANDLE h, void *buf, DWORD n, BOOL wide);
 BOOL KEXAPI kex_ReadFile(HANDLE h, LPVOID buf, DWORD n, LPDWORD got, LPOVERLAPPED ov)
 {
-    BOOL r; DWORD at; PRE return kex_ReadFile_0(h, buf, n, got, ov);
+    BOOL r; DWORD at;
+    if (kex_convt_in && buf) { int k = kex_convt_read(h, buf, n, FALSE); if (k >= 0) { if (got) *got = k; return TRUE; } }
+    PRE return kex_ReadFile_0(h, buf, n, got, ov);
     at = cur_pos(h, ov);
     r = kex_ReadFile_0(h, buf, n, got, ov); POST;
     begin(&l, "ReadFile", r, le, RA); px(&l, (DWORD)(ULONG_PTR)h); ps(&l, " at"); px(&l, at); ps(&l, " n"); px(&l, n); ps(&l, " got"); px(&l, got ? *got : 0xFFFFFFFF); ps(&l, ov ? " ov" : ""); end(&l);
@@ -188,6 +194,7 @@ void kex_bigres_prefill(const void *buf, DWORD n);   /* res_ext.c (build 206) */
 BOOL KEXAPI kex_WriteFile(HANDLE h, LPCVOID buf, DWORD n, LPDWORD put, LPOVERLAPPED ov)
 {
     BOOL r; DWORD at;
+    if (kex_convt_out && buf && kex_convt_write(h, buf, n, FALSE)) { if (put) *put = n; return TRUE; }
     kex_bigres_prefill(buf, n);
     PRE return kex_WriteFile_0(h, buf, n, put, ov);
     at = cur_pos(h, ov);

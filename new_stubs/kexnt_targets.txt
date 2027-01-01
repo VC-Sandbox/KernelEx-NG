@@ -25,6 +25,15 @@ FlushProcessWriteBuffers KERNEL32
 GetActiveProcessorCount KERNEL32
 GetActiveProcessorGroupCount KERNEL32
 GetConsoleDisplayMode KERNEL32
+GetConsoleMode KERNEL32
+SetConsoleMode KERNEL32
+GetConsoleProcessList KERNEL32
+SetConsoleCursorPosition KERNEL32
+SetConsoleTextAttribute KERNEL32
+WriteConsoleA KERNEL32
+WriteConsoleW KERNEL32
+ReadConsoleA KERNEL32
+ReadConsoleW KERNEL32
 GetCurrentProcessorNumber KERNEL32
 GetCurrentProcessorNumberEx KERNEL32
 GetCurrentThreadStackLimits KERNEL32
