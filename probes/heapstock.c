@@ -1,4 +1,4 @@
-/* heapstock.c - HEAPSTOCK.EXE out: KEXALIAS.VXD's stock of ready pages for Windows' driver heap (version 9): state (1 in use, 2 not possible here), chunks of
+/* heapstock.c - HEAPSTOCK.EXE out: KEXALIAS.VXD's stock of ready pages for Windows' driver heap (from version 9 on): state (1 in use, 2 not possible here), chunks of
  * 127 pages, pages free, given to the heap, asked for in vain, come back, lowest number free. A Windows 98 program: it does not fill the stock itself. */
 #include <windows.h>
 #include <stdio.h>

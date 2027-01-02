@@ -164,6 +164,8 @@ Some things are gone until the next restart, also with plain Windows 98 programs
   about 7565 used, no program starts any more (`CreateProcess` error 8), although there is plenty of memory. An Office 2010 program
   costs 1 to 7 per run, so that is far more than a thousand runs.
 
+- **Fixed in build 227: damage to Windows' list of memory pages (builds 225 and 226).** The pages these builds keep ready for Windows' driver memory could be taken for swappable ones after a WDM driver
+  (sound, USB) had used them. Two blue screens in `VMM(01)` were seen with these builds; that this was their cause fits, but is not proven (`probes/pglock.c`).
 - **Fixed in build 227: all browsers hang at once.** When a browser helper process was ended in the very moment Windows 98 was removing one of its windows, a lock all programs share was never given
   back. Every program that closed a window after that waited for ever, until Windows was restarted. Builds up to 226 are affected (`probes/winkill.c`).
 - **Fixed in build 227: Basilisk and other browsers at 100 % load after a page used call audio (WebRTC).** Windows 98's sound system has only empty shells for the functions they use; KernelEx-NG has real ones now.

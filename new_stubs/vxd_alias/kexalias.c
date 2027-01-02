@@ -25,12 +25,12 @@
  *   IOCTL 9  STOCKST  out: {state 1 = in use, chunks, pages free, given, asked for in vain, come back, lowest free} (version 9)
  *
  * Only documented VMM services (_LinPageLock, _CopyPageTable, _PageReserve, _PageCommitPhys, _PageDecommit,
- * _PageFree, _LinPageUnLock, _PageCommit, Hook_Device_Service). Built with Open Watcom like JHRobotics' vmdisp9x VxDs (MIT), whose vmm.h is used.
+ * _PageFree, _LinPageUnLock, _PageCommitContig, Hook_Device_Service). Built with Open Watcom like JHRobotics' vmdisp9x VxDs (MIT), whose vmm.h is used.
  */
 #include "winhack.h"
 #include "vmm.h"
 
-#define KEXALIAS_VERSION 9
+#define KEXALIAS_VERSION 10
 #define KEXALIAS_MAX_PAGES 65536         /* 256 MB per alias (Chromium mapped 24 MB, build 19) */
 
 void KEXALIAS_control(void);
@@ -128,7 +128,7 @@ static void put(ALIAS *a)
  * 5.5 minutes of stress), also with most of it free.
  *
  * One page is always contiguous. So a request for one page without a limit for its address gets a page that is ready: from a stock of
- * locked pages, mapped with _PageCommitPhys, which does not wait for the pager. The stock is filled at the start of each modern program
+ * pages locked for ever, mapped with _PageCommitPhys, which does not wait for the pager. The stock is filled at the start of each modern program
  * (IOCTL 8), by a thread that holds no lock. VMM does not free such a page when the heap gives it back; it is found again by its page
  * table entry. Anything else, and a request when the stock is empty, goes on to VMM as before. */
 static void __cdecl touch_dirty(DWORD *p);
@@ -170,6 +170,9 @@ static DWORD __cdecl contig_try(DWORD page, DWORD npages, DWORD flags, DWORD ali
 		if (!k_PageCommitPhys(page, 1, c->phys[i] >> 12, (flags & (PC_WRITEABLE | PC_USER)) | PC_INCR)) {
 			c->used[i] = 0; c->nfree++; g_free++; g_missed++; return 0;
 		}
+		/* VMM's own way keeps the page TABLE locked too (its count stops at F000h); without that the table of a heap region with nothing but
+		 * stock pages could be paged out, and stock_back would take all of them for given back */
+		k_LinPageLock(page, 1, 0);
 		c->used[i] = page; g_given++; if (g_free < g_low) g_low = g_free;
 		if (flags & PAGEZEROINIT) for (z = (DWORD *)(page << 12), k = 0; k < 1024; k++) z[k] = 0;
 		return c->phys[i] | 1;
@@ -212,20 +215,32 @@ static void contig_on(void)
 		popfd
 	}
 }
+/* Version 10: the pages of the stock come from VMM's own _PageCommitContig (past our hook), one by one, with no lock held. That service marks a frame as
+ * locked for ever (lock count F188h), as every page of the driver heap has always been, and VMM's lock and unlock both leave such a frame alone.
+ * Version 9 used _PageCommit + _LinPageLock: lock count 1. NTKERN's MmProbeAndLockPages locks by linear address - for a page mapped with
+ * _PageCommitPhys that counts the page table only - but MmUnlockPages unlocks by frame number: the count fell to 0, the frame went to VMM's list
+ * of swappable pages while the heap used it, and the next unlocks counted down its links there (blue screens VMM(01)+59F8 / +59FA). */
+static ULONG __declspec(naked) __cdecl contig_orig(ULONG page, ULONG npages, ULONG flags, ULONG align, ULONG minphys, ULONG maxphys)
+{
+	_asm {
+		cmp dword ptr g_prev_contig, 0
+		jz nohook
+		jmp dword ptr [g_prev_contig]
+	nohook:
+	}
+	VMMJmp(_PageCommitContig);
+}
 static CHUNK *chunk_new(void)
 {
-	CHUNK *c; DWORD base, page, i, n = CH_PAGES + 1, pte;
+	CHUNK *c; DWORD base, page, i, n = CH_PAGES + 1, phys;
 	base = k_PageReserve(PR_SYSTEM, n, PR_FIXED);
 	if (base == 0xFFFFFFFFUL || !base) return 0;
 	page = base >> 12;
-	if (!k_PageCommit(page, n, PD_ZEROINIT, 0, PC_WRITEABLE)) { k_PageFree((PVOID)base, 0); return 0; }
-	for (i = 0; i < n; i++) touch_dirty((DWORD *)(base + (i << 12)));        /* read in here, one by one, with no lock held */
-	if (!k_LinPageLock(page, n, 0)) { k_PageFree((PVOID)base, 0); return 0; }
-	c = (CHUNK *)base; c->base = base; c->nfree = CH_PAGES;
-	for (i = 0; i < CH_PAGES; i++) {
-		pte = 0; k_CopyPageTable(page + 1 + i, 1, &pte, 0);
-		if (!(pte & 1)) { k_LinPageUnLock(page, n, 0); k_PageFree((PVOID)base, 0); return 0; }
-		c->phys[i] = pte & 0xFFFFF000UL; c->used[i] = 0;
+	for (i = 0; i < n; i++) {                                                 /* the first page is the CHUNK itself */
+		phys = contig_orig(page + i, 1, PC_WRITEABLE, 0, 0, 0x100000UL);
+		if (phys == 0xFFFFFFFFUL || !phys) { k_PageFree((PVOID)base, 0); return 0; }
+		if (i) { c->phys[i - 1] = phys & 0xFFFFF000UL; c->used[i - 1] = 0; }
+		else { c = (CHUNK *)base; c->next = 0; c->base = base; c->nfree = CH_PAGES; }
 	}
 	return c;
 }
@@ -257,7 +272,7 @@ static DWORD stock_fill(DWORD kb)
 	stock_back();
 	while (g_free < g_want && g_chunks < CH_MAX && (c = chunk_new()) != 0) {
 		if (!g_state) {
-			if (!stock_works(c)) { g_state = 2; k_LinPageUnLock(c->base >> 12, CH_PAGES + 1, 0); k_PageFree((PVOID)c->base, 0); break; }
+			if (!stock_works(c)) { g_state = 2; k_PageFree((PVOID)c->base, 0); break; }
 			g_state = 1; c->next = 0; g_ch = c; g_chunks = 1; g_free = CH_PAGES;
 			contig_on(); if (!g_prev_contig) g_state = 2;
 			continue;

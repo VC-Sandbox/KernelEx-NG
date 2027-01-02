@@ -98,6 +98,8 @@ Build history (most recent first)
       Windows 98 removed one of its windows, a lock that all programs share was never given back.
     - Fixed: Firefox could end itself right after its start, mostly after a restart of Windows. KernelEx-NG finished a pipe
       connection later than Windows NT does and then wrote into memory that Firefox had already given back.
+    - Fixed: builds 225 and 226 could damage Windows' own list of memory pages when sound, USB or similar drivers were in use.
+      That can lead to a blue screen "exception 0E ... in VxD VMM(01)" or other faults in drivers. Please update from 225 or 226.
     - Fixed: Basilisk and other browsers ran at 100 % load after a page had used call audio (WebRTC). Windows 98's sound
       system has only empty shells for the functions they use; KernelEx-NG has real ones now.
     - Fixed: rare cases of a page that stayed at "Loading..." (programs that start Winsock while a DLL is being loaded), of

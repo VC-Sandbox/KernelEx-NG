@@ -763,7 +763,7 @@ static DWORD alias_version(void)
     return (DWORD)v;
 }
 /* kexnt.c at the start of a modern program (and yield_ext.c kex_CreateThread, for one that wakes kexnt later): KEXALIAS.VXD fills its stock
- * of ready pages for VMM's driver heap (version 9, IOCTL 8; the reason stands at contig_try() in kexalias.c). Windows 98/Me only: the
+ * of ready pages for VMM's driver heap (IOCTL 8, from version 10 on: version 9's pages could get into VMM's list of swappable pages; the reason stands at contig_try() in kexalias.c). Windows 98/Me only: the
  * standstill needs NTKERN and FAT32's driver as they are there. KexNG\ThreadRoom = KB kept ready, 0: off. */
 void kex_thread_room(void)
 {
@@ -784,7 +784,7 @@ void kex_thread_room(void)
         if (RegQueryValueExA(hk, "ThreadRoom", NULL, NULL, (BYTE *)&v, &n) == ERROR_SUCCESS && n == sizeof(v)) kb = v;
         RegCloseKey(hk);
     }
-    if (kb && alias_version() >= 9 && (d = alias_dev()) != INVALID_HANDLE_VALUE && DeviceIoControl(d, 8, &kb, sizeof(kb), &o, sizeof(o), &got, NULL) && o) {
+    if (kb && alias_version() >= 10 && (d = alias_dev()) != INVALID_HANDLE_VALUE && DeviceIoControl(d, 8, &kb, sizeof(kb), &o, sizeof(o), &got, NULL) && o) {
         on = 1; kex_trace("KEXALIAS.VXD pages ready for the driver heap (KB asked, KB free)", kb, o, 0, 0);
     } else on = 2;
     SetLastError(le);

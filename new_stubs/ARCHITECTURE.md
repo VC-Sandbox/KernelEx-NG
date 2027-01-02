@@ -3749,3 +3749,20 @@ Now kex_susp_in / kex_susp_out (threadterm_ext.c): one lock for the whole proces
 (kex_exit_end_others, kex_end_others_marked). The sampler only runs with KexNG\Profile = 1 (PROFON.REG, off by default); the other three run rarely.
 probes/exitsusp.c ends 1600 programs with the sampler on.
 
+## KEXALIAS 10: the page stock no longer damages VMM's list of swappable pages (2027-01-02)
+
+Builds 225 and 226 (KEXALIAS 9) keep pages ready for VMM's driver heap. Such a page had lock count 1 (_PageCommit, _LinPageLock) and was mapped into the heap with
+_PageCommitPhys (page table entry with bit 800h). Windows' own heap pages come from _PageCommitContig, which marks the frame as locked for ever (count F188h);
+VMM's lock and unlock both skip such a frame. NTKERN's MmProbeAndLockPages locks by linear address (_LinPageLock, 04000000h): for an 800h entry VMM counts only the
+page table. MmUnlockPages unlocks by frame number (_LinPageUnLock, 04000000h): that does count the frame. So a WDM driver (sound through KMIXER, USB, direct I/O)
+that locked a buffer in the driver heap took the count to 0, the frame went into the list of swappable pages while the heap still used it, and each further
+unlock counted down the links there. Two blue screens in VMM's walk of that list were seen with these builds: VMM(01)+59FA (a virtual machine, 2026-12-31) and +59F8
+(a real PC, 2027-01-02). Found by reading; proven with probes/pglock.c + pglock_vxd.c (throwaway Windows): with version 9 the frame is in the list after the first
+lock and unlock, with version 10 the count stays F188h as on Windows' own page. Not proven: that this was the cause of those two blue screens.
+
+Version 10: chunk_new takes its pages from the original _PageCommitContig, one by one, in the fill (no lock held; 1143 pages take about 0.1 s). contig_try also
+locks the heap page once by its linear address, which keeps the page table resident as VMM's own way does. kexnt asks for version 10 or later; with an older
+driver there is no stock. Still open: the same mismatch for aliases (IOCTL 1) whose address a program hands to direct I/O; older and much rarer.
+
+Same round, threadterm_ext.c: the look for leftover processes (kex_term_leftovers) leaves programs for Windows 98 alone, and a program in its own ExitProcess gets 20 s
+instead of 4 (a DLL may wait in its detach); OpenThread is looked up before any lock.

@@ -228,11 +228,18 @@ BOOL kex_term_gone(HANDLE h, DWORD ms)
 }
 /* Leftovers that nobody looks after: a process that ended itself, or whose parent is gone too. kexnt.c, at the start of a modern program: those that are
  * marked as ending now and still are 4 s later. */
+/* looked up at the start of each modern program: later callers may hold the job lock, and looking it up may want the loader lock */
+typedef HANDLE (WINAPI *T_TOT)(DWORD, BOOL, DWORD);
+static T_TOT open_thread(void)
+{
+    static T_TOT ot; FARPROC kex_prev_impl(const char *dll, const char *name);
+    if (!ot) ot = (T_TOT)(void *)kex_prev_impl("KERNEL32.DLL", "OpenThread");
+    return ot;
+}
 static BOOL all_marked(HANDLE h)
 {
-    typedef HANDLE (WINAPI *T_OT)(DWORD, BOOL, DWORD); FARPROC kex_prev_impl(const char *dll, const char *name);
-    static T_OT ot; HANDLE s, t; THREADENTRY32 e; DWORD pid = kex_pid_of(h); int n = 0; BOOL ok = TRUE; BYTE *tdb;
-    if (!ot && !(ot = (T_OT)(void *)kex_prev_impl("KERNEL32.DLL", "OpenThread"))) return FALSE;
+    T_TOT ot = open_thread(); HANDLE s, t; THREADENTRY32 e; DWORD pid = kex_pid_of(h); int n = 0; BOOL ok = TRUE; BYTE *tdb;
+    if (!ot) return FALSE;
     if (!pid || (s = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0)) == INVALID_HANDLE_VALUE) return FALSE;
     e.dwSize = sizeof(e);
     if (Thread32First(s, &e)) do {
@@ -252,10 +259,9 @@ static BOOL all_marked(HANDLE h)
 DWORD KEXAPI kex_GetProcessIdOfThread(HANDLE thread);                 /* chrome_ext.c */
 static int end_missed(HANDLE h)
 {
-    typedef HANDLE (WINAPI *T_OT)(DWORD, BOOL, DWORD); FARPROC kex_prev_impl(const char *dll, const char *name);
-    static T_OT ot; HANDLE s, t; THREADENTRY32 e; DWORD pid = kex_pid_of(h); int k = 0; BOOL um; BYTE *pdb = kex_k32_object(h, 6), *tdb;
+    T_TOT ot = open_thread(); HANDLE s, t; THREADENTRY32 e; DWORD pid = kex_pid_of(h); int k = 0; BOOL um; BYTE *pdb = kex_k32_object(h, 6), *tdb;
     if (!pdb || (*(volatile DWORD *)(pdb + 0x20) & 0x10A00000UL) != 0x10800000UL || !pid || kex_pid_real(pid) == kex_pid_real(GetCurrentProcessId())) return 0;
-    if (!ot && !(ot = (T_OT)(void *)kex_prev_impl("KERNEL32.DLL", "OpenThread"))) return 0;
+    if (!ot) return 0;
     if ((s = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0)) == INVALID_HANDLE_VALUE) return 0;
     e.dwSize = sizeof(e);
     um = kex_user_mutex(TRUE);
@@ -278,17 +284,24 @@ BOOL kex_susp_orphan(HANDLE process, BOOL resume);                    /* ntproc_
 static DWORD WINAPI late_look(LPVOID unused)
 {
     int i; Sleep(4000);
+    for (i = 0; i < 16; i++) if (g_late[i] && WaitForSingleObject(g_late[i], 0) != WAIT_OBJECT_0) {      /* in its own ExitProcess: a DLL may wait in its */
+        BYTE *pdb = kex_k32_object(g_late[i], 6); if (pdb && (*(volatile DWORD *)(pdb + 0x20) & 0x00200000UL)) { Sleep(16000); break; }   /* detach for a reason */
+    }
     for (i = 0; i < 16; i++) if (g_late[i]) { if (!kex_susp_orphan(g_late[i], TRUE)) kex_term_gone(g_late[i], 0); CloseHandle(g_late[i]); g_late[i] = NULL; }
     return 0;
 }
 void kex_term_leftovers(void)
 {
     HANDLE s, p; PROCESSENTRY32 e; DWORD tid, me = GetCurrentProcessId(); int n = 0;
+    open_thread();
     if (GetVersion() < 0x80000000UL || !on() || (s = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)) == INVALID_HANDLE_VALUE) return;
     e.dwSize = sizeof(e);
     if (Process32First(s, &e)) do {
+        HANDLE q; char nm[16];
         if (e.th32ProcessID == me || !(p = OpenProcess(PROCESS_ALL_ACCESS, FALSE, e.th32ProcessID))) continue;
-        if (n < 16 && ((kex_target_ending(p) && WaitForSingleObject(p, 0) != WAIT_OBJECT_0) || kex_susp_orphan(p, FALSE))) g_late[n++] = p; else CloseHandle(p);
+        name_of(nm, e.th32ProcessID);                          /* only programs kexnt is in have this lock: programs for Windows 98 end as they always did */
+        if ((q = OpenMutexA(MUTEX_ALL_ACCESS, FALSE, nm)) != NULL) CloseHandle(q);
+        if (n < 16 && ((q && kex_target_ending(p) && WaitForSingleObject(p, 0) != WAIT_OBJECT_0) || kex_susp_orphan(p, FALSE))) g_late[n++] = p; else CloseHandle(p);
     } while (Process32Next(s, &e));
     CloseHandle(s);
     if (n && (s = kex_service_thread(0x4000, late_look, NULL, 0, &tid))) CloseHandle(s);

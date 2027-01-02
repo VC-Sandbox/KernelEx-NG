@@ -1,7 +1,7 @@
 Open Watcom Linker Version 2.0 beta Nov 10 2026 07:50:07 (64-bit)
 Copyright (c) 2002-2026 The Open Watcom Contributors. All Rights Reserved.
 Portions Copyright (c) 1985-2002 Sybase, Inc. All Rights Reserved.
-Created on:       26/12/30 18:07:41
+Created on:       27/01/02 01:41:02
 Executable Image: kexalias.vxd
 creating a Windows VxD dynamic link library
 
@@ -24,7 +24,7 @@ DGROUP                          0002:00000000        00000098
 Segment                Class          Group          Address         Size
 =======                =====          =====          =======         ====
 
-_TEXT                  CODE           AUTO           0001:00000000   0000115c
+_TEXT                  CODE           AUTO           0001:00000000   000010cc
 CONST                  DATA           DGROUP         0002:00000000   00000000
 CONST2                 DATA           DGROUP         0002:00000000   00000000
 _DATA                  DATA           DGROUP         0002:00000000   00000054
@@ -53,8 +53,8 @@ Module: kexalias.obj(kexalias.obj)
 0001:00000070* _k_PageFree
 0001:00000080* _k_HeapAllocate
 0001:00000090* _k_HeapFree
-0001:00000da0+ _KEXALIAS_ioctl@8
-0001:00001130+ KEXALIAS_control
+0001:00000d10+ _KEXALIAS_ioctl@8
+0001:000010a0+ KEXALIAS_control
 
 
                         +-----------------------+
@@ -62,5 +62,5 @@ Module: kexalias.obj(kexalias.obj)
                         +-----------------------+
 
 Stack size:  0000 (0.)
-Memory size:  11f4 (4596.)
-Link time: 00:00.42
+Memory size:  1164 (4452.)
+Link time: 00:00.22
