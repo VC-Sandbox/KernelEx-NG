@@ -3774,3 +3774,11 @@ setlocale, which holds the runtime's locale lock, calling a function of api-ms-w
 GetProcAddress, and Windows 98's wants the loader lock. A thread that was just ending held it (DLL_THREAD_DETACH of ucrtbase.dll) and wanted the locale lock. On NT
 such a call takes no lock. Now kt_preload (gen_apiset_thunks.py, called by api_sets_shim.c at the attach) resolves every entry whose DLL is loaded already, which is
 KERNEL32's always; only the others still wait for the first call. probes/apilock.c: stands still with the old DLL, comes back with the new one.
+
+2027-01-02, spin locks of ended threads, second part (ntproc_ext.c `holder_dead`, iocp_ext.c): in the second hour of a stress run all browsers stood
+still. Memory image: a Chrome tab process that had called TerminateProcess had one thread left, kexnt's pipe worker. It held KXNP_LOCK and waited in
+kex_spin_slow for iocp_ext.c's lock, whose owner had been ended with the flags B0000008h (+44h of the thread database). The old test wanted
+10000800h. KERNEL32 sets 80000000h when it starts to take a thread apart, after the thread's own code has run for the last time: 26 of 26 ended
+threads in the image had it, 0 of 218 living ones. Both tests count now; a lock in a process's own memory is also free when the thread database
+belongs to another process by now. A process that is being ended queues no completions any more. probes/spindead.c: the old DLL loses the lock at the
+first try, the new one took it over 141 times in 260 tries, longest wait 0.5 s.

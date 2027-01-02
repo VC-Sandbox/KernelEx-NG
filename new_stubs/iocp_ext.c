@@ -67,6 +67,7 @@ static ASSOC *assoc_new(HANDLE h)   /* lock held */
     return NULL;
 }
 
+BOOL kex_proc_ending(void);   /* ntproc_ext.c */
 /* lock held; FALSE when out of memory */
 static BOOL push(PORT *p, DWORD bytes, ULONG_PTR key, LPOVERLAPPED ov, DWORD err)
 {
@@ -106,6 +107,7 @@ void kex_iocp_done2(HANDLE h, LPOVERLAPPED ov, HANDLE ev, DWORD bytes, DWORD err
     ASSOC *a; PORT *p;
     if (!ov || ((ULONG_PTR)ev & 1) || !g_nassoc_hi) return;
     if (immediate && err) return;                          /* NT: an immediate failure queues nothing */
+    if (kex_proc_ending()) return;                         /* nobody will fetch it, and an ended thread may hold the heap's lock */
     lk();
     a = assoc_of(h);
     if (a && a->port && !(immediate && a->skip) && (p = port_of(a->port)) != NULL) push(p, bytes, a->key, ov, err);

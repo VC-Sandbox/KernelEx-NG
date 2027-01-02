@@ -197,12 +197,18 @@ BOOL kex_proc_ending(void)
 }
 /* the holder of a spin lock (kexnt_common.h) will not give it back: its thread is gone, or is being ended. Windows 98 marks a thread
  * that TerminateProcess / TerminateThread ends in its database (+44h: 10000800h; memory snapshot 2026-12-24: 2 of 477 threads,
- * exactly those of processes that had been ended). */
-static BOOL holder_dead(DWORD t)
+ * exactly those of processes that had been ended). Not all of them: 15 of 16 ended threads of one process had B0000008h, and a Chrome tab
+ * process waited for the lock of such a thread for ever, with KXNP_LOCK in its hands (memory image 2027-01-02). Windows sets 80000000h
+ * when it starts to take a thread apart, after the thread's own code has run for the last time: 26 of 26 ended threads, 0 of 218 living ones. */
+static BOOL holder_dead(DWORD t, BOOL mine)
 {
+    DWORD f, p;
     if (t < 0x80000000UL || t >= 0xC0000000UL) return FALSE;                 /* not a thread database: a lock taken in another way */
     if (IsBadReadPtr((void *)t, 0x48) || *(BYTE *)t != 7) return TRUE;        /* its memory is something else now */
-    return (*(DWORD *)(t + 0x44) & 0x10000800UL) == 0x10000800UL;
+    __asm__ volatile("movl %%fs:0x30, %0" : "=r"(p));
+    if (mine && p >= 0x80000000UL && p < 0xC0000000UL && *(DWORD *)(t + 0x38) != p) return TRUE;   /* a lock of this process alone: the memory belongs to another process's thread now */
+    f = *(DWORD *)(t + 0x44);
+    return (f & 0x80000000UL) || (f & 0x10000800UL) == 0x10000800UL;
 }
 BOOL kex_spin_slow(volatile LONG *l, DWORD ms)
 {
@@ -211,7 +217,7 @@ BOOL kex_spin_slow(volatile LONG *l, DWORD ms)
         if (!(h = InterlockedCompareExchange((LONG *)l, me, 0))) return TRUE;
         now = GetTickCount();
         if (h != last) { last = h; since = now; }
-        else if (h != me && now - since > 300 && holder_dead((DWORD)h)) {      /* 0.3 s: a protected holder finishes long before */
+        else if (h != me && now - since > 300 && holder_dead((DWORD)h, (DWORD)(ULONG_PTR)l < 0x80000000UL)) {      /* 0.3 s: a protected holder finishes long before */
             if (InterlockedCompareExchange((LONG *)l, me, h) == h) return TRUE;
             last = 0;
         }

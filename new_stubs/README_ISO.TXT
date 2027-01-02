@@ -98,7 +98,8 @@ Build history (most recent first)
       That can lead to a blue screen "exception 0E ... in VxD VMM(01)" or other faults in drivers. Please update from 225 or 226.
       If you had set KexNG\ThreadRoom = 0 because of this, delete that value after the installation and restart Windows again.
     - Fixed: all browsers could hang at once until Windows was restarted. When a browser process was ended in the very moment
-      Windows 98 removed one of its windows, a lock that all programs share was never given back.
+      Windows 98 removed one of its windows, a lock that all programs share was never given back. The same could happen with
+      a lock of KernelEx-NG itself, when the ended process was just finishing a transfer to another one.
     - Fixed: Firefox could end itself right after its start, mostly after a restart of Windows. KernelEx-NG finished a pipe
       connection later than Windows NT does and then wrote into memory that Firefox had already given back.
     - Fixed: Basilisk and other browsers ran at 100 % load after a page had used call audio (WebRTC). Windows 98's sound
