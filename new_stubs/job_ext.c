@@ -212,6 +212,7 @@ static DWORD WINAPI watch_owner(LPVOID hv)
                       owner, 0, 0, 0);
         { void kex_gl_ending(void); kex_gl_ending(); }           /* loader_ext.c */
         { void kex_ct_ending(void); kex_ct_ending(); }           /* threadterm_ext.c */
+        { void kex_end_others_marked(void); kex_end_others_marked(); }
         TerminateProcess(GetCurrentProcess(), 0);
     }
     return 0;

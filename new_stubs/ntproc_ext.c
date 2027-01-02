@@ -96,7 +96,9 @@ BOOL kex_exit_end_others(void)
         } while (k < 64 && Thread32Next(s, &te));
         CloseHandle(s);
         if (!k) return all;
-        for (i = 0; i < k; i++) TerminateThread(t[i], 0);
+        {   BOOL kex_user_mutex(BOOL take), um = kex_user_mutex(TRUE);      /* threadterm_ext.c: none of them may have it */
+            for (i = 0; i < k; i++) TerminateThread(t[i], 0);
+            if (um) kex_user_mutex(FALSE); }
         for (all = TRUE, i = 0; i < k; i++) {
             w = GetTickCount() - t0;
             if (WaitForSingleObject(t[i], w < 2000 ? 2000 - w : 0) != WAIT_OBJECT_0) all = FALSE;

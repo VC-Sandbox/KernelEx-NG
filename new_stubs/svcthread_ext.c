@@ -152,7 +152,7 @@ BOOL KEXAPI kex_TerminateThread(HANDLE t, DWORD code)
         if (!(r = f(t, code))) InterlockedIncrement((LONG *)&g_nthr);
         return r;
     }
-    r = f(t, code);
+    {   BOOL kex_user_mutex(BOOL take), um = kex_user_mutex(TRUE); DWORD e; r = f(t, code); e = GetLastError(); if (um) kex_user_mutex(FALSE); SetLastError(e); }   /* threadterm_ext.c */
     if (r) InterlockedDecrement((LONG *)&g_nthr);
     if (r && h && g_nsvc) { DWORD e = GetLastError(); left(h); SetLastError(e); }
     else if (h) CloseHandle(h);

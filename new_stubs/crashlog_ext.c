@@ -1050,6 +1050,7 @@ BOOL KEXAPI kex_TerminateProcess(HANDLE h, UINT code)
         }
         { void kex_gl_ending(void); kex_gl_ending(); }           /* loader_ext.c */
         { void kex_ct_ending(void); kex_ct_ending(); }           /* threadterm_ext.c */
+        { void kex_end_others_marked(void); kex_end_others_marked(); }   /* threadterm_ext.c: nobody may have USER32's mutex */
         return TerminateProcess(h, code);
     }
     {   /* build 121: the Web Store tabs that died with "out of memory" right after the browser closed their channel -

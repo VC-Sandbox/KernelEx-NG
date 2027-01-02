@@ -20,6 +20,7 @@
  */
 #include <windows.h>
 #include "kexnt_common.h"
+#include <tlhelp32.h>
 
 DWORD kex_pid_of(HANDLE ph);
 DWORD kex_pid_real(DWORD id);
@@ -91,6 +92,78 @@ void kex_ct_exit_begins(void) { g_end_tid = GetCurrentThreadId(); }
 BOOL kex_ct_exiting(void) { return g_end_tid && g_end_tid == GetCurrentThreadId(); }
 BOOL kex_ct_leftover(void) { return g_end_tid && g_end_tid != GetCurrentThreadId(); }
 
+/* Windows 98's USER32 takes a machine-wide mutex, "User32WindowHandleMutex", for a moment whenever a window goes away. A thread that is ended while it has the
+ * mutex first needs its process's loader lock; when the owner of that lock is being ended too and Windows is destroying ITS left-over window, it waits for the
+ * mutex. Neither goes, the mutex is never given back, and every program that closes a window waits for ever: Edge, Chrome and Chromium all at once (memory
+ * image 2027-01-01, an Edge helper that had called TerminateProcess(self); probes/winkill.c: lost within 8 to 90 rounds, build 226 as well).
+ * So threads are only marked for their end while THIS thread has the mutex: then none of them can have it, and one that waits for it leaves the wait without
+ * it. It is given back at once, before any wait. 1 s at most; once it has been lost nobody waits for it again. KexNG\\UserMutexGuard=0: as before. */
+void kex_mc_enter(void); void kex_mc_leave(void);      /* ntproc_ext.c */
+static HANDLE g_um; static DWORD *g_umo;                  /* the mutex and its object: 3 (type), waiting threads, free count, name, owner */
+static BOOL um_waiting(void) { return g_umo && ((volatile DWORD *)g_umo)[1] != 0; }
+static BOOL um_open(void)
+{
+    static volatile LONG st = -1; HANDLE h; DWORD *ht, *o, i; BYTE *pdb;
+    if (st < 0) {
+        HKEY hk; DWORD v = 1, n = sizeof(v);
+        if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, "Software\\KernelEx\\KexNG", 0, KEY_QUERY_VALUE, &hk) == ERROR_SUCCESS) {
+            if (RegQueryValueExA(hk, "UserMutexGuard", NULL, NULL, (BYTE *)&v, &n) != ERROR_SUCCESS) v = 1;
+            RegCloseKey(hk);
+        }
+        st = v != 0 && GetVersion() >= 0x80000000UL;
+    }
+    if (st != 1) return FALSE;
+    if (g_um) return TRUE;
+    if (!(h = OpenMutexA(MUTEX_ALL_ACCESS, FALSE, "User32WindowHandleMutex"))) return FALSE;   /* not there before the first program with windows */
+    __asm__ volatile("movl %%fs:0x30, %0" : "=r"(pdb)); i = (DWORD)(ULONG_PTR)h / 4;
+    if ((DWORD)(ULONG_PTR)pdb >= 0x80000000UL && !IsBadReadPtr(ht = *(DWORD *volatile *)(pdb + 0x44), 4) && i < ht[0] && !IsBadReadPtr(ht + 2 + 2 * i, 4) &&
+        (DWORD)(ULONG_PTR)(o = (DWORD *)(ULONG_PTR)ht[2 + 2 * i]) >= 0xC0000000UL && !IsBadReadPtr(o, 24) && (WORD)o[0] == 3) g_umo = o;
+    if (InterlockedCompareExchange((LONG *)&g_um, (LONG)(ULONG_PTR)h, 0) != 0) CloseHandle(h);
+    return TRUE;
+}
+/* TRUE: this thread has the mutex, nobody waits for it (200 ms are spent on that), and it runs before all others until kex_user_mutex_end */
+static int g_um_prio;
+BOOL kex_user_mutex(BOOL take)
+{
+    static volatile LONG lost; DWORD w, le = GetLastError(), t0 = GetTickCount();
+    if (!take) {
+        /* A marked thread that waits for the mutex would still get it, and die with it, if it came back now (probes/winkill.c: lost in the first round). It leaves
+         * the queue when it runs next: so wait, 60 ms at most, until nobody waits. */
+        SetThreadPriority(GetCurrentThread(), g_um_prio);
+        while (um_waiting() && GetTickCount() - t0 < 60) Sleep(1);
+        ReleaseMutex(g_um); kex_mc_leave(); SetLastError(le); return TRUE;
+    }
+    if (lost || !um_open()) { SetLastError(le); return FALSE; }
+    kex_mc_enter();
+    for (;;) {
+        int pr = GetThreadPriority(GetCurrentThread());
+        w = WaitForSingleObject(g_um, 1000);
+        if (w != WAIT_OBJECT_0 && w != WAIT_ABANDONED) break;
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+        if (!um_waiting() || GetTickCount() - t0 > 200) { g_um_prio = pr == THREAD_PRIORITY_ERROR_RETURN ? THREAD_PRIORITY_NORMAL : pr; SetLastError(le); return TRUE; }
+        SetThreadPriority(GetCurrentThread(), pr); ReleaseMutex(g_um); Sleep(1);          /* let them have it first */
+    }
+    kex_mc_leave();
+    lost = 1; kex_crashnote("USER32's window mutex is not given back by another program: not waited for any more", w, 0, 0, 0);
+    SetLastError(le);
+    return FALSE;
+}
+/* before TerminateProcess(self), which does not come back: mark all other threads under the mutex */
+void kex_end_others_marked(void)
+{
+    typedef HANDLE (WINAPI *T_OT)(DWORD, BOOL, DWORD); FARPROC kex_prev_impl(const char *dll, const char *name);
+    static T_OT ot; static HANDLE t[256]; static volatile LONG busy; HANDLE s; THREADENTRY32 e; DWORD pid = GetCurrentProcessId(), me = GetCurrentThreadId(); int n = 0, i;
+    if (GetVersion() < 0x80000000UL || !GetModuleHandleA("USER32.DLL") || InterlockedExchange(&busy, 1)) return;
+    if (!ot && !(ot = (T_OT)(void *)kex_prev_impl("KERNEL32.DLL", "OpenThread"))) return;
+    if ((s = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0)) == INVALID_HANDLE_VALUE) return;
+    e.dwSize = sizeof(e);
+    if (Thread32First(s, &e)) do {
+        if (e.th32OwnerProcessID == pid && e.th32ThreadID != me && (t[n] = ot(THREAD_TERMINATE, FALSE, e.th32ThreadID)) != NULL) n++;
+    } while (n < 256 && Thread32Next(s, &e));
+    CloseHandle(s);
+    if (kex_user_mutex(TRUE)) { for (i = 0; i < n; i++) TerminateThread(t[i], 0); kex_user_mutex(FALSE); }
+}
+
 /* TerminateProcess has been called for that process already (Windows' own mark in its process database, as kex_proc_ending) */
 BYTE *kex_k32_object(HANDLE h, int type);          /* chrome_ext.c */
 BOOL kex_target_ending(HANDLE h)
@@ -136,7 +209,6 @@ BOOL kex_term_gone(HANDLE h, DWORD ms)
 }
 /* Leftovers that nobody looks after: a process that ended itself, or whose parent is gone too. kexnt.c, at the start of a modern program: those that are
  * marked as ending now and still are 4 s later. */
-#include <tlhelp32.h>
 static BOOL all_marked(HANDLE h)
 {
     typedef HANDLE (WINAPI *T_OT)(DWORD, BOOL, DWORD); FARPROC kex_prev_impl(const char *dll, const char *name);
@@ -161,11 +233,12 @@ static BOOL all_marked(HANDLE h)
 static int end_missed(HANDLE h)
 {
     typedef HANDLE (WINAPI *T_OT)(DWORD, BOOL, DWORD); FARPROC kex_prev_impl(const char *dll, const char *name);
-    static T_OT ot; HANDLE s, t; THREADENTRY32 e; DWORD pid = kex_pid_of(h); int k = 0; BYTE *pdb = kex_k32_object(h, 6), *tdb;
+    static T_OT ot; HANDLE s, t; THREADENTRY32 e; DWORD pid = kex_pid_of(h); int k = 0; BOOL um; BYTE *pdb = kex_k32_object(h, 6), *tdb;
     if (!pdb || (*(volatile DWORD *)(pdb + 0x20) & 0x10A00000UL) != 0x10800000UL || !pid || kex_pid_real(pid) == kex_pid_real(GetCurrentProcessId())) return 0;
     if (!ot && !(ot = (T_OT)(void *)kex_prev_impl("KERNEL32.DLL", "OpenThread"))) return 0;
     if ((s = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0)) == INVALID_HANDLE_VALUE) return 0;
     e.dwSize = sizeof(e);
+    um = kex_user_mutex(TRUE);
     if (Thread32First(s, &e)) do {
         if (e.th32OwnerProcessID != pid && kex_pid_real(e.th32OwnerProcessID) != kex_pid_real(pid)) continue;
         if ((t = ot(THREAD_ALL_ACCESS, FALSE, e.th32ThreadID)) == NULL) continue;
@@ -173,6 +246,7 @@ static int end_missed(HANDLE h)
         if (tdb && !(*(volatile DWORD *)(tdb + 0x44) & 0xF0000000UL) && TerminateThread(t, 0)) k++;
         CloseHandle(t);
     } while (Thread32Next(s, &e));
+    if (um) kex_user_mutex(FALSE);
     CloseHandle(s);
     if (k) kex_crashnote("process ended by force, but Windows missed threads of it: ended (process, threads)", pid, (DWORD)k, 0, 0);
     return k;
@@ -210,7 +284,7 @@ BOOL kex_term_other_ms(HANDLE h, UINT code, DWORD ms)
         if (pid) { name_of(n, pid); m = OpenMutexA(MUTEX_ALL_ACCESS, FALSE, n); }
         while (m && (w = WaitForSingleObject(m, 20)) == WAIT_TIMEOUT && !(gone = kex_target_ending(h)) && GetTickCount() - t0 < ms) ;
     }
-    r = TerminateProcess(h, code); le = GetLastError();
+    {   BOOL um = kex_user_mutex(TRUE); r = TerminateProcess(h, code); le = GetLastError(); if (um) kex_user_mutex(FALSE); }
     if (m) {
         d = GetTickCount() - t0;
         if (r && !gone) WaitForSingleObject(h, d < ms ? ms - d : 0);      /* its threads are being ended - no new one meanwhile */
