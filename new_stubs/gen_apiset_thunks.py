@@ -8,8 +8,8 @@ Why thunks: a PE forwarder ("Name=kernel32.Name") is resolved by KernelEx core
 get_config() gives shared modules NO api configuration, so the lookup returns the *native*
 Win98 export: NULL for functions only KernelEx provides (e.g. HeapQueryInformation ->
 "linked to missing export"), and the native stub for *W functions KernelEx replaces.
-Therefore every entry whose target is a system DLL becomes a lazy jump thunk: the first call
-runs GetProcAddress from THIS (private-arena) module, which KernelEx routes through the
+Therefore every entry whose target is a system DLL becomes a jump thunk: the load of the shell (kt_preload), or the first call
+if the target DLL is not loaded then, runs GetProcAddress from THIS (private-arena) module, which KernelEx routes through the
 process's api configuration, then patches the jump. Entries whose target is one of our own
 real DLLs (kexnt, ucrtbase) stay plain forwarders - those resolve correctly (kexroute test).
 """
@@ -75,6 +75,21 @@ void *__cdecl kt_resolve(int i)
     return p;
 }
 ''')
+    c.append('''
+/* At load (api_sets_shim.c DllMain): every entry whose DLL is there already, KERNEL32 above all. The first call may come with a lock held: the C runtime's
+ * setlocale holds its locale lock, GetProcAddress wants the loader lock, and a thread that is just ending has that one and wants the locale lock in
+ * the runtime's DLL_THREAD_DETACH. Firefox stood still like that in its setup (2027-01-02, probes/apilock.c). On NT these calls need no lock. */
+void kt_preload(void)
+{
+    int i; DWORD le = GetLastError(); HMODULE h = NULL; const char *d = NULL;
+    for (i = 0; i < (int)(sizeof(kt_names) / sizeof(kt_names[0])); i++) {
+        void *p;
+        if (!d || lstrcmpA(d, kt_dlls[i])) h = GetModuleHandleA(d = kt_dlls[i]);
+        if (h && (p = (void *)GetProcAddress(h, kt_names[i])) != NULL) InterlockedExchange((LONG *)&kt_ptr[i], (LONG)(ULONG_PTR)p);
+    }
+    SetLastError(le);
+}
+''')
     asm = ['__asm__(".text\\n"',
            '"_kt_common:\\n\\t"',
            '"pushl %ecx\\n\\tpushl %edx\\n\\t"',
@@ -89,5 +104,5 @@ void *__cdecl kt_resolve(int i)
     asm.append(');')
     c += asm
 else:
-    c.append('int kt_none;')
+    c.append('void kt_preload(void) { }')
 open('%s/%s.thunks.c' % (bdir, apiset), 'w').write('\n'.join(c) + '\n')

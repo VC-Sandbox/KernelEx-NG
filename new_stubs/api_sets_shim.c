@@ -14,6 +14,7 @@
 
 KEX_EXPORT const char *WINAPI KexApiSetInfo(void) { return APISET_NAME " (KernelEx-NG forwarder)"; }
 
+void kt_preload(void);                            /* $*.thunks.c */
 BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
 {
     (void)reserved;
@@ -36,6 +37,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved)
                 ((VOID (WINAPI *)(DWORD, DWORD, DWORD))setver)(vi.dwMajorVersion, vi.dwMinorVersion, vi.dwBuildNumber);
             if (patch) ((VOID (WINAPI *)(void))patch)();
         }
+        kt_preload();
     }
     return TRUE;
 }

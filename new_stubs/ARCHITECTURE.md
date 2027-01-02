@@ -3766,3 +3766,11 @@ driver there is no stock. Still open: the same mismatch for aliases (IOCTL 1) wh
 
 Same round, threadterm_ext.c: the look for leftover processes (kex_term_leftovers) leaves programs for Windows 98 alone, and a program in its own ExitProcess gets 20 s
 instead of 4 (a DLL may wait in its detach); OpenThread is looked up before any lock.
+
+## API set DLLs look their functions up at load (2027-01-02)
+
+Firefox's setup stood still once in the full test rounds: firefox.exe --backgroundtask (started by default-browser-agent.exe) had its main thread in the C runtime's
+setlocale, which holds the runtime's locale lock, calling a function of api-ms-win-core-localization-l1-2-0.dll for the first time. kt_resolve in that DLL called
+GetProcAddress, and Windows 98's wants the loader lock. A thread that was just ending held it (DLL_THREAD_DETACH of ucrtbase.dll) and wanted the locale lock. On NT
+such a call takes no lock. Now kt_preload (gen_apiset_thunks.py, called by api_sets_shim.c at the attach) resolves every entry whose DLL is loaded already, which is
+KERNEL32's always; only the others still wait for the first call. probes/apilock.c: stands still with the old DLL, comes back with the new one.
