@@ -232,12 +232,13 @@ DWORD kex_xlock(HANDLE m, DWORD ms)
 }
 void kex_xunlock(HANDLE m) { hold_del(m); if (ReleaseMutex(m)) kex_mc_leave(); }   /* FALSE: kex_xlock had given up, nothing is held */
 
+static void susp_note(HANDLE process, BOOL suspend);
 NTSTATUS KEXAPI kex_NtSuspendProcess(HANDLE process)
 {
     static const char *const lk[] = { "KXNP_LOCK", "KXTOKEN_LOCK", "KXJOB_LOCK", "KXNT_LOCKTAB_MX", "KXLAA_LOCK", "KXNT_FOREIGN_PEB_LOCK",
                                       "KexNG_TebOleScan", "KexNgVehInstall" };
     int kex_link_trylock(void); void kex_link_unlock(void);   /* link_ext.c: the table of junctions has a spin lock */
-    enum { NL = sizeof(lk) / sizeof(lk[0]) }; HANDLE m[NL]; int i, t, got = 0, link = 0; DWORD w; NTSTATUS r;
+    enum { NL = sizeof(lk) / sizeof(lk[0]) }; HANDLE m[NL]; int i, t, got = 0, link = 0; DWORD w; NTSTATUS r; BOOL note = FALSE;
     each_thread_prepare();                                /* before any lock */
     if (process == GetCurrentProcess() || kex_pid_of(process) == GetCurrentProcessId()) return each_thread(process, FALSE);
     for (i = 0; i < NL; i++) m[i] = OpenMutexA(MUTEX_ALL_ACCESS, FALSE, lk[i]);   /* NULL: nobody uses it */
@@ -251,12 +252,72 @@ NTSTATUS KEXAPI kex_NtSuspendProcess(HANDLE process)
     }
     if (!link) kex_crashnote("NtSuspendProcess: a lock of kexnt's stayed taken, suspended without them (-, -, -, -)", 0, 0, 0, 0);
     r = each_thread(process, FALSE);
+    if (r == ST_OK) note = TRUE;
     if (link) { if (link == 1) kex_link_unlock(); while (got > 0) if (m[--got]) ReleaseMutex(m[got]); }
     kex_mc_leave();
     for (i = 0; i < NL; i++) if (m[i]) CloseHandle(m[i]);
+    if (note) susp_note(process, TRUE);
     return r;
 }
-NTSTATUS KEXAPI kex_NtResumeProcess(HANDLE process) { each_thread_prepare(); return each_thread(process, TRUE); }
+/* A browser's crash handler suspends the process it writes a report about, and resumes it. kexnt ends helpers whose browser is gone (hang_ext.c orphan_watch), the
+ * crash handler too, at any moment: a Chromium renderer stayed for ever, all 16 threads suspended, its own watch as well (memory image 2027-01-01). So what a helper
+ * (--type= in its command line) has suspended is written down in a small section named after the target, which the target keeps open as well:
+ * the watch resumes it before it ends the helper, and the next modern program does if the helper went some other way (threadterm_ext.c). Any other
+ * program may suspend a process and leave it so, as on NT. */
+typedef struct { volatile DWORD by; volatile LONG n; } SUSP;
+DWORD kex_pid_real(DWORD pid); HANDLE g_susp_proc[8];
+static void susp_name(char *n, DWORD pid) { static const char hx[] = "0123456789ABCDEF"; int i; lstrcpyA(n, "KXSUSP_"); for (i = 0; i < 8; i++) n[7 + i] = hx[(pid >> (28 - 4 * i)) & 15]; n[15] = 0; }
+static BOOL is_helper(void)
+{
+    const char *c = GetCommandLineA();
+    for (; c && *c; c++) if (c[0] == '-' && c[1] == '-' && c[2] == 't' && c[3] == 'y' && c[4] == 'p' && c[5] == 'e' && c[6] == '=') return TRUE;
+    return FALSE;
+}
+static void susp_note(HANDLE process, BOOL suspend)
+{
+    char n[20]; HANDLE m, d; SUSP *s; int i; DWORD pid = kex_pid_real(kex_pid_of(process));
+    if (!pid || !is_helper()) return;
+    susp_name(n, pid);
+    if (!(m = suspend ? CreateFileMappingA(INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, sizeof(SUSP), n) : OpenFileMappingA(FILE_MAP_WRITE, FALSE, n))) return;
+    if ((s = (SUSP *)MapViewOfFile(m, FILE_MAP_WRITE, 0, 0, 0)) != NULL) {
+        if (suspend) {
+            if (InterlockedIncrement((LONG *)&s->n) == 1) DuplicateHandle(GetCurrentProcess(), m, process, &d, 0, FALSE, DUPLICATE_SAME_ACCESS);   /* stays as long as the target */
+            s->by = kex_pid_real(GetCurrentProcessId());
+            for (i = 0; i < 8; i++) if (!g_susp_proc[i]) { DuplicateHandle(GetCurrentProcess(), process, GetCurrentProcess(), &g_susp_proc[i], 0, FALSE, DUPLICATE_SAME_ACCESS); break; }
+        } else {
+            if (s->n > 0) InterlockedDecrement((LONG *)&s->n);
+            for (i = 0; i < 8; i++) if (g_susp_proc[i] && kex_pid_of(g_susp_proc[i]) == kex_pid_of(process)) { CloseHandle(g_susp_proc[i]); g_susp_proc[i] = NULL; break; }
+        }
+        UnmapViewOfFile(s);
+    }
+    CloseHandle(m);
+}
+NTSTATUS KEXAPI kex_NtResumeProcess(HANDLE process) { NTSTATUS r; each_thread_prepare(); r = each_thread(process, TRUE); susp_note(process, FALSE); return r; }
+/* hang_ext.c orphan_watch: what this helper still has suspended */
+void kex_susp_undo(void)
+{
+    int i;
+    for (i = 0; i < 8; i++) if (g_susp_proc[i]) { kex_crashnote("helper ends with a process still suspended: resumed (process)", kex_pid_of(g_susp_proc[i]), 0, 0, 0); kex_NtResumeProcess(g_susp_proc[i]); }
+}
+/* threadterm_ext.c: suspended by a helper that is gone? resume: do it. */
+BOOL kex_susp_orphan(HANDLE process, BOOL resume)
+{
+    char n[20]; HANDLE m, h = NULL; SUSP *s; BOOL r = FALSE, alive; DWORD pid = kex_pid_real(kex_pid_of(process)), by;
+    if (!pid) return FALSE;
+    susp_name(n, pid);
+    if (!(m = OpenFileMappingA(FILE_MAP_WRITE, FALSE, n))) return FALSE;
+    if ((s = (SUSP *)MapViewOfFile(m, FILE_MAP_WRITE, 0, 0, 0)) != NULL) {
+        if (s->n > 0 && (by = s->by) != 0) {
+            alive = (h = OpenProcess(SYNCHRONIZE, FALSE, by)) != NULL && WaitForSingleObject(h, 0) == WAIT_TIMEOUT;
+            if (h) CloseHandle(h);
+            r = !alive;
+            if (r && resume) { LONG k = InterlockedExchange((LONG *)&s->n, 0); each_thread_prepare(); while (k-- > 0) each_thread(process, TRUE); kex_crashnote("a helper that is gone had left this process suspended: resumed (process)", kex_pid_of(process), 0, 0, 0); }
+        }
+        UnmapViewOfFile(s);
+    }
+    CloseHandle(m);
+    return r;
+}
 
 /* RTL_UNLOAD_EVENT_TRACE (32-bit): BaseAddress, SizeOfImage, Sequence, TimeDateStamp, CheckSum, ImageName[32],
  * Version[2] = 92 bytes; NT keeps 64 of them. Pointer 0 = no trace. */

@@ -252,10 +252,11 @@ static int end_missed(HANDLE h)
     return k;
 }
 static HANDLE g_late[16];
+BOOL kex_susp_orphan(HANDLE process, BOOL resume);                    /* ntproc_ext.c */
 static DWORD WINAPI late_look(LPVOID unused)
 {
     int i; Sleep(4000);
-    for (i = 0; i < 16; i++) if (g_late[i]) { kex_term_gone(g_late[i], 0); CloseHandle(g_late[i]); g_late[i] = NULL; }
+    for (i = 0; i < 16; i++) if (g_late[i]) { if (!kex_susp_orphan(g_late[i], TRUE)) kex_term_gone(g_late[i], 0); CloseHandle(g_late[i]); g_late[i] = NULL; }
     return 0;
 }
 void kex_term_leftovers(void)
@@ -265,7 +266,7 @@ void kex_term_leftovers(void)
     e.dwSize = sizeof(e);
     if (Process32First(s, &e)) do {
         if (e.th32ProcessID == me || !(p = OpenProcess(PROCESS_ALL_ACCESS, FALSE, e.th32ProcessID))) continue;
-        if (n < 16 && kex_target_ending(p) && WaitForSingleObject(p, 0) != WAIT_OBJECT_0) g_late[n++] = p; else CloseHandle(p);
+        if (n < 16 && ((kex_target_ending(p) && WaitForSingleObject(p, 0) != WAIT_OBJECT_0) || kex_susp_orphan(p, FALSE))) g_late[n++] = p; else CloseHandle(p);
     } while (Process32Next(s, &e));
     CloseHandle(s);
     if (n && (s = kex_service_thread(0x4000, late_look, NULL, 0, &tid))) CloseHandle(s);
