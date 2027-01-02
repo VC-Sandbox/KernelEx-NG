@@ -96,6 +96,8 @@ Build history (most recent first)
   Build 227 (2027-01-01): browsers hang less and need less memory. Install this build over the old one and restart Windows.
     - Fixed: all browsers could hang at once until Windows was restarted. When a browser process was ended in the very moment
       Windows 98 removed one of its windows, a lock that all programs share was never given back.
+    - Fixed: Firefox could end itself right after its start, mostly after a restart of Windows. KernelEx-NG finished a pipe
+      connection later than Windows NT does and then wrote into memory that Firefox had already given back.
     - Fixed: Basilisk and other browsers ran at 100 % load after a page had used call audio (WebRTC). Windows 98's sound
       system has only empty shells for the functions they use; KernelEx-NG has real ones now.
     - Fixed: rare cases of a page that stayed at "Loading..." (programs that start Winsock while a DLL is being loaded), of
