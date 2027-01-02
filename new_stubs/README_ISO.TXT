@@ -93,7 +93,7 @@ Explorer crash diagnosis (EXPLDBG) - independent of KernelEx-NG
   c) The log is appended after each crash. Run EXPLDBG.BAT again after each Windows start.
 
 Build history (most recent first)
-  Build 227 (2027-01-01): browsers hang less and need less memory. Install this build over the old one and restart Windows.
+  Build 228 (2027-01-02): browsers hang less and need less memory. Install this build over the old one and restart Windows.
     - Fixed: builds 225 and 226 could damage Windows' own list of memory pages when sound, USB or similar drivers were in use.
       That can lead to a blue screen "exception 0E ... in VxD VMM(01)" or other faults in drivers. Please update from 225 or 226.
       If you had set KexNG\ThreadRoom = 0 because of this, delete that value after the installation and restart Windows again.
@@ -122,6 +122,8 @@ Build history (most recent first)
         a few seconds until its setting is on. With "Auto insert notification" switched off for the drive, a setting comes back when
         you open the KernelEx tab of a file on that CD, or at the next start of Windows.
       * Hard disks, floppies and USB sticks: as before.
+
+  (There is no build 227: that number was used for a test that was never published.)
 
   Build 226 (2026-12-31): KernelEx-NG now runs on every CPU Windows 98 SE runs on - 486DX,
     Pentium, Pentium MMX, Pentium Pro/II and later. Up to build 225 it needed a Pentium Pro or newer and crashed at the

@@ -164,11 +164,11 @@ Some things are gone until the next restart, also with plain Windows 98 programs
   about 7565 used, no program starts any more (`CreateProcess` error 8), although there is plenty of memory. An Office 2010 program
   costs 1 to 7 per run, so that is far more than a thousand runs.
 
-- **Fixed in build 227: damage to Windows' list of memory pages (builds 225 and 226).** The pages these builds keep ready for Windows' driver memory could be taken for swappable ones after a WDM driver
+- **Fixed in build 228: damage to Windows' list of memory pages (builds 225 and 226).** The pages these builds keep ready for Windows' driver memory could be taken for swappable ones after a WDM driver
   (sound, USB) had used them. Two blue screens in `VMM(01)` were seen with these builds; that this was their cause fits, but is not proven (`probes/pglock.c`).
-- **Fixed in build 227: all browsers hang at once.** When a browser helper process was ended in the very moment Windows 98 was removing one of its windows, a lock all programs share was never given
+- **Fixed in build 228: all browsers hang at once.** When a browser helper process was ended in the very moment Windows 98 was removing one of its windows, a lock all programs share was never given
   back. Every program that closed a window after that waited for ever, until Windows was restarted. Builds up to 226 are affected (`probes/winkill.c`).
-- **Fixed in build 227: Basilisk and other browsers at 100 % load after a page used call audio (WebRTC).** Windows 98's sound system has only empty shells for the functions they use; KernelEx-NG has real ones now.
+- **Fixed in build 228: Basilisk and other browsers at 100 % load after a page used call audio (WebRTC).** Windows 98's sound system has only empty shells for the functions they use; KernelEx-NG has real ones now.
 
 ## Swap file and commit limit
 
@@ -191,7 +191,7 @@ Measured with `probes/commitx.c` (several processes committing memory until it f
 - Advice: a 2 GB VM with a 2 GB swap file (Windows-managed or fixed at 2047 MB) already reaches the full 4 GB.
   Giving the VM more RAM makes paging rarer and faster, but adds no commit room. Chromium-based browsers usually run out of the
   shared arena or of a single process's 2 GB before they reach the system limit. Several of them at once (Steam and Chrome, say) do reach it.
-- **Large DLLs of browsers cost less since build 227.** Windows 98 shares a DLL's code between processes, but gave every process its own
+- **Large DLLs of browsers cost less since build 228.** Windows 98 shares a DLL's code between processes, but gave every process its own
   copy of the section that holds the import table. In a browser's main DLL that section also holds all constants: 27 MB in Chrome 159, 37 MB in
   Edge 159, the same bytes in every process. KernelEx-NG separates the two in Windows' own description of the DLL in memory: the import table stays
   per process, the constants are shared. The files are not changed, and a process that changes such data still does so for itself only
@@ -202,8 +202,8 @@ Measured with `probes/commitx.c` (several processes committing memory until it f
 
 - **Memory.** 2 GB per process, a shared arena for everything shared, and slow paging. Modern browsers are heavy.
   See *Swap file and commit limit* below.
-- **32-bit programs written in Go** start since build 227 (Windows 98 only, not 95 or ME). Tried so far: one console program (Go 1.27) and test programs with windows, callbacks and threads. They cannot make network connections yet. In a callback, an error code of 10000h and above reaches the program with its lowest bit set.
-- **Console programs made for Windows 10** get its colour and cursor codes in the MS-DOS Prompt since build 227: 16 colours, signs the DOS font lacks are replaced by similar ones or `?`.
+- **32-bit programs written in Go** start since build 228 (Windows 98 only, not 95 or ME). Tried so far: one console program (Go 1.27) and test programs with windows, callbacks and threads. They cannot make network connections yet. In a callback, an error code of 10000h and above reaches the program with its lowest bit set.
+- **Console programs made for Windows 10** get its colour and cursor codes in the MS-DOS Prompt since build 228: 16 colours, signs the DOS font lacks are replaced by similar ones or `?`.
 - **Disk speed in QEMU.** Without DMA, disk I/O is PIO and very slow under load.
 - **Windows 98's 16-bit resource heaps** (USER/GDI "system resources") can run out with very complex UIs.
 - **Timing-dependent behaviour.** Windows 98 schedules differently. Code that "works on NT" by luck may not.

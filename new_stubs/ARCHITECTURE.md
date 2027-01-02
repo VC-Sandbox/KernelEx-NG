@@ -3555,7 +3555,7 @@ Tests (private harness vmharness/agent486 = TCG, agent486k = KVM; disks in vm486
   Windows restarts. 256 setup runs (16 at a time) and about 150 Chrome processes whose browser process was ended did not bring it
   back, on neither build.
 
-## KernelEx settings of programs on a CD belong to that disc (build 227, 2027-01-01)
+## KernelEx settings of programs on a CD belong to that disc (build 228, 2027-01-01)
 
 Fault: a user's VMware Tools setup.exe on a CD was told it runs on Windows XP SP3 and refused; AppSettings\Configs had a value for
 exactly E:\SETUP.EXE. KernelEx saves by full path, so a mode chosen for one disc applied to the same path on every later disc.
@@ -3581,7 +3581,7 @@ Tests: two discs through the real tab and through cdset.c; swap, empty drive, pr
 notification off, both discs with settings, back to default, a hard-disk rule (untouched), install over an old rule, /u. Fresh
 clean35b (KVM): kextest 1490/3 twice, as build 226. Not tested on a real CD drive.
 
-## Read-only data of large DLLs shared between processes; threads TerminateProcess missed (build 227, 2027-01-01)
+## Read-only data of large DLLs shared between processes; threads TerminateProcess missed (build 228, 2027-01-01)
 
 1. Commit charge of browsers (veh_ext.c share_const). Reported: Steam and Chrome together reach the 4 GB commit limit.
    - How Windows 98 SE maps a DLL into a further process (KERNEL32 4.10.2222, 0xBFF85888): per section of the header copy all processes share (module table
@@ -3606,7 +3606,7 @@ clean35b (KVM): kextest 1490/3 twice, as build 226. Not tested on a real CD driv
    another process, and 4 s after the start of any modern program for what is left over. Same leftover, old DLL: still there after two modern programs;
    new DLL: gone after the first, twice. hang_ext.c orphan_watch ends its process through kex_TerminateProcess now.
 
-## Build 227 - Outlook 2007's crash when it closes: an icon destroyed twice
+## Build 228 - Outlook 2007's crash when it closes: an icon destroyed twice
 - "OUTLOOK caused a general protection fault in module USER.EXE at 001e:1dd7", in about half of all closings, on every build since at least 222. The memory of the crashed PC: Outlook
   sends WM_COPYDATA to the taskbar (Shell_NotifyIcon, NIM_DELETE). USER.EXE makes a 16-bit block for such a message (1:1c64) and copies it back at 1:1dc1; the block was free by then.
 - Cause: Outlook calls DestroyIcon a second time for icons it has destroyed (OUTLOOK.EXE 3011a134, MSO 32740ea6; at every closing). NT answers FALSE. A Windows 98 icon handle is a 16-bit
@@ -3617,7 +3617,7 @@ clean35b (KVM): kextest 1490/3 twice, as build 226. Not tested on a real CD driv
 - Lesson: DestroyIcon and KERNEL32's MapSL (ordinal 357) change EBX/ESI/EDI on Windows 98. Never call them past guard_call.
 - Probes: iconstale.c (crashes Windows 98 without the fix), traydel.c (tray icons in many sizes, always worked), copytmo.c (WM_COPYDATA answered late, receiver ended: always worked).
 
-## Build 227 - two rare faults of browsers found in the long test rounds
+## Build 228 - two rare faults of browsers found in the long test rounds
 
 1. "Loading...", no page (Supermium, 2 of 3 full rounds, each time at its fourth start; the 486 session saw the same picture with Chrome). Memory image: in the network
    service one thread holds the loader lock (P_IPHLPA.DLL's DllMain loads IPHLPAPI.DLL, which starts Winsock) and waits for WS2_32's lock at 7600E420; another is in the
@@ -3631,7 +3631,7 @@ Tools: vmtmp/ffhang1/tdb.py missed every thread whose VMM control block lies abo
 Open: in one round (of four) a Chromium stayed after closing and an Edge after 10 minutes of stress, no memory image; 0 in 208 rounds of stress since. Point 1 may
 have been the cause, not proven.
 
-## Pipe names with "\\?\pipe\", CallNamedPipe, WerGetFlags (build 227, 2027-01-01)
+## Pipe names with "\\?\pipe\", CallNamedPipe, WerGetFlags (build 228, 2027-01-01)
 
 Measured on Windows 98 SE with build 226 (probes/pipename.c, werflags.c):
 - CreateNamedPipe and WaitNamedPipe refused "\\?\pipe\x" (error 123), CreateFile gave 3; "\\.\pipe\x" worked. libuv (Node, Electron)
@@ -3676,7 +3676,7 @@ Tests: probes/teb34cb.c (15000 callbacks up to 4 deep, EnumWindows, 320 threads 
 with a Vencord start after each: 10 of 10, nothing left. probes/usershd.c 0 failed. Fresh disk (KVM, DMA base, ZENFIX9X): kextest 1511/0 (build 226: 1506/0, five checks are new).
 Not tried: other Go programs, installing with Vencord's program, .NET, Office, long browser runs.
 
-### The console modes of Windows 10 (convt_ext.c, build 227)
+### The console modes of Windows 10 (convt_ext.c, build 228)
 
 Modern console programs (terminal libraries of Go, Rust and others) ask SetConsoleMode for 200h (keys as escape sequences) and 4h/8h (escape
 sequences in the output). Windows 98 answers 87; Vencord's menu ended with "error making raw: The parameter is incorrect", its colour codes showed
@@ -3697,7 +3697,7 @@ OPEN, Go programs and the network: names are looked up, connections fail with er
 and after a program asked for ConnectEx (sock_ext.c clr()); Go attaches the socket first. Switching it on is not enough: Go also needs "no packet
 after immediate success" (kex_sock_ov_post does not look at skip) and a CancelIoEx that ends a pending WSARecv.
 
-## Build 227 - all browsers stuck at once, a helper that stays, Basilisk's endless loop
+## Build 228 - all browsers stuck at once, a helper that stays, Basilisk's endless loop
 
 1. USER32's window mutex lost (threadterm_ext.c kex_user_mutex, kex_end_others_marked). Memory image of a night of stress: Edge, Chrome and Chromium all closing for ever, new ones stuck
    at their start. USER32 takes the machine-wide mutex "User32WindowHandleMutex" while it changes its per-window counts (BFC0780E, from DestroyWindow and from the clean-up of a
