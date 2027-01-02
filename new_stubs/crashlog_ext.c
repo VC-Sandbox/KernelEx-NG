@@ -702,6 +702,7 @@ static const char *thread_name(DWORD tid)
 const char *kex_thread_name(DWORD tid) { return thread_name(tid); }   /* prof_ext.c */
 int kex_iocp_stat(int i, DWORD v[7]);               /* iocp_ext.c */
 typedef HANDLE (WINAPI *T_OPENTHREAD)(DWORD, BOOL, DWORD);
+BOOL kex_susp_in(DWORD ms); void kex_susp_out(void);                /* threadterm_ext.c */
 static void snapshot(int nr)
 {
     T_OPENTHREAD ot = (T_OPENTHREAD)(void *)kex_prev_impl("KERNEL32.DLL", "OpenThread");
@@ -727,7 +728,7 @@ static void snapshot(int nr)
         h = ot(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, FALSE, te.th32ThreadID);
         if (!h) { te.dwSize = sizeof(te); continue; }
         c.ContextFlags = CONTEXT_FULL; ok = 0;
-        if (SuspendThread(h) != 0xFFFFFFFF) { ok = GetThreadContext(h, &c); ResumeThread(h); }
+        if (kex_susp_in(1000)) { if (SuspendThread(h) != 0xFFFFFFFF) { ok = GetThreadContext(h, &c); ResumeThread(h); } kex_susp_out(); }
         CloseHandle(h);
         if (!rep_in(me)) { te.dwSize = sizeof(te); continue; }
         put("--- thread "); hex(te.th32ThreadID, 8);

@@ -77,6 +77,7 @@ void kex_tebole_new_thread(HANDLE h, DWORD tid)
     else if (InterlockedIncrement(&n) == 1 || n == 20 || n == 100) kex_crashnote("breakpoints of kexnt: new threads armed so far (count, breakpoints, -, -)", (DWORD)n, (DWORD)g_nbp, 0, 0);
 }
 typedef HANDLE (WINAPI *T_OT)(DWORD, BOOL, DWORD);
+BOOL kex_susp_in(DWORD ms); void kex_susp_out(void);                /* threadterm_ext.c */
 static DWORD WINAPI arm_existing(LPVOID p)
 {
     static T_OT ot; HANDLE s; THREADENTRY32 te; DWORD me = GetCurrentThreadId(), pid = GetCurrentProcessId(); int n = 0, ok = 0;
@@ -89,7 +90,7 @@ static DWORD WINAPI arm_existing(LPVOID p)
         if (te.th32OwnerProcessID != pid || te.th32ThreadID == me) continue;
         if (!(h = ot(THREAD_ALL_ACCESS, FALSE, te.th32ThreadID))) continue;
         n++;
-        if (SuspendThread(h) != (DWORD)-1) { ok += arm(h) ? 1 : 0; ResumeThread(h); }
+        if (kex_susp_in(1000)) { if (SuspendThread(h) != (DWORD)-1) { ok += arm(h) ? 1 : 0; ResumeThread(h); } kex_susp_out(); }
         CloseHandle(h);
     } while (Thread32Next(s, &te));
     CloseHandle(s);

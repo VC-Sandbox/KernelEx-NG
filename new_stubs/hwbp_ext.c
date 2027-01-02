@@ -175,6 +175,7 @@ static LONG CALLBACK hw_veh(PEXCEPTION_POINTERS ep)
 
 static BOOL armed_already(DWORD tid) { int i; for (i = 0; i < g_narmed; i++) if (g_armed[i] == tid) return TRUE; return FALSE; }
 
+BOOL kex_susp_in(DWORD ms); void kex_susp_out(void);                /* threadterm_ext.c */
 static void arm_all(void)
 {
     typedef HANDLE (WINAPI *T_OT)(DWORD, BOOL, DWORD); static T_OT ot;
@@ -186,6 +187,7 @@ static void arm_all(void)
         HANDLE h; CONTEXT c; int i; BOOL ok;
         if (te.th32OwnerProcessID != pid || te.th32ThreadID == me || armed_already(te.th32ThreadID) || g_narmed >= MAXT) continue;
         if (!(h = ot(THREAD_ALL_ACCESS, FALSE, te.th32ThreadID))) continue;
+        if (!kex_susp_in(1000)) { CloseHandle(h); continue; }
         SuspendThread(h);
         c.ContextFlags = CONTEXT_DEBUG_REGISTERS;
         ok = GetThreadContext(h, &c);
@@ -195,7 +197,7 @@ static void arm_all(void)
             c.Dr6 = 0;
             ok = SetThreadContext(h, &c);
         }
-        ResumeThread(h); CloseHandle(h);
+        ResumeThread(h); kex_susp_out(); CloseHandle(h);
         g_armed[g_narmed++] = te.th32ThreadID;
         if (g_narmed <= 2) kex_crashnote("HW BREAK: thread armed (thread, ok, breakpoints, -)", te.th32ThreadID, (DWORD)ok, (DWORD)g_nbp, 0);
     } while (Thread32Next(s, &te));

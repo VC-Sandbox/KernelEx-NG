@@ -327,6 +327,7 @@ static void tl_second(DWORD cpu, DWORD pagein, DWORD main_eip)
 }
 
 static void write_report(const char *why);
+BOOL kex_susp_in(DWORD ms); void kex_susp_out(void);                /* threadterm_ext.c */
 static DWORD WINAPI sampler(LPVOID p)
 {
     T_OT ot = (T_OT)(void *)kex_prev_impl("KERNEL32.DLL", "OpenThread");
@@ -353,8 +354,9 @@ static DWORD WINAPI sampler(LPVOID p)
             if (!t->h || t->tid == me) continue;              /* build 40: never itself (DLL_THREAD_ATTACH registered the sampler too) */
             if (t->skip) { t->skip--; continue; }
             wgt = t->streak > 20 ? 10 : 1;
+            if (!kex_susp_in(1000)) break;                    /* the program is ending its threads */
             r = SuspendThread(t->h);
-            if (r == 0xFFFFFFFF) { CloseHandle(t->h); t->h = NULL; InterlockedIncrement(&g_d_suspfail); continue; }   /* thread ended */
+            if (r == 0xFFFFFFFF) { kex_susp_out(); CloseHandle(t->h); t->h = NULL; InterlockedIncrement(&g_d_suspfail); continue; }   /* thread ended */
             c.ContextFlags = CONTEXT_CONTROL;
             r = GetThreadContext(t->h, &c);
             if (r && ((c.Eip == t->last_eip && c.Esp == t->last_esp) || in_kernel_service(c.Eip))) {   /* waiting: find the caller */
@@ -367,7 +369,7 @@ static DWORD WINAPI sampler(LPVOID p)
                     e = f[0];
                 }
             }
-            ResumeThread(t->h);
+            ResumeThread(t->h); kex_susp_out();
             if (!r) { InterlockedIncrement(&g_d_ctxfail); continue; }
             t->n += wgt;
             InterlockedExchangeAdd(&g_samples, (LONG)wgt);

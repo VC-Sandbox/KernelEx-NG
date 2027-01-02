@@ -3737,3 +3737,15 @@ probes/pipeconn.c: before 999 of 1000 blocks overwritten (client in the same thr
 
 Found by reading, same round: end_missed checks the owner of a thread again after it has waited for USER32's mutex (the thread number could belong to
 another process by then); mciSendStringW fills buffers of 65536 characters and more.
+
+## A program's exit no longer ends kexnt's own threads while they have another thread stopped (2027-01-02)
+
+Firefox's setup.exe stayed after "Finish", twice in some 25 installations. Memory image: its main thread was in kexnt's kex_exit_end_others, waiting for the
+sampler (prof_ext.c), with a suspend count of 1; the sampler was gone. The sampler, the hang dump (hang_ext.c), the thread snapshot (crashlog_ext.c) and the
+breakpoints (hwbp_ext.c, tebole_ext.c) stop a thread for a moment: SuspendThread, Get/SetThreadContext, ResumeThread. TerminateThread of such a thread can
+end it between the two (probes/termsusp.c, Windows' own calls: once in 4210 tries), and the thread that is ending the program stays stopped for ever.
+
+Now kex_susp_in / kex_susp_out (threadterm_ext.c): one lock for the whole process, held around each stop and while the exit ends the other threads
+(kex_exit_end_others, kex_end_others_marked). The sampler only runs with KexNG\Profile = 1 (PROFON.REG, off by default); the other three run rarely.
+probes/exitsusp.c ends 1600 programs with the sampler on.
+

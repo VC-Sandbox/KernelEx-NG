@@ -182,11 +182,12 @@ static BOOL peek(DWORD a, void *out, DWORD n)
     return a >= 0x10000 && !IsBadReadPtr((const void *)(ULONG_PTR)a, n) && kex_peek_copy(out, (const void *)(ULONG_PTR)a, n);
 }
 static DWORD g_dst[2048];                  /* stack words of the thread being dumped (dumps run one at a time) */
+BOOL kex_susp_in(DWORD ms); void kex_susp_out(void);                /* threadterm_ext.c */
 static void dump_thread(DWORD tid, HANDLE h)
 {
     CONTEXT c; DWORD ok = 0, ebp; const char *nm; int n, i;
     c.ContextFlags = CONTEXT_FULL;
-    if (SuspendThread(h) != 0xFFFFFFFF) { ok = GetThreadContext(h, &c); ResumeThread(h); }
+    if (kex_susp_in(1000)) { if (SuspendThread(h) != 0xFFFFFFFF) { ok = GetThreadContext(h, &c); ResumeThread(h); } kex_susp_out(); }
     hput("--- thread "); hhex(tid, 8);
     if ((nm = kex_thread_name(tid)) != NULL) { hput(" \""); hput(nm); hput("\""); }
     if (!ok) { hput("  (no context - ended?)\r\n"); hflush(); return; }

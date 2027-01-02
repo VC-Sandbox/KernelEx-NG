@@ -148,6 +148,23 @@ BOOL kex_user_mutex(BOOL take)
     SetLastError(le);
     return FALSE;
 }
+/* kexnt's own threads that look at the program (sampler, hang dump, breakpoints) stop another thread for a moment: SuspendThread, GetThreadContext,
+ * ResumeThread. Ended between the two, by the program's own exit, they leave that thread stopped for ever - the one that ends the program, mostly.
+ * Firefox's setup.exe stayed like that (memory image, 2027-01-02: main thread in kex_exit_end_others, suspend count 1). So both sides take this lock:
+ * nobody is stopped while others are being ended. FALSE: not got in ms, and then the thread is not stopped. */
+static volatile LONG g_susp_owner; static LONG g_susp_deep;
+BOOL kex_susp_in(DWORD ms)
+{
+    LONG me = (LONG)GetCurrentThreadId(); DWORD t0 = GetTickCount(), le = GetLastError();
+    if (g_susp_owner == me) { g_susp_deep++; return TRUE; }
+    while (InterlockedCompareExchange((LONG *)&g_susp_owner, me, 0) != 0) {
+        if (GetTickCount() - t0 >= ms) { SetLastError(le); return FALSE; }
+        Sleep(1);
+    }
+    g_susp_deep = 1; SetLastError(le);
+    return TRUE;
+}
+void kex_susp_out(void) { if (g_susp_owner == (LONG)GetCurrentThreadId() && !--g_susp_deep) InterlockedExchange((LONG *)&g_susp_owner, 0); }
 /* before TerminateProcess(self), which does not come back: mark all other threads under the mutex */
 void kex_end_others_marked(void)
 {
@@ -161,7 +178,9 @@ void kex_end_others_marked(void)
         if (e.th32OwnerProcessID == pid && e.th32ThreadID != me && (t[n] = ot(THREAD_TERMINATE, FALSE, e.th32ThreadID)) != NULL) n++;
     } while (n < 256 && Thread32Next(s, &e));
     CloseHandle(s);
-    if (kex_user_mutex(TRUE)) { for (i = 0; i < n; i++) TerminateThread(t[i], 0); kex_user_mutex(FALSE); }
+    {   BOOL sl = kex_susp_in(1000);                          /* never given back: this process is over */
+        if (kex_user_mutex(TRUE)) { for (i = 0; i < n; i++) TerminateThread(t[i], 0); kex_user_mutex(FALSE); }
+        (void)sl; }
 }
 
 /* TerminateProcess has been called for that process already (Windows' own mark in its process database, as kex_proc_ending) */

@@ -78,7 +78,8 @@ static NTSTATUS each_thread(HANDLE process, BOOL resume)        /* each_thread_p
  * not shut down any more. So the others are ended first, and waited for (all together at most 2 s: one in a DllMain may not end).
  * TRUE: nobody else is left. KexNG\\ExitEndThreads=0: as before (A/B). */
 void kex_exit_prepare(void) { each_thread_prepare(); }           /* before any lock */
-BOOL kex_exit_end_others(void)
+BOOL kex_susp_in(DWORD ms); void kex_susp_out(void);                /* threadterm_ext.c: kexnt's sampler must not be ended while it has us stopped */
+static BOOL exit_end_others(void)
 {
     HANDLE s, t[64]; THREADENTRY32 te; DWORD pid = GetCurrentProcessId(), me = GetCurrentThreadId(), t0 = GetTickCount(), v = 1, n = sizeof(v), w; HKEY hk; int pass, k, i; BOOL all = TRUE;
     if (!g_ot || GetVersion() < 0x80000000UL) return FALSE;
@@ -107,6 +108,12 @@ BOOL kex_exit_end_others(void)
         if (!all) return FALSE;
     }
     return FALSE;
+}
+BOOL kex_exit_end_others(void)
+{
+    BOOL l = kex_susp_in(1000), r = exit_end_others();
+    if (l) kex_susp_out();
+    return r;
 }
 
 /* Windows 98's own protection of its locks: while a thread's "must complete" count is above zero, suspending or terminating it
