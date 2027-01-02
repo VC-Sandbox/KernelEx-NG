@@ -141,8 +141,9 @@ MCIERROR KEXAPI kex_mciSendStringW(LPCWSTR cmd, LPWSTR ret, UINT n, HWND cb)
 {
     typedef MCIERROR (WINAPI *T)(LPCSTR, LPSTR, UINT, HWND); A_FN("mciSendStringA", T); char *a, *b = NULL; int la; MCIERROR r;
     if (!f || !cmd) return MCIERR_MISSING_COMMAND_STRING;
+    if (n > 0xFFFF) n = 0xFFFF;                                                              /* 16-bit underneath */
     la = WideCharToMultiByte(CP_ACP, 0, cmd, -1, NULL, 0, NULL, NULL);
-    if (!(a = (char *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, la + 1)) || (ret && n && n < 0x10000 && !(b = (char *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, n + 1)))) { if (a) HeapFree(GetProcessHeap(), 0, a); return MCIERR_OUT_OF_MEMORY; }
+    if (!(a = (char *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, la + 1)) || (ret && n && !(b = (char *)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, n + 1)))) { if (a) HeapFree(GetProcessHeap(), 0, a); return MCIERR_OUT_OF_MEMORY; }
     WideCharToMultiByte(CP_ACP, 0, cmd, -1, a, la, NULL, NULL);
     r = f(a, b, b ? n : 0, cb);
     if (b) { a2w(b, ret, (int)n); HeapFree(GetProcessHeap(), 0, b); }

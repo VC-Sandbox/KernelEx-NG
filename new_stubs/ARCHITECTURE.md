@@ -3720,3 +3720,20 @@ after immediate success" (kex_sock_ov_post does not look at skip) and a CancelIo
    The profiler did not show the thread: prof_ext.c keeps 160 threads, the session had 322.
 4. Basilisk 2026.11.01 against the same build on one core of the same CPU under Wine (work units): loops 87 %, typed arrays 91 %, text 78 %, JSON 93 %, DOM 100 %, new objects 40 %,
    canvas 33 %, fresh memory 24 % (4.3 us a page). Memory and drawing are where time can still be won.
+
+## Pipes: a connect is finished by the client's CreateFile (2027-01-02)
+
+Firefox 162's main process crashed in 3 of 12 starts right after a restart of Windows: xul.dll+1ba158b, a runnable whose vtable and reference count (its
+first 8 bytes) were 0. At every start of a child process Firefox's crash helper code makes a pipe, calls ConnectNamedPipe with a 20-byte heap OVERLAPPED
+without an event, opens the client end itself and asks GetOverlappedResultEx once with 0 ms. On NT the connect is finished when the client's CreateFile
+returns. Here only the worker thread finished it: the answer was ERROR_IO_INCOMPLETE, Firefox freed the OVERLAPPED without a cancel, and the worker
+later wrote Internal = 0 and InternalHigh = 0 into the block, which could belong to another object by then. Old fault (build 226 has it too); the
+channel between the child and the crash helper never came up either.
+
+Now (pipe_ext.c, step_own): open_client finishes this process's own pending connect on that pipe before it returns, and GetOverlappedResult(Ex) without a
+wait tries the request once itself before it says "not yet" (the client may be in another process). Lock order as everywhere: arena, then g_ops_cs.
+
+probes/pipeconn.c: before 999 of 1000 blocks overwritten (client in the same thread), 16 of 200 (client in another process); now 0.
+
+Found by reading, same round: end_missed checks the owner of a thread again after it has waited for USER32's mutex (the thread number could belong to
+another process by then); mciSendStringW fills buffers of 65536 characters and more.

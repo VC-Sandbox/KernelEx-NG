@@ -230,6 +230,7 @@ static BOOL all_marked(HANDLE h)
  * above). They have no mark at all and stay for ever, waiting for the loader lock a dead thread had or for work (a crash helper of Chrome's setup,
  * 2026-12-31; probes/thrkill.c mode s: 1 process in 60). Only when the process was ended by force: Windows sets 10800000h in the process database then, and
  * 00200000h as well when the process is in its own ExitProcess, where one thread still has work to do. Returns how many threads were ended. */
+DWORD KEXAPI kex_GetProcessIdOfThread(HANDLE thread);                 /* chrome_ext.c */
 static int end_missed(HANDLE h)
 {
     typedef HANDLE (WINAPI *T_OT)(DWORD, BOOL, DWORD); FARPROC kex_prev_impl(const char *dll, const char *name);
@@ -243,6 +244,8 @@ static int end_missed(HANDLE h)
         if (e.th32OwnerProcessID != pid && kex_pid_real(e.th32OwnerProcessID) != kex_pid_real(pid)) continue;
         if ((t = ot(THREAD_ALL_ACCESS, FALSE, e.th32ThreadID)) == NULL) continue;
         tdb = kex_k32_object(t, 7);
+        /* the list is from before the wait for the mutex: the number may belong to another process's new thread by now */
+        if (kex_pid_real(kex_GetProcessIdOfThread(t)) != kex_pid_real(pid)) { CloseHandle(t); continue; }
         if (tdb && !(*(volatile DWORD *)(tdb + 0x44) & 0xF0000000UL) && TerminateThread(t, 0)) k++;
         CloseHandle(t);
     } while (Thread32Next(s, &e));

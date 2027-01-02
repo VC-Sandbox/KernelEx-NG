@@ -599,6 +599,27 @@ static BOOL op_step(OP *o)
     return TRUE;
 }
 
+static void unwant(int slot, int side);
+/* 2027-01-02: a request that can be finished now is finished by the thread that made it possible or that asks for it, not only by the worker.
+ * NT completes a pending ConnectNamedPipe before the client's CreateFile returns. Firefox's crash helper code connects both ends itself, asks
+ * GetOverlappedResultEx once with no wait and frees the OVERLAPPED when the answer is "not yet", without a cancel: the worker then wrote
+ * 0/0 (success, no bytes) over the next owner of that heap block (xul+1ba158b, a runnable without a vtable; probes/pipeconn.c).
+ * slot < 0: every request of this process with that OVERLAPPED. The caller frees what comes back after the locks (ops_free). Arena lock held */
+static OP *step_own(int slot, LPOVERLAPPED ov, int *did)
+{
+    OP **pp, *o, *dead = NULL;
+    if (!g_ops_cs_ok || !g_ops) return NULL;
+    CS_IN(g_ops_cs);                              /* lock order everywhere: arena mutex, then g_ops_cs */
+    for (pp = &g_ops; (o = *pp) != NULL; ) {
+        if ((slot >= 0 ? o->slot == slot && o->type == OP_CONNECT : o->ov == ov) && op_step(o)) {
+            if (did) *did = o->slot;
+            *pp = o->next; unwant(o->slot, o->side); o->next = dead; dead = o;
+        } else pp = &o->next;
+    }
+    CS_OUT(g_ops_cs);
+    return dead;
+}
+
 /* never under the lock: a program's damaged heap faults here */
 static void ops_free(OP *o) { while (o) { OP *n = o->next; HeapFree(GetProcessHeap(), 0, o); o = n; } }
 
@@ -861,7 +882,8 @@ static HANDLE open_client(const char *name, DWORD access, LPSECURITY_ATTRIBUTES 
         p->cli_rd_pend = 0;                               /* build 168: a new connection has no pending reads */
         g_ar->want[i][1] = 0;
         p->state = ST_CONNECTED;
-        unlock();
+        {   OP *dead = step_own(i, NULL, NULL);           /* a ConnectNamedPipe of this process that waits for us */
+            unlock(); ops_free(dead); }
         changed(i);
         SetLastError(0);
         return h;
@@ -1752,6 +1774,11 @@ BOOL KEXAPI kex_GetOverlappedResult_0(HANDLE h, LPOVERLAPPED ov, LPDWORD n, BOOL
         return FALSE;
     }
     if (!ov) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+    if (!wait && (DWORD)ov->Internal == S_PENDING_K && g_ops && g_ar) {   /* the other end may have moved already, in another process: step_own */
+        int sl = -1; OP *dead;
+        lock(); dead = step_own(-1, ov, &sl); unlock(); ops_free(dead);
+        if (sl >= 0) changed(sl);
+    }
     while ((st = (DWORD)ov->Internal) == S_PENDING_K) {
         if (!wait) { cr_note(4, -1, (DWORD)(ULONG_PTR)ov, ERROR_IO_INCOMPLETE, 0); SetLastError(ERROR_IO_INCOMPLETE); return FALSE; }
         WaitForSingleObject(ov->hEvent ? ov->hEvent : h, 50);
