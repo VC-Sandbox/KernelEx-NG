@@ -911,17 +911,14 @@ const char *const kexg_names[] = {
     "OpenDriver",
     "PlaySound",
     "PlaySoundA",
-    "PlaySoundW",
     "SendDriverMessage",
     "auxGetDevCapsA",
-    "auxGetDevCapsW",
     "auxGetNumDevs",
     "auxGetVolume",
     "auxOutMessage",
     "auxSetVolume",
     "joyConfigChanged",
     "joyGetDevCapsA",
-    "joyGetDevCapsW",
     "joyGetNumDevs",
     "joyGetPos",
     "joyGetPosEx",
@@ -935,17 +932,13 @@ const char *const kexg_names[] = {
     "mciFreeCommandResource",
     "mciGetCreatorTask",
     "mciGetDeviceIDA",
-    "mciGetDeviceIDFromElementIDW",
-    "mciGetDeviceIDW",
     "mciGetDriverData",
     "mciGetErrorStringA",
-    "mciGetErrorStringW",
     "mciGetYieldProc",
     "mciLoadCommandResource",
     "mciSendCommandA",
     "mciSendCommandW",
     "mciSendStringA",
-    "mciSendStringW",
     "mciSetDriverData",
     "mciSetYieldProc",
     "midiConnect",
@@ -953,9 +946,7 @@ const char *const kexg_names[] = {
     "midiInAddBuffer",
     "midiInClose",
     "midiInGetDevCapsA",
-    "midiInGetDevCapsW",
     "midiInGetErrorTextA",
-    "midiInGetErrorTextW",
     "midiInGetID",
     "midiInGetNumDevs",
     "midiInMessage",
@@ -969,9 +960,7 @@ const char *const kexg_names[] = {
     "midiOutCachePatches",
     "midiOutClose",
     "midiOutGetDevCapsA",
-    "midiOutGetDevCapsW",
     "midiOutGetErrorTextA",
-    "midiOutGetErrorTextW",
     "midiOutGetID",
     "midiOutGetNumDevs",
     "midiOutGetVolume",
@@ -993,14 +982,10 @@ const char *const kexg_names[] = {
     "midiStreamStop",
     "mixerClose",
     "mixerGetControlDetailsA",
-    "mixerGetControlDetailsW",
     "mixerGetDevCapsA",
-    "mixerGetDevCapsW",
     "mixerGetID",
     "mixerGetLineControlsA",
-    "mixerGetLineControlsW",
     "mixerGetLineInfoA",
-    "mixerGetLineInfoW",
     "mixerGetNumDevs",
     "mixerMessage",
     "mixerOpen",
@@ -1015,20 +1000,16 @@ const char *const kexg_names[] = {
     "mmioInstallIOProcA",
     "mmioInstallIOProcW",
     "mmioOpenA",
-    "mmioOpenW",
     "mmioRead",
     "mmioRenameA",
-    "mmioRenameW",
     "mmioSeek",
     "mmioSendMessage",
     "mmioSetBuffer",
     "mmioSetInfo",
     "mmioStringToFOURCCA",
-    "mmioStringToFOURCCW",
     "mmioWrite",
     "mmsystemGetVersion",
     "sndPlaySoundA",
-    "sndPlaySoundW",
     "timeBeginPeriod",
     "timeEndPeriod",
     "timeGetDevCaps",
@@ -1037,9 +1018,7 @@ const char *const kexg_names[] = {
     "waveInAddBuffer",
     "waveInClose",
     "waveInGetDevCapsA",
-    "waveInGetDevCapsW",
     "waveInGetErrorTextA",
-    "waveInGetErrorTextW",
     "waveInGetID",
     "waveInGetNumDevs",
     "waveInGetPosition",
@@ -1053,9 +1032,7 @@ const char *const kexg_names[] = {
     "waveOutBreakLoop",
     "waveOutClose",
     "waveOutGetDevCapsA",
-    "waveOutGetDevCapsW",
     "waveOutGetErrorTextA",
-    "waveOutGetErrorTextW",
     "waveOutGetID",
     "waveOutGetNumDevs",
     "waveOutGetPitch",
@@ -1983,16 +1960,13 @@ const unsigned short kexg_nargs[] = {
     3,
     3,
     3,
-    3,
     4,
-    3,
     3,
     0,
     2,
     4,
     2,
     1,
-    3,
     3,
     0,
     2,
@@ -2007,14 +1981,10 @@ const unsigned short kexg_nargs[] = {
     1,
     1,
     1,
-    2,
     1,
-    1,
-    3,
     3,
     2,
     3,
-    4,
     4,
     4,
     4,
@@ -2024,8 +1994,6 @@ const unsigned short kexg_nargs[] = {
     3,
     3,
     1,
-    3,
-    3,
     3,
     3,
     2,
@@ -2040,8 +2008,6 @@ const unsigned short kexg_nargs[] = {
     4,
     4,
     1,
-    3,
-    3,
     3,
     3,
     2,
@@ -2069,10 +2035,6 @@ const unsigned short kexg_nargs[] = {
     3,
     3,
     3,
-    3,
-    3,
-    3,
-    3,
     0,
     4,
     5,
@@ -2088,18 +2050,14 @@ const unsigned short kexg_nargs[] = {
     3,
     3,
     3,
-    3,
-    4,
     4,
     3,
     4,
     4,
     3,
-    2,
     2,
     3,
     0,
-    2,
     2,
     1,
     1,
@@ -2108,8 +2066,6 @@ const unsigned short kexg_nargs[] = {
     5,
     3,
     1,
-    3,
-    3,
     3,
     3,
     2,
@@ -2124,8 +2080,6 @@ const unsigned short kexg_nargs[] = {
     3,
     1,
     1,
-    3,
-    3,
     3,
     3,
     2,
@@ -2179,11 +2133,10 @@ const unsigned char kexg_dll[] = {
     2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
     2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
     2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
-    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
-    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
 };
-const int kexg_count = 1070;
-FARPROC kexg_cache[1070];
+const int kexg_count = 1047;
+FARPROC kexg_cache[1047];
 __asm__(".text\n"
     ".globl \"_kex_AbortDoc@4\"\n\"_kex_AbortDoc@4\":\n  pushl $0\n  jmp _kexg_common\n"
     ".globl \"_kex_AbortPath@4\"\n\"_kex_AbortPath@4\":\n  pushl $1\n  jmp _kexg_common\n"
@@ -3093,168 +3046,145 @@ __asm__(".text\n"
     ".globl \"_kex_OpenDriver@12\"\n\"_kex_OpenDriver@12\":\n  pushl $905\n  jmp _kexg_common\n"
     ".globl \"_kex_PlaySound@12\"\n\"_kex_PlaySound@12\":\n  pushl $906\n  jmp _kexg_common\n"
     ".globl \"_kex_PlaySoundA@12\"\n\"_kex_PlaySoundA@12\":\n  pushl $907\n  jmp _kexg_common\n"
-    ".globl \"_kex_PlaySoundW@12\"\n\"_kex_PlaySoundW@12\":\n  pushl $908\n  jmp _kexg_common\n"
-    ".globl \"_kex_SendDriverMessage@16\"\n\"_kex_SendDriverMessage@16\":\n  pushl $909\n  jmp _kexg_common\n"
-    ".globl \"_kex_auxGetDevCapsA@12\"\n\"_kex_auxGetDevCapsA@12\":\n  pushl $910\n  jmp _kexg_common\n"
-    ".globl \"_kex_auxGetDevCapsW@12\"\n\"_kex_auxGetDevCapsW@12\":\n  pushl $911\n  jmp _kexg_common\n"
-    ".globl \"_kex_auxGetNumDevs@0\"\n\"_kex_auxGetNumDevs@0\":\n  pushl $912\n  jmp _kexg_common\n"
-    ".globl \"_kex_auxGetVolume@8\"\n\"_kex_auxGetVolume@8\":\n  pushl $913\n  jmp _kexg_common\n"
-    ".globl \"_kex_auxOutMessage@16\"\n\"_kex_auxOutMessage@16\":\n  pushl $914\n  jmp _kexg_common\n"
-    ".globl \"_kex_auxSetVolume@8\"\n\"_kex_auxSetVolume@8\":\n  pushl $915\n  jmp _kexg_common\n"
-    ".globl \"_kex_joyConfigChanged@4\"\n\"_kex_joyConfigChanged@4\":\n  pushl $916\n  jmp _kexg_common\n"
-    ".globl \"_kex_joyGetDevCapsA@12\"\n\"_kex_joyGetDevCapsA@12\":\n  pushl $917\n  jmp _kexg_common\n"
-    ".globl \"_kex_joyGetDevCapsW@12\"\n\"_kex_joyGetDevCapsW@12\":\n  pushl $918\n  jmp _kexg_common\n"
-    ".globl \"_kex_joyGetNumDevs@0\"\n\"_kex_joyGetNumDevs@0\":\n  pushl $919\n  jmp _kexg_common\n"
-    ".globl \"_kex_joyGetPos@8\"\n\"_kex_joyGetPos@8\":\n  pushl $920\n  jmp _kexg_common\n"
-    ".globl \"_kex_joyGetPosEx@8\"\n\"_kex_joyGetPosEx@8\":\n  pushl $921\n  jmp _kexg_common\n"
-    ".globl \"_kex_joyGetThreshold@8\"\n\"_kex_joyGetThreshold@8\":\n  pushl $922\n  jmp _kexg_common\n"
-    ".globl \"_kex_joyReleaseCapture@4\"\n\"_kex_joyReleaseCapture@4\":\n  pushl $923\n  jmp _kexg_common\n"
-    ".globl \"_kex_joySetCapture@16\"\n\"_kex_joySetCapture@16\":\n  pushl $924\n  jmp _kexg_common\n"
-    ".globl \"_kex_joySetThreshold@8\"\n\"_kex_joySetThreshold@8\":\n  pushl $925\n  jmp _kexg_common\n"
-    ".globl \"_kex_mciDriverNotify@12\"\n\"_kex_mciDriverNotify@12\":\n  pushl $926\n  jmp _kexg_common\n"
-    ".globl \"_kex_mciDriverYield@4\"\n\"_kex_mciDriverYield@4\":\n  pushl $927\n  jmp _kexg_common\n"
-    ".globl \"_kex_mciExecute@4\"\n\"_kex_mciExecute@4\":\n  pushl $928\n  jmp _kexg_common\n"
-    ".globl \"_kex_mciFreeCommandResource@4\"\n\"_kex_mciFreeCommandResource@4\":\n  pushl $929\n  jmp _kexg_common\n"
-    ".globl \"_kex_mciGetCreatorTask@4\"\n\"_kex_mciGetCreatorTask@4\":\n  pushl $930\n  jmp _kexg_common\n"
-    ".globl \"_kex_mciGetDeviceIDA@4\"\n\"_kex_mciGetDeviceIDA@4\":\n  pushl $931\n  jmp _kexg_common\n"
-    ".globl \"_kex_mciGetDeviceIDFromElementIDW@8\"\n\"_kex_mciGetDeviceIDFromElementIDW@8\":\n  pushl $932\n  jmp _kexg_common\n"
-    ".globl \"_kex_mciGetDeviceIDW@4\"\n\"_kex_mciGetDeviceIDW@4\":\n  pushl $933\n  jmp _kexg_common\n"
-    ".globl \"_kex_mciGetDriverData@4\"\n\"_kex_mciGetDriverData@4\":\n  pushl $934\n  jmp _kexg_common\n"
-    ".globl \"_kex_mciGetErrorStringA@12\"\n\"_kex_mciGetErrorStringA@12\":\n  pushl $935\n  jmp _kexg_common\n"
-    ".globl \"_kex_mciGetErrorStringW@12\"\n\"_kex_mciGetErrorStringW@12\":\n  pushl $936\n  jmp _kexg_common\n"
-    ".globl \"_kex_mciGetYieldProc@8\"\n\"_kex_mciGetYieldProc@8\":\n  pushl $937\n  jmp _kexg_common\n"
-    ".globl \"_kex_mciLoadCommandResource@12\"\n\"_kex_mciLoadCommandResource@12\":\n  pushl $938\n  jmp _kexg_common\n"
-    ".globl \"_kex_mciSendCommandA@16\"\n\"_kex_mciSendCommandA@16\":\n  pushl $939\n  jmp _kexg_common\n"
-    ".globl \"_kex_mciSendCommandW@16\"\n\"_kex_mciSendCommandW@16\":\n  pushl $940\n  jmp _kexg_common\n"
-    ".globl \"_kex_mciSendStringA@16\"\n\"_kex_mciSendStringA@16\":\n  pushl $941\n  jmp _kexg_common\n"
-    ".globl \"_kex_mciSendStringW@16\"\n\"_kex_mciSendStringW@16\":\n  pushl $942\n  jmp _kexg_common\n"
-    ".globl \"_kex_mciSetDriverData@8\"\n\"_kex_mciSetDriverData@8\":\n  pushl $943\n  jmp _kexg_common\n"
-    ".globl \"_kex_mciSetYieldProc@12\"\n\"_kex_mciSetYieldProc@12\":\n  pushl $944\n  jmp _kexg_common\n"
-    ".globl \"_kex_midiConnect@12\"\n\"_kex_midiConnect@12\":\n  pushl $945\n  jmp _kexg_common\n"
-    ".globl \"_kex_midiDisconnect@12\"\n\"_kex_midiDisconnect@12\":\n  pushl $946\n  jmp _kexg_common\n"
-    ".globl \"_kex_midiInAddBuffer@12\"\n\"_kex_midiInAddBuffer@12\":\n  pushl $947\n  jmp _kexg_common\n"
-    ".globl \"_kex_midiInClose@4\"\n\"_kex_midiInClose@4\":\n  pushl $948\n  jmp _kexg_common\n"
-    ".globl \"_kex_midiInGetDevCapsA@12\"\n\"_kex_midiInGetDevCapsA@12\":\n  pushl $949\n  jmp _kexg_common\n"
-    ".globl \"_kex_midiInGetDevCapsW@12\"\n\"_kex_midiInGetDevCapsW@12\":\n  pushl $950\n  jmp _kexg_common\n"
-    ".globl \"_kex_midiInGetErrorTextA@12\"\n\"_kex_midiInGetErrorTextA@12\":\n  pushl $951\n  jmp _kexg_common\n"
-    ".globl \"_kex_midiInGetErrorTextW@12\"\n\"_kex_midiInGetErrorTextW@12\":\n  pushl $952\n  jmp _kexg_common\n"
-    ".globl \"_kex_midiInGetID@8\"\n\"_kex_midiInGetID@8\":\n  pushl $953\n  jmp _kexg_common\n"
-    ".globl \"_kex_midiInGetNumDevs@0\"\n\"_kex_midiInGetNumDevs@0\":\n  pushl $954\n  jmp _kexg_common\n"
-    ".globl \"_kex_midiInMessage@16\"\n\"_kex_midiInMessage@16\":\n  pushl $955\n  jmp _kexg_common\n"
-    ".globl \"_kex_midiInOpen@20\"\n\"_kex_midiInOpen@20\":\n  pushl $956\n  jmp _kexg_common\n"
-    ".globl \"_kex_midiInPrepareHeader@12\"\n\"_kex_midiInPrepareHeader@12\":\n  pushl $957\n  jmp _kexg_common\n"
-    ".globl \"_kex_midiInReset@4\"\n\"_kex_midiInReset@4\":\n  pushl $958\n  jmp _kexg_common\n"
-    ".globl \"_kex_midiInStart@4\"\n\"_kex_midiInStart@4\":\n  pushl $959\n  jmp _kexg_common\n"
-    ".globl \"_kex_midiInStop@4\"\n\"_kex_midiInStop@4\":\n  pushl $960\n  jmp _kexg_common\n"
-    ".globl \"_kex_midiInUnprepareHeader@12\"\n\"_kex_midiInUnprepareHeader@12\":\n  pushl $961\n  jmp _kexg_common\n"
-    ".globl \"_kex_midiOutCacheDrumPatches@16\"\n\"_kex_midiOutCacheDrumPatches@16\":\n  pushl $962\n  jmp _kexg_common\n"
-    ".globl \"_kex_midiOutCachePatches@16\"\n\"_kex_midiOutCachePatches@16\":\n  pushl $963\n  jmp _kexg_common\n"
-    ".globl \"_kex_midiOutClose@4\"\n\"_kex_midiOutClose@4\":\n  pushl $964\n  jmp _kexg_common\n"
-    ".globl \"_kex_midiOutGetDevCapsA@12\"\n\"_kex_midiOutGetDevCapsA@12\":\n  pushl $965\n  jmp _kexg_common\n"
-    ".globl \"_kex_midiOutGetDevCapsW@12\"\n\"_kex_midiOutGetDevCapsW@12\":\n  pushl $966\n  jmp _kexg_common\n"
-    ".globl \"_kex_midiOutGetErrorTextA@12\"\n\"_kex_midiOutGetErrorTextA@12\":\n  pushl $967\n  jmp _kexg_common\n"
-    ".globl \"_kex_midiOutGetErrorTextW@12\"\n\"_kex_midiOutGetErrorTextW@12\":\n  pushl $968\n  jmp _kexg_common\n"
-    ".globl \"_kex_midiOutGetID@8\"\n\"_kex_midiOutGetID@8\":\n  pushl $969\n  jmp _kexg_common\n"
-    ".globl \"_kex_midiOutGetNumDevs@0\"\n\"_kex_midiOutGetNumDevs@0\":\n  pushl $970\n  jmp _kexg_common\n"
-    ".globl \"_kex_midiOutGetVolume@8\"\n\"_kex_midiOutGetVolume@8\":\n  pushl $971\n  jmp _kexg_common\n"
-    ".globl \"_kex_midiOutLongMsg@12\"\n\"_kex_midiOutLongMsg@12\":\n  pushl $972\n  jmp _kexg_common\n"
-    ".globl \"_kex_midiOutMessage@16\"\n\"_kex_midiOutMessage@16\":\n  pushl $973\n  jmp _kexg_common\n"
-    ".globl \"_kex_midiOutOpen@20\"\n\"_kex_midiOutOpen@20\":\n  pushl $974\n  jmp _kexg_common\n"
-    ".globl \"_kex_midiOutPrepareHeader@12\"\n\"_kex_midiOutPrepareHeader@12\":\n  pushl $975\n  jmp _kexg_common\n"
-    ".globl \"_kex_midiOutReset@4\"\n\"_kex_midiOutReset@4\":\n  pushl $976\n  jmp _kexg_common\n"
-    ".globl \"_kex_midiOutSetVolume@8\"\n\"_kex_midiOutSetVolume@8\":\n  pushl $977\n  jmp _kexg_common\n"
-    ".globl \"_kex_midiOutShortMsg@8\"\n\"_kex_midiOutShortMsg@8\":\n  pushl $978\n  jmp _kexg_common\n"
-    ".globl \"_kex_midiOutUnprepareHeader@12\"\n\"_kex_midiOutUnprepareHeader@12\":\n  pushl $979\n  jmp _kexg_common\n"
-    ".globl \"_kex_midiStreamClose@4\"\n\"_kex_midiStreamClose@4\":\n  pushl $980\n  jmp _kexg_common\n"
-    ".globl \"_kex_midiStreamOpen@24\"\n\"_kex_midiStreamOpen@24\":\n  pushl $981\n  jmp _kexg_common\n"
-    ".globl \"_kex_midiStreamOut@12\"\n\"_kex_midiStreamOut@12\":\n  pushl $982\n  jmp _kexg_common\n"
-    ".globl \"_kex_midiStreamPause@4\"\n\"_kex_midiStreamPause@4\":\n  pushl $983\n  jmp _kexg_common\n"
-    ".globl \"_kex_midiStreamPosition@12\"\n\"_kex_midiStreamPosition@12\":\n  pushl $984\n  jmp _kexg_common\n"
-    ".globl \"_kex_midiStreamProperty@12\"\n\"_kex_midiStreamProperty@12\":\n  pushl $985\n  jmp _kexg_common\n"
-    ".globl \"_kex_midiStreamRestart@4\"\n\"_kex_midiStreamRestart@4\":\n  pushl $986\n  jmp _kexg_common\n"
-    ".globl \"_kex_midiStreamStop@4\"\n\"_kex_midiStreamStop@4\":\n  pushl $987\n  jmp _kexg_common\n"
-    ".globl \"_kex_mixerClose@4\"\n\"_kex_mixerClose@4\":\n  pushl $988\n  jmp _kexg_common\n"
-    ".globl \"_kex_mixerGetControlDetailsA@12\"\n\"_kex_mixerGetControlDetailsA@12\":\n  pushl $989\n  jmp _kexg_common\n"
-    ".globl \"_kex_mixerGetControlDetailsW@12\"\n\"_kex_mixerGetControlDetailsW@12\":\n  pushl $990\n  jmp _kexg_common\n"
-    ".globl \"_kex_mixerGetDevCapsA@12\"\n\"_kex_mixerGetDevCapsA@12\":\n  pushl $991\n  jmp _kexg_common\n"
-    ".globl \"_kex_mixerGetDevCapsW@12\"\n\"_kex_mixerGetDevCapsW@12\":\n  pushl $992\n  jmp _kexg_common\n"
-    ".globl \"_kex_mixerGetID@12\"\n\"_kex_mixerGetID@12\":\n  pushl $993\n  jmp _kexg_common\n"
-    ".globl \"_kex_mixerGetLineControlsA@12\"\n\"_kex_mixerGetLineControlsA@12\":\n  pushl $994\n  jmp _kexg_common\n"
-    ".globl \"_kex_mixerGetLineControlsW@12\"\n\"_kex_mixerGetLineControlsW@12\":\n  pushl $995\n  jmp _kexg_common\n"
-    ".globl \"_kex_mixerGetLineInfoA@12\"\n\"_kex_mixerGetLineInfoA@12\":\n  pushl $996\n  jmp _kexg_common\n"
-    ".globl \"_kex_mixerGetLineInfoW@12\"\n\"_kex_mixerGetLineInfoW@12\":\n  pushl $997\n  jmp _kexg_common\n"
-    ".globl \"_kex_mixerGetNumDevs@0\"\n\"_kex_mixerGetNumDevs@0\":\n  pushl $998\n  jmp _kexg_common\n"
-    ".globl \"_kex_mixerMessage@16\"\n\"_kex_mixerMessage@16\":\n  pushl $999\n  jmp _kexg_common\n"
-    ".globl \"_kex_mixerOpen@20\"\n\"_kex_mixerOpen@20\":\n  pushl $1000\n  jmp _kexg_common\n"
-    ".globl \"_kex_mixerSetControlDetails@12\"\n\"_kex_mixerSetControlDetails@12\":\n  pushl $1001\n  jmp _kexg_common\n"
-    ".globl \"_kex_mmioAdvance@12\"\n\"_kex_mmioAdvance@12\":\n  pushl $1002\n  jmp _kexg_common\n"
-    ".globl \"_kex_mmioAscend@12\"\n\"_kex_mmioAscend@12\":\n  pushl $1003\n  jmp _kexg_common\n"
-    ".globl \"_kex_mmioClose@8\"\n\"_kex_mmioClose@8\":\n  pushl $1004\n  jmp _kexg_common\n"
-    ".globl \"_kex_mmioCreateChunk@12\"\n\"_kex_mmioCreateChunk@12\":\n  pushl $1005\n  jmp _kexg_common\n"
-    ".globl \"_kex_mmioDescend@16\"\n\"_kex_mmioDescend@16\":\n  pushl $1006\n  jmp _kexg_common\n"
-    ".globl \"_kex_mmioFlush@8\"\n\"_kex_mmioFlush@8\":\n  pushl $1007\n  jmp _kexg_common\n"
-    ".globl \"_kex_mmioGetInfo@12\"\n\"_kex_mmioGetInfo@12\":\n  pushl $1008\n  jmp _kexg_common\n"
-    ".globl \"_kex_mmioInstallIOProcA@12\"\n\"_kex_mmioInstallIOProcA@12\":\n  pushl $1009\n  jmp _kexg_common\n"
-    ".globl \"_kex_mmioInstallIOProcW@12\"\n\"_kex_mmioInstallIOProcW@12\":\n  pushl $1010\n  jmp _kexg_common\n"
-    ".globl \"_kex_mmioOpenA@12\"\n\"_kex_mmioOpenA@12\":\n  pushl $1011\n  jmp _kexg_common\n"
-    ".globl \"_kex_mmioOpenW@12\"\n\"_kex_mmioOpenW@12\":\n  pushl $1012\n  jmp _kexg_common\n"
-    ".globl \"_kex_mmioRead@12\"\n\"_kex_mmioRead@12\":\n  pushl $1013\n  jmp _kexg_common\n"
-    ".globl \"_kex_mmioRenameA@16\"\n\"_kex_mmioRenameA@16\":\n  pushl $1014\n  jmp _kexg_common\n"
-    ".globl \"_kex_mmioRenameW@16\"\n\"_kex_mmioRenameW@16\":\n  pushl $1015\n  jmp _kexg_common\n"
-    ".globl \"_kex_mmioSeek@12\"\n\"_kex_mmioSeek@12\":\n  pushl $1016\n  jmp _kexg_common\n"
-    ".globl \"_kex_mmioSendMessage@16\"\n\"_kex_mmioSendMessage@16\":\n  pushl $1017\n  jmp _kexg_common\n"
-    ".globl \"_kex_mmioSetBuffer@16\"\n\"_kex_mmioSetBuffer@16\":\n  pushl $1018\n  jmp _kexg_common\n"
-    ".globl \"_kex_mmioSetInfo@12\"\n\"_kex_mmioSetInfo@12\":\n  pushl $1019\n  jmp _kexg_common\n"
-    ".globl \"_kex_mmioStringToFOURCCA@8\"\n\"_kex_mmioStringToFOURCCA@8\":\n  pushl $1020\n  jmp _kexg_common\n"
-    ".globl \"_kex_mmioStringToFOURCCW@8\"\n\"_kex_mmioStringToFOURCCW@8\":\n  pushl $1021\n  jmp _kexg_common\n"
-    ".globl \"_kex_mmioWrite@12\"\n\"_kex_mmioWrite@12\":\n  pushl $1022\n  jmp _kexg_common\n"
-    ".globl \"_kex_mmsystemGetVersion@0\"\n\"_kex_mmsystemGetVersion@0\":\n  pushl $1023\n  jmp _kexg_common\n"
-    ".globl \"_kex_sndPlaySoundA@8\"\n\"_kex_sndPlaySoundA@8\":\n  pushl $1024\n  jmp _kexg_common\n"
-    ".globl \"_kex_sndPlaySoundW@8\"\n\"_kex_sndPlaySoundW@8\":\n  pushl $1025\n  jmp _kexg_common\n"
-    ".globl \"_kex_timeBeginPeriod@4\"\n\"_kex_timeBeginPeriod@4\":\n  pushl $1026\n  jmp _kexg_common\n"
-    ".globl \"_kex_timeEndPeriod@4\"\n\"_kex_timeEndPeriod@4\":\n  pushl $1027\n  jmp _kexg_common\n"
-    ".globl \"_kex_timeGetDevCaps@8\"\n\"_kex_timeGetDevCaps@8\":\n  pushl $1028\n  jmp _kexg_common\n"
-    ".globl \"_kex_timeKillEvent@4\"\n\"_kex_timeKillEvent@4\":\n  pushl $1029\n  jmp _kexg_common\n"
-    ".globl \"_kex_timeSetEvent@20\"\n\"_kex_timeSetEvent@20\":\n  pushl $1030\n  jmp _kexg_common\n"
-    ".globl \"_kex_waveInAddBuffer@12\"\n\"_kex_waveInAddBuffer@12\":\n  pushl $1031\n  jmp _kexg_common\n"
-    ".globl \"_kex_waveInClose@4\"\n\"_kex_waveInClose@4\":\n  pushl $1032\n  jmp _kexg_common\n"
-    ".globl \"_kex_waveInGetDevCapsA@12\"\n\"_kex_waveInGetDevCapsA@12\":\n  pushl $1033\n  jmp _kexg_common\n"
-    ".globl \"_kex_waveInGetDevCapsW@12\"\n\"_kex_waveInGetDevCapsW@12\":\n  pushl $1034\n  jmp _kexg_common\n"
-    ".globl \"_kex_waveInGetErrorTextA@12\"\n\"_kex_waveInGetErrorTextA@12\":\n  pushl $1035\n  jmp _kexg_common\n"
-    ".globl \"_kex_waveInGetErrorTextW@12\"\n\"_kex_waveInGetErrorTextW@12\":\n  pushl $1036\n  jmp _kexg_common\n"
-    ".globl \"_kex_waveInGetID@8\"\n\"_kex_waveInGetID@8\":\n  pushl $1037\n  jmp _kexg_common\n"
-    ".globl \"_kex_waveInGetNumDevs@0\"\n\"_kex_waveInGetNumDevs@0\":\n  pushl $1038\n  jmp _kexg_common\n"
-    ".globl \"_kex_waveInGetPosition@12\"\n\"_kex_waveInGetPosition@12\":\n  pushl $1039\n  jmp _kexg_common\n"
-    ".globl \"_kex_waveInMessage@16\"\n\"_kex_waveInMessage@16\":\n  pushl $1040\n  jmp _kexg_common\n"
-    ".globl \"_kex_waveInOpen@24\"\n\"_kex_waveInOpen@24\":\n  pushl $1041\n  jmp _kexg_common\n"
-    ".globl \"_kex_waveInPrepareHeader@12\"\n\"_kex_waveInPrepareHeader@12\":\n  pushl $1042\n  jmp _kexg_common\n"
-    ".globl \"_kex_waveInReset@4\"\n\"_kex_waveInReset@4\":\n  pushl $1043\n  jmp _kexg_common\n"
-    ".globl \"_kex_waveInStart@4\"\n\"_kex_waveInStart@4\":\n  pushl $1044\n  jmp _kexg_common\n"
-    ".globl \"_kex_waveInStop@4\"\n\"_kex_waveInStop@4\":\n  pushl $1045\n  jmp _kexg_common\n"
-    ".globl \"_kex_waveInUnprepareHeader@12\"\n\"_kex_waveInUnprepareHeader@12\":\n  pushl $1046\n  jmp _kexg_common\n"
-    ".globl \"_kex_waveOutBreakLoop@4\"\n\"_kex_waveOutBreakLoop@4\":\n  pushl $1047\n  jmp _kexg_common\n"
-    ".globl \"_kex_waveOutClose@4\"\n\"_kex_waveOutClose@4\":\n  pushl $1048\n  jmp _kexg_common\n"
-    ".globl \"_kex_waveOutGetDevCapsA@12\"\n\"_kex_waveOutGetDevCapsA@12\":\n  pushl $1049\n  jmp _kexg_common\n"
-    ".globl \"_kex_waveOutGetDevCapsW@12\"\n\"_kex_waveOutGetDevCapsW@12\":\n  pushl $1050\n  jmp _kexg_common\n"
-    ".globl \"_kex_waveOutGetErrorTextA@12\"\n\"_kex_waveOutGetErrorTextA@12\":\n  pushl $1051\n  jmp _kexg_common\n"
-    ".globl \"_kex_waveOutGetErrorTextW@12\"\n\"_kex_waveOutGetErrorTextW@12\":\n  pushl $1052\n  jmp _kexg_common\n"
-    ".globl \"_kex_waveOutGetID@8\"\n\"_kex_waveOutGetID@8\":\n  pushl $1053\n  jmp _kexg_common\n"
-    ".globl \"_kex_waveOutGetNumDevs@0\"\n\"_kex_waveOutGetNumDevs@0\":\n  pushl $1054\n  jmp _kexg_common\n"
-    ".globl \"_kex_waveOutGetPitch@8\"\n\"_kex_waveOutGetPitch@8\":\n  pushl $1055\n  jmp _kexg_common\n"
-    ".globl \"_kex_waveOutGetPlaybackRate@8\"\n\"_kex_waveOutGetPlaybackRate@8\":\n  pushl $1056\n  jmp _kexg_common\n"
-    ".globl \"_kex_waveOutGetPosition@12\"\n\"_kex_waveOutGetPosition@12\":\n  pushl $1057\n  jmp _kexg_common\n"
-    ".globl \"_kex_waveOutGetVolume@8\"\n\"_kex_waveOutGetVolume@8\":\n  pushl $1058\n  jmp _kexg_common\n"
-    ".globl \"_kex_waveOutMessage@16\"\n\"_kex_waveOutMessage@16\":\n  pushl $1059\n  jmp _kexg_common\n"
-    ".globl \"_kex_waveOutOpen@24\"\n\"_kex_waveOutOpen@24\":\n  pushl $1060\n  jmp _kexg_common\n"
-    ".globl \"_kex_waveOutPause@4\"\n\"_kex_waveOutPause@4\":\n  pushl $1061\n  jmp _kexg_common\n"
-    ".globl \"_kex_waveOutPrepareHeader@12\"\n\"_kex_waveOutPrepareHeader@12\":\n  pushl $1062\n  jmp _kexg_common\n"
-    ".globl \"_kex_waveOutReset@4\"\n\"_kex_waveOutReset@4\":\n  pushl $1063\n  jmp _kexg_common\n"
-    ".globl \"_kex_waveOutRestart@4\"\n\"_kex_waveOutRestart@4\":\n  pushl $1064\n  jmp _kexg_common\n"
-    ".globl \"_kex_waveOutSetPitch@8\"\n\"_kex_waveOutSetPitch@8\":\n  pushl $1065\n  jmp _kexg_common\n"
-    ".globl \"_kex_waveOutSetPlaybackRate@8\"\n\"_kex_waveOutSetPlaybackRate@8\":\n  pushl $1066\n  jmp _kexg_common\n"
-    ".globl \"_kex_waveOutSetVolume@8\"\n\"_kex_waveOutSetVolume@8\":\n  pushl $1067\n  jmp _kexg_common\n"
-    ".globl \"_kex_waveOutUnprepareHeader@12\"\n\"_kex_waveOutUnprepareHeader@12\":\n  pushl $1068\n  jmp _kexg_common\n"
-    ".globl \"_kex_waveOutWrite@12\"\n\"_kex_waveOutWrite@12\":\n  pushl $1069\n  jmp _kexg_common\n"
+    ".globl \"_kex_SendDriverMessage@16\"\n\"_kex_SendDriverMessage@16\":\n  pushl $908\n  jmp _kexg_common\n"
+    ".globl \"_kex_auxGetDevCapsA@12\"\n\"_kex_auxGetDevCapsA@12\":\n  pushl $909\n  jmp _kexg_common\n"
+    ".globl \"_kex_auxGetNumDevs@0\"\n\"_kex_auxGetNumDevs@0\":\n  pushl $910\n  jmp _kexg_common\n"
+    ".globl \"_kex_auxGetVolume@8\"\n\"_kex_auxGetVolume@8\":\n  pushl $911\n  jmp _kexg_common\n"
+    ".globl \"_kex_auxOutMessage@16\"\n\"_kex_auxOutMessage@16\":\n  pushl $912\n  jmp _kexg_common\n"
+    ".globl \"_kex_auxSetVolume@8\"\n\"_kex_auxSetVolume@8\":\n  pushl $913\n  jmp _kexg_common\n"
+    ".globl \"_kex_joyConfigChanged@4\"\n\"_kex_joyConfigChanged@4\":\n  pushl $914\n  jmp _kexg_common\n"
+    ".globl \"_kex_joyGetDevCapsA@12\"\n\"_kex_joyGetDevCapsA@12\":\n  pushl $915\n  jmp _kexg_common\n"
+    ".globl \"_kex_joyGetNumDevs@0\"\n\"_kex_joyGetNumDevs@0\":\n  pushl $916\n  jmp _kexg_common\n"
+    ".globl \"_kex_joyGetPos@8\"\n\"_kex_joyGetPos@8\":\n  pushl $917\n  jmp _kexg_common\n"
+    ".globl \"_kex_joyGetPosEx@8\"\n\"_kex_joyGetPosEx@8\":\n  pushl $918\n  jmp _kexg_common\n"
+    ".globl \"_kex_joyGetThreshold@8\"\n\"_kex_joyGetThreshold@8\":\n  pushl $919\n  jmp _kexg_common\n"
+    ".globl \"_kex_joyReleaseCapture@4\"\n\"_kex_joyReleaseCapture@4\":\n  pushl $920\n  jmp _kexg_common\n"
+    ".globl \"_kex_joySetCapture@16\"\n\"_kex_joySetCapture@16\":\n  pushl $921\n  jmp _kexg_common\n"
+    ".globl \"_kex_joySetThreshold@8\"\n\"_kex_joySetThreshold@8\":\n  pushl $922\n  jmp _kexg_common\n"
+    ".globl \"_kex_mciDriverNotify@12\"\n\"_kex_mciDriverNotify@12\":\n  pushl $923\n  jmp _kexg_common\n"
+    ".globl \"_kex_mciDriverYield@4\"\n\"_kex_mciDriverYield@4\":\n  pushl $924\n  jmp _kexg_common\n"
+    ".globl \"_kex_mciExecute@4\"\n\"_kex_mciExecute@4\":\n  pushl $925\n  jmp _kexg_common\n"
+    ".globl \"_kex_mciFreeCommandResource@4\"\n\"_kex_mciFreeCommandResource@4\":\n  pushl $926\n  jmp _kexg_common\n"
+    ".globl \"_kex_mciGetCreatorTask@4\"\n\"_kex_mciGetCreatorTask@4\":\n  pushl $927\n  jmp _kexg_common\n"
+    ".globl \"_kex_mciGetDeviceIDA@4\"\n\"_kex_mciGetDeviceIDA@4\":\n  pushl $928\n  jmp _kexg_common\n"
+    ".globl \"_kex_mciGetDriverData@4\"\n\"_kex_mciGetDriverData@4\":\n  pushl $929\n  jmp _kexg_common\n"
+    ".globl \"_kex_mciGetErrorStringA@12\"\n\"_kex_mciGetErrorStringA@12\":\n  pushl $930\n  jmp _kexg_common\n"
+    ".globl \"_kex_mciGetYieldProc@8\"\n\"_kex_mciGetYieldProc@8\":\n  pushl $931\n  jmp _kexg_common\n"
+    ".globl \"_kex_mciLoadCommandResource@12\"\n\"_kex_mciLoadCommandResource@12\":\n  pushl $932\n  jmp _kexg_common\n"
+    ".globl \"_kex_mciSendCommandA@16\"\n\"_kex_mciSendCommandA@16\":\n  pushl $933\n  jmp _kexg_common\n"
+    ".globl \"_kex_mciSendCommandW@16\"\n\"_kex_mciSendCommandW@16\":\n  pushl $934\n  jmp _kexg_common\n"
+    ".globl \"_kex_mciSendStringA@16\"\n\"_kex_mciSendStringA@16\":\n  pushl $935\n  jmp _kexg_common\n"
+    ".globl \"_kex_mciSetDriverData@8\"\n\"_kex_mciSetDriverData@8\":\n  pushl $936\n  jmp _kexg_common\n"
+    ".globl \"_kex_mciSetYieldProc@12\"\n\"_kex_mciSetYieldProc@12\":\n  pushl $937\n  jmp _kexg_common\n"
+    ".globl \"_kex_midiConnect@12\"\n\"_kex_midiConnect@12\":\n  pushl $938\n  jmp _kexg_common\n"
+    ".globl \"_kex_midiDisconnect@12\"\n\"_kex_midiDisconnect@12\":\n  pushl $939\n  jmp _kexg_common\n"
+    ".globl \"_kex_midiInAddBuffer@12\"\n\"_kex_midiInAddBuffer@12\":\n  pushl $940\n  jmp _kexg_common\n"
+    ".globl \"_kex_midiInClose@4\"\n\"_kex_midiInClose@4\":\n  pushl $941\n  jmp _kexg_common\n"
+    ".globl \"_kex_midiInGetDevCapsA@12\"\n\"_kex_midiInGetDevCapsA@12\":\n  pushl $942\n  jmp _kexg_common\n"
+    ".globl \"_kex_midiInGetErrorTextA@12\"\n\"_kex_midiInGetErrorTextA@12\":\n  pushl $943\n  jmp _kexg_common\n"
+    ".globl \"_kex_midiInGetID@8\"\n\"_kex_midiInGetID@8\":\n  pushl $944\n  jmp _kexg_common\n"
+    ".globl \"_kex_midiInGetNumDevs@0\"\n\"_kex_midiInGetNumDevs@0\":\n  pushl $945\n  jmp _kexg_common\n"
+    ".globl \"_kex_midiInMessage@16\"\n\"_kex_midiInMessage@16\":\n  pushl $946\n  jmp _kexg_common\n"
+    ".globl \"_kex_midiInOpen@20\"\n\"_kex_midiInOpen@20\":\n  pushl $947\n  jmp _kexg_common\n"
+    ".globl \"_kex_midiInPrepareHeader@12\"\n\"_kex_midiInPrepareHeader@12\":\n  pushl $948\n  jmp _kexg_common\n"
+    ".globl \"_kex_midiInReset@4\"\n\"_kex_midiInReset@4\":\n  pushl $949\n  jmp _kexg_common\n"
+    ".globl \"_kex_midiInStart@4\"\n\"_kex_midiInStart@4\":\n  pushl $950\n  jmp _kexg_common\n"
+    ".globl \"_kex_midiInStop@4\"\n\"_kex_midiInStop@4\":\n  pushl $951\n  jmp _kexg_common\n"
+    ".globl \"_kex_midiInUnprepareHeader@12\"\n\"_kex_midiInUnprepareHeader@12\":\n  pushl $952\n  jmp _kexg_common\n"
+    ".globl \"_kex_midiOutCacheDrumPatches@16\"\n\"_kex_midiOutCacheDrumPatches@16\":\n  pushl $953\n  jmp _kexg_common\n"
+    ".globl \"_kex_midiOutCachePatches@16\"\n\"_kex_midiOutCachePatches@16\":\n  pushl $954\n  jmp _kexg_common\n"
+    ".globl \"_kex_midiOutClose@4\"\n\"_kex_midiOutClose@4\":\n  pushl $955\n  jmp _kexg_common\n"
+    ".globl \"_kex_midiOutGetDevCapsA@12\"\n\"_kex_midiOutGetDevCapsA@12\":\n  pushl $956\n  jmp _kexg_common\n"
+    ".globl \"_kex_midiOutGetErrorTextA@12\"\n\"_kex_midiOutGetErrorTextA@12\":\n  pushl $957\n  jmp _kexg_common\n"
+    ".globl \"_kex_midiOutGetID@8\"\n\"_kex_midiOutGetID@8\":\n  pushl $958\n  jmp _kexg_common\n"
+    ".globl \"_kex_midiOutGetNumDevs@0\"\n\"_kex_midiOutGetNumDevs@0\":\n  pushl $959\n  jmp _kexg_common\n"
+    ".globl \"_kex_midiOutGetVolume@8\"\n\"_kex_midiOutGetVolume@8\":\n  pushl $960\n  jmp _kexg_common\n"
+    ".globl \"_kex_midiOutLongMsg@12\"\n\"_kex_midiOutLongMsg@12\":\n  pushl $961\n  jmp _kexg_common\n"
+    ".globl \"_kex_midiOutMessage@16\"\n\"_kex_midiOutMessage@16\":\n  pushl $962\n  jmp _kexg_common\n"
+    ".globl \"_kex_midiOutOpen@20\"\n\"_kex_midiOutOpen@20\":\n  pushl $963\n  jmp _kexg_common\n"
+    ".globl \"_kex_midiOutPrepareHeader@12\"\n\"_kex_midiOutPrepareHeader@12\":\n  pushl $964\n  jmp _kexg_common\n"
+    ".globl \"_kex_midiOutReset@4\"\n\"_kex_midiOutReset@4\":\n  pushl $965\n  jmp _kexg_common\n"
+    ".globl \"_kex_midiOutSetVolume@8\"\n\"_kex_midiOutSetVolume@8\":\n  pushl $966\n  jmp _kexg_common\n"
+    ".globl \"_kex_midiOutShortMsg@8\"\n\"_kex_midiOutShortMsg@8\":\n  pushl $967\n  jmp _kexg_common\n"
+    ".globl \"_kex_midiOutUnprepareHeader@12\"\n\"_kex_midiOutUnprepareHeader@12\":\n  pushl $968\n  jmp _kexg_common\n"
+    ".globl \"_kex_midiStreamClose@4\"\n\"_kex_midiStreamClose@4\":\n  pushl $969\n  jmp _kexg_common\n"
+    ".globl \"_kex_midiStreamOpen@24\"\n\"_kex_midiStreamOpen@24\":\n  pushl $970\n  jmp _kexg_common\n"
+    ".globl \"_kex_midiStreamOut@12\"\n\"_kex_midiStreamOut@12\":\n  pushl $971\n  jmp _kexg_common\n"
+    ".globl \"_kex_midiStreamPause@4\"\n\"_kex_midiStreamPause@4\":\n  pushl $972\n  jmp _kexg_common\n"
+    ".globl \"_kex_midiStreamPosition@12\"\n\"_kex_midiStreamPosition@12\":\n  pushl $973\n  jmp _kexg_common\n"
+    ".globl \"_kex_midiStreamProperty@12\"\n\"_kex_midiStreamProperty@12\":\n  pushl $974\n  jmp _kexg_common\n"
+    ".globl \"_kex_midiStreamRestart@4\"\n\"_kex_midiStreamRestart@4\":\n  pushl $975\n  jmp _kexg_common\n"
+    ".globl \"_kex_midiStreamStop@4\"\n\"_kex_midiStreamStop@4\":\n  pushl $976\n  jmp _kexg_common\n"
+    ".globl \"_kex_mixerClose@4\"\n\"_kex_mixerClose@4\":\n  pushl $977\n  jmp _kexg_common\n"
+    ".globl \"_kex_mixerGetControlDetailsA@12\"\n\"_kex_mixerGetControlDetailsA@12\":\n  pushl $978\n  jmp _kexg_common\n"
+    ".globl \"_kex_mixerGetDevCapsA@12\"\n\"_kex_mixerGetDevCapsA@12\":\n  pushl $979\n  jmp _kexg_common\n"
+    ".globl \"_kex_mixerGetID@12\"\n\"_kex_mixerGetID@12\":\n  pushl $980\n  jmp _kexg_common\n"
+    ".globl \"_kex_mixerGetLineControlsA@12\"\n\"_kex_mixerGetLineControlsA@12\":\n  pushl $981\n  jmp _kexg_common\n"
+    ".globl \"_kex_mixerGetLineInfoA@12\"\n\"_kex_mixerGetLineInfoA@12\":\n  pushl $982\n  jmp _kexg_common\n"
+    ".globl \"_kex_mixerGetNumDevs@0\"\n\"_kex_mixerGetNumDevs@0\":\n  pushl $983\n  jmp _kexg_common\n"
+    ".globl \"_kex_mixerMessage@16\"\n\"_kex_mixerMessage@16\":\n  pushl $984\n  jmp _kexg_common\n"
+    ".globl \"_kex_mixerOpen@20\"\n\"_kex_mixerOpen@20\":\n  pushl $985\n  jmp _kexg_common\n"
+    ".globl \"_kex_mixerSetControlDetails@12\"\n\"_kex_mixerSetControlDetails@12\":\n  pushl $986\n  jmp _kexg_common\n"
+    ".globl \"_kex_mmioAdvance@12\"\n\"_kex_mmioAdvance@12\":\n  pushl $987\n  jmp _kexg_common\n"
+    ".globl \"_kex_mmioAscend@12\"\n\"_kex_mmioAscend@12\":\n  pushl $988\n  jmp _kexg_common\n"
+    ".globl \"_kex_mmioClose@8\"\n\"_kex_mmioClose@8\":\n  pushl $989\n  jmp _kexg_common\n"
+    ".globl \"_kex_mmioCreateChunk@12\"\n\"_kex_mmioCreateChunk@12\":\n  pushl $990\n  jmp _kexg_common\n"
+    ".globl \"_kex_mmioDescend@16\"\n\"_kex_mmioDescend@16\":\n  pushl $991\n  jmp _kexg_common\n"
+    ".globl \"_kex_mmioFlush@8\"\n\"_kex_mmioFlush@8\":\n  pushl $992\n  jmp _kexg_common\n"
+    ".globl \"_kex_mmioGetInfo@12\"\n\"_kex_mmioGetInfo@12\":\n  pushl $993\n  jmp _kexg_common\n"
+    ".globl \"_kex_mmioInstallIOProcA@12\"\n\"_kex_mmioInstallIOProcA@12\":\n  pushl $994\n  jmp _kexg_common\n"
+    ".globl \"_kex_mmioInstallIOProcW@12\"\n\"_kex_mmioInstallIOProcW@12\":\n  pushl $995\n  jmp _kexg_common\n"
+    ".globl \"_kex_mmioOpenA@12\"\n\"_kex_mmioOpenA@12\":\n  pushl $996\n  jmp _kexg_common\n"
+    ".globl \"_kex_mmioRead@12\"\n\"_kex_mmioRead@12\":\n  pushl $997\n  jmp _kexg_common\n"
+    ".globl \"_kex_mmioRenameA@16\"\n\"_kex_mmioRenameA@16\":\n  pushl $998\n  jmp _kexg_common\n"
+    ".globl \"_kex_mmioSeek@12\"\n\"_kex_mmioSeek@12\":\n  pushl $999\n  jmp _kexg_common\n"
+    ".globl \"_kex_mmioSendMessage@16\"\n\"_kex_mmioSendMessage@16\":\n  pushl $1000\n  jmp _kexg_common\n"
+    ".globl \"_kex_mmioSetBuffer@16\"\n\"_kex_mmioSetBuffer@16\":\n  pushl $1001\n  jmp _kexg_common\n"
+    ".globl \"_kex_mmioSetInfo@12\"\n\"_kex_mmioSetInfo@12\":\n  pushl $1002\n  jmp _kexg_common\n"
+    ".globl \"_kex_mmioStringToFOURCCA@8\"\n\"_kex_mmioStringToFOURCCA@8\":\n  pushl $1003\n  jmp _kexg_common\n"
+    ".globl \"_kex_mmioWrite@12\"\n\"_kex_mmioWrite@12\":\n  pushl $1004\n  jmp _kexg_common\n"
+    ".globl \"_kex_mmsystemGetVersion@0\"\n\"_kex_mmsystemGetVersion@0\":\n  pushl $1005\n  jmp _kexg_common\n"
+    ".globl \"_kex_sndPlaySoundA@8\"\n\"_kex_sndPlaySoundA@8\":\n  pushl $1006\n  jmp _kexg_common\n"
+    ".globl \"_kex_timeBeginPeriod@4\"\n\"_kex_timeBeginPeriod@4\":\n  pushl $1007\n  jmp _kexg_common\n"
+    ".globl \"_kex_timeEndPeriod@4\"\n\"_kex_timeEndPeriod@4\":\n  pushl $1008\n  jmp _kexg_common\n"
+    ".globl \"_kex_timeGetDevCaps@8\"\n\"_kex_timeGetDevCaps@8\":\n  pushl $1009\n  jmp _kexg_common\n"
+    ".globl \"_kex_timeKillEvent@4\"\n\"_kex_timeKillEvent@4\":\n  pushl $1010\n  jmp _kexg_common\n"
+    ".globl \"_kex_timeSetEvent@20\"\n\"_kex_timeSetEvent@20\":\n  pushl $1011\n  jmp _kexg_common\n"
+    ".globl \"_kex_waveInAddBuffer@12\"\n\"_kex_waveInAddBuffer@12\":\n  pushl $1012\n  jmp _kexg_common\n"
+    ".globl \"_kex_waveInClose@4\"\n\"_kex_waveInClose@4\":\n  pushl $1013\n  jmp _kexg_common\n"
+    ".globl \"_kex_waveInGetDevCapsA@12\"\n\"_kex_waveInGetDevCapsA@12\":\n  pushl $1014\n  jmp _kexg_common\n"
+    ".globl \"_kex_waveInGetErrorTextA@12\"\n\"_kex_waveInGetErrorTextA@12\":\n  pushl $1015\n  jmp _kexg_common\n"
+    ".globl \"_kex_waveInGetID@8\"\n\"_kex_waveInGetID@8\":\n  pushl $1016\n  jmp _kexg_common\n"
+    ".globl \"_kex_waveInGetNumDevs@0\"\n\"_kex_waveInGetNumDevs@0\":\n  pushl $1017\n  jmp _kexg_common\n"
+    ".globl \"_kex_waveInGetPosition@12\"\n\"_kex_waveInGetPosition@12\":\n  pushl $1018\n  jmp _kexg_common\n"
+    ".globl \"_kex_waveInMessage@16\"\n\"_kex_waveInMessage@16\":\n  pushl $1019\n  jmp _kexg_common\n"
+    ".globl \"_kex_waveInOpen@24\"\n\"_kex_waveInOpen@24\":\n  pushl $1020\n  jmp _kexg_common\n"
+    ".globl \"_kex_waveInPrepareHeader@12\"\n\"_kex_waveInPrepareHeader@12\":\n  pushl $1021\n  jmp _kexg_common\n"
+    ".globl \"_kex_waveInReset@4\"\n\"_kex_waveInReset@4\":\n  pushl $1022\n  jmp _kexg_common\n"
+    ".globl \"_kex_waveInStart@4\"\n\"_kex_waveInStart@4\":\n  pushl $1023\n  jmp _kexg_common\n"
+    ".globl \"_kex_waveInStop@4\"\n\"_kex_waveInStop@4\":\n  pushl $1024\n  jmp _kexg_common\n"
+    ".globl \"_kex_waveInUnprepareHeader@12\"\n\"_kex_waveInUnprepareHeader@12\":\n  pushl $1025\n  jmp _kexg_common\n"
+    ".globl \"_kex_waveOutBreakLoop@4\"\n\"_kex_waveOutBreakLoop@4\":\n  pushl $1026\n  jmp _kexg_common\n"
+    ".globl \"_kex_waveOutClose@4\"\n\"_kex_waveOutClose@4\":\n  pushl $1027\n  jmp _kexg_common\n"
+    ".globl \"_kex_waveOutGetDevCapsA@12\"\n\"_kex_waveOutGetDevCapsA@12\":\n  pushl $1028\n  jmp _kexg_common\n"
+    ".globl \"_kex_waveOutGetErrorTextA@12\"\n\"_kex_waveOutGetErrorTextA@12\":\n  pushl $1029\n  jmp _kexg_common\n"
+    ".globl \"_kex_waveOutGetID@8\"\n\"_kex_waveOutGetID@8\":\n  pushl $1030\n  jmp _kexg_common\n"
+    ".globl \"_kex_waveOutGetNumDevs@0\"\n\"_kex_waveOutGetNumDevs@0\":\n  pushl $1031\n  jmp _kexg_common\n"
+    ".globl \"_kex_waveOutGetPitch@8\"\n\"_kex_waveOutGetPitch@8\":\n  pushl $1032\n  jmp _kexg_common\n"
+    ".globl \"_kex_waveOutGetPlaybackRate@8\"\n\"_kex_waveOutGetPlaybackRate@8\":\n  pushl $1033\n  jmp _kexg_common\n"
+    ".globl \"_kex_waveOutGetPosition@12\"\n\"_kex_waveOutGetPosition@12\":\n  pushl $1034\n  jmp _kexg_common\n"
+    ".globl \"_kex_waveOutGetVolume@8\"\n\"_kex_waveOutGetVolume@8\":\n  pushl $1035\n  jmp _kexg_common\n"
+    ".globl \"_kex_waveOutMessage@16\"\n\"_kex_waveOutMessage@16\":\n  pushl $1036\n  jmp _kexg_common\n"
+    ".globl \"_kex_waveOutOpen@24\"\n\"_kex_waveOutOpen@24\":\n  pushl $1037\n  jmp _kexg_common\n"
+    ".globl \"_kex_waveOutPause@4\"\n\"_kex_waveOutPause@4\":\n  pushl $1038\n  jmp _kexg_common\n"
+    ".globl \"_kex_waveOutPrepareHeader@12\"\n\"_kex_waveOutPrepareHeader@12\":\n  pushl $1039\n  jmp _kexg_common\n"
+    ".globl \"_kex_waveOutReset@4\"\n\"_kex_waveOutReset@4\":\n  pushl $1040\n  jmp _kexg_common\n"
+    ".globl \"_kex_waveOutRestart@4\"\n\"_kex_waveOutRestart@4\":\n  pushl $1041\n  jmp _kexg_common\n"
+    ".globl \"_kex_waveOutSetPitch@8\"\n\"_kex_waveOutSetPitch@8\":\n  pushl $1042\n  jmp _kexg_common\n"
+    ".globl \"_kex_waveOutSetPlaybackRate@8\"\n\"_kex_waveOutSetPlaybackRate@8\":\n  pushl $1043\n  jmp _kexg_common\n"
+    ".globl \"_kex_waveOutSetVolume@8\"\n\"_kex_waveOutSetVolume@8\":\n  pushl $1044\n  jmp _kexg_common\n"
+    ".globl \"_kex_waveOutUnprepareHeader@12\"\n\"_kex_waveOutUnprepareHeader@12\":\n  pushl $1045\n  jmp _kexg_common\n"
+    ".globl \"_kex_waveOutWrite@12\"\n\"_kex_waveOutWrite@12\":\n  pushl $1046\n  jmp _kexg_common\n"
 );
 __asm__(".section .rdata\n.globl _kexg_stubs\n.p2align 2\n_kexg_stubs:\n"
     "  .long \"_kex_AbortDoc@4\"\n"
@@ -4165,17 +4095,14 @@ __asm__(".section .rdata\n.globl _kexg_stubs\n.p2align 2\n_kexg_stubs:\n"
     "  .long \"_kex_OpenDriver@12\"\n"
     "  .long \"_kex_PlaySound@12\"\n"
     "  .long \"_kex_PlaySoundA@12\"\n"
-    "  .long \"_kex_PlaySoundW@12\"\n"
     "  .long \"_kex_SendDriverMessage@16\"\n"
     "  .long \"_kex_auxGetDevCapsA@12\"\n"
-    "  .long \"_kex_auxGetDevCapsW@12\"\n"
     "  .long \"_kex_auxGetNumDevs@0\"\n"
     "  .long \"_kex_auxGetVolume@8\"\n"
     "  .long \"_kex_auxOutMessage@16\"\n"
     "  .long \"_kex_auxSetVolume@8\"\n"
     "  .long \"_kex_joyConfigChanged@4\"\n"
     "  .long \"_kex_joyGetDevCapsA@12\"\n"
-    "  .long \"_kex_joyGetDevCapsW@12\"\n"
     "  .long \"_kex_joyGetNumDevs@0\"\n"
     "  .long \"_kex_joyGetPos@8\"\n"
     "  .long \"_kex_joyGetPosEx@8\"\n"
@@ -4189,17 +4116,13 @@ __asm__(".section .rdata\n.globl _kexg_stubs\n.p2align 2\n_kexg_stubs:\n"
     "  .long \"_kex_mciFreeCommandResource@4\"\n"
     "  .long \"_kex_mciGetCreatorTask@4\"\n"
     "  .long \"_kex_mciGetDeviceIDA@4\"\n"
-    "  .long \"_kex_mciGetDeviceIDFromElementIDW@8\"\n"
-    "  .long \"_kex_mciGetDeviceIDW@4\"\n"
     "  .long \"_kex_mciGetDriverData@4\"\n"
     "  .long \"_kex_mciGetErrorStringA@12\"\n"
-    "  .long \"_kex_mciGetErrorStringW@12\"\n"
     "  .long \"_kex_mciGetYieldProc@8\"\n"
     "  .long \"_kex_mciLoadCommandResource@12\"\n"
     "  .long \"_kex_mciSendCommandA@16\"\n"
     "  .long \"_kex_mciSendCommandW@16\"\n"
     "  .long \"_kex_mciSendStringA@16\"\n"
-    "  .long \"_kex_mciSendStringW@16\"\n"
     "  .long \"_kex_mciSetDriverData@8\"\n"
     "  .long \"_kex_mciSetYieldProc@12\"\n"
     "  .long \"_kex_midiConnect@12\"\n"
@@ -4207,9 +4130,7 @@ __asm__(".section .rdata\n.globl _kexg_stubs\n.p2align 2\n_kexg_stubs:\n"
     "  .long \"_kex_midiInAddBuffer@12\"\n"
     "  .long \"_kex_midiInClose@4\"\n"
     "  .long \"_kex_midiInGetDevCapsA@12\"\n"
-    "  .long \"_kex_midiInGetDevCapsW@12\"\n"
     "  .long \"_kex_midiInGetErrorTextA@12\"\n"
-    "  .long \"_kex_midiInGetErrorTextW@12\"\n"
     "  .long \"_kex_midiInGetID@8\"\n"
     "  .long \"_kex_midiInGetNumDevs@0\"\n"
     "  .long \"_kex_midiInMessage@16\"\n"
@@ -4223,9 +4144,7 @@ __asm__(".section .rdata\n.globl _kexg_stubs\n.p2align 2\n_kexg_stubs:\n"
     "  .long \"_kex_midiOutCachePatches@16\"\n"
     "  .long \"_kex_midiOutClose@4\"\n"
     "  .long \"_kex_midiOutGetDevCapsA@12\"\n"
-    "  .long \"_kex_midiOutGetDevCapsW@12\"\n"
     "  .long \"_kex_midiOutGetErrorTextA@12\"\n"
-    "  .long \"_kex_midiOutGetErrorTextW@12\"\n"
     "  .long \"_kex_midiOutGetID@8\"\n"
     "  .long \"_kex_midiOutGetNumDevs@0\"\n"
     "  .long \"_kex_midiOutGetVolume@8\"\n"
@@ -4247,14 +4166,10 @@ __asm__(".section .rdata\n.globl _kexg_stubs\n.p2align 2\n_kexg_stubs:\n"
     "  .long \"_kex_midiStreamStop@4\"\n"
     "  .long \"_kex_mixerClose@4\"\n"
     "  .long \"_kex_mixerGetControlDetailsA@12\"\n"
-    "  .long \"_kex_mixerGetControlDetailsW@12\"\n"
     "  .long \"_kex_mixerGetDevCapsA@12\"\n"
-    "  .long \"_kex_mixerGetDevCapsW@12\"\n"
     "  .long \"_kex_mixerGetID@12\"\n"
     "  .long \"_kex_mixerGetLineControlsA@12\"\n"
-    "  .long \"_kex_mixerGetLineControlsW@12\"\n"
     "  .long \"_kex_mixerGetLineInfoA@12\"\n"
-    "  .long \"_kex_mixerGetLineInfoW@12\"\n"
     "  .long \"_kex_mixerGetNumDevs@0\"\n"
     "  .long \"_kex_mixerMessage@16\"\n"
     "  .long \"_kex_mixerOpen@20\"\n"
@@ -4269,20 +4184,16 @@ __asm__(".section .rdata\n.globl _kexg_stubs\n.p2align 2\n_kexg_stubs:\n"
     "  .long \"_kex_mmioInstallIOProcA@12\"\n"
     "  .long \"_kex_mmioInstallIOProcW@12\"\n"
     "  .long \"_kex_mmioOpenA@12\"\n"
-    "  .long \"_kex_mmioOpenW@12\"\n"
     "  .long \"_kex_mmioRead@12\"\n"
     "  .long \"_kex_mmioRenameA@16\"\n"
-    "  .long \"_kex_mmioRenameW@16\"\n"
     "  .long \"_kex_mmioSeek@12\"\n"
     "  .long \"_kex_mmioSendMessage@16\"\n"
     "  .long \"_kex_mmioSetBuffer@16\"\n"
     "  .long \"_kex_mmioSetInfo@12\"\n"
     "  .long \"_kex_mmioStringToFOURCCA@8\"\n"
-    "  .long \"_kex_mmioStringToFOURCCW@8\"\n"
     "  .long \"_kex_mmioWrite@12\"\n"
     "  .long \"_kex_mmsystemGetVersion@0\"\n"
     "  .long \"_kex_sndPlaySoundA@8\"\n"
-    "  .long \"_kex_sndPlaySoundW@8\"\n"
     "  .long \"_kex_timeBeginPeriod@4\"\n"
     "  .long \"_kex_timeEndPeriod@4\"\n"
     "  .long \"_kex_timeGetDevCaps@8\"\n"
@@ -4291,9 +4202,7 @@ __asm__(".section .rdata\n.globl _kexg_stubs\n.p2align 2\n_kexg_stubs:\n"
     "  .long \"_kex_waveInAddBuffer@12\"\n"
     "  .long \"_kex_waveInClose@4\"\n"
     "  .long \"_kex_waveInGetDevCapsA@12\"\n"
-    "  .long \"_kex_waveInGetDevCapsW@12\"\n"
     "  .long \"_kex_waveInGetErrorTextA@12\"\n"
-    "  .long \"_kex_waveInGetErrorTextW@12\"\n"
     "  .long \"_kex_waveInGetID@8\"\n"
     "  .long \"_kex_waveInGetNumDevs@0\"\n"
     "  .long \"_kex_waveInGetPosition@12\"\n"
@@ -4307,9 +4216,7 @@ __asm__(".section .rdata\n.globl _kexg_stubs\n.p2align 2\n_kexg_stubs:\n"
     "  .long \"_kex_waveOutBreakLoop@4\"\n"
     "  .long \"_kex_waveOutClose@4\"\n"
     "  .long \"_kex_waveOutGetDevCapsA@12\"\n"
-    "  .long \"_kex_waveOutGetDevCapsW@12\"\n"
     "  .long \"_kex_waveOutGetErrorTextA@12\"\n"
-    "  .long \"_kex_waveOutGetErrorTextW@12\"\n"
     "  .long \"_kex_waveOutGetID@8\"\n"
     "  .long \"_kex_waveOutGetNumDevs@0\"\n"
     "  .long \"_kex_waveOutGetPitch@8\"\n"
