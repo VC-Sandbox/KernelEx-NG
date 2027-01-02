@@ -164,6 +164,10 @@ Some things are gone until the next restart, also with plain Windows 98 programs
   about 7565 used, no program starts any more (`CreateProcess` error 8), although there is plenty of memory. An Office 2010 program
   costs 1 to 7 per run, so that is far more than a thousand runs.
 
+- **Fixed after build 226: all browsers hang at once.** When a browser helper process was ended in the very moment Windows 98 was removing one of its windows, a lock all programs share was never given
+  back. Every program that closed a window after that waited for ever, until Windows was restarted. Builds up to 226 are affected (`probes/winkill.c`).
+- **Fixed after build 226: Basilisk and other browsers at 100 % load after a page used call audio (WebRTC).** Windows 98's sound system has only empty shells for the functions they use; KernelEx-NG has real ones now.
+
 ## Swap file and commit limit
 
 Measured with `probes/commitx.c` (several processes committing memory until it fails), 98 SE in QEMU, build 171:

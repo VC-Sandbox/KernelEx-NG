@@ -3696,3 +3696,27 @@ Tests: probes/convt.c (reads the screen back; build 226: no such mode), Vencord'
 OPEN, Go programs and the network: names are looked up, connections fail with error 120. kex_CreateIoCompletionPort takes sockets only in .NET programs
 and after a program asked for ConnectEx (sock_ext.c clr()); Go attaches the socket first. Switching it on is not enough: Go also needs "no packet
 after immediate success" (kex_sock_ov_post does not look at skip) and a CancelIoEx that ends a pending WSARecv.
+
+## After build 226 - all browsers stuck at once, a helper that stays, Basilisk's endless loop (not released yet)
+
+1. USER32's window mutex lost (threadterm_ext.c kex_user_mutex, kex_end_others_marked). Memory image of a night of stress: Edge, Chrome and Chromium all closing for ever, new ones stuck
+   at their start. USER32 takes the machine-wide mutex "User32WindowHandleMutex" while it changes its per-window counts (BFC0780E, from DestroyWindow and from the clean-up of a
+   thread's windows). An Edge helper called TerminateProcess(self) while one of its threads had it. That thread, marked for its end, first needs the process's loader
+   lock; the lock's owner was being ended too and Windows was destroying ITS left-over window, which needs the mutex.
+   - A marked thread does not end at once. One that waits for the mutex is still handed it, leaves KERNEL32's no-kill section and dies with it. So giving the mutex back right after marking
+     the threads loses it in the first round. kexnt takes the mutex at a moment when nobody waits (object +4, readable from ring 3), marks the threads at the highest priority, and
+     gives it back when nobody waits any more (60 ms at most). TerminateProcess(self): mark all others that way first. TerminateProcess(other), TerminateThread,
+     ExitProcess's own ending of threads and end_missed: under the mutex. KexNG\UserMutexGuard = 0: off.
+   - probes/winkill.c: lost after 1 to 90 rounds (build 226: after 8), now 0 in 1300 rounds, ended by itself and from outside. A program for Windows 98 that ends a process
+     is not guarded. Three more mutexes of this kind exist (User32HandleMutex, User32DeviceInterfaceMutex, User32UniqueGuidMutex); never seen involved.
+2. A Chromium renderer stayed with all 16 threads suspended, its own watch too. Most likely Crashpad's handler had suspended it for a report and was ended by kexnt's watch
+   (hang_ext.c orphan_watch, its browser was gone) before it resumed it. ntproc_ext.c susp_note writes down what a helper (--type=) has suspended, in a section
+   KXSUSP_<process> that the target keeps open; the watch resumes it first, or the next modern program does. Any other program may leave a process suspended, as on
+   NT. probes/susphelp.c: 2 of 3 cases failed before, 0 now. The link to Crashpad is inferred, not seen.
+3. sndw_ext.c: 23 wide-character functions of WINMM. Windows 98 has them as empty shells (push 120 / SetLastError / mov eax,8 / ret); kexnt passed the calls on to those. Report:
+   Basilisk unusable, 100 % load, would not close. Its WebRTC mixer code ignores that mixerGetDevCapsW fails, takes the number of lines from a structure nobody filled in and
+   calls mixerGetLineInfoW without end (38.9 million times in the profile; in a 47-minute session almost from the start). probes/sndw.c: 71 of 75 failed, 0 now. A page that
+   lists the sound devices: never answered and the browser stayed after closing; now answered, closed after 1 s. Left out: mciSendCommandW, mmioInstallIOProcW, mciDriver*.
+   The profiler did not show the thread: prof_ext.c keeps 160 threads, the session had 322.
+4. Basilisk 2026.11.01 against the same build on one core of the same CPU under Wine (work units): loops 87 %, typed arrays 91 %, text 78 %, JSON 93 %, DOM 100 %, new objects 40 %,
+   canvas 33 %, fresh memory 24 % (4.3 us a page). Memory and drawing are where time can still be won.
