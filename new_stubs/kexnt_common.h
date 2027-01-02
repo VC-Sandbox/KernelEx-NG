@@ -23,6 +23,9 @@ typedef LONG NTSTATUS;
 #define NT_SUCCESS(s) ((NTSTATUS)(s) >= 0)
 
 #define KEXAPI WINAPI
+/* NT's fixed value for "this process" is -1, Windows 98's is 7FFFFFFFh. Programs that write -1 themselves instead of calling
+ * GetCurrentProcess() (Go's runtime: DuplicateHandle, error 6): put at the top of functions that take a process. */
+#define KEX_SELF(h) do { if ((h) == (HANDLE)(LONG_PTR)-1) (h) = GetCurrentProcess(); } while (0)
 #define KEX_EXPORT __declspec(dllexport)
 
 /* cpu_ext.c (build 153): 486-safe use of CPUID / RDTSC / CMPXCHG8B (Windows 98 SE runs on a 486DX). */

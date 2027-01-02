@@ -66,6 +66,9 @@ static LONG g_mem_traces;
 #define MEM_TRACE(w, a, b, c, d) do { if (InterlockedIncrement(&g_mem_traces) <= 2000) kex_trace(w, a, b, c, d); } while (0)
 
 SIZE_T KEXAPI kex_VirtualQuery(LPCVOID a, PMEMORY_BASIC_INFORMATION m, SIZE_T n);
+/* Windows 98 answers only for exactly 28 bytes, else 0 and no error; NT takes any larger buffer (Go 1.27: "VirtualQuery for stack
+ * base failed") and gives ERROR_BAD_LENGTH for a smaller one (probes/vqsize.c) */
+#define VQ_SIZE(n) do { if ((n) < sizeof(MEMORY_BASIC_INFORMATION)) { SetLastError(ERROR_BAD_LENGTH); return 0; } (n) = sizeof(MEMORY_BASIC_INFORMATION); } while (0)
 
 /* build 121: who holds the address space. Discord's renderer (build 120) ended with 1117 MB reserved but not
  * committed - 496 regions of 2 MB holding 149 MB - and 250 MB free; its frames stopped when it ran out. Every
@@ -608,6 +611,7 @@ SIZE_T KEXAPI kex_VirtualQuery(LPCVOID a, PMEMORY_BASIC_INFORMATION m, SIZE_T n)
 {
     SIZE_T r; DWORD bp;
     kex_trace("VirtualQuery", (DWORD)(ULONG_PTR)a, (DWORD)n, 0, 0);
+    VQ_SIZE(n);
     if (kex_peb_active() && (ULONG_PTR)a >= SYS_ARENA) { SetLastError(ERROR_INVALID_PARAMETER); return 0; }
     { BOOL kex_alias_query(LPCVOID a, PMEMORY_BASIC_INFORMATION m);   /* shm_ext.c: KEXALIAS views */
       if (m && n >= sizeof(*m) && kex_alias_query(a, m)) return sizeof(*m); }
@@ -686,7 +690,9 @@ static BOOL has_ended(HANDLE h) { BOOL l; if (!target_enter(h, &l)) { SetLastErr
 
 SIZE_T KEXAPI kex_VirtualQueryEx(HANDLE h, LPCVOID a, PMEMORY_BASIC_INFORMATION m, SIZE_T n)
 {
+    KEX_SELF(h);
     kex_trace("VirtualQueryEx", (DWORD)(ULONG_PTR)h, (DWORD)(ULONG_PTR)a, (DWORD)n, 0);
+    VQ_SIZE(n);
     if (kex_peb_active() && (ULONG_PTR)a >= SYS_ARENA) { SetLastError(ERROR_INVALID_PARAMETER); return 0; }
     { SIZE_T r = query_ex(h, a, m, n);
       if (m && h == GetCurrentProcess()) fix_type(a, m, r);
@@ -695,6 +701,7 @@ SIZE_T KEXAPI kex_VirtualQueryEx(HANDLE h, LPCVOID a, PMEMORY_BASIC_INFORMATION 
 
 BOOL KEXAPI kex_ReadProcessMemory(HANDLE h, LPCVOID a, LPVOID buf, SIZE_T n, SIZE_T *done)
 {
+    KEX_SELF(h);
     kex_trace("ReadProcessMemory", (DWORD)(ULONG_PTR)h, (DWORD)(ULONG_PTR)a, (DWORD)n, 0);
     /* build 168: also NT's never-mapped first 64 KB - on Windows 98 it is the DOS memory every process can read, so
      * Crashpad read a NULL ProcessParameters pointer of another process as "valid" garbage instead of failing */
@@ -806,6 +813,7 @@ BOOL KEXAPI kex_VirtualProtectEx(HANDLE hp, LPVOID a, SIZE_T n, DWORD prot, PDWO
 
 BOOL KEXAPI kex_WriteProcessMemory(HANDLE h, LPVOID a, LPCVOID buf, SIZE_T n, SIZE_T *done)
 {
+    KEX_SELF(h);
     kex_trace("WriteProcessMemory", (DWORD)(ULONG_PTR)h, (DWORD)(ULONG_PTR)a, (DWORD)n, 0);
     if (kex_peb_active() && ((ULONG_PTR)a >= SHARED_ARENA || (ULONG_PTR)a + n > SHARED_ARENA) &&
         !((ULONG_PTR)a < SYS_ARENA && xb_find((DWORD)(ULONG_PTR)a, (DWORD)n, kex_process_id(h)) >= 0)) {   /* build 131 */

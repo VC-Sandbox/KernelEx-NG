@@ -3630,3 +3630,69 @@ clean35b (KVM): kextest 1490/3 twice, as build 226. Not tested on a real CD driv
 Tools: vmtmp/ffhang1/tdb.py missed every thread whose VMM control block lies above D0000000h (since build 225 VMM's heap grows there); it does not any more.
 Open: in one round (of four) a Chromium stayed after closing and an Edge after 10 minutes of stress, no memory image; 0 in 208 rounds of stress since. Point 1 may
 have been the cause, not proven.
+
+## Pipe names with "\\?\pipe\", CallNamedPipe, WerGetFlags (after build 226, not released yet)
+
+Measured on Windows 98 SE with build 226 (probes/pipename.c, werflags.c):
+- CreateNamedPipe and WaitNamedPipe refused "\\?\pipe\x" (error 123), CreateFile gave 3; "\\.\pipe\x" worked. libuv (Node, Electron)
+  uses the first form. pipe_ext.c pipe_name_a takes both now; every function with a pipe name goes through it, so both are one pipe
+  (also for the instance limit and FILE_FLAG_FIRST_PIPE_INSTANCE).
+- CallNamedPipeA/W never reached our pipes, with either form (error 53: Windows 98 looked for a server in the network). Now in
+  pipe_ext.c: open, wait while the pipe is in use, one message each way. "\\server\pipe\x" still goes to Windows 98.
+- KERNEL32!WerGetFlags was missing, so newer 32-bit Go programs did not load. WerSetFlags keeps the flags now, WerGetFlags gives them back
+  (0 for other processes).
+Tests: fresh overlay of the DMA base (KVM, ZENFIX9X): pipename 136/0 (build 226: 38 failed), werflags 0 failed.
+Wine 10 passes the same pipe checks. WerGetFlags has no reference (Wine: not implemented).
+
+### 32-bit Go programs: NT's thread and system data, without changing the program or Windows
+
+Vencord's VencordInstallerCli.exe (Go 1.27) prints its -help and exits with 0, on a console and with the output in a file. What was in the way,
+in this order:
+1. fs:[34h] (teb34_ext.c). Go's runtime (asmstdcall) writes 0 there before every API call and reads the error from there: TEB.LastErrorValue on NT.
+   On Windows 98 it is the head of the thread's list of free descriptor cells, used when KERNEL32 passes memory to 16-bit code (C0000005 at
+   KERNEL32+1ed6; probes/teb34.c shows it without Go). Considered and rejected by the user's rule (no rewriting of programs, no change of
+   Windows 98): rewriting three instructions; swapping two fields in KERNEL32. Instead the place is handed over at each call: import entries and
+   GetProcAddress results of such a program are small entries of ours. In: Windows' value back, the program's becomes the last error; out: the
+   other way round. The function returns through a "jmp reg" byte pair that the program's code contains anyway, so its caller is still the program
+   (KernelEx resolves by caller).
+   - Who gets it: Windows 98, exe linked by Go (linker 3.0) or GNU ld (2.x, with Go's imports), with "mov dword fs:[34h], imm" in its code. Nothing is
+     looked through or changed for any other program.
+   - Callbacks: the program's 0 hits Windows' list. It is rebuilt from the cells seen in it. The test for "this cell is still the list's" has to be
+     strict: a first version took cells that KERNEL32 had released and that were other descriptors by then; afterwards Windows' KERNEL32 process
+     crashed (KERNEL32+19061, list of unloaded modules) and consoles stayed open. After a callback Windows finds the program's value: even ones
+     below 64K fault in one of five known places (kex_teb34_fix repeats them with the right list), odd ones mean "empty". Values of 10000h and up
+     get their lowest bit set inside callbacks, because an even one might be readable memory.
+   - Cost, KVM: a call of GetCurrentThreadId about 70 ns in all; no cost for other programs.
+   - Not covered: functions a program gets by other ways than its imports and GetProcAddress; DLLs written in Go; Windows 95 and ME.
+2. 7FFE0000h, NT's shared page (usershared_ext.c): Go reads the time there. Made at the first read, then kept current by a thread every 10 ms.
+   Programs that never read it have neither.
+3. -1 as "this process": KEX_SELF (kexnt_common.h) in DuplicateHandle, TerminateProcess, GetProcessTimes, OpenProcessToken, Read/WriteProcessMemory,
+   VirtualQueryEx and everything that uses kex_process_id. Windows 98's own value is 7FFFFFFFh.
+4. VirtualQuery(Ex) with a buffer above 28 bytes: Windows 98 answers 0 without an error, NT 28 (probes/vqsize.c).
+5. NTDLL!RtlGetNtVersionNumbers for programs in KernelEx's default mode.
+Go's own thread-local storage is no problem: below slot 64 it would write to fs:[0E10h+], but kexnt's TlsAlloc gives 80 and up, and Go uses fs:[14h]
+then (probes/tlsgo.c).
+Tests: probes/teb34cb.c (15000 callbacks up to 4 deep, EnumWindows, 320 threads that end by returning) 0 failed on Windows 98 and Wine 10; ten rounds of it
+with a Vencord start after each: 10 of 10, nothing left. probes/usershd.c 0 failed. Fresh disk (KVM, DMA base, ZENFIX9X): kextest 1511/0 (build 226: 1506/0, five checks are new).
+Not tried: other Go programs, installing with Vencord's program, .NET, Office, long browser runs.
+
+### The console modes of Windows 10 (convt_ext.c, after build 226)
+
+Modern console programs (terminal libraries of Go, Rust and others) ask SetConsoleMode for 200h (keys as escape sequences) and 4h/8h (escape
+sequences in the output). Windows 98 answers 87; Vencord's menu ended with "error making raw: The parameter is incorrect", its colour codes showed
+as text. convt_ext.c keeps the newer bits beside Windows' own and does the work with Windows 98's console functions. Programs that never set them
+go the old way.
+- Output: WriteConsoleA/W and WriteFile go through a parser: cursor, erase, insert/delete, scroll margins, 16/256/24-bit colours (the nearest of
+  16; two colours that become one are kept readable), title, other screen (?1049), cursor on/off, line drawing set, cursor report. Everything else is
+  swallowed. Signs the code page lacks: a similar one, the DOS glyph in a control code's place (arrows, bullets), or "?".
+- Input: ReadConsole/ReadFile with 200h and without line input. ReadConsoleInput gives plain key events (NT: sequences there too).
+- GetConsoleProcessList: this process and, up to the console (WINOA386.MOD), the ones that started it; 1 = started with a double click.
+- Measured on Windows 98 (KVM): WriteConsole costs 0.4 ms and more, writing the cells directly 0.01; a question about the console right after the
+  cursor was moved takes 10 ms. So cells are written directly, the cursor is set once per call, and a write within 30 ms of the last one does
+  not ask where the cursor is (the program's own SetConsoleCursorPosition/SetConsoleTextAttribute end that). 25 ms a line became 4 to 5.
+- An MS-DOS Prompt has 25 lines and tells of 24. COMMAND.COM's prompt can stand on the 25th, where only WriteConsole reaches: it is scrolled up once.
+- The modes belong to the process, on NT to the console: a child process starts without them.
+Tests: probes/convt.c (reads the screen back; build 226: no such mode), Vencord's menu in a window and full screen: arrows, text field, Ctrl+C, Quit, help.
+OPEN, Go programs and the network: names are looked up, connections fail with error 120. kex_CreateIoCompletionPort takes sockets only in .NET programs
+and after a program asked for ConnectEx (sock_ext.c clr()); Go attaches the socket first. Switching it on is not enough: Go also needs "no packet
+after immediate success" (kex_sock_ov_post does not look at skip) and a CancelIoEx that ends a pending WSARecv.

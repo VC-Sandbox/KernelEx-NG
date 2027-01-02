@@ -25,6 +25,15 @@ FlushProcessWriteBuffers KERNEL32
 GetActiveProcessorCount KERNEL32
 GetActiveProcessorGroupCount KERNEL32
 GetConsoleDisplayMode KERNEL32
+GetConsoleMode KERNEL32
+SetConsoleMode KERNEL32
+GetConsoleProcessList KERNEL32
+SetConsoleCursorPosition KERNEL32
+SetConsoleTextAttribute KERNEL32
+WriteConsoleA KERNEL32
+WriteConsoleW KERNEL32
+ReadConsoleA KERNEL32
+ReadConsoleW KERNEL32
 GetCurrentProcessorNumber KERNEL32
 GetCurrentProcessorNumberEx KERNEL32
 GetCurrentThreadStackLimits KERNEL32
@@ -235,6 +244,7 @@ QueryInterruptTime KERNEL32
 RtlGetLastNtStatus NTDLL
 RtlNtStatusToDosError NTDLL
 RtlGetVersion NTDLL
+RtlGetNtVersionNumbers NTDLL
 RtlInitUnicodeString NTDLL
 RtlInitUnicodeStringEx NTDLL
 RtlFreeUnicodeString NTDLL
@@ -462,6 +472,8 @@ SetNamedPipeHandleState KERNEL32
 TransactNamedPipe KERNEL32
 WaitNamedPipeA KERNEL32
 WaitNamedPipeW KERNEL32
+CallNamedPipeA KERNEL32
+CallNamedPipeW KERNEL32
 GetNamedPipeInfo KERNEL32
 CreateFileA KERNEL32
 CreateFileW KERNEL32
@@ -2438,6 +2450,7 @@ IsTokenRestricted ADVAPI32
 GetNLSVersionEx KERNEL32
 InterlockedCompareExchange64 KERNEL32
 WerSetFlags KERNEL32
+WerGetFlags KERNEL32
 HeapAlloc KERNEL32
 HeapFree KERNEL32
 HeapSize KERNEL32

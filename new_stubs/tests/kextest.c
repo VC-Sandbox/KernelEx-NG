@@ -1247,6 +1247,25 @@ static void test_pipes(void)
     cli = np.CreateFileW(NP_NAME_T, GENERIC_READ, 0, NULL, OPEN_EXISTING, 0, NULL);
     CHECK(cli == INVALID_HANDLE_VALUE && GetLastError() == ERROR_FILE_NOT_FOUND, "pipe gone after server close (%lu)", GetLastError());
 
+    {   /* "\\\\?\\pipe\\" (libuv) and "\\\\.\\pipe\\" are one pipe; CallNamedPipe; WerGetFlags (probes/pipename.c, werflags.c) */
+        typedef BOOL (WINAPI *T_CALL)(LPCWSTR, LPVOID, DWORD, LPVOID, DWORD, LPDWORD, DWORD);
+        typedef HRESULT (WINAPI *T_WSET)(DWORD); typedef HRESULT (WINAPI *T_WGET)(HANDLE, DWORD *);
+        T_CALL call = (T_CALL)GetProcAddress(kx, "CallNamedPipeW");
+        T_WSET wset = (T_WSET)GetProcAddress(kx, "WerSetFlags"); T_WGET wget = (T_WGET)GetProcAddress(kx, "WerGetFlags");
+        DWORD old = 0, now = 0;
+        srv = np.CreateNamedPipeW(L"\\\\?\\pipe\\KexNgForm", PIPE_ACCESS_DUPLEX, PIPE_TYPE_MESSAGE, 1, 0, 0, 0, NULL);
+        CHECK(srv != INVALID_HANDLE_VALUE, "CreateNamedPipeW with the ? prefix (%lu)", GetLastError());
+        CHECK(np.WaitNamedPipeW(L"\\\\.\\pipe\\KexNgForm", 100), "WaitNamedPipeW finds it with the . prefix (%lu)", GetLastError());
+        cli = np.CreateFileW(L"\\\\.\\pipe\\KexNgForm", GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
+        CHECK(cli != INVALID_HANDLE_VALUE, "CreateFileW opens it with the . prefix (%lu)", GetLastError());
+        CHECK(call && !call(L"\\\\?\\pipe\\KexNgForm", "x", 1, buf, sizeof(buf), &n, 50) && GetLastError() == ERROR_SEM_TIMEOUT, "CallNamedPipeW: pipe in use (%lu)", GetLastError());
+        if (cli != INVALID_HANDLE_VALUE) CloseHandle(cli);
+        if (srv != INVALID_HANDLE_VALUE) CloseHandle(srv);
+        CHECK(wset && wget && wget(GetCurrentProcess(), &old) == S_OK && wset(old | 0x20) == S_OK && wget(GetCurrentProcess(), &now) == S_OK && now == (old | 0x20),
+              "WerGetFlags gives back what WerSetFlags set (%lx, %lx)", old, now);
+        if (wset) wset(old);
+    }
+
     /* byte mode stream larger than the ring */
     srv = np.CreateNamedPipeW(L"\\\\.\\pipe\\KexNgStream", PIPE_ACCESS_DUPLEX, PIPE_TYPE_BYTE, 1, 0, 0, 0, NULL);
     cli = srv != INVALID_HANDLE_VALUE ? np.CreateFileW(L"\\\\.\\pipe\\KexNgStream", GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL) : INVALID_HANDLE_VALUE;

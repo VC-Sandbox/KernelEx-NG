@@ -684,7 +684,10 @@ HRESULT KEXAPI kex_SetThreadDescription(HANDLE h, PCWSTR name)
     if (h != GetCurrentThread() || !name) return S_OK;       /* only the calling thread's own name is noted */
     tid = GetCurrentThreadId();
     for (i = 0; i < g_nnames && i < NNAMES; i++) if (g_names[i].tid == tid) break;
-    if (i >= g_nnames) { i = InterlockedIncrement(&g_nnames) - 1; if (i >= NNAMES) return S_OK; }
+    /* All taken: the oldest name goes. Up to build 226 the next name was written behind the table from the 130th call on (the loop ends at
+     * NNAMES, which is less than the count), over g_app_filter: "thre" of a thread's name was called as the program's filter, which faulted,
+     * which called the filter, until the stack was used up (Mypal after half an hour, 2027-01-01; probes/thrname.c). */
+    if (i >= g_nnames || i >= NNAMES) i = (LONG)((DWORD)(InterlockedIncrement(&g_nnames) - 1) % NNAMES);
     for (k = 0; k < 39 && name[k]; k++) g_names[i].name[k] = name[k] < 128 ? (char)name[k] : '?';
     g_names[i].name[k] = 0;
     g_names[i].tid = tid;
@@ -1028,6 +1031,7 @@ static int term_self_exiting(void)
 BOOL KEXAPI kex_TerminateProcess(HANDLE h, UINT code)
 {
     BYTE *pdb; __asm__ volatile("movl %%fs:0x30, %0" : "=r"(pdb));
+    KEX_SELF(h);
     if (h == GetCurrentProcess() || (pdb && kex_k32_object(h, 6) == pdb)) {
         { void kex_laa_exit_note(void); kex_laa_exit_note(); }      /* build 123 */
         { void kex_msicompat_exit(void); kex_msicompat_exit(); }    /* build 125 */

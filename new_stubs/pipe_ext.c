@@ -318,7 +318,8 @@ static BOOL alive(const NPI *p, int slot, int client)
     return FALSE;
 }
 
-/* \\.\pipe\Name -> "name" (lower case). Returns FALSE if not a local pipe path. */
+/* \\.\pipe\Name or \\?\pipe\Name -> "name" (lower case). Returns FALSE if not a local pipe path. Both prefixes lead to the same
+ * place on NT; libuv (Node, Electron) uses the second. All functions that take a pipe name come through here. */
 static BOOL pipe_name_a(const char *path, char *out)
 {
     static const char pre[] = "\\\\.\\pipe\\";
@@ -326,7 +327,7 @@ static BOOL pipe_name_a(const char *path, char *out)
     if (!path) return FALSE;
     for (i = 0; pre[i]; i++) {
         char c = path[i]; if (c >= 'A' && c <= 'Z') c += 32;
-        if (c != pre[i]) return FALSE;
+        if (c != pre[i] && !(i == 2 && c == '?')) return FALSE;
     }
     path += i;
     for (i = 0; path[i] && i < NP_NAME - 1; i++) { char c = path[i]; out[i] = (c >= 'A' && c <= 'Z') ? c + 32 : c; }
@@ -1145,6 +1146,38 @@ BOOL KEXAPI kex_TransactNamedPipe(HANDLE h, LPVOID in, DWORD in_size, LPVOID out
         if (!ok) SetLastError(e);
     }
     return ok;
+}
+
+/* CallNamedPipe: open, one message out, one back, close. Windows 98's own knows only pipes of servers in the network, not ours
+ * (probes/pipename.c). As on NT: a pipe in use is waited for, a byte pipe gives ERROR_INVALID_PARAMETER, an answer longer
+ * than the buffer ERROR_MORE_DATA. */
+BOOL KEXAPI kex_CallNamedPipeA(LPCSTR path, LPVOID in, DWORD in_size, LPVOID out, DWORD out_size, LPDWORD read, DWORD timeout)
+{
+    char name[NP_NAME]; HANDLE h; DWORD mode = PIPE_READMODE_MESSAGE, start = GetTickCount(), le; BOOL ok;
+    if (!pipe_name_a(path, name)) return CallNamedPipeA(path, in, in_size, out, out_size, read, timeout);   /* \\server\pipe\x */
+    for (;;) {
+        DWORD left = timeout, gone;
+        if (!arena()) { SetLastError(ERROR_FILE_NOT_FOUND); return FALSE; }
+        if ((h = open_client(name, GENERIC_READ | GENERIC_WRITE, NULL)) != INVALID_HANDLE_VALUE) break;
+        if (GetLastError() != ERROR_PIPE_BUSY) return FALSE;
+        if (timeout != NMPWAIT_WAIT_FOREVER && timeout != NMPWAIT_USE_DEFAULT_WAIT) {     /* another client may be faster */
+            gone = GetTickCount() - start;
+            left = gone < timeout ? timeout - gone : NMPWAIT_NOWAIT;
+        }
+        if (!kex_WaitNamedPipeA(path, left)) return FALSE;
+        if (left == NMPWAIT_NOWAIT && timeout != NMPWAIT_NOWAIT) { SetLastError(ERROR_SEM_TIMEOUT); return FALSE; }
+    }
+    ok = kex_SetNamedPipeHandleState(h, &mode, NULL, NULL) && kex_TransactNamedPipe(h, in, in_size, out, out_size, read, NULL);
+    le = GetLastError();
+    CloseHandle(h);
+    SetLastError(le);
+    return ok;
+}
+BOOL KEXAPI kex_CallNamedPipeW(LPCWSTR path, LPVOID in, DWORD in_size, LPVOID out, DWORD out_size, LPDWORD read, DWORD timeout)
+{
+    char a[MAX_PATH];
+    if (!path || !WideCharToMultiByte(CP_ACP, 0, path, -1, a, sizeof(a), NULL, NULL)) { SetLastError(ERROR_INVALID_NAME); return FALSE; }
+    return kex_CallNamedPipeA(a, in, in_size, out, out_size, read, timeout);
 }
 
 /* ------------------------------------------------------------------ KERNEL32 replacements */

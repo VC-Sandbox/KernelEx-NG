@@ -610,10 +610,12 @@ int __cdecl kex_veh_dispatch(PCONTEXT ctx, PEXCEPTION_RECORD rec)
     PVOID bp_addr = NULL;
     DWORD le;
     le = GetLastError();
+    { int kex_teb34_fix(PCONTEXT, PEXCEPTION_RECORD); if (kex_teb34_fix(ctx, rec)) { SetLastError(le); return 1; } }   /* teb34_ext.c */
     if (teb_slots_read(ctx, rec)) { SetLastError(le); return 1; }
     if (teb_tls_fix(ctx, rec)) { SetLastError(le); return 1; }   /* build 132: kexnt's own fix, before any handler */
     leftover_loop(ctx);
     av_address(ctx, rec);                                     /* build 132: NT's faulting address for every handler */
+    { int kex_usershared_fault(PEXCEPTION_RECORD); if (kex_usershared_fault(rec)) { SetLastError(le); return 1; } }   /* usershared_ext.c: 7FFE0000h */
     if (g_veh.next == &g_veh) return 0;
     if (TlsGetValue(g_veh_guard_tls)) return 0;            /* exception inside a vectored handler */
     TlsSetValue(g_veh_guard_tls, (LPVOID)1);

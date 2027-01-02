@@ -9,7 +9,7 @@
  * KernelEx OpenThread + GetThreadTimes); exit time = now when the process has ended, else 0.
  * QueryProcessCycleTime / QueryThreadCycleTime: those times converted to TSC cycles with the TSC rate measured
  * against QueryPerformanceCounter since kexnt attached. Only documented behaviour, nothing taken from Windows. */
-#include <windows.h>
+#include "kexnt_common.h"
 #include <tlhelp32.h>
 VOID WINAPI kex_GetSystemTimeAsFileTime(LPFILETIME f);     /* time_ext.c: no DOS call under KERNEL32's lock */
 #define GetSystemTimeAsFileTime kex_GetSystemTimeAsFileTime
@@ -101,6 +101,7 @@ static BOOL sum_threads(DWORD pid, unsigned __int64 *created, unsigned __int64 *
 BOOL KEXAPI kex_GetProcessTimes(HANDLE h, LPFILETIME c, LPFILETIME e, LPFILETIME k, LPFILETIME u)
 {
     DWORD code, pid; unsigned __int64 cr, kt, ut;
+    KEX_SELF(h);
     if (GetProcessTimes(h, c, e, k, u)) return TRUE;           /* a Windows that has it */
     if (!c || !e || !k || !u) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
     if (!GetExitCodeProcess(h, &code)) { SetLastError(ERROR_INVALID_HANDLE); return FALSE; }
