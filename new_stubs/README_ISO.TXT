@@ -93,16 +93,28 @@ Explorer crash diagnosis (EXPLDBG) - independent of KernelEx-NG
   c) The log is appended after each crash. Run EXPLDBG.BAT again after each Windows start.
 
 Build history (most recent first)
-  Next build (not released yet): KernelEx settings of a program on a CD belong to that CD
-    - Until now a mode chosen on the KernelEx tab for, say, E:\SETUP.EXE applied to the setup.exe of every CD in that drive. The
-      setting is now remembered with the CD (its serial number and name) and applies only while that CD is in the drive. Another
-      CD gets the default mode, or its own setting. A setup that asks for the next CD keeps its mode until it ends.
-    - Settings made for a CD before this build: nobody knows which CD they were for, so they no longer apply. KEXSETUP lists
-      them; choose the mode again on the tab where a program needs it. KEXSETUP /u puts them back.
-    - While there is such a setting, a small program (KEXDISC.EXE) runs in the background. Right after a CD is put in, it can take
-      a few seconds until its setting is on. With "Auto insert notification" switched off for the drive, a setting comes back when
-      you open the KernelEx tab of a file on that CD, or at the next start of Windows.
-    - Hard disks, floppies and USB sticks: as before.
+  Build 227 (2027-01-01): browsers hang less and need less memory. Install this build over the old one and restart Windows.
+    - Fixed: all browsers could hang at once until Windows was restarted. When a browser process was ended in the very moment
+      Windows 98 removed one of its windows, a lock that all programs share was never given back.
+    - Fixed: Basilisk and other browsers ran at 100 % load after a page had used call audio (WebRTC). Windows 98's sound
+      system has only empty shells for the functions they use; KernelEx-NG has real ones now.
+    - Fixed: rare cases of a page that stayed at "Loading..." (programs that start Winsock while a DLL is being loaded), of
+      Chrome 159 closing itself, and of a browser process that stayed paused or was not ended completely.
+    - Chrome and Edge need less memory: the constants of large DLLs are shared between processes now (Chrome 159 with one page:
+      1455 -> 1316 MB for the whole system). HKLM\Software\KernelEx\KexNG, ShareConst = 0 (DWORD) switches it off.
+    - Outlook 2007 no longer crashes when it closes.
+    - New: 32-bit programs written in Go start (Windows 98 only; no network connections yet), and console programs made for
+      Windows 10 get their colours in the MS-DOS Prompt. Pipe names with \\?\pipe\ and CallNamedPipe work.
+    - KernelEx settings of a program on a CD belong to that CD:
+      * Until now a mode chosen on the KernelEx tab for, say, E:\SETUP.EXE applied to the setup.exe of every CD in that drive. The
+        setting is now remembered with the CD (its serial number and name) and applies only while that CD is in the drive. Another
+        CD gets the default mode, or its own setting. A setup that asks for the next CD keeps its mode until it ends.
+      * Settings made for a CD before this build: nobody knows which CD they were for, so they no longer apply. KEXSETUP lists
+        them; choose the mode again on the tab where a program needs it. KEXSETUP /u puts them back.
+      * While there is such a setting, a small program (KEXDISC.EXE) runs in the background. Right after a CD is put in, it can take
+        a few seconds until its setting is on. With "Auto insert notification" switched off for the drive, a setting comes back when
+        you open the KernelEx tab of a file on that CD, or at the next start of Windows.
+      * Hard disks, floppies and USB sticks: as before.
 
   Build 226 (2026-12-31): KernelEx-NG now runs on every CPU Windows 98 SE runs on - 486DX,
     Pentium, Pentium MMX, Pentium Pro/II and later. Up to build 225 it needed a Pentium Pro or newer and crashed at the
